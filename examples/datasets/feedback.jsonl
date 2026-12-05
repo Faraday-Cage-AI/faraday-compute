@@ -1,0 +1,2 @@
+{"input":"Classify sentiment, output one word: The replacement works well.","corrected_output":"positive","approved":true}
+{"input":"Unreviewed production example.","corrected_output":"neutral","approved":false}

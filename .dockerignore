@@ -1,0 +1,7 @@
+.git
+.venv
+.faraday
+.env*
+__pycache__
+*.pem
+*.key

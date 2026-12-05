@@ -1,0 +1,17 @@
+kind: model
+tenant: demo
+name: private-model
+# Mirror this immutable image into your customer's approved registry as needed.
+image: docker.io/vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1
+served_model_name: customer-model
+# These resources must already exist in the namespace printed by `faraday plan`.
+# Populate the PVC out of band. No weights are included or downloaded by this repo.
+model_pvc: model-weights
+model_path: /models/model
+api_key_secret: inference-api-key
+gpu_count: 1
+max_model_len: 4096
+resources:
+  cpu_millis: 4000
+  memory_mib: 16384
+  ephemeral_storage_mib: 4096

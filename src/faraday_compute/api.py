@@ -1,0 +1,96 @@
+import secrets
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+from .config import Settings
+from .kubernetes import ClusterError
+from .models import Approval, EvaluationSpec, ModelSpec, TrainingSpec
+from .service import Service
+from .store import Conflict
+
+
+def create_app(settings: Settings | None = None, service: Service | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    if len(settings.token) < 32:
+        raise RuntimeError("Set FARADAY_API_TOKEN to a random token of at least 32 characters")
+    service = service or Service(settings)
+    bearer = HTTPBearer(auto_error=False)
+
+    def authenticate(
+        credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+    ):
+        if credentials is None or not secrets.compare_digest(
+            credentials.credentials.encode(), settings.token.encode()
+        ):
+            raise HTTPException(
+                401, "Bearer token required", headers={"WWW-Authenticate": "Bearer"}
+            )
+
+    api = FastAPI(
+        title="Faraday Compute",
+        version="0.1.0",
+        description="Customer-owned model training, serving and evaluation. Trusted operator API.",
+        dependencies=[Depends(authenticate)],
+    )
+
+    @api.exception_handler(Conflict)
+    def conflict(_, exc):
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    @api.exception_handler(KeyError)
+    def missing(_, exc):
+        return JSONResponse(status_code=404, content={"detail": "Plan not found"})
+
+    @api.exception_handler(ClusterError)
+    def cluster_error(_, exc):
+        return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+    @api.get("/healthz")
+    def health():
+        return {"status": "ok", "mode": "apply-enabled" if settings.apply_enabled else "plan-only"}
+
+    @api.post("/v1/plans", status_code=201)
+    def create(spec: ModelSpec | EvaluationSpec | TrainingSpec):
+        return service.create(spec)
+
+    @api.get("/v1/plans")
+    def plans():
+        return service.list()
+
+    @api.get("/v1/plans/{plan_id}")
+    def get(plan_id: str):
+        return service.get(plan_id)
+
+    @api.post("/v1/plans/{plan_id}/approve")
+    def approve(plan_id: str, body: Approval):
+        return service.approve(plan_id, body.digest)
+
+    @api.post("/v1/plans/{plan_id}/apply")
+    def apply(plan_id: str):
+        return service.apply(plan_id)
+
+    @api.get("/v1/plans/{plan_id}/status")
+    def observe(plan_id: str):
+        return service.observe(plan_id)
+
+    @api.get("/v1/plans/{plan_id}/events")
+    def events(plan_id: str):
+        service.get(plan_id)
+        return service.store.events(plan_id)
+
+    @api.delete("/v1/plans/{plan_id}")
+    def delete(plan_id: str):
+        return service.delete(plan_id)
+
+    @api.get("/v1/plans/{plan_id}/results")
+    def results(plan_id: str):
+        return service.results(plan_id)
+
+    @api.get("/v1/release-check")
+    def release_check(model_id: str, evaluation_id: str, baseline_id: str | None = None):
+        return service.release_check(model_id, evaluation_id, baseline_id)
+
+    return api

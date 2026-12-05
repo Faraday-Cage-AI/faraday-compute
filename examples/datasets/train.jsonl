@@ -1,0 +1,3 @@
+{"prompt":"Classify sentiment, output one word: This works wonderfully.","completion":"positive"}
+{"prompt":"Classify sentiment, output one word: I am very disappointed.","completion":"negative"}
+{"prompt":"Classify sentiment, output one word: It was delivered on Tuesday.","completion":"neutral"}

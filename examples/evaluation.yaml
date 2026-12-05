@@ -1,0 +1,23 @@
+kind: evaluation
+tenant: demo
+name: sentiment-eval
+image: docker.io/library/python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+# Replace with the model plan's actual namespace before deployment.
+target_namespace: fc-demo-private-model-example
+target_service: private-model
+served_model_name: customer-model
+dataset_pvc: eval-data
+dataset_path: /datasets/sentiment.jsonl
+dataset_sha256: 7de2a18275baaea50adb15ff0d154f08db994fbf48a405dd3fb7478f78fe3f9e
+api_key_secret: inference-api-key
+metric: exact_match
+min_score: 0.9
+max_samples: 100
+max_tokens: 32
+request_timeout_seconds: 60
+timeout_seconds: 3600
+cleanup_after_seconds: 86400
+resources:
+  cpu_millis: 500
+  memory_mib: 256
+  ephemeral_storage_mib: 256

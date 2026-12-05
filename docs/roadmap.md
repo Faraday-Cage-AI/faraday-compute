@@ -1,0 +1,36 @@
+# Product scope
+
+Faraday Compute's intended lifecycle is data → post-training → evaluation → approved release →
+production feedback, inside customer-controlled infrastructure.
+
+## Initial developer release
+
+- Typed workload specs and Kubernetes plans for training, serving, and evaluation.
+- SFT and DPO through TRL + PEFT LoRA; adapter and merged-model export.
+- JSONL validation, dataset hashing, basic leakage detection, reviewed-feedback preparation.
+- Exact-match, substring, and JSON evaluation with score, error, latency and token reports.
+- Candidate/baseline release eligibility checks and an operator audit trail.
+- Explicit approval, resource budgets, default-deny networking, and internal model endpoints.
+- Python API/CLI, locked dependencies, CI and deployment documentation.
+
+## Next: qualify one real workflow
+
+Run an end-to-end trial on a customer-authorized GPU cluster: validate datasets, train a small
+open model, restore its output into a serving namespace, compare it to the baseline, test network
+boundaries, and measure quality, latency and actual compute usage. Publish reproducible acceptance
+criteria and hardware compatibility before claiming production support.
+
+## Then: product automation
+
+1. Immutable artifact registry and automated storage handoff between training and serving.
+2. Experiment orchestration with durable workers, cancellation, retries and cost budgets.
+3. Dataset connectors, review queues, graded examples, and versioned task-specific evaluators.
+4. Model-specific training recipes, benchmark harness integration, and optional local LLM judges.
+5. SSO, customer IAM roles, separate reviewer permissions, signed artifacts and audit export.
+6. Approved release objects, canary routing, rollback, and live quality monitoring.
+7. Feedback ingestion and proposed retraining runs with held-out regression protection.
+8. GRPO, distillation, and a distributed backend when supported by measured workflow demand.
+
+The initial repository does not implement an autonomous post-training product, a web dashboard,
+VPC/cluster provisioning, or production compliance certification. These boundaries are deliberate
+so implementation evidence remains separate from the product roadmap.

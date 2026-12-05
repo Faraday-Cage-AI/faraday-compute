@@ -1,0 +1,3 @@
+{"id":"positive-1","input":"Return only positive, negative, or neutral: I love this product.","expected":"positive"}
+{"id":"negative-1","input":"Return only positive, negative, or neutral: The item arrived broken.","expected":"negative"}
+{"id":"neutral-1","input":"Return only positive, negative, or neutral: The box is on the table.","expected":"neutral"}

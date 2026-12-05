@@ -1,0 +1,2 @@
+{"prompt":"Classify sentiment, output one word: The service was excellent.","chosen":"positive","rejected":"negative"}
+{"prompt":"Classify sentiment, output one word: It stopped working immediately.","chosen":"negative","rejected":"positive"}

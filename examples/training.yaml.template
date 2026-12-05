@@ -1,0 +1,21 @@
+# Build deploy/training.Dockerfile, push it to your registry, and replace TRAINING_IMAGE.
+# The placeholder deliberately fails validation until a real immutable image is supplied.
+kind: training
+tenant: demo
+name: customer-sft
+image: TRAINING_IMAGE_WITH_SHA256_DIGEST
+method: sft
+base_model_pvc: base-model
+base_model_path: /models/model
+dataset_pvc: training-data
+dataset_path: /datasets/train.jsonl
+dataset_sha256: 3af176b92dd75df78a978cbd6e97a3aecde17f81bbbc3baa8e96c8a76ab06366
+output_pvc: training-output
+max_steps: 100
+max_length: 2048
+lora_rank: 16
+learning_rate: 0.0002
+batch_size: 1
+gradient_accumulation_steps: 8
+timeout_seconds: 7200
+cleanup_after_seconds: 86400

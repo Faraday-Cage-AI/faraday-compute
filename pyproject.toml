@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "faraday-compute"
+version = "0.1.0"
+description = "Run customer-owned models, post-training and evaluations in the customer's cloud."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+dependencies = [
+  "fastapi>=0.115,<1",
+  "pydantic>=2.10,<3",
+  "pyyaml>=6,<7",
+  "typer>=0.15,<1",
+  "uvicorn>=0.34,<1",
+]
+
+[project.scripts]
+faraday = "faraday_compute.cli:app"
+
+[project.optional-dependencies]
+training = [
+    "peft>=0.22,<0.23",
+    "torch>=2.13,<2.15",
+    "trl==1.19.0",
+]
+
+[dependency-groups]
+dev = ["httpx>=0.28,<1", "pytest>=8,<10", "ruff>=0.11,<1", "kubernetes-validate>=1.31,<2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/faraday_compute"]

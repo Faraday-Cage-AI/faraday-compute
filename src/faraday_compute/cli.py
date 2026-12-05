@@ -1,0 +1,173 @@
+import json
+from functools import wraps
+from pathlib import Path
+from typing import Annotated
+
+import typer
+import uvicorn
+import yaml
+from pydantic import ValidationError
+
+from .config import Settings
+from .data import check_overlap, prepare_feedback, read_dataset
+from .kubernetes import ClusterError
+from .models import spec_adapter
+from .service import Service
+from .store import Conflict
+
+app = typer.Typer(
+    help="Faraday Compute: private models, post-training and evaluations in your cloud."
+)
+
+
+def handled(fn):
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except (
+            ValueError,
+            ClusterError,
+            ValidationError,
+            KeyError,
+            OSError,
+            yaml.YAMLError,
+        ) as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(1) from exc
+
+    return wrapped
+
+
+def service() -> Service:
+    return Service(Settings.from_env())
+
+
+def output(value):
+    typer.echo(json.dumps(value, indent=2))
+
+
+@app.command()
+@handled
+def plan(file: Annotated[Path, typer.Argument(exists=True, dir_okay=False)]):
+    """Validate a workload and save an immutable deployment plan. No cluster access."""
+    spec = spec_adapter.validate_python(yaml.safe_load(file.read_text()))
+    output(service().create(spec))
+
+
+@app.command()
+@handled
+def show(plan_id: str):
+    """Show the saved plan, approval digest, namespace, and state."""
+    output(service().get(plan_id))
+
+
+@app.command("list")
+@handled
+def list_plans():
+    """List this customer's saved plans."""
+    output(
+        [{k: p[k] for k in ("id", "status", "namespace", "created_at")} for p in service().list()]
+    )
+
+
+@app.command()
+@handled
+def render(plan_id: str, foundation_only: bool = False):
+    """Print Kubernetes YAML; --foundation-only excludes workloads and Services."""
+    manifests = service().get(plan_id)["manifests"]
+    if foundation_only:
+        manifests = [m for m in manifests if m["kind"] not in ("Job", "Deployment", "Service")]
+    typer.echo(yaml.safe_dump_all(manifests, sort_keys=False))
+
+
+@app.command()
+@handled
+def approve(plan_id: str, digest: Annotated[str, typer.Option()]):
+    """Approve exactly the reviewed plan and cluster target."""
+    output(service().approve(plan_id, digest))
+
+
+@app.command()
+@handled
+def apply(plan_id: str):
+    """Submit an approved plan to the explicitly configured customer cluster."""
+    output(service().apply(plan_id))
+
+
+@app.command()
+@handled
+def status(plan_id: str):
+    """Read live workload state. Submitted is not equivalent to ready."""
+    output(service().observe(plan_id))
+
+
+@app.command()
+@handled
+def events(plan_id: str):
+    """Read the local audit trail."""
+    svc = service()
+    svc.get(plan_id)
+    output(svc.store.events(plan_id))
+
+
+@app.command()
+@handled
+def delete(plan_id: str, yes: Annotated[bool, typer.Option("--yes")] = False):
+    """Delete this plan's entire namespace, including any PVCs and Secrets inside."""
+    if not yes:
+        raise Conflict("Namespace deletion requires --yes; review the namespace and storage first")
+    output(service().delete(plan_id))
+
+
+@app.command()
+def serve(host: str = "127.0.0.1", port: int = 8080):
+    """Start the authenticated operator API. Defaults to loopback."""
+    settings = Settings.from_env()
+    if len(settings.token) < 32:
+        typer.echo("Set FARADAY_API_TOKEN to a random token of at least 32 characters", err=True)
+        raise typer.Exit(1)
+    uvicorn.run("faraday_compute.api:create_app", factory=True, host=host, port=port)
+
+
+@app.command()
+@handled
+def results(plan_id: str):
+    """Collect and retain an evaluation report before the Job's TTL expires."""
+    output(service().results(plan_id))
+
+
+@app.command()
+@handled
+def release_check(model_id: str, evaluation_id: str, baseline_id: str | None = None):
+    """Check evaluation gates and readiness. Does not change production traffic."""
+    output(service().release_check(model_id, evaluation_id, baseline_id))
+
+
+@app.command()
+@handled
+def dataset_check(file: Path, kind: str = "evaluation"):
+    """Validate a local dataset and report its content hash without printing examples."""
+    rows, digest = read_dataset(file, kind)
+    output({"kind": kind, "rows": len(rows), "sha256": digest})
+
+
+@app.command()
+@handled
+def leakage_check(training: Path, evaluation: Path, method: str = "sft"):
+    """Detect exact normalized prompt overlap between training and evaluation sets."""
+    report = check_overlap(training, evaluation, method)
+    output(report)
+    if not report["passed"]:
+        raise typer.Exit(2)
+
+
+@app.command()
+@handled
+def feedback_prepare(source: Path, destination: Path):
+    """Create an SFT dataset from explicitly approved feedback corrections."""
+    output(prepare_feedback(source, destination))
+
+
+if __name__ == "__main__":
+    app()
