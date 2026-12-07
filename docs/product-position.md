@@ -10,12 +10,16 @@ let private compute come later, and prioritize cost and data governance.
 | --- | --- | --- |
 | Baseten | Managed training, SFT/RL SDKs, owned artifacts, inference, self-host/VPC options | Private hosting and a train-to-deploy flow alone are insufficient differentiation. |
 | Fireworks | SFT/preference tuning/RL, held-out evaluations, inference and downloadable weights | Even eval-first model ownership substantially overlaps. |
+| Together AI | LoRA/full fine-tuning, configurable SFT/RL, downloadable weights, serverless/dedicated inference and enterprise VPC/on-prem options | Model ownership, hidden infrastructure and private deployment are already part of its offering. |
 | Amazon Bedrock | SFT, reinforcement fine-tuning, distillation and VPC-connected customization | Enterprise privacy and customization are established capabilities, especially within AWS. |
 | Palantir AIP | Governed enterprise data, model choice, tool execution, evaluations and auditability | Company workflows, governance and model agnosticism alone are not unique. |
 
 Primary sources: [Baseten training](https://www.baseten.co/products/training/),
 [Baseten deployment options](https://www.baseten.co/pricing/),
 [Fireworks fine-tuning/evaluation](https://fireworks.ai/solutions/fine-tuning-evaluation),
+[Together post-training](https://www.together.ai/post-training),
+[Together fine-tuning](https://www.together.ai/fine-tuning),
+[Together enterprise deployments](https://www.together.ai/blog/introducing-the-together-enterprise-platform),
 [Bedrock customization](https://docs.aws.amazon.com/en_en/bedrock/latest/userguide/custom-models.html),
 [Bedrock VPC options](https://docs.aws.amazon.com/bedrock/latest/userguide/model-customization-submit.html),
 [AIP capabilities](https://www.palantir.com/docs/foundry/platform-overview/aip-capabilities),
@@ -40,6 +44,26 @@ Relative to AIP, test whether a narrower product can be installed alongside exis
 first adopting a broader operational platform. Relative to inference/training providers, test whether
 Faraday can remove the work of producing trusted training data and useful evaluations. Use providers
 as interchangeable execution backends where that helps; do not compete on unmeasured GPU economics.
+
+## Faster and cheaper than the alternatives
+
+Per Datta, 7 December 2026: Faraday should be faster and cheaper than Fireworks, Baseten and
+Bedrock; Together AI belongs in the comparison too. This is a product objective, not an achieved
+result. The first release gate is a [reproducible comparison](competitive-benchmark.md) at the
+same quality, privacy boundary and workload volume. Track setup time separately from response
+latency. Include Faraday's own fee and operating effort in the comparison.
+
+Our hypothesis is that less model work can lower cost and latency: smaller task models, shorter
+context, fewer calls and retries, and less human rework. Test each change against a strong baseline,
+including the provider's own tuning and optimization options where available. An untouched large
+model is not the only alternative. Merely serving the same model through another UI does not
+establish a performance advantage. Private capacity can cost more at low or irregular volume.
+
+Together is a close competitor and a possible backend. Its post-training service leaves the
+customer responsible for data, rewards and the training recipe, while managing training and
+generation. Faraday can test a more complete workflow from approved business examples to an
+evaluated, deployable task model. This is a difference in intended scope, not proof that Together
+cannot support the same workflow, and it still needs evidence of customer value.
 
 ## Proof required
 

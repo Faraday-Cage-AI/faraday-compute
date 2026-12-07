@@ -5,6 +5,10 @@ The workbench compares a frontier API, an open base model or a tuned model with 
 and context. It can recommend the frontier API when private compute does not justify its cost.
 It does not train a model, call an endpoint or change routing when creating a scorecard.
 
+For comparisons against Together AI, Fireworks, Baseten and Bedrock, follow the
+[competitive benchmark acceptance plan](competitive-benchmark.md). The current scorecard does
+not establish a faster-or-cheaper claim or measure whole-workflow throughput under load.
+
 ```bash
 faraday decide policy my-cost-assumptions.yaml
 faraday learn compare LESSON_SET suite.yaml targets.yaml --decision-policy POLICY_ID

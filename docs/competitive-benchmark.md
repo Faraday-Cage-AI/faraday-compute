@@ -1,0 +1,84 @@
+# Prove lower cost and faster results
+
+Product acceptance plan, 7 December 2026, per Datta's request to beat Fireworks, Baseten and
+Bedrock on speed and cost and compare against Together AI. No competitive results have been
+measured. The current workbench is a starting point for collecting evidence, not a completed
+load-testing or invoice-reconciliation system.
+
+## Compare five candidates on one useful workflow
+
+Start with one approved ERP exception or code-review task. These are proposed examples, not
+confirmed customer requirements. Compare a Faraday candidate against the best eligible setup
+on Together, Fireworks, Baseten and Bedrock. Use two separate comparisons:
+
+- Same exact model and settings across eligible hosts, to isolate serving performance. Mark an
+  unsupported model unavailable; do not substitute a different model and call it an engine win.
+- Best affordable model and configuration per product, to compare the actual customer outcome.
+  Give each candidate the same development data, tuning budget and time allowance. Include
+  provider-native tuning, caching or batching when compatible with the task's response deadline.
+
+Record model and adapter revisions, region, privacy restrictions, context, tools, token limits,
+quantization, cache state, concurrency, availability expectations, price tier and discounts.
+Keep interactive and asynchronous workloads separate. A public shared endpoint and an isolated
+private deployment are different comparisons. Vendor enterprise pricing requires a quote;
+public list prices cannot establish an enterprise price advantage.
+
+## Decide what counts as a win before testing
+
+| Measure | Required evidence |
+| --- | --- |
+| Quality | Independent, untouched test cases; overall and critical-slice results; failures and uncertainty; a pre-agreed non-inferiority margin. |
+| Cost | Total cost per accepted task at low, expected and peak volume, with dated prices and reconciled usage. Include Faraday fees, training, data preparation, review, retries, fallback, scoring, idle/reserved capacity, storage and egress. |
+| Response time | End-to-end p50/p95 under the same arrival rate and concurrency, including retrieval, tools, retries and fallback. Also record first-token latency when streaming matters. |
+| Setup | Wall-clock and operator time from approved examples to the first valid comparison, then separately to a serving model and to qualified private compute. |
+| Governance | Allowed-use and residency requirements hold across prompts, datasets, rewards, logs, checkpoints and outputs. Prohibited data movement cannot be traded for speed. |
+| Ownership | Export the model, dataset manifest, tests and configuration; another operator must run the same evaluation outside Faraday, subject to the base-model license. |
+
+Freeze numerical quality, cost and latency thresholds before the final test; do not pick them
+after seeing a winner. Run repeated, interleaved trials and report timeout/error rates, cold and
+warm behavior, sample size and variation. Bootstrap by independent entity/workflow when cases
+are correlated. If the confidence interval crosses the agreed margin, label the result
+inconclusive. A lower token price alone is not lower cost per accepted task.
+
+Call Faraday both faster and cheaper only when it clears quality and governance gates and wins
+both total cost and end-to-end latency against the named baseline in the stated workload. Report
+tradeoffs and losses. If it only wins against one provider or at one volume, say exactly that.
+Keep the best existing provider when specialization does not pay back.
+
+## What can run now
+
+The existing CLI supports two to five OpenAI-compatible HTTP targets in a comparison. Save a
+`DecisionPolicy` with the same target identities, exact model revisions, reviewed prices and
+thresholds before invoking `faraday learn compare --decision-policy POLICY_ID`. Use the commands
+in [model-decisions.md](model-decisions.md), then assess the saved report. The CLI holds provider
+credentials in environment variables on the operator host; Studio does not receive them.
+
+The workbench reports per-request p50/p95, pass rate, a descriptive Wilson interval and estimated
+cost per success. It blocks a recommendation when required evidence is missing, including a
+policy not bound before the test. These are selection gates, not statistical proof of relative
+superiority. The baseline/with-lessons arms measure prompt guidance, not weight changes; add a
+separate target for a tuned artifact.
+
+## Priority engineering work remaining
+
+1. Add validated provider presets, authentication/usage adapters and a bounded run budget for
+   Together, Fireworks, Baseten and Bedrock. Do not assume a vendor endpoint satisfies the generic
+   HTTP contract; preserve usage, provider request IDs, cache/reasoning tokens and errors. Include
+   any proxy overhead and confirm data egress authorization before a customer-data run.
+2. Add the reproducible load and whole-workflow harness: controlled concurrency, randomized
+   target order, warmup/cold-start separation, repeated trials, end-to-end timing, and saved run
+   configuration. The current serial comparison cannot establish production throughput or p95.
+3. Reconcile invoices and workload volumes, model caching and batch discounts explicitly, add
+   confidence estimates for relative quality/cost/latency, and make win/loss/inconclusive visible.
+4. Optimize only the measured bottleneck. First test a smaller model, reduced context, fewer
+   calls, batching or quantization; then consider distillation or more complex RL. Preserve the
+   held-out set and compare again. Reuse established training and serving runtimes.
+
+The first three items are P0 evidence work. Customer access/retention controls and spend
+enforcement remain required before customer data or unattended paid operation. Provider keys,
+customer datasets and paid benchmarking runs are not configured by this document.
+
+Primary price references, checked 7 December 2026: [Together](https://www.together.ai/pricing),
+[Fireworks](https://fireworks.ai/pricing), [Baseten](https://www.baseten.co/pricing/),
+[Bedrock](https://aws.amazon.com/bedrock/pricing/). Capture the actual configuration's prices at
+run time; this repository does not maintain a verified live price catalog.
