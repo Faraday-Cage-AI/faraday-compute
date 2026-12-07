@@ -9,7 +9,9 @@ from .source_data import SourceStore, jsonl
 from .source_models import DatasetSpec, SourceSpec
 
 
-def run_data_demo(destination: Path) -> dict:
+def run_data_demo(
+    destination: Path, store: SourceStore | None = None, tenant: str = "synthetic-demo"
+) -> dict:
     destination.mkdir(mode=0o700, parents=True, exist_ok=False)
     rows = []
     for number in range(60):
@@ -30,7 +32,7 @@ def run_data_demo(destination: Path) -> dict:
             )
     (destination / "erp.jsonl").write_bytes(jsonl(rows))
     policy = {
-        "tenant": "synthetic-demo",
+        "tenant": tenant,
         "project": "inventory-review",
         "principals": ["demo-operator"],
         "allowed_uses": ["training", "evaluation"],
@@ -45,7 +47,7 @@ def run_data_demo(destination: Path) -> dict:
         policy=policy,
     )
     (destination / "source.yaml").write_text(yaml.safe_dump(source.model_dump(mode="json")))
-    store = SourceStore(destination / "artifacts")
+    store = store or SourceStore(destination / "artifacts")
     snapshot = store.snapshot(source.model_copy(update={"path": str(destination / "erp.jsonl")}))
     spec = DatasetSpec(
         name="inventory-review",

@@ -13,6 +13,12 @@ and its Roma tickets. Customer-owned learning is one part of this full platform.
 
 Live connector authorization, revocation and customer-system freshness are separate planned work.
 
+## Developer console
+
+Studio provides a real source-import and dataset-preparation workflow, artifact inspection/download,
+saved-plan views, deployment configuration and CLI/API guidance. It shares the operator API and
+tenant artifact store. Guided GPU training, live readiness and traffic controls are not yet in the UI.
+
 ## Company learning foundation
 
 - Correction provenance, explicit scopes, human review and immutable capability versions.
@@ -58,6 +64,6 @@ criteria and hardware compatibility before claiming production support.
 7. Feedback ingestion and proposed retraining runs with held-out regression protection.
 8. GRPO, distillation, and a distributed backend when supported by measured workflow demand.
 
-The initial repository does not implement an autonomous post-training product, a web dashboard,
+The initial repository does not implement an autonomous post-training product, a full model-lifecycle UI,
 VPC/cluster provisioning, or production compliance certification. These boundaries are deliberate
 so implementation evidence remains separate from the product roadmap.

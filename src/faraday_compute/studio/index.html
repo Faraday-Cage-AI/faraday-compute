@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>Faraday Compute · Studio</title>
+    <link rel="stylesheet" href="./studio.css" />
+    <script src="./studio.js" defer></script>
+  </head>
+  <body>
+    <aside class="sidebar">
+      <a class="brand" href="#overview"
+        ><span class="brand-icon">f</span
+        ><span>faraday<span class="brand-sub">COMPUTE</span></span></a
+      >
+      <div class="workspace-label">YOUR WORKSPACE</div>
+      <nav aria-label="Workspace">
+        <button data-page="overview" class="active">
+          <span>◫</span> Overview
+        </button>
+        <button data-page="data">
+          <span>▤</span> Company data <b id="data-count">0</b>
+        </button>
+        <button data-page="evals"><span>◎</span> Evaluations</button>
+        <button data-page="models"><span>◇</span> Models</button>
+        <button data-page="deployment">
+          <span>▣</span> Private deployment
+        </button>
+      </nav>
+      <div class="workspace-label second">BUILD WITH FARADAY</div>
+      <nav aria-label="Developer resources">
+        <button data-page="developer"><span>⌘</span> Developer tools</button>
+      </nav>
+      <div class="sidebar-foot">
+        <span class="status-dot"></span> Customer-controlled<br /><small
+          >Open source. Portable by design.</small
+        ><a
+          href="https://github.com/Faraday-Cage-AI/faraday-compute"
+          target="_blank"
+          rel="noreferrer"
+          >View repository ↗</a
+        >
+      </div>
+    </aside>
+    <div class="app">
+      <header class="topbar">
+        <div>
+          <span class="breadcrumb">Workspace</span><span class="slash">/</span
+          ><strong id="page-name">Overview</strong>
+        </div>
+        <div class="top-actions">
+          <span id="connection" class="connection">Disconnected</span
+          ><button id="connect" class="quiet">Connect workspace</button
+          ><button
+            id="refresh"
+            class="icon-button"
+            aria-label="Refresh workspace"
+          >
+            ↻
+          </button>
+        </div>
+      </header>
+      <main id="main" tabindex="-1"></main>
+      <footer>
+        Faraday Compute <span>Developer foundation · 0.1</span
+        ><a href="/docs" target="_blank" rel="noreferrer">API reference ↗</a>
+      </footer>
+    </div>
+    <div id="notice" class="notice" role="status" hidden></div>
+    <dialog id="connect-dialog">
+      <form id="connect-form">
+        <div class="modal-head">
+          <div>
+            <p class="eyebrow">WORKSPACE ACCESS</p>
+            <h2>Connect to your instance</h2>
+          </div>
+          <button
+            type="button"
+            data-close
+            class="icon-button"
+            aria-label="Close"
+          >
+            ×
+          </button>
+        </div>
+        <p>
+          Use this instance's operator token. It stays in this tab's memory and
+          is cleared when you disconnect or reload.
+        </p>
+        <label
+          >Operator token<input
+            name="token"
+            type="password"
+            autocomplete="off"
+            required
+            minlength="32"
+            placeholder="Your FARADAY_API_TOKEN"
+        /></label>
+        <p class="hint">
+          Start locally with <code>faraday serve</code>. All data stays on this
+          instance.
+        </p>
+        <p class="form-error" role="alert"></p>
+        <div class="modal-actions">
+          <button class="primary" type="submit">Connect workspace →</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="import-dialog">
+      <form id="import-form">
+        <div class="modal-head">
+          <div>
+            <p class="eyebrow">01 / CONNECT YOUR DATA</p>
+            <h2>Import an approved export</h2>
+          </div>
+          <button
+            type="button"
+            data-close
+            class="icon-button"
+            aria-label="Close"
+          >
+            ×
+          </button>
+        </div>
+        <p>
+          Upload ERP examples with a question, reviewed answer and
+          business-entity ID. JSONL and CSV up to 1 MiB.
+        </p>
+        <label class="file-picker"
+          >Choose a file<input
+            id="source-file"
+            type="file"
+            accept=".jsonl,.csv,.json,.txt"
+          /><span id="file-label">Or paste records below</span></label
+        >
+        <div class="form-grid">
+          <label
+            >Source name<input
+              name="name"
+              required
+              pattern="[a-z][a-z0-9-]{0,62}"
+              placeholder="inventory-export" /></label
+          ><label
+            >Project<input
+              name="project"
+              required
+              pattern="[a-z][a-z0-9-]{0,62}"
+              placeholder="inventory-review" /></label
+          ><label
+            >Format<select name="kind">
+              <option value="erp_jsonl">JSONL</option>
+              <option value="erp_csv">CSV</option>
+            </select></label
+          ><label
+            >Record ID field<input name="id_field" value="id" required
+          /></label>
+        </div>
+        <label
+          >Records<textarea
+            name="content"
+            required
+            rows="4"
+            spellcheck="false"
+            placeholder='{"id":"1","entity":"part-1","input":"...","expected":"..."}'
+          ></textarea>
+        </label>
+        <div class="form-grid">
+          <label
+            >Evidence<select name="evidence_kind">
+              <option value="customer">Customer-approved data</option>
+              <option value="synthetic">Synthetic example</option>
+            </select></label
+          ><label
+            >Authorized reviewer<input
+              name="approved_by"
+              required
+              placeholder="Your operator identity"
+          /></label>
+        </div>
+        <label
+          >Approval reference<input
+            name="rights_ref"
+            required
+            placeholder="Reference to the data owner's approval" /></label
+        ><label
+          >Allowed principals<input
+            name="principals"
+            required
+            placeholder="inventory-reviewers, data-owner"
+          /><span class="hint"
+            >Comma-separated identities. Access metadata is preserved in the
+            export.</span
+          ></label
+        ><label class="check-label"
+          ><input name="approved" type="checkbox" required />I have approval to
+          use these records for training and evaluation.</label
+        >
+        <p class="form-error" role="alert"></p>
+        <div class="modal-actions">
+          <button class="primary" type="submit">
+            Create source snapshot →
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="build-dialog">
+      <form id="build-form">
+        <div class="modal-head">
+          <div>
+            <p class="eyebrow">02 / PREPARE YOUR DATASET</p>
+            <h2>Keep training and testing separate</h2>
+          </div>
+          <button
+            type="button"
+            data-close
+            class="icon-button"
+            aria-label="Close"
+          >
+            ×
+          </button>
+        </div>
+        <p>
+          Map your reviewed examples. Every business entity stays in one split,
+          so related examples cannot cross into the test set.
+        </p>
+        <label
+          >Source snapshot<select name="snapshot_id" required></select></label
+        ><label
+          >Dataset name<input
+            name="name"
+            required
+            pattern="[a-z][a-z0-9-]{0,62}"
+            value="workflow-evals"
+        /></label>
+        <div class="form-grid">
+          <label
+            >Question field<input
+              name="input_field"
+              value="input"
+              required /></label
+          ><label
+            >Reviewed answer field<input
+              name="target_field"
+              value="expected"
+              required /></label
+          ><label
+            >Business entity field<input
+              name="group_field"
+              value="entity"
+              required /></label
+          ><label
+            >Rejected answer field<input
+              name="rejected_field"
+              placeholder="Optional, for DPO"
+          /></label>
+        </div>
+        <label
+          >Answer comparison<select name="metric">
+            <option value="json_match">JSON structure</option>
+            <option value="exact_match">Exact text</option>
+          </select></label
+        >
+        <div class="split-preview">
+          <span>60% Training</span><span>20% Development</span
+          ><span>20% Test</span>
+        </div>
+        <p class="hint">
+          Target proportions by entity. Small datasets may differ. Empty splits
+          and duplicate prompts are rejected.
+        </p>
+        <p class="form-error" role="alert"></p>
+        <div class="modal-actions">
+          <button class="primary" type="submit">
+            Build and validate dataset →
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="artifact-dialog" class="wide">
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">OWNED ARTIFACT</p>
+          <h2 id="artifact-name">Artifact</h2>
+        </div>
+        <button type="button" data-close class="icon-button" aria-label="Close">
+          ×
+        </button>
+      </div>
+      <div id="artifact-content"></div>
+    </dialog>
+  </body>
+</html>

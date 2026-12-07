@@ -28,7 +28,9 @@ and dependencies. This document describes planned scope, not completed competito
 | P1 | FC-17–FC-20 | Base-model portability, enterprise controls, cost/reliability, optional Tinker backend |
 | P2 | FC-21–FC-23 | Activation research, disconnected operation, advanced distillation/RL when justified |
 
-FC-2's initial implementation is the [local data workflow](company-data.md). Existing code also provides
+FC-2's initial implementation is the [local data workflow](company-data.md). FC-8 now has a working
+[developer console](studio.md) for data preparation and artifact inspection; the complete guided
+training/deployment lifecycle remains open. Existing code also provides
 training adapters, evaluation, Kubernetes plans, approved scoped lessons and portable exports. The VPC
 profile requires live readiness/network/restore verification; rendered YAML is not that verification.
 Customer pilots, model quality improvements, GPU economics and private production operation are unverified.

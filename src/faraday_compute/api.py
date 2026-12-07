@@ -1,9 +1,11 @@
 import secrets
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.staticfiles import StaticFiles
 
 from .config import Settings
 from .kubernetes import ClusterError
@@ -11,6 +13,7 @@ from .learning import LearningService
 from .learning_api import learning_router
 from .models import Approval, EvaluationSpec, ModelSpec, TrainingSpec
 from .service import Service
+from .source_api import data_router
 from .store import Conflict
 
 
@@ -37,6 +40,21 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         description="Customer-owned model training, serving and evaluation. Trusted operator API.",
         dependencies=[Depends(authenticate)],
     )
+
+    @api.middleware("http")
+    async def studio_headers(request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/v1/data"):
+            response.headers["Cache-Control"] = "no-store"
+        if request.url.path.startswith("/studio"):
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; script-src 'self'; style-src 'self'; "
+                "connect-src 'self'; img-src 'self' data:; object-src 'none'; "
+                "base-uri 'none'; frame-ancestors 'none'"
+            )
+            response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
 
     @api.exception_handler(Conflict)
     def conflict(_, exc):
@@ -100,4 +118,9 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         return service.release_check(model_id, evaluation_id, baseline_id)
 
     api.include_router(learning_router(LearningService(settings)))
+    api.include_router(data_router(settings))
+    # Static UI is public, like /docs. Every operational API route still authenticates.
+    api.mount(
+        "/studio", StaticFiles(directory=Path(__file__).parent / "studio", html=True), name="studio"
+    )
     return api

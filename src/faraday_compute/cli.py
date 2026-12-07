@@ -98,13 +98,17 @@ def delete(plan_id: str, yes: Annotated[bool, typer.Option("--yes")] = False):
     output(service().delete(plan_id))
 
 
+@app.command("studio")
 @app.command()
 def serve(host: str = "127.0.0.1", port: int = 8080):
-    """Start the authenticated operator API. Defaults to loopback."""
+    """Start Studio and the authenticated operator API. Defaults to loopback."""
     settings = Settings.from_env()
     if len(settings.token) < 32:
         typer.echo("Set FARADAY_API_TOKEN to a random token of at least 32 characters", err=True)
         raise typer.Exit(1)
+    typer.echo(
+        f"Studio: http://{host}:{port}/studio/ (connect with this instance's operator token)"
+    )
     uvicorn.run("faraday_compute.api:create_app", factory=True, host=host, port=port)
 
 

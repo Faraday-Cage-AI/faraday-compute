@@ -1,5 +1,19 @@
 # Validation boundaries
 
+Studio validation on December 7, 2026:
+
+- **105 tests passed** locally on Python 3.12, including the existing CPU training smoke tests.
+  Lint, formatting, JavaScript syntax and source/wheel builds passed; all three Studio assets are
+  present in the wheel.
+- Authenticated API tests cover import approval, body limits, refusal of server filesystem paths,
+  shared CLI/console storage, immutable demo builds, artifact downloads, corruption reporting and
+  protection of every operational route. Static UI assets are public and contain no operator token.
+- Desktop browser checks exercised connection, synthetic example creation, a 60-record JSONL import,
+  an invalid group mapping and recovery, dataset creation, manifest inspection, export preparation,
+  developer guidance and honest private-deployment configuration. Customer data was not used.
+- The preview runs on loopback with synthetic data and cluster writes disabled. No hosted deployment,
+  VPC setup, GPU workload, model-quality improvement or customer cost saving is established.
+
 Local company-data validation on December 7, 2026:
 
 - **100 tests passed** locally on Python 3.12, including tiny CPU SFT/DPO; lint and formatting passed.

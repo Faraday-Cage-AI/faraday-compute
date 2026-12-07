@@ -21,6 +21,7 @@ jobs:
       - run: uv sync --locked --dev
       - run: uv run ruff check .
       - run: uv run ruff format --check .
+      - run: node --check src/faraday_compute/studio/studio.js
       - run: uv run pytest -q
       - run: uv build
       - run: uv run faraday plan examples/evaluation.yaml > /tmp/evaluation-plan.json

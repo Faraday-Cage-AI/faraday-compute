@@ -60,7 +60,9 @@ binary and oversized files. The revision summary reports skipped entries; a skip
 as one entry. These filename rules are not a comprehensive secret scanner. Select curated source
 directories and review content before import. PDFs, Office files and OCR are not supported yet.
 
-Snapshots are stored under `STORE/snapshots/SHA256/`. Their identity covers selected content,
+The default store is `FARADAY_DATA_DIR/FARADAY_TENANT/sources`, shared with Studio;
+an explicit `--store` chooses another local directory. Snapshots are stored under
+`STORE/snapshots/SHA256/`. Their identity covers selected content,
 record hashes, revision, schema, evidence label, declared permissions and source configuration.
 It excludes the machine-specific filesystem path. Identical input/configuration produces the same
 identity; changed content or policy creates another artifact. Neither command overwrites an existing

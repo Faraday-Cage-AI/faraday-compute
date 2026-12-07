@@ -81,6 +81,17 @@ Open [API docs](http://127.0.0.1:8080/docs), choose **Authorize**, and supply th
 Every operational endpoint requires a bearer token; the docs and schema themselves are public.
 The server binds to loopback. Put it behind a private TLS gateway for remote access.
 
+## Open Studio
+
+With the same operator token configured, run `uv run faraday studio` and open
+[Faraday Studio](http://127.0.0.1:8080/studio/). Connect using your instance's token.
+The guided UI can import approved ERP JSONL/CSV, prepare datasets, inspect split/lineage manifests,
+download artifacts and show saved plans and deployment configuration. A synthetic example is built in.
+The token stays in tab memory; no third-party scripts, analytics or hosted fonts are loaded.
+
+The CLI and console share the configured tenant's artifact store by default. GPU runs, release
+approval/apply and live cluster checks remain explicit CLI/API workflows. [Studio guide](docs/studio.md).
+
 ## What's implemented
 
 | Stage | Initial implementation |
@@ -136,7 +147,8 @@ flowchart LR
 
 Run one installation per customer. The API is for trusted operators with Kubernetes permissions.
 It is not a shared SaaS endpoint. Customer applications call model endpoints directly.
-There is no Faraday-hosted inference gateway, data upload service, or outbound heartbeat.
+Data upload and artifact storage stay on the customer-run instance. There is no Faraday-hosted
+inference gateway or outbound heartbeat.
 
 ## Review and deploy
 
