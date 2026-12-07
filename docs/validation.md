@@ -1,5 +1,19 @@
 # Validation boundaries
 
+Local company-data validation on December 7, 2026:
+
+- **100 tests passed** locally on Python 3.12, including tiny CPU SFT/DPO; lint and formatting passed.
+- Twenty new cases cover repeatable snapshots, source edits, tamper detection, record/prompt
+  duplicates, group holdouts, explicit-use permissions, tenant/project/evidence boundaries,
+  CSV validation, Git committed-only reads, excluded symlinks/secrets/binary files, scan errors,
+  semantically identical JSON preferences and the complete CLI demo.
+- The offline demo imported 120 synthetic ERP observations from 60 entities and produced 92 training,
+  18 development and 10 test cases. Exact normalized prompt and entity-group overlap were zero.
+- Artifacts pass the existing SFT/DPO/evaluation validators. A repeat snapshot/build returns the same
+  identity. The CLI prints metadata rather than source examples.
+- The source distribution and wheel built. CI additionally runs the data demo. No new dependency
+  was added; these tests do not establish live ERP access, real model gains or private deployment.
+
 Company-learning validation on December 7, 2026:
 
 - `make check`: **80 tests passed** on Python 3.12, including the existing optional tiny CPU

@@ -1,8 +1,17 @@
 # Product scope
 
-Faraday Compute starts with owned expertise: corrections → reviewed lessons → independent
-evaluations → portable capabilities. Post-training and customer-cloud deployment support that loop
-when they improve a measured workload.
+Faraday Compute connects company systems to owned datasets, evals, custom models and private
+deployment. The execution order is maintained in the [prioritized platform plan](platform-plan.md)
+and its Roma tickets. Customer-owned learning is one part of this full platform.
+
+## Local company-data foundation
+
+- Read-only ERP JSONL/CSV, committed Git and text-directory imports.
+- Content-addressed snapshots, source revisions, declared permissions and integrity checks.
+- Explicit supervised mappings with entity-group train/dev/test splits and duplicate rejection.
+- SFT/DPO/eval artifacts with lineage and an offline synthetic CLI example.
+
+Live connector authorization, revocation and customer-system freshness are separate planned work.
 
 ## Company learning foundation
 
@@ -42,7 +51,7 @@ criteria and hardware compatibility before claiming production support.
 
 1. Immutable artifact registry and automated storage handoff between training and serving.
 2. Experiment orchestration with durable workers, cancellation, retries and cost budgets.
-3. Dataset connectors, automatic lesson proposals, graded examples, and versioned evaluators.
+3. Live ERP/GitHub connectors, automatic lesson proposals, graded examples, and versioned evaluators.
 4. Model-specific training recipes, benchmark harness integration, and optional local LLM judges.
 5. SSO, customer IAM roles, separate reviewer permissions, signed artifacts and audit export.
 6. Approved release objects, canary routing, rollback, and live quality monitoring.

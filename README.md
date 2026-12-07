@@ -1,9 +1,12 @@
 # Faraday Compute
 
-**Keep what your company teaches its AI. Evaluate it across models. Run it in your cloud.**
+**Build useful custom models. Own the data and expertise. Run privately in your cloud.**
 
-Faraday Compute is an open foundation for customer-owned learning and model infrastructure.
-Its first learning workflow is:
+Faraday Compute is an open foundation for company-specific models, evaluations and private deployment.
+The platform connects ERP exports, code and documents to versioned data, then uses evaluations to decide
+whether a custom model is worth training. [Delivery priorities and reusable stack](docs/platform-plan.md).
+
+Its existing learning workflow is:
 
 **Expert correction → reviewed, scoped lesson → independent evals → portable capability.**
 
@@ -38,6 +41,17 @@ lessons, provenance, SFT/DPO data and a standalone runtime. It needs no GPU, API
 It leaves the capability in draft; fixture results cannot activate it.
 
 [Learning guide: connect real model endpoints and qualify a workflow](docs/company-learning.md).
+
+## Start with company data
+
+```bash
+uv run faraday data demo .faraday/first-data-demo
+```
+
+This offline example imports synthetic ERP observations and creates immutable snapshots, SFT/DPO files,
+entity-separated development/test sets and provenance. It runs without a GPU or API account.
+Use `faraday data snapshot`, `build` and `verify` for your own explicitly approved local sources.
+[Source configuration, permissions and limits](docs/company-data.md).
 
 ## Start locally
 
@@ -74,7 +88,7 @@ The server binds to loopback. Put it behind a private TLS gateway for remote acc
 | Company learning | Immutable corrections, digest-bound human review, exact scopes, versioned lessons and audit history |
 | Model comparison | Paired baseline/lesson runs, common reference context, critical-case and per-slice gates, exact leakage rejection |
 | Ownership | Standalone runtime, source provenance, SFT/DPO datasets, explicit activation and withdrawal of guidance |
-| Data | JSONL validation, SHA-256 versions, exact prompt leakage checks, approved-feedback export |
+| Data | Read-only ERP JSONL/CSV, committed Git and text-directory imports; permission metadata, hashed snapshots, group-separated SFT/DPO/dev/test artifacts, exact prompt leakage checks |
 | Post-training | TRL SFT and DPO with PEFT LoRA; local base model and data; adapter and merged-model output |
 | Evaluation | Exact text, substring and JSON scoring; failures, p50/p95 latency, token usage, thresholds |
 | Serving | vLLM GPU Deployment, read-only weights, Secret-based API key, internal Service |

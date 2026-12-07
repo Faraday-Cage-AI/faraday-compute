@@ -11,12 +11,14 @@ from .data import check_overlap, prepare_feedback, read_dataset
 from .learning_cli import learn
 from .models import spec_adapter
 from .service import Service
+from .source_cli import data_app
 from .store import Conflict
 
 app = typer.Typer(
     help="Faraday Compute: private models, post-training and evaluations in your cloud."
 )
 app.add_typer(learn, name="learn")
+app.add_typer(data_app, name="data")
 
 
 def service() -> Service:
