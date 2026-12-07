@@ -234,6 +234,13 @@ class LearningService:
             raise KeyError(report_id)
         return json.loads(row["body"])
 
+    def reports(self) -> list[dict]:
+        with self.store.connection() as db:
+            rows = db.execute(
+                "SELECT body FROM learning_reports ORDER BY rowid DESC LIMIT 200"
+            ).fetchall()
+        return [json.loads(row["body"]) for row in rows]
+
     def activate(self, capability_id: str, approval: Activation) -> dict:
         capability = self.capability(capability_id)
         report = self.report(approval.report_id)

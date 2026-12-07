@@ -1,18 +1,29 @@
 # Validation boundaries
 
-Studio validation on December 7, 2026:
+Studio validation on December 7, 2026 (interface and workflow update):
 
-- **105 tests passed** locally on Python 3.12, including the existing CPU training smoke tests.
-  Lint, formatting, JavaScript syntax and source/wheel builds passed; all three Studio assets are
-  present in the wheel.
-- Authenticated API tests cover import approval, body limits, refusal of server filesystem paths,
-  shared CLI/console storage, immutable demo builds, artifact downloads, corruption reporting and
-  protection of every operational route. Static UI assets are public and contain no operator token.
-- Desktop browser checks exercised connection, synthetic example creation, a 60-record JSONL import,
-  an invalid group mapping and recovery, dataset creation, manifest inspection, export preparation,
-  developer guidance and honest private-deployment configuration. Customer data was not used.
+- **113 tests passed** locally on Python 3.12, including CPU SFT/DPO smoke tests. Lint, formatting,
+  JavaScript syntax and package builds passed. Studio HTML, CSS, JavaScript and the Faraday logo are
+  bundled in the wheel.
+- New operator API tests verify authentication on manifest/report/preview/export routes, tenant
+  boundaries on manifest downloads, foundation-only resources, ZIP contents/checksums, corrupted
+  bundle rejection, preview without activation and rejection of simulated activation evidence.
+- Desktop browser checks created synthetic training, serving and evaluation plans; approved a test
+  plan; inspected its audit events; and confirmed submission/deletion stayed disabled. A results
+  request without a cluster returned the real configuration error rather than fabricated results.
+- Browser review checks recorded a correction, approved it, built a lesson set, previewed scoped
+  lessons and prepared an authenticated ZIP export. Activation without eligible evidence was
+  blocked. A separately seeded fixture report is labeled Synthetic / Simulated and ineligible.
+- Dataset checks exercised an invalid group field, text-versus-JSON mismatch, recovery, split counts
+  and zero-overlap results. Search, filters, serving-plan target selection, disconnect clearing and
+  reconnect persistence were checked.
+- At a 390px viewport, navigation and data filters worked and the document width remained 390px.
+  Tables scroll inside their panels; the dataset form fits the viewport. The temporary viewport
+  override was reset after inspection.
+- Browser export preparation and authenticated response contents were verified; these are not a
+  claim of independent operating-system download completion. Customer data was not used.
 - The preview runs on loopback with synthetic data and cluster writes disabled. No hosted deployment,
-  VPC setup, GPU workload, model-quality improvement or customer cost saving is established.
+  VPC setup, GPU workload, real-model quality gain or customer cost saving is established.
 
 Local company-data validation on December 7, 2026:
 

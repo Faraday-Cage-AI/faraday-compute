@@ -2,8 +2,9 @@ import secrets
 from pathlib import Path
 from typing import Annotated
 
+import yaml
 from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 
@@ -44,7 +45,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     @api.middleware("http")
     async def studio_headers(request, call_next):
         response = await call_next(request)
-        if request.url.path.startswith("/v1/data"):
+        if request.url.path.startswith("/v1/"):
             response.headers["Cache-Control"] = "no-store"
         if request.url.path.startswith("/studio"):
             response.headers["Content-Security-Policy"] = (
@@ -87,6 +88,19 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     @api.get("/v1/plans/{plan_id}")
     def get(plan_id: str):
         return service.get(plan_id)
+
+    @api.get("/v1/plans/{plan_id}/manifests")
+    def manifests(plan_id: str, foundation_only: bool = False):
+        resources = service.get(plan_id)["manifests"]
+        if foundation_only:
+            resources = [
+                item for item in resources if item["kind"] not in ("Job", "Deployment", "Service")
+            ]
+        return Response(
+            yaml.safe_dump_all(resources, sort_keys=False),
+            media_type="application/yaml",
+            headers={"Content-Disposition": f'attachment; filename="{plan_id}.yaml"'},
+        )
 
     @api.post("/v1/plans/{plan_id}/approve")
     def approve(plan_id: str, body: Approval):

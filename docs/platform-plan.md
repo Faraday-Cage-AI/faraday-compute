@@ -29,7 +29,7 @@ and dependencies. This document describes planned scope, not completed competito
 | P2 | FC-21–FC-23 | Activation research, disconnected operation, advanced distillation/RL when justified |
 
 FC-2's initial implementation is the [local data workflow](company-data.md). FC-8 now has a working
-[developer console](studio.md) for data preparation and artifact inspection; the complete guided
+[developer console](studio.md) for data, plan lifecycle controls, reviews and exports; the complete guided
 training/deployment lifecycle remains open. Existing code also provides
 training adapters, evaluation, Kubernetes plans, approved scoped lessons and portable exports. The VPC
 profile requires live readiness/network/restore verification; rendered YAML is not that verification.

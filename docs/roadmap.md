@@ -15,9 +15,10 @@ Live connector authorization, revocation and customer-system freshness are separ
 
 ## Developer console
 
-Studio provides a real source-import and dataset-preparation workflow, artifact inspection/download,
-saved-plan views, deployment configuration and CLI/API guidance. It shares the operator API and
-tenant artifact store. Guided GPU training, live readiness and traffic controls are not yet in the UI.
+Studio covers data preparation, plan creation and lifecycle controls, live status/results, correction
+review, lesson-set versions, scoped preview, evidence-gated activation, withdrawal and exports. It
+shares the operator API and tenant stores. Local filesystem tools and endpoint comparisons remain
+CLI workflows. Cost accounting, canary routing and a qualified customer-VPC installer remain open.
 
 ## Company learning foundation
 

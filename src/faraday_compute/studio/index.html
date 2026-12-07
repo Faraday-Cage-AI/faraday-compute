@@ -4,77 +4,119 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light" />
-    <title>Faraday Compute · Studio</title>
+    <title>Faraday Compute</title>
+    <link rel="icon" href="./faraday-logo.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="./studio.css" />
     <script src="./studio.js" defer></script>
   </head>
   <body>
-    <aside class="sidebar">
+    <a class="skip-link" href="#main">Skip to content</a>
+    <aside class="sidebar" id="sidebar">
       <a class="brand" href="#overview"
-        ><span class="brand-icon">f</span
-        ><span>faraday<span class="brand-sub">COMPUTE</span></span></a
+        ><img
+          class="brand-logo"
+          src="./faraday-logo.svg"
+          width="28"
+          height="28"
+          alt=""
+        /><span>FARADAY<span class="brand-sub">Compute</span></span></a
       >
-      <div class="workspace-label">YOUR WORKSPACE</div>
+      <div class="workspace-switch">
+        <span class="workspace-avatar">F</span
+        ><span
+          ><strong id="workspace-name">Workspace</strong
+          ><small id="workspace-mode">Not connected</small></span
+        >
+      </div>
+      <div class="nav-label">Workspace</div>
       <nav aria-label="Workspace">
-        <button data-page="overview" class="active">
-          <span>◫</span> Overview
+        <button data-page="overview">
+          <span data-icon="overview"></span>Overview
         </button>
         <button data-page="data">
-          <span>▤</span> Company data <b id="data-count">0</b>
+          <span data-icon="data"></span>Data<span
+            id="data-count"
+            class="nav-count"
+            >0</span
+          >
         </button>
-        <button data-page="evals"><span>◎</span> Evaluations</button>
-        <button data-page="models"><span>◇</span> Models</button>
+        <button data-page="training">
+          <span data-icon="training"></span>Training
+        </button>
+        <button data-page="evals">
+          <span data-icon="evals"></span>Evaluations
+        </button>
+        <button data-page="models">
+          <span data-icon="models"></span>Models
+        </button>
+        <button data-page="reviews">
+          <span data-icon="reviews"></span>Reviews<span
+            id="review-count"
+            class="nav-count"
+            >0</span
+          >
+        </button>
         <button data-page="deployment">
-          <span>▣</span> Private deployment
+          <span data-icon="deployment"></span>Deployment
         </button>
-      </nav>
-      <div class="workspace-label second">BUILD WITH FARADAY</div>
-      <nav aria-label="Developer resources">
-        <button data-page="developer"><span>⌘</span> Developer tools</button>
       </nav>
       <div class="sidebar-foot">
-        <span class="status-dot"></span> Customer-controlled<br /><small
-          >Open source. Portable by design.</small
-        ><a
+        <nav aria-label="Resources">
+          <button data-page="developer">
+            <span data-icon="code"></span>Developer tools
+          </button>
+        </nav>
+        <a
           href="https://github.com/Faraday-Cage-AI/faraday-compute"
           target="_blank"
           rel="noreferrer"
-          >View repository ↗</a
+          ><span data-icon="external"></span>GitHub repository</a
         >
+        <div class="version">Faraday Compute <span>v0.1</span></div>
       </div>
     </aside>
     <div class="app">
       <header class="topbar">
-        <div>
-          <span class="breadcrumb">Workspace</span><span class="slash">/</span
+        <div class="breadcrumb">
+          <button
+            id="menu-toggle"
+            class="icon-button mobile-menu"
+            aria-label="Toggle navigation"
+            aria-expanded="false"
+            aria-controls="sidebar"
+          >
+            <span data-icon="menu"></span></button
+          ><span>Workspace</span><span class="slash">/</span
           ><strong id="page-name">Overview</strong>
         </div>
         <div class="top-actions">
-          <span id="connection" class="connection">Disconnected</span
-          ><button id="connect" class="quiet">Connect workspace</button
+          <button id="search" class="search-trigger">
+            <span data-icon="search"></span><span>Search</span
+            ><kbd>⌘ K</kbd></button
+          ><span id="connection" class="connection">Not connected</span
+          ><button id="connect" class="secondary small">Connect</button
           ><button
             id="refresh"
             class="icon-button"
             aria-label="Refresh workspace"
           >
-            ↻
+            <span data-icon="refresh"></span>
           </button>
         </div>
       </header>
       <main id="main" tabindex="-1"></main>
       <footer>
-        Faraday Compute <span>Developer foundation · 0.1</span
-        ><a href="/docs" target="_blank" rel="noreferrer">API reference ↗</a>
+        <span id="updated">No data loaded</span
+        ><a href="/docs" target="_blank" rel="noreferrer"
+          >API reference <span aria-hidden="true">↗</span></a
+        >
       </footer>
     </div>
     <div id="notice" class="notice" role="status" hidden></div>
-    <dialog id="connect-dialog">
+    <dialog id="connect-dialog" aria-labelledby="connect-title">
       <form id="connect-form">
         <div class="modal-head">
-          <div>
-            <p class="eyebrow">WORKSPACE ACCESS</p>
-            <h2>Connect to your instance</h2>
-          </div>
+          <h2 id="connect-title">Connect to this instance</h2>
           <button
             type="button"
             data-close
@@ -84,9 +126,9 @@
             ×
           </button>
         </div>
-        <p>
-          Use this instance's operator token. It stays in this tab's memory and
-          is cleared when you disconnect or reload.
+        <p class="muted">
+          Enter the operator token for this server. It is cleared when you
+          disconnect or reload.
         </p>
         <label
           >Operator token<input
@@ -95,25 +137,19 @@
             autocomplete="off"
             required
             minlength="32"
-            placeholder="Your FARADAY_API_TOKEN"
+            placeholder="FARADAY_API_TOKEN"
         /></label>
-        <p class="hint">
-          Start locally with <code>faraday serve</code>. All data stays on this
-          instance.
-        </p>
         <p class="form-error" role="alert"></p>
         <div class="modal-actions">
-          <button class="primary" type="submit">Connect workspace →</button>
+          <button type="button" data-close class="secondary">Cancel</button
+          ><button class="primary" type="submit">Connect</button>
         </div>
       </form>
     </dialog>
-    <dialog id="import-dialog">
+    <dialog id="import-dialog" aria-labelledby="import-title">
       <form id="import-form">
         <div class="modal-head">
-          <div>
-            <p class="eyebrow">01 / CONNECT YOUR DATA</p>
-            <h2>Import an approved export</h2>
-          </div>
+          <h2 id="import-title">Import source</h2>
           <button
             type="button"
             data-close
@@ -123,16 +159,17 @@
             ×
           </button>
         </div>
-        <p>
-          Upload ERP examples with a question, reviewed answer and
-          business-entity ID. JSONL and CSV up to 1 MiB.
+        <p class="muted">
+          JSONL or CSV, up to 1 MiB. Import records you have permission to use.
         </p>
         <label class="file-picker"
-          >Choose a file<input
+          >Source file<input
             id="source-file"
             type="file"
             accept=".jsonl,.csv,.json,.txt"
-          /><span id="file-label">Or paste records below</span></label
+          /><span id="file-label" class="hint"
+            >Choose a file or paste records below.</span
+          ></label
         >
         <div class="form-grid">
           <label
@@ -160,57 +197,60 @@
           >Records<textarea
             name="content"
             required
-            rows="4"
+            rows="5"
             spellcheck="false"
-            placeholder='{"id":"1","entity":"part-1","input":"...","expected":"..."}'
+            placeholder='{"id":"1","input":"Question","expected":"Answer","entity":"part-1"}'
           ></textarea>
         </label>
+        <label
+          >Included columns <span class="optional">Optional</span
+          ><input
+            name="include_fields"
+            placeholder="input, expected, entity"
+          /><span class="hint"
+            >Comma-separated top-level columns. Leave empty to keep all
+            columns.</span
+          ></label
+        >
         <div class="form-grid">
           <label
-            >Evidence<select name="evidence_kind">
-              <option value="customer">Customer-approved data</option>
-              <option value="synthetic">Synthetic example</option>
+            >Data origin<select name="evidence_kind">
+              <option value="synthetic">Synthetic</option>
+              <option value="customer">Customer</option>
             </select></label
           ><label
-            >Authorized reviewer<input
+            >Approved by<input
               name="approved_by"
               required
-              placeholder="Your operator identity"
+              placeholder="Reviewer identity"
           /></label>
         </div>
         <label
-          >Approval reference<input
+          >Permission reference<input
             name="rights_ref"
             required
-            placeholder="Reference to the data owner's approval" /></label
+            placeholder="Approval record or data agreement" /></label
         ><label
-          >Allowed principals<input
+          >Permitted users or groups<input
             name="principals"
             required
             placeholder="inventory-reviewers, data-owner"
-          /><span class="hint"
-            >Comma-separated identities. Access metadata is preserved in the
-            export.</span
-          ></label
-        ><label class="check-label"
+        /></label>
+        <label class="check-label"
           ><input name="approved" type="checkbox" required />I have approval to
           use these records for training and evaluation.</label
         >
         <p class="form-error" role="alert"></p>
         <div class="modal-actions">
-          <button class="primary" type="submit">
-            Create source snapshot →
-          </button>
+          <button type="button" data-close class="secondary">Cancel</button
+          ><button class="primary" type="submit">Import source</button>
         </div>
       </form>
     </dialog>
-    <dialog id="build-dialog">
+    <dialog id="build-dialog" aria-labelledby="build-title">
       <form id="build-form">
         <div class="modal-head">
-          <div>
-            <p class="eyebrow">02 / PREPARE YOUR DATASET</p>
-            <h2>Keep training and testing separate</h2>
-          </div>
+          <h2 id="build-title">Build dataset</h2>
           <button
             type="button"
             data-close
@@ -220,13 +260,15 @@
             ×
           </button>
         </div>
-        <p>
-          Map your reviewed examples. Every business entity stays in one split,
-          so related examples cannot cross into the test set.
+        <p class="muted">
+          Map source fields to training examples. Records from the same entity
+          stay in one split.
         </p>
+        <fieldset>
+          <legend>Source snapshots</legend>
+          <div id="snapshot-options" class="choice-list"></div>
+        </fieldset>
         <label
-          >Source snapshot<select name="snapshot_id" required></select></label
-        ><label
           >Dataset name<input
             name="name"
             required
@@ -235,59 +277,120 @@
         /></label>
         <div class="form-grid">
           <label
-            >Question field<input
+            >Input field<input
               name="input_field"
               value="input"
               required /></label
           ><label
-            >Reviewed answer field<input
+            >Expected answer field<input
               name="target_field"
               value="expected"
               required /></label
           ><label
-            >Business entity field<input
+            >Entity group field<input
               name="group_field"
               value="entity"
               required /></label
           ><label
-            >Rejected answer field<input
-              name="rejected_field"
-              placeholder="Optional, for DPO"
+            >Rejected answer field <span class="optional">Optional</span
+            ><input name="rejected_field" placeholder="For DPO training"
           /></label>
         </div>
         <label
-          >Answer comparison<select name="metric">
-            <option value="json_match">JSON structure</option>
+          >Comparison metric<select name="metric">
             <option value="exact_match">Exact text</option>
+            <option value="json_match">JSON structure</option>
           </select></label
         >
-        <div class="split-preview">
-          <span>60% Training</span><span>20% Development</span
-          ><span>20% Test</span>
-        </div>
-        <p class="hint">
-          Target proportions by entity. Small datasets may differ. Empty splits
-          and duplicate prompts are rejected.
-        </p>
+        <details>
+          <summary>Split settings</summary>
+          <div class="form-grid">
+            <label
+              >Training fraction<input
+                type="number"
+                name="train_fraction"
+                value="0.6"
+                min="0.01"
+                max="0.98"
+                step="0.01"
+                required /></label
+            ><label
+              >Development fraction<input
+                type="number"
+                name="dev_fraction"
+                value="0.2"
+                min="0.01"
+                max="0.98"
+                step="0.01"
+                required
+            /></label>
+          </div>
+          <label
+            >Split seed<input name="split_seed" value="faraday-v1" required
+          /></label>
+          <p class="hint">
+            The remainder is held out for testing. Empty splits and duplicate
+            prompts are rejected.
+          </p>
+        </details>
         <p class="form-error" role="alert"></p>
         <div class="modal-actions">
-          <button class="primary" type="submit">
-            Build and validate dataset →
-          </button>
+          <button type="button" data-close class="secondary">Cancel</button
+          ><button class="primary" type="submit">Build dataset</button>
         </div>
       </form>
     </dialog>
-    <dialog id="artifact-dialog" class="wide">
+    <dialog id="detail-dialog" class="wide" aria-labelledby="detail-title">
       <div class="modal-head">
         <div>
-          <p class="eyebrow">OWNED ARTIFACT</p>
-          <h2 id="artifact-name">Artifact</h2>
+          <p id="detail-label" class="eyebrow"></p>
+          <h2 id="detail-title">Details</h2>
         </div>
         <button type="button" data-close class="icon-button" aria-label="Close">
           ×
         </button>
       </div>
-      <div id="artifact-content"></div>
+      <div id="detail-content"></div>
+    </dialog>
+    <dialog id="action-dialog" aria-labelledby="action-title">
+      <form id="action-form">
+        <div class="modal-head">
+          <h2 id="action-title"></h2>
+          <button
+            type="button"
+            data-close
+            class="icon-button"
+            aria-label="Close"
+          >
+            ×
+          </button>
+        </div>
+        <p id="action-description" class="muted"></p>
+        <div id="action-fields"></div>
+        <p class="form-error" role="alert"></p>
+        <div class="modal-actions">
+          <button type="button" data-close class="secondary">Cancel</button
+          ><button id="action-submit" class="primary" type="submit">
+            Save
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="search-dialog" aria-labelledby="search-title">
+      <div class="modal-head">
+        <h2 id="search-title">Search workspace</h2>
+        <button type="button" data-close class="icon-button" aria-label="Close">
+          ×
+        </button>
+      </div>
+      <label class="sr-only" for="search-input">Search names and IDs</label
+      ><input
+        id="search-input"
+        type="search"
+        placeholder="Search names and IDs…"
+        autocomplete="off"
+      />
+      <div id="search-results"></div>
     </dialog>
   </body>
 </html>
