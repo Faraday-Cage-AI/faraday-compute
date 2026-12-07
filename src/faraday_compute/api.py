@@ -1,14 +1,20 @@
 import secrets
+from pathlib import Path
 from typing import Annotated
 
+import yaml
 from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.staticfiles import StaticFiles
 
 from .config import Settings
 from .kubernetes import ClusterError
+from .learning import LearningService
+from .learning_api import learning_router
 from .models import Approval, EvaluationSpec, ModelSpec, TrainingSpec
 from .service import Service
+from .source_api import data_router
 from .store import Conflict
 
 
@@ -36,13 +42,32 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         dependencies=[Depends(authenticate)],
     )
 
+    @api.middleware("http")
+    async def studio_headers(request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/v1/"):
+            response.headers["Cache-Control"] = "no-store"
+        if request.url.path.startswith("/studio"):
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; script-src 'self'; style-src 'self'; "
+                "connect-src 'self'; img-src 'self' data:; object-src 'none'; "
+                "base-uri 'none'; frame-ancestors 'none'"
+            )
+            response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
     @api.exception_handler(Conflict)
     def conflict(_, exc):
         return JSONResponse(status_code=409, content={"detail": str(exc)})
 
     @api.exception_handler(KeyError)
     def missing(_, exc):
-        return JSONResponse(status_code=404, content={"detail": "Plan not found"})
+        return JSONResponse(status_code=404, content={"detail": "Resource not found"})
+
+    @api.exception_handler(ValueError)
+    def invalid(_, exc):
+        return JSONResponse(status_code=422, content={"detail": str(exc)})
 
     @api.exception_handler(ClusterError)
     def cluster_error(_, exc):
@@ -63,6 +88,19 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     @api.get("/v1/plans/{plan_id}")
     def get(plan_id: str):
         return service.get(plan_id)
+
+    @api.get("/v1/plans/{plan_id}/manifests")
+    def manifests(plan_id: str, foundation_only: bool = False):
+        resources = service.get(plan_id)["manifests"]
+        if foundation_only:
+            resources = [
+                item for item in resources if item["kind"] not in ("Job", "Deployment", "Service")
+            ]
+        return Response(
+            yaml.safe_dump_all(resources, sort_keys=False),
+            media_type="application/yaml",
+            headers={"Content-Disposition": f'attachment; filename="{plan_id}.yaml"'},
+        )
 
     @api.post("/v1/plans/{plan_id}/approve")
     def approve(plan_id: str, body: Approval):
@@ -93,4 +131,10 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     def release_check(model_id: str, evaluation_id: str, baseline_id: str | None = None):
         return service.release_check(model_id, evaluation_id, baseline_id)
 
+    api.include_router(learning_router(LearningService(settings)))
+    api.include_router(data_router(settings))
+    # Static UI is public, like /docs. Every operational API route still authenticates.
+    api.mount(
+        "/studio", StaticFiles(directory=Path(__file__).parent / "studio", html=True), name="studio"
+    )
     return api

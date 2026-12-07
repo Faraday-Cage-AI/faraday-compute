@@ -1,0 +1,133 @@
+# Company data to owned model artifacts
+
+The first platform task is local ingestion and dataset preparation. It runs without a GPU,
+provider account, network access or customer-system writes. Live ERP/GitHub synchronization,
+permission-aware serving and automatic training remain separate implementation tasks.
+
+## Run the complete local example
+
+From the repository root:
+
+```bash
+uv sync --locked --dev
+uv run faraday data demo .faraday/first-data-demo
+uv run faraday data snapshot .faraday/first-data-demo/source.yaml \
+  --store .faraday/first-data-demo/artifacts
+uv run faraday data build .faraday/first-data-demo/dataset.yaml \
+  --store .faraday/first-data-demo/artifacts
+```
+
+Use a new demo directory on the first command. Subsequent snapshot/build commands are idempotent.
+The synthetic inventory-review example contains 120 observations from 60 business entities.
+It validates SFT and DPO training files, independent dev/test eval files, lineage and exact
+prompt separation. It does **not** train a model or establish quality, savings or production readiness.
+
+## Import an explicit source
+
+```yaml
+name: approved-erp-export
+kind: erp_jsonl  # or erp_csv, git, documents
+path: ./approved-export.jsonl
+evidence_kind: customer  # use synthetic for fixtures
+id_field: event_id
+include_fields: [entity_id, question, reviewed_answer, rejected_answer]
+policy:
+  tenant: example-company
+  project: inventory-review
+  principals: [inventory-reviewer]
+  allowed_uses: [training, evaluation]
+  rights_ref: internal-approval-record-reference
+  approved_by: authorized-data-owner
+max_records: 1000
+max_file_bytes: 262144
+```
+
+Source paths are relative to the YAML file. Permission fields record explicit operator declarations;
+they are not authenticated approvals, an ACL server or proof of data rights. Only import information
+already approved for that purpose. There is no network API for reading arbitrary filesystem paths.
+Run the local CLI as a trusted operator inside one customer boundary and protect the artifact directory
+with filesystem permissions and customer storage controls.
+
+ERP adapters preserve external IDs and allow top-level field projection. JSONL supports nested
+objects; dataset mappings can use dotted paths. CSV requires unique headers and consistent row widths.
+Duplicate IDs, ambiguous JSON keys, nonfinite numbers and oversized inputs fail the import.
+
+The Git adapter reads **committed HEAD blobs**, not staged, modified or untracked working files.
+It records the commit; it does not checkout, fetch, clone, initialize submodules or execute code.
+Use a fully available local checkout. Git transport and lazy fetching are disabled. Text-only document
+and Git imports skip symlinks, hidden paths, common generated directories, known secret filenames,
+binary and oversized files. The revision summary reports skipped entries; a skipped directory counts
+as one entry. These filename rules are not a comprehensive secret scanner. Select curated source
+directories and review content before import. PDFs, Office files and OCR are not supported yet.
+
+The default store is `FARADAY_DATA_DIR/FARADAY_TENANT/sources`, shared with Studio;
+an explicit `--store` chooses another local directory. Snapshots are stored under
+`STORE/snapshots/SHA256/`. Their identity covers selected content,
+record hashes, revision, schema, evidence label, declared permissions and source configuration.
+It excludes the machine-specific filesystem path. Identical input/configuration produces the same
+identity; changed content or policy creates another artifact. Neither command overwrites an existing
+artifact. Reading verifies the manifest and every file hash; corruption fails instead of being repaired
+silently. Hashes detect corruption, not a malicious authorized filesystem owner.
+
+## Prepare labeled training and eval data
+
+Use the snapshot ID returned by the import:
+
+```yaml
+name: inventory-review
+snapshot_ids: [PUT_THE_64_CHARACTER_SNAPSHOT_HASH_HERE]
+input_field: question
+target_field: reviewed_answer
+group_field: entity_id
+rejected_field: rejected_answer  # omit when there are no approved preference pairs
+metric: json_match             # or exact_match for text answers
+train_fraction: 0.6
+dev_fraction: 0.2
+split_seed: inventory-v1
+```
+
+```bash
+uv run faraday data build dataset.yaml --store .faraday/data
+uv run faraday data verify datasets DATASET_SHA256 --store .faraday/data
+```
+
+All supervised source records must explicitly allow training **and** evaluation and share the same
+tenant/project and evidence kind. The output preserves source approvals and the intersection of allowed
+principals. A synthetic snapshot cannot be mixed with customer evidence. Document/Git snapshots are
+reference material; this command never invents approved labels from arbitrary text.
+
+Every entity goes into exactly one split using a deterministic hash of seed and group identity.
+Adding another entity does not move earlier entities across splits. Fractions are expectations rather
+than exact row counts. Use an entity key that groups related business examples across all sources;
+choose the appropriate project/customer/time grouping for the task. Empty splits fail. This version
+does not implement temporal cutoffs or semantic near-duplicate detection.
+
+Duplicate normalized prompts are rejected across the entire dataset, including within a split;
+conflicting target labels also fail. Mapping, permissions, leakage and integrity checks complete before
+the dataset is published. Inputs must be text; JSON-match answers may be structured JSON or serialized
+JSON strings. Keep final test examples untouched while choosing prompts, recipes and thresholds.
+
+The dataset package contains:
+
+| File | Use |
+| --- | --- |
+| `manifest.json` | Content identity, source approvals, field mapping, metric, split counts and hashes |
+| `train.sft.jsonl` | Existing TRL SFT runner format: prompt/completion |
+| `train.dpo.jsonl` | Optional prompt/chosen/rejected preference pairs |
+| `dev.eval.jsonl` | Development selection, in the existing evaluation format |
+| `test.eval.jsonl` | Held-out evaluation, in the existing evaluation format |
+| `lineage.jsonl` | Source snapshot/record hash, entity group and split per case |
+
+These files are customer data. CLI summaries print counts/hashes rather than examples, but the package
+contains raw approved content and must remain in its customer storage boundary. New artifact directories
+and files use restrictive permissions; the tool does not reconfigure permissions on an existing store.
+Keep output stores outside imported document/repository trees to avoid ingesting your own artifacts.
+
+Set the evaluation runner's metric to the manifest's metric and use its file SHA-256 when creating
+training/evaluation plans. See [training](training.md) and [evaluations](evaluations.md). A dataset's
+evidence label remains a declaration, not proof that a customer workload or live model has been tested.
+
+## Next delivery steps
+
+Compare prompted/retrieval baselines before tuning. Then run a bounded LoRA experiment, load the exported
+artifact, re-evaluate, and qualify the customer-VPC path. See [platform priorities](platform-plan.md).

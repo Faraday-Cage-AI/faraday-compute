@@ -4,6 +4,23 @@ Faraday Compute is a single-customer operator service with three workload types:
 model serving, and evaluation. It runs where the customer chooses, with access to that customer's
 Kubernetes API. Inference and training data are not proxied through a vendor service.
 
+## Company learning
+
+`learning.py` stores immutable correction proposals, single-use reviews, versioned capabilities,
+comparison reports and audit events in the local SQLite database. Each learning directory is bound
+to one tenant. Scopes use explicit conjunctions of string matches; missing attributes never match.
+The standalone `portable_runtime.py` compiles only applicable approved lessons into model context.
+
+`portability.py` runs paired baseline/lesson evaluations against explicit model endpoints. Both arms
+receive the same task, reference context and scope. Reports bind to capability, suite and comparison
+digests. Activation requires passing HTTP evidence labeled as customer data plus digest-bound review.
+Fixture/synthetic evidence is ineligible. Activating a newer version retires the previous context;
+withdrawal removes the active pointer. Neither operation changes model traffic or customer systems.
+
+Draft export and preview are available for experimentation. The exported runtime has no Faraday
+service dependency. Exported artifacts are pinned snapshots and do not automatically follow policy
+changes or withdrawals. See [company learning](company-learning.md) for contracts and evidence limits.
+
 ## Data and execution
 
 `data.py` validates local JSONL and hashes the original bytes. Training and evaluation specs

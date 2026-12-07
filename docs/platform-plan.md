@@ -1,0 +1,85 @@
+# Faraday Compute platform delivery
+
+Goal: make useful custom models easy to build, inexpensive to operate and owned by the customer,
+including private training and inference in customer infrastructure. The initial scope is one bounded
+workflow through the complete lifecycle, with ERP, code and documents as its inputs.
+
+The product advantage we should test is **company expertise that improves measured work and survives
+model changes**, with a simple private deployment and ownership handoff. Generic fine-tuning and private
+hosting alone are established capabilities. Do not promise that a tuned model is always cheaper or better:
+compare task success and full operating cost, and retain a frontier baseline where policy permits.
+
+## Execution order
+
+The working backlog is in [Roma](https://roma.app/lists/b111a351-c86b-4cd3-9a60-2a35e78f2013).
+FC-1 is the program plan; numbered titles define execution priority. Each ticket has acceptance criteria
+and dependencies. This document describes planned scope, not completed competitor parity.
+
+| Priority | Tickets | Deliverable |
+| --- | --- | --- |
+| P0, first | FC-2 | Local ERP/Git/docs snapshots and approved, group-separated train/dev/test data |
+| P0 | FC-3 | Fair quality, latency and total-cost comparison before choosing to tune |
+| P0 | FC-4 | Bounded SFT/DPO LoRA runs, checkpoints and portable model artifacts |
+| P0, alongside model work | FC-5 | Tested customer-VPC Kubernetes install and private network profile |
+| P0 | FC-6–FC-7 | Private serving, explicit release gates, shadow/canary and rollback |
+| P0 | FC-8–FC-9 | Guided onboarding and one authorized workflow with measured results and export/restore |
+| P1 | FC-10–FC-13 | Live connectors, permission-aware context/tools, consented traces, expert review/graders |
+| P1 | FC-14–FC-16 | Calibrated answer scoring, response controls and bounded improvement loops |
+| P1 | FC-17–FC-20 | Base-model portability, enterprise controls, cost/reliability, optional Tinker backend |
+| P2 | FC-21–FC-23 | Activation research, disconnected operation, advanced distillation/RL when justified |
+
+FC-2's initial implementation is the [local data workflow](company-data.md). FC-8 now has a working
+[developer console](studio.md) for data, plan lifecycle controls, reviews and exports; the complete guided
+training/deployment lifecycle remains open. Existing code also provides
+training adapters, evaluation, Kubernetes plans, approved scoped lessons and portable exports. The VPC
+profile requires live readiness/network/restore verification; rendered YAML is not that verification.
+Customer pilots, model quality improvements, GPU economics and private production operation are unverified.
+
+## Reuse choices
+
+Primary sources checked 2026-12-07. Version and compatibility pins must be checked again when an optional
+component is integrated. Upstream software licenses do not establish rights to every model or dataset.
+
+| Component | Decision | Upstream |
+| --- | --- | --- |
+| TRL + PEFT | Keep existing SFT/DPO and LoRA path. Extend run control and small-model recipes; avoid another trainer in the MVP. | [TRL, Apache-2.0](https://github.com/huggingface/trl), [PEFT, Apache-2.0](https://github.com/huggingface/peft) |
+| vLLM | Keep private inference backend; benchmark batching, caching, adapters and quantization against eval gates. | [vLLM, Apache-2.0](https://github.com/vllm-project/vllm) |
+| Tinker Cookbook | Assess recipe/data/eval patterns for SFT, preferences and distillation; retain notices for any adapted code. No dependency added in FC-2. | [Cookbook](https://github.com/thinking-machines-lab/tinker-cookbook), [Apache-2.0 license](https://github.com/thinking-machines-lab/tinker-cookbook/blob/main/LICENSE) |
+| Tinker SDK/service | Optional managed backend after export, policy and cost validation. Public SDK source is not the distributed training service. | [SDK](https://github.com/thinking-machines-lab/tinker), [Tinker](https://thinkingmachines.ai/tinker/) |
+| Inspect AI | Assess an adapter for richer workflow, tool and model-graded evals; keep existing deterministic evaluation for simple cases. | [Inspect, MIT](https://github.com/UKGovernmentBEIS/inspect_ai) |
+| Kubernetes Jobs / Kueue | Start with existing Jobs. Consider Kueue when queue fairness, quotas and admission need it. | [Kueue](https://github.com/kubernetes-sigs/kueue) |
+| OpenTelemetry | Prefer compatible traces/metrics over a new observability protocol; raw-content capture stays opt-in. | [OpenTelemetry Python](https://github.com/open-telemetry/opentelemetry-python) |
+
+Tinker exposes managed sampling/training/checkpoint primitives and its cookbook includes weight export.
+Whether a particular trained model can be exported and privately served must be verified for that model.
+PrivateLink or customer-managed encryption should not be equated with the entire service running in the
+customer VPC. Our strict-private profile uses local/customer-cluster training and serving; hosted training,
+judges and fallback endpoints require an explicit permitted boundary. See [Tinker documentation](https://tinker-docs.thinkingmachines.ai/)
+and [current model pricing](https://tinker-docs.thinkingmachines.ai/tinker/models/models_and_pricing/).
+
+## Reference products and our scope
+
+| Reference | Capability informing the backlog | Faraday constraint |
+| --- | --- | --- |
+| [Interlock platform](https://getinterlock.ai/platform) | Data, training experiments, comparisons and production improvement | Reuse the underlying engines; prove gains per workflow with independent evals |
+| [Latent docs](https://runlatent.ai/docs/) | Quality scores, calibration and actions on risky answers | Completed-response scoring first; hidden-state research only for accessible self-hosted models |
+| [Munito enterprise](https://munito.ai/enterprise) | Private inference and customer-infrastructure options | Customer-VPC deployment is P0; disconnected operations follow later |
+| [Munito privacy](https://docs.munito.ai/data-privacy) | Explicit retention boundaries | No raw inference capture by default; customer-owned learning requires separate opt-in |
+| [YC RFS](https://www.ycombinator.com/rfs) | Evals, expertise, feedback and portability across model generations | Keep model weights, data, graders, context and workflow configuration usable without Faraday |
+
+ERP facts that change daily belong in authorized retrieval and typed tools. Stable behavior and reviewed
+expertise can become training examples. A model answer never grants permission to a business-system write.
+No standalone sandbox product is planned; any executable code evaluation uses an existing controlled
+CI/job boundary and must be qualified separately.
+
+## Cost and success gates
+
+Before a paid experiment, specify the workflow, critical failures, data eligibility, untouched test split,
+latency target, review burden, run cap and allowed destinations. Compare prompt/retrieval fixes, an open
+base model and tuning at the same tool/context boundary. Report costs per successful task, including
+training amortization, GPU idle capacity, retries, scoring, storage and human review. Record volume,
+utilization and price assumptions; do not present vendor-reported benchmark numbers as our results.
+
+The first end-to-end success is an authorized workflow that meets its quality and cost requirements,
+serves privately, can roll back, learns from an approved correction and can be exported/restored without
+Faraday. Tickets remain open until their own implementation and validation criteria are satisfied.

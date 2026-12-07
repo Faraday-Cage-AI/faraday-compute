@@ -1,18 +1,57 @@
 # Faraday Compute
 
-**Post-train, evaluate, and deploy models in your own cloud.**
+**Build useful custom models. Own the data and expertise. Run privately in your cloud.**
 
-Faraday Compute is an open foundation for customer-owned AI. The intended loop is:
+Faraday Compute is an open foundation for company-specific models, evaluations and private deployment.
+The platform connects ERP exports, code and documents to versioned data, then uses evaluations to decide
+whether a custom model is worth training. [Delivery priorities and reusable stack](docs/platform-plan.md).
 
-**Customer data → post-training → evaluations → approved release → production feedback.**
+Its existing learning workflow is:
 
-The initial implementation combines TRL and PEFT for training, vLLM for serving, a customer-task
-evaluation runner, and a Kubernetes control plane. Model weights, datasets, and execution stay
-in infrastructure the customer controls. Apache 2.0.
+**Expert correction → reviewed, scoped lesson → independent evals → portable capability.**
 
-**Status: developer foundation.** Local tests exercise the operator, evaluation HTTP calls, and
-real SFT/DPO steps on a tiny CPU model. Live GPU training, container builds, customer-cluster
-rollout and production qualification remain unverified. [Validation details](docs/validation.md)
+Capture corrections with their source and applicability, compare the same task with and without
+lessons across model endpoints, and export the knowledge and a standalone runtime. The runtime
+uses Python's standard library and works without a Faraday server. Lessons are authored and
+reviewed by people; automatic lesson discovery and learning from business outcomes are future work.
+
+The underlying stack also provides TRL/PEFT post-training, vLLM serving, and cloud-neutral Kubernetes
+plans. Model providers are explicit operator choices. There is no Faraday-hosted inference gateway.
+Apache 2.0.
+
+**Status: working developer foundation.** The bundled quoting demo uses deterministic fixtures;
+its scores demonstrate plumbing, not model quality or generalization. Local tests cover HTTP
+evaluation, export portability and tiny CPU SFT/DPO. Live model comparisons, GPU training and
+customer-cluster rollout remain unverified. [Validation details](docs/validation.md)
+
+## Run the learning demo
+
+```bash
+uv sync --locked --dev
+uv run faraday learn demo .faraday/first-learning-demo
+python3 .faraday/first-learning-demo/owned-capability/runtime.py \
+  --workflow quote-review \
+  --scope '{"customer_class":"approval-required","application":"replacement-part"}' \
+  --input 'Review a new replacement-part quote'
+```
+
+Use a new output directory on each run. The demo writes a local correction ledger, reviewed
+capability, paired comparison report, editable YAML examples and an owned export containing
+lessons, provenance, SFT/DPO data and a standalone runtime. It needs no GPU, API key or cloud.
+It leaves the capability in draft; fixture results cannot activate it.
+
+[Learning guide: connect real model endpoints and qualify a workflow](docs/company-learning.md).
+
+## Start with company data
+
+```bash
+uv run faraday data demo .faraday/first-data-demo
+```
+
+This offline example imports synthetic ERP observations and creates immutable snapshots, SFT/DPO files,
+entity-separated development/test sets and provenance. It runs without a GPU or API account.
+Use `faraday data snapshot`, `build` and `verify` for your own explicitly approved local sources.
+[Source configuration, permissions and limits](docs/company-data.md).
 
 ## Start locally
 
@@ -42,11 +81,26 @@ Open [API docs](http://127.0.0.1:8080/docs), choose **Authorize**, and supply th
 Every operational endpoint requires a bearer token; the docs and schema themselves are public.
 The server binds to loopback. Put it behind a private TLS gateway for remote access.
 
+## Open Studio
+
+With the same operator token configured, run `uv run faraday studio` and open
+[Faraday Studio](http://127.0.0.1:8080/studio/). Connect using your instance's token.
+The console imports ERP data, builds datasets, creates training/evaluation/serving plans, reviews
+corrections, manages lesson-set versions, and exports artifacts. Plan details include manifests,
+audit events, live status and results. Approval and cluster submission are separate actions.
+
+The CLI and console share the tenant's stores. Cluster writes remain disabled by default, and
+customer-evaluation gates still control guidance activation. Local filesystem tools and model-endpoint
+comparisons retain CLI entry points. [Studio guide and feature coverage](docs/studio.md).
+
 ## What's implemented
 
 | Stage | Initial implementation |
 | --- | --- |
-| Data | JSONL validation, SHA-256 versions, exact prompt leakage checks, approved-feedback export |
+| Company learning | Immutable corrections, digest-bound human review, exact scopes, versioned lessons and audit history |
+| Model comparison | Paired baseline/lesson runs, common reference context, critical-case and per-slice gates, exact leakage rejection |
+| Ownership | Standalone runtime, source provenance, SFT/DPO datasets, explicit activation and withdrawal of guidance |
+| Data | Read-only ERP JSONL/CSV, committed Git and text-directory imports; permission metadata, hashed snapshots, group-separated SFT/DPO/dev/test artifacts, exact prompt leakage checks |
 | Post-training | TRL SFT and DPO with PEFT LoRA; local base model and data; adapter and merged-model output |
 | Evaluation | Exact text, substring and JSON scoring; failures, p50/p95 latency, token usage, thresholds |
 | Serving | vLLM GPU Deployment, read-only weights, Secret-based API key, internal Service |
@@ -54,8 +108,10 @@ The server binds to loopback. Put it behind a private TLS gateway for remote acc
 | Control plane | Typed specs, saved manifest bundles, digest-bound approval, explicit Kubernetes context, audit events |
 | Operations | Resource limits, namespace quotas, restricted Pod Security, network policies, Job deadlines and TTL |
 
-Release checks report eligibility; they do not switch production traffic. Autonomous experiment
-selection, grader generation, canary routing, and automatic retraining are [roadmap work](docs/roadmap.md).
+Model release checks report eligibility; they do not switch production traffic. Learning activation
+changes the guidance returned by the context API, and requires passing customer-labeled HTTP
+evaluations plus an exact-digest approval. Automatic lesson extraction, experiment selection,
+grader generation, canary routing and retraining are [roadmap work](docs/roadmap.md).
 
 ## Stack
 
@@ -63,6 +119,7 @@ selection, grader generation, canary routing, and automatic retraining are [road
 - **vLLM:** private OpenAI-compatible inference endpoints.
 - **Kubernetes:** cloud-neutral execution contract for training, serving and eval jobs.
 - **FastAPI + Typer + SQLite:** an inspectable operator API, CLI and local run history.
+- **Portable Python runtime:** scoped company guidance without a hosted vendor dependency.
 
 [Research and framework comparison](docs/post-training-research.md) covers TRL, Axolotl, Unsloth,
 verl, OpenRLHF, and lm-evaluation-harness, with upstream links and integration decisions.
@@ -91,7 +148,8 @@ flowchart LR
 
 Run one installation per customer. The API is for trusted operators with Kubernetes permissions.
 It is not a shared SaaS endpoint. Customer applications call model endpoints directly.
-There is no Faraday-hosted inference gateway, data upload service, or outbound heartbeat.
+Data upload and artifact storage stay on the customer-run instance. There is no Faraday-hosted
+inference gateway or outbound heartbeat.
 
 ## Review and deploy
 
@@ -148,6 +206,7 @@ uv run --extra training pytest -q
 ```
 
 - [Architecture and state boundaries](docs/architecture.md)
+- [Company learning and model portability](docs/company-learning.md)
 - [Training](docs/training.md) · [Evaluations](docs/evaluations.md)
 - [Cluster setup](docs/customer-cluster.md) · [Security](SECURITY.md)
 - [Roadmap](docs/roadmap.md) · [Contributing](CONTRIBUTING.md)

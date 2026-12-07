@@ -1,0 +1,160 @@
+"""Authenticated data workspace. Browser imports accept content, never server paths."""
+
+import json
+import re
+import tempfile
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse
+from pydantic import Field, field_validator
+from starlette.concurrency import run_in_threadpool
+
+from .config import Settings
+from .learning_models import Actor, Contract, Name
+from .source_data import SourceStore
+from .source_demo import run_data_demo
+from .source_models import DatasetSpec, SourceSpec
+
+
+class UploadSource(Contract):
+    name: Name
+    kind: Literal["erp_jsonl", "erp_csv"]
+    content: Annotated[str, Field(min_length=1, max_length=1048576)]
+    project: Name
+    evidence_kind: Literal["synthetic", "customer"]
+    id_field: str = "id"
+    include_fields: list[str] = Field(default_factory=list, max_length=100)
+    principals: list[Actor] = Field(min_length=1, max_length=100)
+    rights_ref: Annotated[str, Field(min_length=1, max_length=1000)]
+    approved_by: Actor
+    approved_for_training_and_evaluation: Literal[True]
+
+    @field_validator("approved_for_training_and_evaluation", mode="before")
+    @classmethod
+    def explicit_approval(cls, value):
+        if value is not True:
+            raise ValueError("Explicit training and evaluation approval required")
+        return value
+
+
+def data_router(settings: Settings) -> APIRouter:
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", settings.tenant):
+        raise ValueError("Use a valid tenant identifier")
+    router = APIRouter(prefix="/v1/data", tags=["Company data"])
+    store = SourceStore(settings.data_dir / settings.tenant / "sources")
+
+    def describe(manifest: dict) -> dict:
+        source = manifest.get("source", {})
+        return {
+            **store.summary(manifest),
+            "name": source.get("name", manifest.get("spec", {}).get("name")),
+            "project": source.get("policy", manifest.get("policy", {})).get("project"),
+            "source_kind": source.get("kind"),
+            "metric": manifest.get("spec", {}).get("metric"),
+            "group_counts": manifest.get("group_counts"),
+        }
+
+    @router.get("/workspace")
+    def workspace():
+        artifacts, errors = [], []
+        truncated = False
+        for kind in ("snapshots", "datasets"):
+            for path in sorted((store.directory / kind).glob("*")):
+                if not re.fullmatch(r"[a-f0-9]{64}", path.name):
+                    continue
+                if len(artifacts) + len(errors) >= 200:
+                    truncated = True
+                    break
+                try:
+                    artifacts.append(describe(store.load(kind, path.name)))
+                except (OSError, ValueError, KeyError):
+                    errors.append(
+                        {"id": path.name, "kind": kind, "error": "Integrity check failed"}
+                    )
+        return {
+            "tenant": settings.tenant,
+            "artifacts": artifacts,
+            "errors": errors,
+            "limit": 200,
+            "truncated": truncated,
+            "apply_enabled": settings.apply_enabled,
+            "network_policy_verified": settings.network_policy_verified,
+            "cluster_configured": bool(settings.context),
+        }
+
+    @router.get("/artifacts/{kind}/{identifier}")
+    def artifact(kind: str, identifier: str):
+        try:
+            return store.load(kind, identifier)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Artifact not found") from exc
+
+    @router.get("/artifacts/{kind}/{identifier}/files/{filename}")
+    def download(kind: str, identifier: str, filename: str):
+        manifest = artifact(kind, identifier)
+        if filename not in {"manifest.json", *manifest["files"]}:
+            raise HTTPException(404, "Artifact file not found")
+        return FileResponse(
+            store.directory / kind / identifier / filename,
+            filename=filename,
+            media_type="application/octet-stream",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    def import_content(body: UploadSource):
+        with tempfile.TemporaryDirectory(prefix="faraday-import-") as temporary:
+            source = Path(temporary) / "source"
+            source.write_text(body.content, encoding="utf-8")
+            source.chmod(0o600)
+            spec = SourceSpec(
+                name=body.name,
+                kind=body.kind,
+                path=str(source),
+                evidence_kind=body.evidence_kind,
+                id_field=body.id_field,
+                include_fields=body.include_fields,
+                policy={
+                    "tenant": settings.tenant,
+                    "project": body.project,
+                    "principals": body.principals,
+                    "allowed_uses": ["training", "evaluation"],
+                    "rights_ref": body.rights_ref,
+                    "approved_by": body.approved_by,
+                },
+            )
+            return describe(store.snapshot(spec))
+
+    @router.post("/imports", status_code=201)
+    async def import_source(request: Request):
+        """Import up to 1 MiB of approved JSONL/CSV content; entire request capped at 2 MiB."""
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw.extend(chunk)
+            if len(raw) > 2 * 1024 * 1024:
+                raise HTTPException(413, "Import request exceeds 2 MiB")
+        try:
+            body = UploadSource.model_validate(json.loads(raw))
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(422, "Invalid import fields or missing data-use approval") from exc
+        return await run_in_threadpool(import_content, body)
+
+    @router.post("/datasets", status_code=201)
+    def build(body: DatasetSpec):
+        try:
+            return describe(store.build(body))
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Source snapshot not found") from exc
+
+    @router.post("/demo", status_code=201)
+    def demo():
+        with tempfile.TemporaryDirectory(prefix="faraday-example-") as temporary:
+            result = run_data_demo(Path(temporary) / "example", store, settings.tenant)
+        return {
+            "snapshot": describe(store.load("snapshots", result["snapshot"]["id"])),
+            "dataset": describe(store.load("datasets", result["dataset"]["id"])),
+            "boundary": result["boundary"],
+        }
+
+    return router

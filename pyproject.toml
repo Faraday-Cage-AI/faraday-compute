@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "faraday-compute"
 version = "0.1.0"
-description = "Run customer-owned models, post-training and evaluations in the customer's cloud."
+description = "Customer-owned learning, portable expertise, model evaluations and private deployment."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"

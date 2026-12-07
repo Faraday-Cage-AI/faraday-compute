@@ -18,12 +18,21 @@ otherwise contact the maintainers privately without posting credentials or custo
 - Datasets are content-hashed and verified. Secrets are references, not embedded values.
 - Jobs have deadlines, no automatic workload retries, and completed-job TTL. Apply retries cannot
   rerun a submitted job. Namespace deletion checks plan ownership.
+- Learning state binds to one tenant; corrections require exact-digest review and explicit scope.
+- Context activation requires passing, digest-bound customer-labeled HTTP evidence. Synthetic
+  fixtures cannot activate guidance. Reports are written by the operator runner, not uploaded by API.
+- Portable exports use new owner-only directories and carry integrity hashes. API keys remain
+  environment-only; comparison reports do not include raw requests, answers or credentials.
 
 ## Limits to preserve
 
 The operator is trusted and can supply images. A single API token does not separate requesters
 from approvers. The SQLite audit trail can be edited by someone with filesystem access; it is not
 cryptographically tamper-proof. Kubeconfig context names can be repointed by their owner.
+Reviewer names and customer-data labels are operator assertions, not verified identities or evidence
+provenance. Context scope must come from trusted application records. Lessons are model guidance,
+not a policy enforcement mechanism. Offline exports and application caches need explicit refresh
+after policy changes; service-side withdrawal cannot revoke them.
 
 NetworkPolicies require an enforcing CNI and do not replace VPC controls, private registry access,
 node hardening or cloud metadata protections. Images are pinned but not signature-verified.

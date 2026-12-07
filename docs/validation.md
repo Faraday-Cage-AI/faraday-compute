@@ -1,5 +1,63 @@
 # Validation boundaries
 
+Studio validation on December 7, 2026 (interface and workflow update):
+
+- **113 tests passed** locally on Python 3.12, including CPU SFT/DPO smoke tests. Lint, formatting,
+  JavaScript syntax and package builds passed. Studio HTML, CSS, JavaScript and the Faraday logo are
+  bundled in the wheel.
+- New operator API tests verify authentication on manifest/report/preview/export routes, tenant
+  boundaries on manifest downloads, foundation-only resources, ZIP contents/checksums, corrupted
+  bundle rejection, preview without activation and rejection of simulated activation evidence.
+- Desktop browser checks created synthetic training, serving and evaluation plans; approved a test
+  plan; inspected its audit events; and confirmed submission/deletion stayed disabled. A results
+  request without a cluster returned the real configuration error rather than fabricated results.
+- Browser review checks recorded a correction, approved it, built a lesson set, previewed scoped
+  lessons and prepared an authenticated ZIP export. Activation without eligible evidence was
+  blocked. A separately seeded fixture report is labeled Synthetic / Simulated and ineligible.
+- Dataset checks exercised an invalid group field, text-versus-JSON mismatch, recovery, split counts
+  and zero-overlap results. Search, filters, serving-plan target selection, disconnect clearing and
+  reconnect persistence were checked.
+- At a 390px viewport, navigation and data filters worked and the document width remained 390px.
+  Tables scroll inside their panels; the dataset form fits the viewport. The temporary viewport
+  override was reset after inspection.
+- Browser export preparation and authenticated response contents were verified; these are not a
+  claim of independent operating-system download completion. Customer data was not used.
+- The preview runs on loopback with synthetic data and cluster writes disabled. No hosted deployment,
+  VPC setup, GPU workload, real-model quality gain or customer cost saving is established.
+
+Local company-data validation on December 7, 2026:
+
+- **100 tests passed** locally on Python 3.12, including tiny CPU SFT/DPO; lint and formatting passed.
+- Twenty new cases cover repeatable snapshots, source edits, tamper detection, record/prompt
+  duplicates, group holdouts, explicit-use permissions, tenant/project/evidence boundaries,
+  CSV validation, Git committed-only reads, excluded symlinks/secrets/binary files, scan errors,
+  semantically identical JSON preferences and the complete CLI demo.
+- The offline demo imported 120 synthetic ERP observations from 60 entities and produced 92 training,
+  18 development and 10 test cases. Exact normalized prompt and entity-group overlap were zero.
+- Artifacts pass the existing SFT/DPO/evaluation validators. A repeat snapshot/build returns the same
+  identity. The CLI prints metadata rather than source examples.
+- The source distribution and wheel built. CI additionally runs the data demo. No new dependency
+  was added; these tests do not establish live ERP access, real model gains or private deployment.
+
+Company-learning validation on December 7, 2026:
+
+- `make check`: **80 tests passed** on Python 3.12, including the existing optional tiny CPU
+  SFT/DPO smoke tests. Lint and formatting checks passed.
+- New checks exercise concurrent correction review, scope/workflow/tenant isolation, immutable
+  versions, digest integrity, fixture activation rejection, evidence binding, withdrawal and stale
+  activation prevention.
+- Paired HTTP comparisons use a local deterministic server. Tests cover credentials preflight,
+  common baseline context, redirects, provider errors, exact leakage, critical cases, slices and
+  scope coverage. These are transport and gate checks, not real-model performance measurements.
+- Exported runtime execution passed under `python -I -S`, without installed packages. Exported
+  SFT/DPO/regression files pass the existing dataset validators; file hashes are checked.
+- The CLI demo completed without cloud credentials and left its capability in draft. Its programmed
+  scores are synthetic and must not be presented as evidence of learning or model portability.
+- Source distribution and wheel builds passed. No new runtime dependency was added.
+
+Automatic lesson extraction, real-model quality gains, expert-time savings and transfer across
+actual model families remain unvalidated. No customer or cloud environment was modified.
+
 Initial development validation on December 4, 2026:
 
 The local suite passed **57 tests**, including both optional CPU training smoke tests, on Python 3.12.

@@ -1,0 +1,126 @@
+import json
+
+from fastapi.testclient import TestClient
+from typer.testing import CliRunner
+
+from faraday_compute.api import create_app
+from faraday_compute.cli import app
+
+
+def client_for(settings):
+    return TestClient(create_app(settings), headers={"Authorization": f"Bearer {settings.token}"})
+
+
+def test_studio_is_public_but_every_data_operation_requires_auth(settings):
+    with TestClient(create_app(settings)) as client:
+        page = client.get("/studio/")
+        assert page.status_code == 200 and "Faraday Compute" in page.text
+        assert settings.token not in page.text
+        assert "script-src 'self'" in page.headers["content-security-policy"]
+        assert client.get("/studio/studio.js").status_code == 200
+        assert client.get("/v1/data/workspace").status_code == 401
+        assert client.post("/v1/data/demo").status_code == 401
+        assert client.post("/v1/data/imports", json={}).status_code == 401
+        assert client.post("/v1/data/datasets", json={}).status_code == 401
+        assert client.get("/v1/data/artifacts/datasets/abc/files/manifest.json").status_code == 401
+
+
+def test_studio_demo_persists_inspectable_downloadable_artifacts(settings):
+    with client_for(settings) as client:
+        workspace_response = client.get("/v1/data/workspace")
+        assert workspace_response.json()["artifacts"] == []
+        assert workspace_response.headers["cache-control"] == "no-store"
+        response = client.post("/v1/data/demo")
+        assert response.status_code == 201, response.text
+        result = response.json()
+        assert result["dataset"]["counts"] == {"train": 92, "dev": 18, "test": 10}
+        assert client.post("/v1/data/demo").json()["dataset"]["id"] == result["dataset"]["id"]
+        workspace = client.get("/v1/data/workspace").json()
+        assert len(workspace["artifacts"]) == 2 and not workspace["errors"]
+        identifier = result["dataset"]["id"]
+        base = f"/v1/data/artifacts/datasets/{identifier}"
+        manifest = client.get(base).json()
+        assert manifest["policy"]["tenant"] == settings.tenant
+        downloaded = client.get(base + "/files/test.eval.jsonl")
+        assert downloaded.status_code == 200
+        assert "attachment" in downloaded.headers["content-disposition"]
+        assert len(downloaded.text.splitlines()) == 10
+        assert client.get(base + "/files/not-an-artifact").status_code == 404
+        assert client.get("/v1/data/artifacts/snapshots/" + "a" * 64).status_code == 404
+
+
+def import_body():
+    return {
+        "name": "approved-export",
+        "kind": "erp_jsonl",
+        "project": "quote-review",
+        "content": "\n".join(
+            json.dumps(
+                {
+                    "id": str(i),
+                    "entity": f"part-{i}",
+                    "input": f"Review part {i}",
+                    "expected": "review",
+                }
+            )
+            for i in range(60)
+        ),
+        "evidence_kind": "synthetic",
+        "principals": ["operator"],
+        "rights_ref": "Generated test data",
+        "approved_by": "test-author",
+        "approved_for_training_and_evaluation": True,
+    }
+
+
+def test_browser_import_build_and_input_boundary(settings):
+    with client_for(settings) as client:
+        body = import_body()
+        for override in (
+            {"approved_for_training_and_evaluation": False},
+            {"approved_for_training_and_evaluation": 1},
+            {"path": "/etc/passwd"},
+            {"tenant": "other"},
+        ):
+            assert client.post("/v1/data/imports", json={**body, **override}).status_code == 422
+        snapshot = client.post("/v1/data/imports", json=body)
+        assert snapshot.status_code == 201, snapshot.text
+        assert "Review part" not in snapshot.text
+        built = client.post(
+            "/v1/data/datasets",
+            json={
+                "name": "quote-review",
+                "snapshot_ids": [snapshot.json()["id"]],
+                "input_field": "input",
+                "target_field": "expected",
+                "group_field": "entity",
+            },
+        )
+        assert built.status_code == 201, built.text
+        assert built.json()["checks"]["group_overlap"] == 0
+        assert (
+            client.post("/v1/data/imports", content=b"x" * (2 * 1024 * 1024 + 1)).status_code == 413
+        )
+
+
+def test_workspace_surfaces_corruption_instead_of_claiming_success(settings):
+    with client_for(settings) as client:
+        result = client.post("/v1/data/demo").json()
+        from pathlib import Path
+
+        path = Path(result["snapshot"]["path"]) / "records.jsonl"
+        path.write_text("corrupted")
+        workspace = client.get("/v1/data/workspace").json()
+        assert workspace["errors"][0]["id"] == result["snapshot"]["id"]
+        response = client.get(f"/v1/data/artifacts/snapshots/{result['snapshot']['id']}")
+        assert response.status_code == 422
+
+
+def test_cli_and_studio_share_the_default_tenant_store(settings, monkeypatch):
+    monkeypatch.setenv("FARADAY_DATA_DIR", str(settings.data_dir))
+    monkeypatch.setenv("FARADAY_TENANT", settings.tenant)
+    with client_for(settings) as client:
+        dataset = client.post("/v1/data/demo").json()["dataset"]
+    result = CliRunner().invoke(app, ["data", "verify", "datasets", dataset["id"]])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["id"] == dataset["id"]
