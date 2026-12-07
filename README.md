@@ -4,7 +4,7 @@
 
 Faraday Compute is an open foundation for company-specific models, evaluations and private deployment.
 The platform connects ERP exports, code and documents to versioned data, then uses evaluations to decide
-whether a custom model is worth training. [Delivery priorities and reusable stack](docs/platform-plan.md).
+whether a custom model is worth training. [Delivery priorities](docs/platform-plan.md) · [Model quality and cost](docs/model-decisions.md) · [Product position](docs/product-position.md).
 
 Its existing learning workflow is:
 
@@ -21,7 +21,7 @@ Apache 2.0.
 
 **Status: working developer foundation.** The bundled quoting demo uses deterministic fixtures;
 its scores demonstrate plumbing, not model quality or generalization. Local tests cover HTTP
-evaluation, export portability and tiny CPU SFT/DPO. Live model comparisons, GPU training and
+evaluation, export portability and tiny CPU SFT/DPO/reward/GRPO. Live model comparisons, GPU training and
 customer-cluster rollout remain unverified. [Validation details](docs/validation.md)
 
 ## Run the learning demo
@@ -101,7 +101,7 @@ comparisons retain CLI entry points. [Studio guide and feature coverage](docs/st
 | Model comparison | Paired baseline/lesson runs, common reference context, critical-case and per-slice gates, exact leakage rejection |
 | Ownership | Standalone runtime, source provenance, SFT/DPO datasets, explicit activation and withdrawal of guidance |
 | Data | Read-only ERP JSONL/CSV, committed Git and text-directory imports; permission metadata, hashed snapshots, group-separated SFT/DPO/dev/test artifacts, exact prompt leakage checks |
-| Post-training | TRL SFT and DPO with PEFT LoRA; local base model and data; adapter and merged-model output |
+| Post-training | SFT, DPO, reward-model training and learned-reward GRPO with PEFT; local artifacts, reward integrity and feedback provenance |
 | Evaluation | Exact text, substring and JSON scoring; failures, p50/p95 latency, token usage, thresholds |
 | Serving | vLLM GPU Deployment, read-only weights, Secret-based API key, internal Service |
 | Release review | Candidate identity, evaluation threshold, live readiness, optional baseline regression check |
@@ -115,7 +115,7 @@ grader generation, canary routing and retraining are [roadmap work](docs/roadmap
 
 ## Stack
 
-- **TRL + PEFT:** initial SFT/DPO training adapter. [Training guide](docs/training.md)
+- **TRL + PEFT:** SFT, preference and learned-reward RL training adapters. [Training guide](docs/training.md)
 - **vLLM:** private OpenAI-compatible inference endpoints.
 - **Kubernetes:** cloud-neutral execution contract for training, serving and eval jobs.
 - **FastAPI + Typer + SQLite:** an inspectable operator API, CLI and local run history.

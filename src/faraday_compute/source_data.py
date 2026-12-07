@@ -15,6 +15,7 @@ PACKAGE_FILES = {
     "records.jsonl",
     "train.sft.jsonl",
     "train.dpo.jsonl",
+    "train.rl.jsonl",
     "dev.eval.jsonl",
     "test.eval.jsonl",
     "lineage.jsonl",
@@ -181,6 +182,7 @@ class SourceStore:
             counts[split] = len(selected)
             group_counts[split] = len({case["group"] for case in selected})
             if split == "train":
+                files["train.rl.jsonl"] = jsonl([{"prompt": case["input"]} for case in selected])
                 files["train.sft.jsonl"] = jsonl(
                     [{"prompt": case["input"], "completion": case["expected"]} for case in selected]
                 )

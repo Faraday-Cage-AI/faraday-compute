@@ -4,7 +4,7 @@ import uuid
 
 from .config import Settings
 from .kubernetes import Kubernetes
-from .models import EvaluationSpec, ModelSpec, Spec
+from .models import EvaluationSpec, ModelSpec, Spec, TrainingSpec
 from .render import namespace_for, render
 from .store import Conflict, Store, now
 
@@ -76,6 +76,10 @@ class Service:
             return plan  # Never recreate an expired evaluation Job on request retry.
         if plan["status"] != "approved":
             raise Conflict("Only an approved plan can be applied")
+        if plan["spec"]["kind"] == "training":
+            spec = TrainingSpec.model_validate(plan["spec"])
+            if spec.compute_budget is None:
+                raise Conflict("Set a training compute budget in a new plan before submitting")
         self.driver.preflight(plan)  # Read-only checks; a failure keeps the approval usable.
         self.store.transition(plan_id, "approved", "applying")
         try:

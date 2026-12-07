@@ -1,5 +1,26 @@
 # Validation boundaries
 
+## December 7, 2026: guided setup, decisions and RLHF
+
+- **144 tests passed** locally on Python 3.12. Three optional integration tests execute four real
+  tiny-model CPU stages: SFT, DPO, reward training and learned-reward GRPO. The GRPO test loads the
+  exported reward checkpoint. Results are synthetic smoke tests, not evidence of model quality.
+- Policy tests cover full cost components, unknown usage, zero-success cases, uncertainty,
+  quality/latency/cost gates, immutable records, pre-comparison binding and tenant/auth boundaries.
+- Training submission rejects missing compute budgets and plans whose declared GPU-rate times
+  deadline exceeds the ceiling. This is not a provider billing cap.
+- Private setup tests validate namespace/policy/PVC manifests against Kubernetes 1.31 schemas,
+  enforce explicit context and tenant boundaries, and check read-only diagnostics. No live GPU,
+  VPC, network isolation, Docker-image or artifact-staging qualification was performed.
+- Browser checks built a synthetic dataset with suggested mappings and train-only RL prompts,
+  created an SFT draft from a prepared dataset and reused settings, and created a cost scorecard
+  from a simulated report. Missing token usage remained Unknown and the report could not recommend
+  a production model. Data and drafts work with no cluster context configured.
+- Lint, formatting, JavaScript syntax and package build passed. Enterprise identity, retention,
+  provider billing enforcement and automatic artifact staging remain open requirements.
+
+## Earlier Studio interface update
+
 Studio validation on December 7, 2026 (interface and workflow update):
 
 - **113 tests passed** locally on Python 3.12, including CPU SFT/DPO smoke tests. Lint, formatting,

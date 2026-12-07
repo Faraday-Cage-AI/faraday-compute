@@ -6,8 +6,10 @@ import uvicorn
 import yaml
 
 from .cli_support import handled, output
+from .cluster_cli import cluster
 from .config import Settings
 from .data import check_overlap, prepare_feedback, read_dataset
+from .decision_cli import decide
 from .learning_cli import learn
 from .models import spec_adapter
 from .service import Service
@@ -19,6 +21,8 @@ app = typer.Typer(
 )
 app.add_typer(learn, name="learn")
 app.add_typer(data_app, name="data")
+app.add_typer(decide, name="decide")
+app.add_typer(cluster, name="cluster")
 
 
 def service() -> Service:

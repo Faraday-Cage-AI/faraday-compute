@@ -1,0 +1,10 @@
+# Configuration only. Replace image placeholders with your built images' immutable digests.
+# FARADAY_KUBE_CONTEXT binds this setup to an explicit customer cluster.
+name: private-gpu
+storage_class: YOUR_ENCRYPTED_STORAGE_CLASS
+training_image: TRAINING_IMAGE_WITH_SHA256_DIGEST
+evaluation_image: EVALUATION_IMAGE_WITH_SHA256_DIGEST
+serving_image: SERVING_IMAGE_WITH_SHA256_DIGEST
+weights_gib: 100
+dataset_gib: 10
+output_gib: 100

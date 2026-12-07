@@ -73,6 +73,57 @@ def import_body():
     }
 
 
+def test_verified_source_preview_and_training_only_rl_export(settings):
+    with client_for(settings) as client:
+        imported = client.post("/v1/data/imports", json=import_body()).json()
+        endpoint = f"/v1/data/snapshots/{imported['id']}/preview"
+        response = client.get(endpoint)
+        preview = response.json()
+        assert response.headers["cache-control"] == "no-store"
+        assert len(preview["sample"]) == 5 and preview["sampled_records"] == 50
+        assert preview["suggestions"] == {
+            "input_field": "input",
+            "target_field": "expected",
+            "group_field": "entity",
+            "metric": "exact_match",
+        }
+        built = client.post(
+            "/v1/data/datasets",
+            json={
+                "name": "preview-built",
+                "snapshot_ids": [imported["id"]],
+                "input_field": "input",
+                "target_field": "expected",
+                "group_field": "entity",
+            },
+        ).json()
+        base = f"/v1/data/artifacts/datasets/{built['id']}/files/"
+        prompts = [
+            json.loads(line)["prompt"]
+            for line in client.get(base + "train.rl.jsonl").text.splitlines()
+        ]
+        heldout = [
+            json.loads(line)["input"]
+            for line in client.get(base + "test.eval.jsonl").text.splitlines()
+        ]
+        assert len(prompts) == built["counts"]["train"] and not set(prompts) & set(heldout)
+        client.headers.pop("Authorization")
+        assert client.get(endpoint).status_code == 401
+
+
+def test_ambiguous_fields_are_not_automatically_guessed(settings):
+    body = import_body()
+    body["content"] = json.dumps(
+        {"id": "1", "prompt": "q", "question": "q2", "answer": {"ok": True}}
+    )
+    with client_for(settings) as client:
+        imported = client.post("/v1/data/imports", json=body).json()
+        preview = client.get(f"/v1/data/snapshots/{imported['id']}/preview").json()
+        assert "input_field" not in preview["suggestions"]
+        assert "group_field" not in preview["suggestions"]  # Record ID is not an entity ID.
+        assert preview["suggestions"]["metric"] == "json_match"
+
+
 def test_browser_import_build_and_input_boundary(settings):
     with client_for(settings) as client:
         body = import_body()

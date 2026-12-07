@@ -105,6 +105,7 @@ class EvaluationCase(Scoped):
 class EvaluationSuite(Contract):
     workflow: Name
     evidence_kind: Literal["synthetic", "customer"] = "synthetic"
+    evaluation_split: Literal["development", "test"] = "development"
     system_prompt: Text
     reference_context: Annotated[str, Field(max_length=64000)] = ""
     cases: Annotated[list[EvaluationCase], Field(min_length=1, max_length=500)]
@@ -122,6 +123,7 @@ class Target(Contract):
     name: Name
     base_url: str
     model: Annotated[str, Field(min_length=1, max_length=200)]
+    model_revision: Annotated[str | None, Field(min_length=1, max_length=200)] = None
     api_key_env: Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{0,100}$")]
 
     @field_validator("base_url")
@@ -149,6 +151,7 @@ class ComparisonSpec(Contract):
     max_regression: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)] = 0.0
     max_tokens: Annotated[int, Field(ge=1, le=8192)] = 512
     timeout_seconds: Annotated[int, Field(ge=1, le=120)] = 30
+    decision_policy_digest: Annotated[str | None, Field(pattern=r"^[a-f0-9]{64}$")] = None
 
     @model_validator(mode="after")
     def valid_targets(self):

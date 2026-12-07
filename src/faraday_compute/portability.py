@@ -19,6 +19,7 @@ class Completion:
     text: str
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    usage_reported: bool = False
 
 
 class HTTPCompleter:
@@ -62,7 +63,9 @@ class HTTPCompleter:
         prompt, completion = usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0)
         if any(type(value) is not int or value < 0 for value in (prompt, completion)):
             raise ValueError("Invalid token usage")
-        return Completion(text, prompt, completion)
+        return Completion(
+            text, prompt, completion, "prompt_tokens" in usage and "completion_tokens" in usage
+        )
 
 
 def _summary(rows: list[dict], arm: str) -> dict:
@@ -90,6 +93,7 @@ def _summary(rows: list[dict], arm: str) -> dict:
             "prompt": sum(item["prompt_tokens"] for item in selected),
             "completion": sum(item["completion_tokens"] for item in selected),
         },
+        "usage_complete": all(item["usage_reported"] for item in selected),
         "slices": slices,
     }
 
@@ -138,6 +142,7 @@ def compare(
                     "error": None,
                     "prompt_tokens": 0,
                     "completion_tokens": 0,
+                    "usage_reported": False,
                 }
                 messages = build_messages(
                     bundle,
@@ -154,6 +159,7 @@ def compare(
                         passed=score_answer(response.text, case.expected, case.metric),
                         prompt_tokens=response.prompt_tokens,
                         completion_tokens=response.completion_tokens,
+                        usage_reported=response.usage_reported,
                     )
                 except (
                     urllib.error.URLError,
@@ -176,6 +182,7 @@ def compare(
         ]
         targets[target.name] = {
             "model": target.model,
+            "model_revision": target.model_revision,
             "base_url": target.base_url,
             "baseline": baseline,
             "with_lessons": learned,
@@ -216,6 +223,8 @@ def compare(
         "suite_digest": content_digest(suite.model_dump()),
         "comparison_digest": content_digest(spec.model_dump()),
         "evidence_kind": suite.evidence_kind,
+        "evaluation_split": suite.evaluation_split,
+        "decision_policy_digest": spec.decision_policy_digest,
         "transport": transport,
         "source_target": spec.source_target,
         "thresholds": {"min_score": spec.min_score, "max_regression": spec.max_regression},

@@ -8,8 +8,8 @@ from pathlib import Path
 def read_dataset(
     path: Path, kind: str, expected_sha256: str | None = None
 ) -> tuple[list[dict], str]:
-    if kind not in ("sft", "dpo", "evaluation"):
-        raise ValueError("Dataset kind must be sft, dpo, or evaluation")
+    if kind not in ("sft", "dpo", "reward", "grpo", "evaluation"):
+        raise ValueError("Dataset kind must be sft, dpo, reward, grpo, or evaluation")
     with path.open("rb") as handle:
         data = handle.read(64 * 1024 * 1024 + 1)
     if len(data) > 64 * 1024 * 1024:
@@ -20,6 +20,8 @@ def read_dataset(
     required = {
         "sft": {"prompt", "completion"},
         "dpo": {"prompt", "chosen", "rejected"},
+        "reward": {"prompt", "chosen", "rejected"},
+        "grpo": {"prompt"},
         "evaluation": {"id", "input", "expected"},
     }[kind]
     rows, seen = [], set()
@@ -37,8 +39,8 @@ def read_dataset(
         identity = row["id"] if kind == "evaluation" else row["prompt"].strip()
         if identity in seen:
             raise ValueError(f"Duplicate case or prompt on row {number}")
-        if kind == "dpo" and row["chosen"].strip() == row["rejected"].strip():
-            raise ValueError(f"DPO choices are identical on row {number}")
+        if kind in ("dpo", "reward") and row["chosen"].strip() == row["rejected"].strip():
+            raise ValueError(f"Preference choices are identical on row {number}")
         seen.add(identity)
         rows.append(row)
     if not rows:

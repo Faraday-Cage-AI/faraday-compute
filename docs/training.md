@@ -1,8 +1,9 @@
 # Post-training
 
 The first adapter uses [TRL](https://github.com/huggingface/trl) and
-[PEFT](https://github.com/huggingface/peft). SFT and DPO run with LoRA and export adapter weights,
-merged model weights, tokenizer files, and a JSON training report. The training image reads local
+[PEFT](https://github.com/huggingface/peft). SFT, DPO, reward-model training and learned-reward GRPO
+run with LoRA and export adapter weights, merged weights, tokenizer files, and a JSON training report.
+Reward outputs are scalar classifiers, not serving language models. The training image reads local
 model/data artifacts and has no workload network access.
 
 ## Data formats
@@ -13,7 +14,7 @@ SFT uses explicit prompt/completion text. Completion tokens receive the training
 {"prompt":"Classify sentiment: It works well.\nAnswer:","completion":"positive"}
 ```
 
-DPO uses a prompt and a meaningful preference pair:
+DPO and reward-model training use a prompt and a meaningful preference pair:
 
 ```json
 {"prompt":"Classify sentiment: It broke.\nAnswer:","chosen":"negative","rejected":"positive"}
@@ -54,12 +55,28 @@ it with the Python eval image: that image lacks the training dependencies and pa
 
 ```bash
 uv run faraday plan YOUR_TRAINING_SPEC.yaml > training-plan.json
-# Prepare foundation and the three PVCs, then review/approve/apply as in customer-cluster.md.
+# Prepare foundation and storage, then review/approve/apply as in customer-cluster.md.
 ```
 
 One GPU is requested per training Job. Hyperparameters and LoRA rank are bounded in the spec.
+Submitting training also requires an approved `compute_budget`:
+
+```yaml
+compute_budget:
+  gpu_hourly_usd: 2   # Example only: replace with your actual quoted GPU rate.
+  max_compute_usd: 4
+  price_ref: "Your approved quote"
+timeout_seconds: 7200
+```
+
+The plan rejects a GPU-rate × deadline estimate above the ceiling. A draft may omit this until
+the setup is chosen, but it cannot be submitted without a budget. Older approved training plans
+without budgets must be recreated and approved. This is a gate on declared job compute estimates,
+not a cloud billing cap: storage, idle nodes, termination delays, taxes and other infrastructure
+charges require provider-side budgets and lifecycle controls. Full operating-cost comparisons
+belong in the [decision workbench](model-decisions.md).
 The fixed seed improves reproducibility but does not promise bitwise GPU determinism.
-SFT/DPO numerical behavior, model architecture compatibility, memory footprint, and CUDA support
+Numerical behavior, model architecture compatibility, memory footprint, and CUDA support
 must be qualified on the selected hardware. A model can need more memory than available even
 with LoRA; no universal model-size-to-GPU guarantee is made.
 
@@ -84,5 +101,51 @@ uv run --extra training pytest tests/test_data_training.py -q
 ```
 
 The smoke tests create a random tiny GPT-2 model and tokenizer locally, run two real CPU training
-steps for both SFT and DPO, and verify exported artifacts. They do not download a pretrained model
+steps for SFT, DPO, reward training and learned-reward GRPO, and verify exported artifacts.
+The GRPO test loads the reward checkpoint exported by the reward-training test. It is labeled
+`synthetic_reward_rl`, not human-feedback training. Tests do not download a pretrained model
 or validate customer model quality, GPU execution, or the training Docker image.
+
+## SFT, preferences and RLHF
+
+Choose the least expensive method that addresses a measured failure:
+
+| Method | Input | Result |
+| --- | --- | --- |
+| `sft` | Prompt and reviewed completion | Language-model adapter and merged model |
+| `dpo` | Prompt, preferred and rejected answer | Preference-tuned language model; no reward model |
+| `reward` | Prompt, preferred and rejected answer | Scalar reward classifier and provenance manifest |
+| `grpo` | Training-only prompts and a verified reward model | Language model optimized against learned rewards |
+
+For a reward plan, set `feedback_origin: human` only for reviewed human preferences and provide
+`feedback_ref` linking the review record. Use `synthetic` for generated labels and test fixtures.
+These are explicit operator declarations, not proof that a human performed the review.
+The reward export includes `merged/reward-manifest.json`, hashing every model/tokenizer file,
+the preference dataset hash and feedback provenance. The report gives its `reward_model_sha256`.
+
+For GRPO, stage that complete reward directory on `reward_model_pvc`, set `reward_model_path`
+under `/rewards/`, and set `reward_model_sha256` to the manifest hash. The runtime rejects changed,
+extra or symlinked reward files before loading. The reward PVC mounts read-only. Use the SFT
+model as the policy base where appropriate. Prompt-only data has this format:
+
+```json
+{"prompt":"Review this new training example.\nAnswer:"}
+```
+
+Dataset builds export `train.rl.jsonl` from the training split only. Existing datasets can be
+rebuilt to add this file; dev/test labels never enter it. `max_completion_length` plus each
+tokenized prompt must fit `max_length`. Effective batch size (`batch_size * gradient_accumulation_steps`)
+must divide evenly by `num_generations` (default 2). A positive `kl_beta` (default 0.04) constrains
+policy drift. The first adapter requires matching policy/reward vocabularies and compatible context
+lengths, and uses the same prepared text formatting. It does not provide arbitrary Python reward
+execution, tool environments or rollout workers.
+
+GRPO reports `learning_kind: rlhf` only when the verified reward manifest declares human feedback;
+otherwise it reports `synthetic_reward_rl`. Never use training loss or that label as proof of improvement.
+Evaluate independent preference accuracy for the reward model and frozen task evals for the policy,
+inspect reward hacking, then use the existing release gate. GPU memory must fit the policy, reward
+model and optimization state. This is a single-GPU starter adapter, not a distributed RL service.
+
+We use [TRL 1.19 GRPO](https://huggingface.co/docs/trl/v1.19.0/grpo_trainer) and
+[RewardTrainer](https://huggingface.co/docs/trl/v1.19.0/reward_trainer). GRPO avoids a separate critic;
+the actual memory/cost tradeoff still requires measurement. PPO is not implemented by this adapter.

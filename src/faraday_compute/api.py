@@ -8,7 +8,10 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 
+from .cluster import ClusterProfile, ClusterSetup, check_cluster
 from .config import Settings
+from .decision_api import decision_router
+from .decisions import DecisionService
 from .kubernetes import ClusterError
 from .learning import LearningService
 from .learning_api import learning_router
@@ -133,6 +136,27 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
 
     api.include_router(learning_router(LearningService(settings)))
     api.include_router(data_router(settings))
+    api.include_router(decision_router(DecisionService(settings)))
+    setup = ClusterSetup(settings)
+
+    @api.get("/v1/cluster/check")
+    def cluster_check():
+        return check_cluster(settings)
+
+    @api.get("/v1/cluster/profiles")
+    def cluster_profiles():
+        return setup.list()
+
+    @api.post("/v1/cluster/profiles", status_code=201)
+    def save_cluster_profile(body: ClusterProfile):
+        return setup.save(body)
+
+    @api.get("/v1/plans/{plan_id}/preparation")
+    def preparation(plan_id: str, profile_id: str):
+        plan = service.get(plan_id)
+        service._verify(plan)
+        return setup.prepare(plan, profile_id)
+
     # Static UI is public, like /docs. Every operational API route still authenticates.
     api.mount(
         "/studio", StaticFiles(directory=Path(__file__).parent / "studio", html=True), name="studio"
