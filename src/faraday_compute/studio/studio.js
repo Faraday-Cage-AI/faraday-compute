@@ -536,7 +536,8 @@ function navigate(page) {
   $("#sidebar").classList.remove("open");
   $("#menu-toggle").setAttribute("aria-expanded", "false");
   render();
-  $("#main").focus();
+  $("#main").focus({ preventScroll: true });
+  window.scrollTo({ top: 0, left: 0, behavior: "instant" });
 }
 function showDetail(title, label, content) {
   $("#detail-title").textContent = title;
