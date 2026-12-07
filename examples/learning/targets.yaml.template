@@ -1,0 +1,16 @@
+# Replace BOTH URLs and model names. Keys are read from the named environment variables.
+# This command sends the suite's task/context and applicable lessons to these endpoints.
+source_target: source
+min_score: 0.95
+max_regression: 0.0
+max_tokens: 512
+timeout_seconds: 30
+targets:
+  - name: source
+    base_url: https://source-model.example/v1
+    model: replace-with-source-model
+    api_key_env: SOURCE_MODEL_API_KEY
+  - name: candidate
+    base_url: https://candidate-model.example/v1
+    model: replace-with-candidate-model
+    api_key_env: CANDIDATE_MODEL_API_KEY

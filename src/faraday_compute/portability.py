@@ -1,0 +1,236 @@
+"""Paired evaluations of the same task with and without reviewed lessons."""
+
+import json
+import math
+import os
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from .evaluator import MAX_RESPONSE_BYTES, NoRedirect, score_answer
+from .learning_models import ComparisonSpec, EvaluationSuite, Target
+from .portable_runtime import build_messages, content_digest, matching_lessons, verify_bundle
+
+
+@dataclass(frozen=True)
+class Completion:
+    text: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+
+class HTTPCompleter:
+    def __init__(self, spec: ComparisonSpec):
+        self.spec = spec
+        self.keys = {}
+        for target in spec.targets:
+            key = os.getenv(target.api_key_env, "")
+            if not key:
+                raise ValueError(
+                    f"Set {target.api_key_env} before starting any evaluation requests"
+                )
+            self.keys[target.name] = key
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+    def __call__(self, target: Target, messages: list[dict]) -> Completion:
+        request = urllib.request.Request(
+            target.base_url + "/chat/completions",
+            data=json.dumps(
+                {
+                    "model": target.model,
+                    "messages": messages,
+                    "temperature": 0,
+                    "max_tokens": self.spec.max_tokens,
+                }
+            ).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.keys[target.name]}",
+            },
+        )
+        with self.opener.open(request, timeout=self.spec.timeout_seconds) as response:
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise ValueError("Response exceeds limit")
+        response = json.loads(raw)
+        text = response["choices"][0]["message"]["content"]
+        if not isinstance(text, str):
+            raise ValueError("Expected a text completion")
+        usage = response.get("usage") or {}
+        prompt, completion = usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0)
+        if any(type(value) is not int or value < 0 for value in (prompt, completion)):
+            raise ValueError("Invalid token usage")
+        return Completion(text, prompt, completion)
+
+
+def _summary(rows: list[dict], arm: str) -> dict:
+    selected = [row[arm] for row in rows]
+    times = sorted(item["latency_ms"] for item in selected)
+    slices = {}
+    for name in sorted({row["slice"] for row in rows}):
+        group = [row for row in rows if row["slice"] == name]
+        slices[name] = {"total": len(group), "passed": sum(row[arm]["passed"] for row in group)}
+        slices[name]["score"] = slices[name]["passed"] / len(group)
+    passed = sum(item["passed"] for item in selected)
+    return {
+        "total": len(rows),
+        "passed": passed,
+        "score": passed / len(rows),
+        "errors": sum(item["error"] is not None for item in selected),
+        "critical_failures": [
+            row["id"] for row in rows if row["critical"] and not row[arm]["passed"]
+        ],
+        "latency_ms": {
+            "p50": times[math.ceil(len(times) * 0.5) - 1],
+            "p95": times[math.ceil(len(times) * 0.95) - 1],
+        },
+        "tokens": {
+            "prompt": sum(item["prompt_tokens"] for item in selected),
+            "completion": sum(item["completion_tokens"] for item in selected),
+        },
+        "slices": slices,
+    }
+
+
+def compare(
+    bundle: dict,
+    suite: EvaluationSuite,
+    spec: ComparisonSpec,
+    completer: Callable[[Target, list[dict]], Completion] | None = None,
+) -> dict:
+    content = verify_bundle(bundle)
+    if suite.workflow != content["workflow"]:
+        raise ValueError("Evaluation suite belongs to a different workflow")
+
+    def normalize(value):
+        return " ".join(value.split()).casefold()
+
+    seen = {normalize(example["input"]) for example in content["examples"]}
+    if any(normalize(case.input) in seen for case in suite.cases):
+        raise ValueError(
+            "Held-out suite overlaps a correction input; use independent evaluation cases"
+        )
+    matches = {
+        case.id: matching_lessons(bundle, suite.workflow, case.scope) for case in suite.cases
+    }
+    covered = {lesson["correction_id"] for group in matches.values() for lesson in group}
+    uncovered = sorted({lesson["correction_id"] for lesson in content["lessons"]} - covered)
+    transport = "fixture" if completer is not None else "http"
+    complete = completer if completer is not None else HTTPCompleter(spec)
+    targets = {}
+    for target in spec.targets:
+        rows = []
+        for index, case in enumerate(suite.cases):
+            row = {
+                "id": case.id,
+                "slice": case.slice,
+                "critical": case.critical,
+                "lesson_ids": [lesson["correction_id"] for lesson in matches[case.id]],
+            }
+            # Alternate arm order to avoid always warming caches for the same arm.
+            arms = ("baseline", "with_lessons") if index % 2 == 0 else ("with_lessons", "baseline")
+            for arm in arms:
+                start = time.perf_counter()
+                result = {
+                    "passed": False,
+                    "error": None,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                }
+                messages = build_messages(
+                    bundle,
+                    suite.workflow,
+                    case.scope,
+                    case.input,
+                    suite.system_prompt,
+                    suite.reference_context,
+                    use_lessons=arm == "with_lessons",
+                )
+                try:
+                    response = complete(target, messages)
+                    result.update(
+                        passed=score_answer(response.text, case.expected, case.metric),
+                        prompt_tokens=response.prompt_tokens,
+                        completion_tokens=response.completion_tokens,
+                    )
+                except (
+                    urllib.error.URLError,
+                    OSError,
+                    ValueError,
+                    KeyError,
+                    IndexError,
+                    TypeError,
+                ) as exc:
+                    # Provider responses can contain customer data or secrets. Never log their text.
+                    result["error"] = type(exc).__name__
+                result["latency_ms"] = round((time.perf_counter() - start) * 1000, 3)
+                row[arm] = result
+            rows.append(row)
+        baseline, learned = _summary(rows, "baseline"), _summary(rows, "with_lessons")
+        regressions = [
+            row["id"]
+            for row in rows
+            if row["baseline"]["passed"] and not row["with_lessons"]["passed"]
+        ]
+        targets[target.name] = {
+            "model": target.model,
+            "base_url": target.base_url,
+            "baseline": baseline,
+            "with_lessons": learned,
+            "score_gain": learned["score"] - baseline["score"],
+            "new_failures": regressions,
+            "cases": rows,
+        }
+    source = targets[spec.source_target]["with_lessons"]
+    for target in targets.values():
+        learned = target["with_lessons"]
+        reasons = []
+        if learned["score"] < spec.min_score:
+            reasons.append("below_min_score")
+        if learned["errors"] or target["baseline"]["errors"]:
+            reasons.append("request_errors")
+        if learned["critical_failures"]:
+            reasons.append("critical_case_failed")
+        if target["new_failures"]:
+            reasons.append("lessons_introduced_regressions")
+        if learned["score"] + spec.max_regression + 1e-12 < source["score"]:
+            reasons.append("regressed_against_source")
+        for name, result in learned["slices"].items():
+            if result["score"] < spec.min_score:
+                reasons.append(f"slice_below_min_score:{name}")
+            if result["score"] + spec.max_regression + 1e-12 < source["slices"][name]["score"]:
+                reasons.append(f"slice_regressed_against_source:{name}")
+        target["gate_reasons"] = reasons
+        target["gate_passed"] = not reasons
+    coverage_reasons = []
+    if uncovered:
+        coverage_reasons.append("untested_lessons")
+    if all(matches.values()):
+        coverage_reasons.append("missing_out_of_scope_cases")
+    passed = not coverage_reasons and all(target["gate_passed"] for target in targets.values())
+    return {
+        "schema_version": 1,
+        "capability_digest": bundle["digest"],
+        "suite_digest": content_digest(suite.model_dump()),
+        "comparison_digest": content_digest(spec.model_dump()),
+        "evidence_kind": suite.evidence_kind,
+        "transport": transport,
+        "source_target": spec.source_target,
+        "thresholds": {"min_score": spec.min_score, "max_regression": spec.max_regression},
+        "coverage": {
+            "uncovered_lesson_ids": uncovered,
+            "out_of_scope_cases": sum(not value for value in matches.values()),
+            "gate_reasons": coverage_reasons,
+        },
+        "targets": targets,
+        "gate_passed": passed,
+        "activation_eligible": passed and transport == "http" and suite.evidence_kind == "customer",
+        "limitations": [
+            "One sample per case per arm; no statistical guarantee of generalization or retention.",
+            "Leakage detection checks normalized exact inputs, not semantic duplication.",
+            "Customer evidence labels and provider model identities are operator assertions.",
+            "Token counts and latency exclude review effort, training and hosting costs.",
+        ],
+    }

@@ -12,7 +12,7 @@ test:
 	uv run pytest -q
 
 demo:
-	uv run faraday plan examples/evaluation.yaml
+	uv run faraday learn demo .faraday/learning-demo
 
 serve:
 	uv run faraday serve

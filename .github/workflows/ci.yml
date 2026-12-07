@@ -25,3 +25,10 @@ jobs:
       - run: uv build
       - run: uv run faraday plan examples/evaluation.yaml > /tmp/evaluation-plan.json
       - run: uv run faraday plan examples/model.yaml > /tmp/model-plan.json
+      - run: uv run faraday learn demo /tmp/faraday-learning-demo
+      - name: Use an exported capability without installed packages
+        run: >-
+          python -I -S /tmp/faraday-learning-demo/owned-capability/runtime.py
+          --workflow quote-review
+          --scope '{"customer_class":"approval-required","application":"replacement-part"}'
+          --input 'A new synthetic quote'

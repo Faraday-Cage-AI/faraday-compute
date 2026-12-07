@@ -1,0 +1,190 @@
+import json
+from pathlib import Path
+from typing import Annotated
+
+import typer
+import yaml
+
+from .cli_support import handled, output
+from .config import Settings
+from .learning import LearningService
+from .learning_models import (
+    Activation,
+    CapabilitySpec,
+    ComparisonSpec,
+    ContextRequest,
+    Correction,
+    Deactivation,
+    EvaluationSuite,
+    Review,
+)
+from .portability import compare
+from .portable_runtime import matching_lessons
+
+learn = typer.Typer(help="Capture, review, evaluate and export company-owned expertise.")
+
+
+def service() -> LearningService:
+    return LearningService(Settings.from_env())
+
+
+@learn.command()
+@handled
+def record(file: Path):
+    """Record a proposed correction with its scope, lesson and source. Starts pending."""
+    output(service().record(Correction.model_validate(yaml.safe_load(file.read_text()))))
+
+
+@learn.command()
+@handled
+def corrections():
+    """Inspect pending and reviewed corrections, including their approval digests."""
+    output(service().corrections())
+
+
+@learn.command()
+@handled
+def review(
+    correction_id: str,
+    digest: Annotated[str, typer.Option()],
+    reviewer: Annotated[str, typer.Option()],
+    reject: bool = False,
+    note: str = "",
+):
+    """Approve or reject exactly the correction you reviewed."""
+    output(
+        service().review(
+            correction_id,
+            Review(
+                digest=digest,
+                reviewer=reviewer,
+                decision="reject" if reject else "approve",
+                note=note,
+            ),
+        )
+    )
+
+
+@learn.command()
+@handled
+def build(file: Path):
+    """Build a new immutable draft from a reviewed selection of correction IDs."""
+    output(service().build(CapabilitySpec.model_validate(yaml.safe_load(file.read_text()))))
+
+
+@learn.command("list")
+@handled
+def capabilities():
+    """List capability versions and their draft, active or retired state."""
+    output(service().capabilities())
+
+
+@learn.command()
+@handled
+def show(capability_id: str):
+    """Inspect a complete capability, its provenance and digest."""
+    output(service().capability(capability_id))
+
+
+@learn.command("compare")
+@handled
+def compare_models(capability_id: str, suite: Path, targets: Path):
+    """Call each configured endpoint with and without lessons; retain the comparison."""
+    svc = service()
+    report = compare(
+        svc.capability(capability_id),
+        EvaluationSuite.model_validate(yaml.safe_load(suite.read_text())),
+        ComparisonSpec.model_validate(yaml.safe_load(targets.read_text())),
+    )
+    output(svc.save_report(capability_id, report))
+    if not report["gate_passed"]:
+        raise typer.Exit(2)
+
+
+@learn.command()
+@handled
+def report(report_id: str):
+    """Read a saved comparison without rerunning inference."""
+    output(service().report(report_id))
+
+
+@learn.command()
+@handled
+def export(capability_id: str, destination: Path):
+    """Export lessons, provenance, SFT/DPO data and a standalone Python runtime."""
+    output(service().export(capability_id, destination))
+
+
+@learn.command()
+@handled
+def activate(
+    capability_id: str,
+    digest: Annotated[str, typer.Option()],
+    report_id: Annotated[str, typer.Option()],
+    reviewer: Annotated[str, typer.Option()],
+):
+    """Activate guidance after passing customer evaluations. Does not route model traffic."""
+    output(
+        service().activate(
+            capability_id, Activation(digest=digest, report_id=report_id, reviewer=reviewer)
+        )
+    )
+
+
+@learn.command()
+@handled
+def deactivate(
+    capability_id: str,
+    digest: Annotated[str, typer.Option()],
+    reviewer: Annotated[str, typer.Option()],
+    reason: Annotated[str, typer.Option()],
+):
+    """Withdraw active guidance immediately, preserving history and the reason."""
+    output(
+        service().deactivate(
+            capability_id, Deactivation(digest=digest, reviewer=reviewer, reason=reason)
+        )
+    )
+
+
+@learn.command()
+@handled
+def context(name: str, workflow: str, scope: Annotated[str, typer.Option()]):
+    """Get applicable lessons from the active version; missing scope never matches."""
+    request = ContextRequest(name=name, workflow=workflow, scope=json.loads(scope))
+    output(service().context(request.name, request.workflow, request.scope))
+
+
+@learn.command()
+@handled
+def preview(capability_id: str, scope: Annotated[str, typer.Option()]):
+    """Inspect a draft or historical version without activating it."""
+    capability = service().capability(capability_id)
+    request = ContextRequest(
+        name=capability["content"]["name"],
+        workflow=capability["content"]["workflow"],
+        scope=json.loads(scope),
+    )
+    output(
+        {
+            "status": capability["status"],
+            "digest": capability["digest"],
+            "lessons": matching_lessons(capability, request.workflow, request.scope),
+        }
+    )
+
+
+@learn.command()
+@handled
+def events(resource_id: str):
+    """Read the correction or capability audit trail."""
+    output(service().events(resource_id))
+
+
+@learn.command()
+@handled
+def demo(destination: Path):
+    """Run an isolated synthetic quoting example. No model, credentials or cloud required."""
+    from .learning_demo import run_demo
+
+    output(run_demo(destination))

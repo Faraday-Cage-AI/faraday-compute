@@ -1,18 +1,43 @@
 # Faraday Compute
 
-**Post-train, evaluate, and deploy models in your own cloud.**
+**Keep what your company teaches its AI. Evaluate it across models. Run it in your cloud.**
 
-Faraday Compute is an open foundation for customer-owned AI. The intended loop is:
+Faraday Compute is an open foundation for customer-owned learning and model infrastructure.
+Its first learning workflow is:
 
-**Customer data → post-training → evaluations → approved release → production feedback.**
+**Expert correction → reviewed, scoped lesson → independent evals → portable capability.**
 
-The initial implementation combines TRL and PEFT for training, vLLM for serving, a customer-task
-evaluation runner, and a Kubernetes control plane. Model weights, datasets, and execution stay
-in infrastructure the customer controls. Apache 2.0.
+Capture corrections with their source and applicability, compare the same task with and without
+lessons across model endpoints, and export the knowledge and a standalone runtime. The runtime
+uses Python's standard library and works without a Faraday server. Lessons are authored and
+reviewed by people; automatic lesson discovery and learning from business outcomes are future work.
 
-**Status: developer foundation.** Local tests exercise the operator, evaluation HTTP calls, and
-real SFT/DPO steps on a tiny CPU model. Live GPU training, container builds, customer-cluster
-rollout and production qualification remain unverified. [Validation details](docs/validation.md)
+The underlying stack also provides TRL/PEFT post-training, vLLM serving, and cloud-neutral Kubernetes
+plans. Model providers are explicit operator choices. There is no Faraday-hosted inference gateway.
+Apache 2.0.
+
+**Status: working developer foundation.** The bundled quoting demo uses deterministic fixtures;
+its scores demonstrate plumbing, not model quality or generalization. Local tests cover HTTP
+evaluation, export portability and tiny CPU SFT/DPO. Live model comparisons, GPU training and
+customer-cluster rollout remain unverified. [Validation details](docs/validation.md)
+
+## Run the learning demo
+
+```bash
+uv sync --locked --dev
+uv run faraday learn demo .faraday/first-learning-demo
+python3 .faraday/first-learning-demo/owned-capability/runtime.py \
+  --workflow quote-review \
+  --scope '{"customer_class":"approval-required","application":"replacement-part"}' \
+  --input 'Review a new replacement-part quote'
+```
+
+Use a new output directory on each run. The demo writes a local correction ledger, reviewed
+capability, paired comparison report, editable YAML examples and an owned export containing
+lessons, provenance, SFT/DPO data and a standalone runtime. It needs no GPU, API key or cloud.
+It leaves the capability in draft; fixture results cannot activate it.
+
+[Learning guide: connect real model endpoints and qualify a workflow](docs/company-learning.md).
 
 ## Start locally
 
@@ -46,6 +71,9 @@ The server binds to loopback. Put it behind a private TLS gateway for remote acc
 
 | Stage | Initial implementation |
 | --- | --- |
+| Company learning | Immutable corrections, digest-bound human review, exact scopes, versioned lessons and audit history |
+| Model comparison | Paired baseline/lesson runs, common reference context, critical-case and per-slice gates, exact leakage rejection |
+| Ownership | Standalone runtime, source provenance, SFT/DPO datasets, explicit activation and withdrawal of guidance |
 | Data | JSONL validation, SHA-256 versions, exact prompt leakage checks, approved-feedback export |
 | Post-training | TRL SFT and DPO with PEFT LoRA; local base model and data; adapter and merged-model output |
 | Evaluation | Exact text, substring and JSON scoring; failures, p50/p95 latency, token usage, thresholds |
@@ -54,8 +82,10 @@ The server binds to loopback. Put it behind a private TLS gateway for remote acc
 | Control plane | Typed specs, saved manifest bundles, digest-bound approval, explicit Kubernetes context, audit events |
 | Operations | Resource limits, namespace quotas, restricted Pod Security, network policies, Job deadlines and TTL |
 
-Release checks report eligibility; they do not switch production traffic. Autonomous experiment
-selection, grader generation, canary routing, and automatic retraining are [roadmap work](docs/roadmap.md).
+Model release checks report eligibility; they do not switch production traffic. Learning activation
+changes the guidance returned by the context API, and requires passing customer-labeled HTTP
+evaluations plus an exact-digest approval. Automatic lesson extraction, experiment selection,
+grader generation, canary routing and retraining are [roadmap work](docs/roadmap.md).
 
 ## Stack
 
@@ -63,6 +93,7 @@ selection, grader generation, canary routing, and automatic retraining are [road
 - **vLLM:** private OpenAI-compatible inference endpoints.
 - **Kubernetes:** cloud-neutral execution contract for training, serving and eval jobs.
 - **FastAPI + Typer + SQLite:** an inspectable operator API, CLI and local run history.
+- **Portable Python runtime:** scoped company guidance without a hosted vendor dependency.
 
 [Research and framework comparison](docs/post-training-research.md) covers TRL, Axolotl, Unsloth,
 verl, OpenRLHF, and lm-evaluation-harness, with upstream links and integration decisions.
@@ -148,6 +179,7 @@ uv run --extra training pytest -q
 ```
 
 - [Architecture and state boundaries](docs/architecture.md)
+- [Company learning and model portability](docs/company-learning.md)
 - [Training](docs/training.md) · [Evaluations](docs/evaluations.md)
 - [Cluster setup](docs/customer-cluster.md) · [Security](SECURITY.md)
 - [Roadmap](docs/roadmap.md) · [Contributing](CONTRIBUTING.md)

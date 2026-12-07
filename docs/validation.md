@@ -1,5 +1,24 @@
 # Validation boundaries
 
+Company-learning validation on December 7, 2026:
+
+- `make check`: **80 tests passed** on Python 3.12, including the existing optional tiny CPU
+  SFT/DPO smoke tests. Lint and formatting checks passed.
+- New checks exercise concurrent correction review, scope/workflow/tenant isolation, immutable
+  versions, digest integrity, fixture activation rejection, evidence binding, withdrawal and stale
+  activation prevention.
+- Paired HTTP comparisons use a local deterministic server. Tests cover credentials preflight,
+  common baseline context, redirects, provider errors, exact leakage, critical cases, slices and
+  scope coverage. These are transport and gate checks, not real-model performance measurements.
+- Exported runtime execution passed under `python -I -S`, without installed packages. Exported
+  SFT/DPO/regression files pass the existing dataset validators; file hashes are checked.
+- The CLI demo completed without cloud credentials and left its capability in draft. Its programmed
+  scores are synthetic and must not be presented as evidence of learning or model portability.
+- Source distribution and wheel builds passed. No new runtime dependency was added.
+
+Automatic lesson extraction, real-model quality gains, expert-time savings and transfer across
+actual model families remain unvalidated. No customer or cloud environment was modified.
+
 Initial development validation on December 4, 2026:
 
 The local suite passed **57 tests**, including both optional CPU training smoke tests, on Python 3.12.

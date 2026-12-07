@@ -7,6 +7,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .config import Settings
 from .kubernetes import ClusterError
+from .learning import LearningService
+from .learning_api import learning_router
 from .models import Approval, EvaluationSpec, ModelSpec, TrainingSpec
 from .service import Service
 from .store import Conflict
@@ -42,7 +44,11 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
 
     @api.exception_handler(KeyError)
     def missing(_, exc):
-        return JSONResponse(status_code=404, content={"detail": "Plan not found"})
+        return JSONResponse(status_code=404, content={"detail": "Resource not found"})
+
+    @api.exception_handler(ValueError)
+    def invalid(_, exc):
+        return JSONResponse(status_code=422, content={"detail": str(exc)})
 
     @api.exception_handler(ClusterError)
     def cluster_error(_, exc):
@@ -93,4 +99,5 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     def release_check(model_id: str, evaluation_id: str, baseline_id: str | None = None):
         return service.release_check(model_id, evaluation_id, baseline_id)
 
+    api.include_router(learning_router(LearningService(settings)))
     return api
