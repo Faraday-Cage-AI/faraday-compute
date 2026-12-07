@@ -19,15 +19,17 @@ not a shared SaaS service or an SSO implementation.
 - **Overview:** actual dataset, plan and review counts, recent plans and pending corrections.
 - **Data:** import approved JSONL/CSV, project columns, select source snapshots, map fields, configure
   group splits, verify hashes and download manifests, lineage and training/evaluation files.
-- **Training:** create bounded SFT/DPO plans and inspect their saved state.
+- **Training:** choose SFT, DPO, reward-model training or learned-reward GRPO. Select a prepared
+  dataset and reuse compute settings; infrastructure fields live under advanced settings.
 - **Evaluations:** create evaluation plans, collect results, inspect saved paired model comparisons
-  and check release eligibility. Simulated reports are identified explicitly.
+  and check release eligibility. Freeze cost assumptions and create quality/cost scorecards.
+  Simulated reports are identified explicitly.
 - **Models:** create serving plans and inspect the intended model endpoint.
 - **Reviews:** record corrections, compare original/corrected answers, approve or reject the exact
   digest, build lesson-set versions, preview scope, export bundles, activate qualified versions and
   withdraw active guidance with a reason.
-- **Deployment:** inspect instance configuration and all saved plans. Open a plan for live status,
-  audit events, manifest export, approval, submission and namespace deletion.
+- **Deployment:** save reusable compute profiles, check cluster pools/storage and render private
+  storage preparation. Open a plan for live status, audit events, manifests, approval and submission.
 - **Developer tools:** local connector, dataset-check, comparison, runtime and API commands.
 
 Search names and IDs with the header search or Cmd/Ctrl+K. Tables have filters; the sidebar collapses
@@ -54,9 +56,10 @@ on narrow screens. The logo and favicon use the existing Faraday website's `logo
 | Local Git/doc sources, large exports, local validators and offline demos | Exact commands in Developer tools | Remain host-local CLI operations; browser never supplies server paths |
 | Running a multi-endpoint comparison | CLI command from a lesson-set detail | Endpoint and credential configuration remain on the host; refresh to see results |
 
-The UI covers the existing operator API. Host-local filesystem tools and endpoint execution retain
-CLI entry points. This does not add a training queue, a cost model, managed endpoint credentials,
-canary routing, SSO or a qualified customer-VPC installer.
+The UI covers the operator API. Host-local filesystem tools and endpoint execution retain
+CLI entry points. A VPC is optional for getting started: imports, datasets, policies and saved reports
+work locally. Connect compute when ready to run private workloads. This does not add a training queue,
+managed endpoint credentials, canary routing, SSO or cloud-account provisioning.
 
 ## Data workflow
 
@@ -64,13 +67,15 @@ canary routing, SSO or a qualified customer-VPC installer.
 2. Supply a record ID field, project, origin and data-use declaration. Optional included columns
    project records before they enter the snapshot. Permission metadata is not authentication or
    proof of legal rights.
-3. **Build dataset:** choose one or more compatible source snapshots, map input/expected/entity
-   fields, and optionally map rejected answers for DPO. Choose **JSON structure** for object/array
+3. **Build dataset:** choose compatible source snapshots, review the preview and suggested
+   input/expected/entity mappings, and optionally map rejected answers for DPO or reward training.
+   Ambiguous fields are left blank. Choose **JSON structure** for object/array
    expected answers; **Exact text** expects nonempty text.
 4. Review train/dev/test counts, entity/prompt overlap and lineage. Download the exact files needed
    for training and independent evaluation.
-5. Create a plan using real pinned images and customer-cluster volumes. Move data into the configured
-   PVCs separately. Studio does not claim that a local artifact is already mounted in Kubernetes.
+5. Select **Evaluate this dataset** or **Train with these examples**. The exact file path and hash are
+   filled automatically. Reuse a compute setup and review advanced settings. Move data into the
+   configured PVCs separately; a local artifact is not already mounted in Kubernetes.
 
 Default artifact directory: `FARADAY_DATA_DIR/FARADAY_TENANT/sources` (usually `.faraday/demo/sources`).
 An explicit CLI `--store` overrides it. Standalone demos retain their requested output directory.
@@ -91,6 +96,12 @@ All operational routes require bearer authentication and return `Cache-Control: 
 | `GET /v1/learning/reports` | Latest 200 saved comparisons |
 | `POST /v1/learning/capabilities/{id}/preview` | Scoped draft/historical preview |
 | `GET /v1/learning/capabilities/{id}/export` | ZIP export with audited provenance |
+| `GET /v1/data/snapshots/{id}/preview` | Verified bounded source preview and mapping suggestions |
+| `POST/GET /v1/decisions/policies` | Immutable quality/cost assumptions |
+| `POST/GET /v1/decisions/scorecards` | Recommendations or exploratory scenarios over saved reports |
+| `POST/GET /v1/cluster/profiles` | Reusable images and storage for an explicit cluster context |
+| `GET /v1/cluster/check` | Read-only pools/storage diagnostics, never a production qualification |
+| `GET /v1/plans/{id}/preparation?profile_id=ID` | Private namespace and PVC resources; no cluster write |
 
 Static assets and OpenAPI documentation are public but contain no operator token. Studio's CSP uses
 only self-hosted scripts/styles and rejects framing. The workspace lists up to 200 artifacts and

@@ -31,6 +31,46 @@ startup window. See [Kubernetes NetworkPolicies](https://kubernetes.io/docs/conc
 
 ## Prepare a plan namespace
 
+The reusable setup reduces repeated infrastructure input. Save the pinned worker images, storage
+class and volume sizes once for an explicit context:
+
+```bash
+export FARADAY_KUBE_CONTEXT=customer-dev
+faraday cluster check
+faraday cluster profile my-cluster-profile.yaml
+faraday cluster prepare PLAN_ID PROFILE_ID > preparation.yaml
+```
+
+Start from `examples/cluster-profile.yaml.template` and replace the placeholders. Studio offers
+**Deployment → Add compute setup**, **Check cluster**, and **Prepare storage** from a plan.
+Selecting a setup in a new plan fills images and standard PVC names. Selecting a prepared dataset
+fills its exact hash and path `/datasets/DATASET_ID/FILE`. Stage files at those paths before running.
+
+`cluster check` only reads Ready labeled nodes and StorageClasses. It reports allocatable GPUs,
+not free GPU capacity, and always leaves private-deployment qualification unverified. It never
+changes the active context, write-enable flag, RBAC or cloud resources. Profiles contain no credentials.
+
+Preparation renders the plan's namespace, deny-by-default policies, quota, service account,
+configuration and namespace-local PVCs. It emits no Job, serving Deployment, public Service,
+Secret or RBAC grants. It does not apply anything. Review the output and use the exact context:
+
+```bash
+kubectl --context "$FARADAY_KUBE_CONTEXT" apply --server-side --dry-run=server -f preparation.yaml
+kubectl --context "$FARADAY_KUBE_CONTEXT" apply --server-side --field-manager=faraday-compute -f preparation.yaml
+```
+
+Dry-run validation of namespaced resources requires the namespace to exist first; on a new plan,
+prepare its namespace using the foundation instructions below before validating the rest.
+Applying PVCs can provision billable storage. Review sizes, encryption and reclaim policy first.
+Input claims start empty. Populate/restore them using the customer's approved artifact path; the
+starter does not upload from the operator machine, open an egress route or pretend empty storage
+contains a model. `WaitForFirstConsumer` storage still needs a population/binding step before
+the current Bound-PVC preflight can pass. [Persistent-volume behavior](https://kubernetes.io/docs/concepts/storage/persistent-volumes/).
+
+This is the Kubernetes layer inside an existing approved VPC. Cloud-account bootstrap, VPC/subnet
+creation, a managed artifact staging service and a customer qualification run remain separate work.
+The generated profile does not establish VPC isolation, storage encryption or production readiness.
+
 ```bash
 export FARADAY_TENANT=demo
 export FARADAY_KUBE_CONTEXT=customer-dev
@@ -59,6 +99,7 @@ The foundation's quota permits one Pod; remove temporary ingestion Pods before s
 | Model | `model_pvc` containing a complete local model/tokenizer at `model_path` | Secret named by `api_key_secret`, key `api-key` |
 | Evaluation | `dataset_pvc` containing JSONL at `dataset_path`, matching `dataset_sha256` | Same inference key in an eval-namespace Secret; target model namespace and Service |
 | Training | Read-only `base_model_pvc`, read-only `dataset_pvc`, writable `output_pvc` | Built training image; one compatible GPU |
+| GRPO training | All training volumes plus read-only `reward_model_pvc` under `/rewards/` | Verified reward manifest and feedback provenance; policy plus reward model must fit |
 
 PVC names are namespace-local. A PVC from the training namespace cannot be mounted by the model
 namespace: retain the training output and restore/copy the selected merged-model artifact into

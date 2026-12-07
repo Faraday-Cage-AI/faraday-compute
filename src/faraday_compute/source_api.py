@@ -16,6 +16,7 @@ from .learning_models import Actor, Contract, Name
 from .source_data import SourceStore
 from .source_demo import run_data_demo
 from .source_models import DatasetSpec, SourceSpec
+from .source_preview import preview_source
 
 
 class UploadSource(Contract):
@@ -82,6 +83,7 @@ def data_router(settings: Settings) -> APIRouter:
             "apply_enabled": settings.apply_enabled,
             "network_policy_verified": settings.network_policy_verified,
             "cluster_configured": bool(settings.context),
+            "cluster_context": settings.context or None,
         }
 
     @router.get("/artifacts/{kind}/{identifier}")
@@ -102,6 +104,13 @@ def data_router(settings: Settings) -> APIRouter:
             media_type="application/octet-stream",
             headers={"Cache-Control": "no-store"},
         )
+
+    @router.get("/snapshots/{identifier}/preview")
+    def preview(identifier: str):
+        try:
+            return preview_source(store, identifier)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Source snapshot not found") from exc
 
     def import_content(body: UploadSource):
         with tempfile.TemporaryDirectory(prefix="faraday-import-") as temporary:

@@ -1507,3 +1507,152 @@ footer,
     visibility: visible;
   }
 }
+
+.workflow-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0 0 28px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: white;
+}
+.workflow-step {
+  position: relative;
+  display: grid;
+  gap: 8px;
+  text-align: left;
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-radius: 0;
+  padding: 22px;
+  background: transparent;
+  min-width: 0;
+}
+.workflow-step:last-child {
+  border-right: 0;
+}
+.workflow-step:hover {
+  background: #f4f7fc;
+}
+.workflow-step strong {
+  font-size: 15px;
+}
+.workflow-step small {
+  color: #697586;
+  font-weight: 400;
+  line-height: 1.5;
+}
+.workflow-step svg {
+  position: absolute;
+  right: 20px;
+  top: 21px;
+  width: 16px;
+  height: 16px;
+  color: #8390a3;
+}
+.step-number {
+  color: #637da4;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.method-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin: 0 0 28px;
+}
+.method-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  text-align: left;
+  padding: 22px;
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.method-card:first-child {
+  border-color: #b9ccea;
+  background: #f6f9ff;
+}
+.method-card:hover {
+  border-color: #7e9bc6;
+  box-shadow: 0 4px 14px #172b4d0a;
+}
+.method-card strong {
+  font-size: 20px;
+  letter-spacing: -0.5px;
+}
+.method-card > span:not(.method-kicker) {
+  font-size: 13px;
+  color: #697586;
+  line-height: 1.65;
+  font-weight: 400;
+  flex: 1;
+}
+.method-card .method-kicker {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: #647795;
+}
+.method-card small {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #294e82;
+}
+.method-card svg {
+  width: 17px;
+  height: 17px;
+}
+.method-note {
+  background: #f3f6fb;
+  border: 1px solid #dce5f0;
+  border-radius: 8px;
+  padding: 15px;
+  margin: 0 0 20px;
+  color: #3e526f;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.method-note p {
+  margin: 6px 0 0;
+}
+.preview-table td {
+  max-width: 230px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+label[hidden] {
+  display: none;
+}
+@media (max-width: 1100px) {
+  .method-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .workflow-step {
+    padding: 18px 14px;
+  }
+}
+@media (max-width: 650px) {
+  .workflow-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .workflow-step:nth-child(2) {
+    border-right: 0;
+  }
+  .workflow-step:nth-child(-n + 2) {
+    border-bottom: 1px solid var(--border);
+  }
+  .method-grid {
+    grid-template-columns: 1fr;
+  }
+  .method-card {
+    gap: 10px;
+    padding: 18px;
+  }
+}

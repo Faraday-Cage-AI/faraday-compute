@@ -29,7 +29,7 @@ def test_only_approved_feedback_is_exported_and_never_overwritten(tmp_path):
         prepare_feedback(Path("examples/datasets/feedback.jsonl"), destination)
 
 
-@pytest.mark.parametrize("method", ["sft", "dpo"])
+@pytest.mark.parametrize("method", ["sft", "dpo", "reward"])
 def test_real_trl_training_on_tiny_local_model(tmp_path, method):
     pytest.importorskip("trl")
     from tokenizers import Tokenizer
@@ -83,9 +83,36 @@ def test_real_trl_training_on_tiny_local_model(tmp_path, method):
         "batch_size": 1,
         "gradient_accumulation_steps": 1,
     }
+    if method == "reward":
+        config.update(feedback_origin="synthetic", feedback_ref="local randomized CPU smoke test")
     report = train(config)
     assert report["steps"] == 2 and math.isfinite(report["training_loss"])
     assert (tmp_path / "output/merged/config.json").exists()
     assert (tmp_path / "output/adapter/adapter_model.safetensors").exists()
     with pytest.raises(ValueError, match="empty"):
         train(config)
+    if method == "reward":
+        from faraday_compute.reward_artifact import verify_reward
+
+        reward = tmp_path / "output/merged"
+        manifest = verify_reward(reward, report["reward_model_sha256"])
+        assert manifest["dataset_sha256"] == config["dataset_sha256"]
+        prompts = tmp_path / "prompts.jsonl"
+        prompts.write_text(json.dumps({"prompt": "hello "}) + "\n")
+        rl_config = {
+            **config,
+            "method": "grpo",
+            "output_path": str(tmp_path / "rl-output"),
+            "dataset_path": str(prompts),
+            "dataset_sha256": hashlib.sha256(prompts.read_bytes()).hexdigest(),
+            "reward_model_path": str(reward),
+            "reward_model_sha256": report["reward_model_sha256"],
+            "gradient_accumulation_steps": 2,
+            "num_generations": 2,
+            "max_completion_length": 4,
+            "kl_beta": 0.04,
+        }
+        rl_report = train(rl_config)
+        assert rl_report["steps"] == 2 and math.isfinite(rl_report["training_loss"])
+        assert rl_report["learning_kind"] == "synthetic_reward_rl"
+        assert (tmp_path / "rl-output/merged/model.safetensors").exists()

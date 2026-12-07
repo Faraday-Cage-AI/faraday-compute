@@ -267,6 +267,8 @@
         <fieldset>
           <legend>Source snapshots</legend>
           <div id="snapshot-options" class="choice-list"></div>
+          <div id="mapping-preview" aria-live="polite"></div>
+          <datalist id="field-options"></datalist>
         </fieldset>
         <label
           >Dataset name<input
@@ -279,21 +281,27 @@
           <label
             >Input field<input
               name="input_field"
+              list="field-options"
               value="input"
               required /></label
           ><label
             >Expected answer field<input
               name="target_field"
+              list="field-options"
               value="expected"
               required /></label
           ><label
             >Entity group field<input
               name="group_field"
+              list="field-options"
               value="entity"
               required /></label
           ><label
             >Rejected answer field <span class="optional">Optional</span
-            ><input name="rejected_field" placeholder="For DPO training"
+            ><input
+              name="rejected_field"
+              list="field-options"
+              placeholder="For DPO or reward training"
           /></label>
         </div>
         <label

@@ -54,6 +54,9 @@ const state = {
   corrections: [],
   capabilities: [],
   reports: [],
+  policies: [],
+  scorecards: [],
+  profiles: [],
   schemas: {},
   selected: null,
   dataTab: "snapshots",
@@ -235,9 +238,11 @@ function overview() {
   return (
     heading(
       "Overview",
-      "Datasets, plans and reviews in this workspace.",
-      button(`${icon("plus")} Import source`, "import", "", "primary"),
+      "Build a model for your work. Start with a few good examples.",
+      button("Try with sample data", "demo") +
+        button(`${icon("plus")} Add examples`, "import", "", "primary"),
     ) +
+    workflowSteps() +
     `<div class="stats">${stat("Datasets", art("datasets").length, `${art("snapshots").length} source snapshots`, "data")}${stat("Training plans", plansOf("training").length, `${plansOf("training").filter((p) => p.status === "submitted").length} submitted to cluster`, "training")}${stat("Evaluation plans", plansOf("evaluation").length, `${state.reports.length} saved comparison ${state.reports.length === 1 ? "report" : "reports"}`, "evals")}${stat("Pending reviews", pending.length, `${state.capabilities.filter((c) => c.status === "active").length} active lesson sets`, "reviews")}</div>` +
     `<div class="quick-actions">${[
       ["data", "Build a dataset", "Map fields and split examples", "build", ""],
@@ -301,7 +306,8 @@ function workloadPage(kind) {
     model: "Models",
   }[kind];
   const descriptions = {
-    training: "SFT and DPO training plans. Set limits before submitting a job.",
+    training:
+      "Teach with examples, learn preferences, or improve with a reward model.",
     evaluation: "Evaluation plans and saved model comparisons.",
     model: "Model serving plans and their deployment state.",
   };
@@ -321,14 +327,16 @@ function workloadPage(kind) {
           "primary",
         ),
     ) +
+    (kind === "training" ? trainingMethods() : "") +
     `<div class="toolbar"><span class="muted">${plansOf(kind).length} ${plansOf(kind).length === 1 ? "plan" : "plans"}</span>${filterControl("Filter plans by name or ID")}</div><div class="panel" id="filtered-table">${planTable(filteredPlans)}</div>` +
     (kind === "evaluation"
       ? panel(
           "Model comparisons",
           reportTable(state.reports),
-          button("Compare models", "compare-help"),
+          button("Set cost assumptions", "new-policy") +
+            button("Compare models", "compare-help"),
           state.reports.length,
-        )
+        ) + decisionPanel()
       : "")
   );
 }
@@ -391,9 +399,14 @@ function deploymentPage() {
     heading(
       "Deployment",
       "Review cluster configuration, workload state and release gates.",
-      button("Release check", "release-check"),
+      button("Check cluster", "cluster-check") +
+        button("Add compute setup", "new-profile", "", "primary"),
     ) +
-    `<div class="two-col equal">${panel("Instance configuration", `<div class="panel-body">${readiness()}<p class="inline-note">These settings do not verify GPU availability, storage, TLS or network isolation.</p></div>`)}${panel("Workload controls", '<div class="panel-body"><h3>Review → approve → submit</h3><p class="muted">Open a plan to inspect its manifest, approve its digest and submit it to the configured cluster. Status and results are fetched on request.</p><p class="muted">Release checks report eligibility. They do not switch production traffic.</p><a class="text-button" href="https://github.com/Faraday-Cage-AI/faraday-compute/blob/codex/portable-company-learning/docs/customer-cluster.md" target="_blank" rel="noreferrer">Cluster setup guide ↗</a></div>')}</div>${panel("All plans", planTable(state.plans, true), "", state.plans.length)}`
+    panel(
+      "Compute setups",
+      `<div class="panel-body"><p>Configure images and storage once. Reuse them when creating a training, evaluation or serving plan.</p>${state.profiles.length ? state.profiles.map((p) => `<div class="file-row"><div><strong>${esc(p.content.name)}</strong><small>${esc(p.content.context)} · ${esc(p.content.storage_class)}</small></div>${badge("not verified")}</div>`).join("") : '<p class="hint">Set FARADAY_KUBE_CONTEXT on your operator host, then add a setup. Credentials stay on that host.</p>'}<div id="cluster-output" aria-live="polite"></div></div>`,
+    ) +
+    `<div class="two-col equal">${panel("Instance configuration", `<div class="panel-body">${readiness()}<p class="inline-note">These settings do not verify GPU availability, storage, TLS or network isolation.</p></div>`)}${panel("Workload controls", '<div class="panel-body"><h3>Review → approve → submit</h3><p class="muted">Open a plan to inspect its manifest, approve its digest and submit it to the configured cluster. Status and results are fetched on request.</p><p class="muted">Release checks report eligibility. They do not switch production traffic.</p><a class="text-button" href="https://github.com/Faraday-Cage-AI/faraday-compute/blob/main/docs/customer-cluster.md" target="_blank" rel="noreferrer">Cluster setup guide ↗</a></div>')}</div>${panel("All plans", planTable(state.plans, true), "", state.plans.length)}`
   );
 }
 const snippets = {
@@ -477,17 +490,29 @@ function render() {
 }
 async function refresh() {
   const epoch = state.epoch;
-  const [workspace, plans, corrections, capabilities, reports, schema] =
-    await Promise.all([
-      api("/v1/data/workspace"),
-      api("/v1/plans"),
-      api("/v1/learning/corrections"),
-      api("/v1/learning/capabilities"),
-      api("/v1/learning/reports"),
-      Object.keys(state.schemas).length
-        ? Promise.resolve(null)
-        : api("/openapi.json"),
-    ]);
+  const [
+    workspace,
+    plans,
+    corrections,
+    capabilities,
+    reports,
+    policies,
+    scorecards,
+    profiles,
+    schema,
+  ] = await Promise.all([
+    api("/v1/data/workspace"),
+    api("/v1/plans"),
+    api("/v1/learning/corrections"),
+    api("/v1/learning/capabilities"),
+    api("/v1/learning/reports"),
+    api("/v1/decisions/policies"),
+    api("/v1/decisions/scorecards"),
+    api("/v1/cluster/profiles"),
+    Object.keys(state.schemas).length
+      ? Promise.resolve(null)
+      : api("/openapi.json"),
+  ]);
   if (epoch !== state.epoch) return;
   Object.assign(state, {
     workspace,
@@ -495,6 +520,9 @@ async function refresh() {
     corrections,
     capabilities,
     reports,
+    policies,
+    scorecards,
+    profiles,
     updated: Date.now(),
   });
   if (schema) state.schemas = schema.components.schemas;
@@ -532,6 +560,22 @@ function eventsHTML(events) {
         .join("")
     : '<p class="muted">No events recorded.</p>';
 }
+function dataPermissions(manifest) {
+  const policy = manifest.policy || manifest.source?.policy;
+  const sources = manifest.sources || [manifest.source];
+  return `<details><summary>Data permissions & sources</summary>${kv([
+    ["Tenant", esc(policy.tenant)],
+    ["Permitted principals", esc(policy.principals.join(", "))],
+  ])}${sources.map((source) => `<div class="file-row"><div><strong>${esc(source.name)}</strong><small>Approved by ${esc(source.policy.approved_by)} · ${esc(source.policy.allowed_uses.join(", "))}</small><p class="hint">${esc(source.policy.rights_ref)}</p></div></div>`).join("")}<p class="hint">These are recorded data-use approvals. This instance uses an operator token; per-user enterprise access control is not enabled.</p></details>`;
+}
+function trainingBudget(plan) {
+  if (plan.spec.kind !== "training") return "";
+  const budget = plan.spec.compute_budget;
+  if (!budget)
+    return '<p class="method-note">Add a compute budget in a new plan before submitting training. This draft can be reviewed now.</p>';
+  const estimate = (budget.gpu_hourly_usd * plan.spec.timeout_seconds) / 3600;
+  return `<div class="method-note"><strong>Up to $${estimate.toFixed(2)} estimated job compute · $${budget.max_compute_usd.toFixed(2)} budget</strong><p>Based on your GPU rate and job deadline. Storage, idle cluster costs and termination delays are separate.</p></div>`;
+}
 async function inspectArtifact(kind, id) {
   const m = await api(`/v1/data/artifacts/${kind}/${id}`);
   state.selected = { type: "artifact", kind, id, record: m };
@@ -557,8 +601,14 @@ async function inspectArtifact(kind, id) {
             ["Records", esc(m.record_count)],
             ["Source type", esc(m.source.kind)],
           ]),
-    ])}<div class="section-title"><h3>Files</h3>${button("Verify integrity", "verify-artifact", "", "text-button")}</div>${["manifest.json", ...Object.keys(m.files)].map((name) => `<div class="file-row"><span class="mono">${esc(name)}</span>${button("Download", "download", `data-file="${esc(name)}"`, "text-button")}</div>`).join("")}${rawDetails(m, "Manifest")}`,
+    ])}${kind === "datasets" ? `<div class="button-row">${button("Evaluate this dataset", "new-plan", `data-kind="evaluation" data-dataset="${id}"`, "primary")}${button("Train with these examples", "new-plan", `data-kind="training" data-dataset="${id}"`)}</div><p class="hint">Compare the base model first. Training can wait if it already passes.</p>` : button("Prepare these examples", "build", `data-id="${id}"`, "primary")}<div id="source-preview"></div><div class="section-title"><h3>Files</h3>${button("Verify integrity", "verify-artifact", "", "text-button")}</div>${["manifest.json", ...Object.keys(m.files)].map((name) => `<div class="file-row"><span class="mono">${esc(name)}</span>${button("Download", "download", `data-file="${esc(name)}"`, "text-button")}</div>`).join("")}${dataPermissions(m)}${rawDetails(m, "Manifest")}`,
   );
+  if (kind === "snapshots") {
+    const preview = await api(`/v1/data/snapshots/${id}/preview`);
+    if (state.selected?.id === id && $("#source-preview"))
+      $("#source-preview").innerHTML =
+        `<div class="section-title"><h3>Preview</h3></div>${previewTable(preview)}`;
+  }
 }
 async function inspectPlan(id) {
   const p = await api(`/v1/plans/${id}`);
@@ -567,7 +617,7 @@ async function inspectPlan(id) {
   showDetail(
     p.spec.name,
     `${p.spec.kind} plan`,
-    `${badge(p.status)}${kv([["Plan ID", `<span class="mono">${p.id}</span>`], ["Cluster context", esc(p.target_context || "Not configured")], ["Namespace", `<span class="mono">${esc(p.namespace)}</span>`], ["Digest", `<span class="mono">${p.digest}</span>`], ["Created", esc(timestamp(p.created_at))], ...(p.endpoint ? [["Planned endpoint", `<span class="mono">${esc(p.endpoint)}</span>`]] : [])])}<div class="button-row">${button("Check live status", "observe-plan")}${p.spec.kind === "evaluation" ? button("Collect results", "results-plan") : ""}${button("Audit trail", "events-plan")}${button("Download YAML", "yaml-plan")}${button("Foundation YAML", "foundation-plan")}</div><div id="plan-output" class="detail-section" aria-live="polite"></div><details><summary>Configuration</summary><pre class="code">${esc(json(p.spec))}</pre></details><details><summary>Kubernetes manifest (${p.manifests.length} resources)</summary><pre class="code">${esc(json(p.manifests))}</pre></details><div class="detail-actions">${p.status === "draft" ? button("Review and approve", "approve-plan", "", "primary") : ""}${p.status === "approved" ? button("Submit to cluster", "apply-plan", writable ? "" : 'disabled title="Cluster writes are disabled"', "primary") : ""}${button("Delete namespace", "delete-plan", writable ? "" : 'disabled title="Cluster writes are disabled"', "danger")}</div>${!writable ? '<p class="inline-note">Cluster writes are disabled on this instance. Approval saves a decision; it does not start the workload.</p>' : ""}`,
+    `${badge(p.status)}${trainingBudget(p)}${kv([["Plan ID", `<span class="mono">${p.id}</span>`], ["Cluster context", esc(p.target_context || "Not configured")], ["Namespace", `<span class="mono">${esc(p.namespace)}</span>`], ["Digest", `<span class="mono">${p.digest}</span>`], ["Created", esc(timestamp(p.created_at))], ...(p.endpoint ? [["Planned endpoint", `<span class="mono">${esc(p.endpoint)}</span>`]] : [])])}<div class="button-row">${button("Check live status", "observe-plan")}${p.spec.kind === "evaluation" ? button("Collect results", "results-plan") : ""}${button("Audit trail", "events-plan")}${button("Download YAML", "yaml-plan")}${button("Foundation YAML", "foundation-plan")}${button("Prepare storage", "prepare-plan")}</div><div id="plan-output" class="detail-section" aria-live="polite"></div><details><summary>Configuration</summary><pre class="code">${esc(json(p.spec))}</pre></details><details><summary>Kubernetes manifest (${p.manifests.length} resources)</summary><pre class="code">${esc(json(p.manifests))}</pre></details><div class="detail-actions">${p.status === "draft" ? button("Review and approve", "approve-plan", "", "primary") : ""}${p.status === "approved" ? button("Submit to cluster", "apply-plan", writable ? "" : 'disabled title="Cluster writes are disabled"', "primary") : ""}${button("Delete namespace", "delete-plan", writable ? "" : 'disabled title="Cluster writes are disabled"', "danger")}</div>${!writable ? '<p class="inline-note">Cluster writes are disabled on this instance. Approval saves a decision; it does not start the workload.</p>' : ""}`,
   );
 }
 async function inspectCorrection(id) {
@@ -637,7 +687,7 @@ async function inspectReport(id) {
       )
       .join(
         "",
-      )}<p class="inline-note">${esc(r.coverage.gate_reasons.join(", "))}</p>${button("Download report", "download-report")}${rawDetails(r, "Complete report and per-case results")}`,
+      )}<p class="inline-note">${esc(r.coverage.gate_reasons.join(", "))}</p><div class="button-row">${button("Compare quality & cost", "assess", "", "primary")}${button("Download report", "download-report")}</div>${rawDetails(r, "Complete report and per-case results")}`,
   );
 }
 function field(f) {
@@ -665,6 +715,7 @@ function parseFields(form, fields) {
   const fd = new FormData(form),
     result = {};
   for (const f of fields) {
+    if (form.elements.namedItem(f.name)?.disabled) continue;
     if (f.type === "choices") {
       result[f.name] = fd.getAll(f.name);
       continue;
@@ -695,6 +746,7 @@ function openForm(
 ) {
   if (!requireConnection()) return;
   const form = $("#action-form");
+  delete form.dataset.planKind;
   form.reset();
   form.querySelector(".form-error").textContent = "";
   $("#action-title").textContent = title;
@@ -739,7 +791,506 @@ const confirmation = (label) => ({
   type: "checkbox",
   required: true,
 });
+const trainingOptions = {
+  sft: {
+    title: "Learn from examples · SFT",
+    short: "Examples",
+    text: "Start here. Teach a model using inputs and your best answers.",
+    file: "train.sft.jsonl",
+  },
+  dpo: {
+    title: "Learn preferences · DPO",
+    short: "Preferences",
+    text: "Use preferred and rejected answers. No separate reward model is needed.",
+    file: "train.dpo.jsonl",
+  },
+  reward: {
+    title: "Train a reward model",
+    short: "Reward model",
+    text: "Learn a scoring model from reviewed preference pairs. This is the first stage of RLHF.",
+    file: "train.dpo.jsonl",
+  },
+  grpo: {
+    title: "Improve with rewards · GRPO",
+    short: "RLHF",
+    text: "Generate answers and improve against your trained reward model. Human feedback provenance is required to label a run RLHF.",
+    file: "train.rl.jsonl",
+  },
+};
+function workflowSteps() {
+  return `<div class="workflow-strip" aria-label="Build workflow">${[
+    [
+      "01",
+      "Add examples",
+      art("snapshots").length
+        ? `${art("snapshots").length} sources ready`
+        : "CSV, JSONL, code or documents",
+      "data",
+    ],
+    [
+      "02",
+      "Compare models",
+      state.reports.length
+        ? `${state.reports.length} reports to review`
+        : "Measure quality and cost first",
+      "evals",
+    ],
+    ["03", "Improve if needed", "Examples, preferences or rewards", "training"],
+    [
+      "04",
+      "Deploy privately",
+      "Optional · connect compute later",
+      "deployment",
+    ],
+  ]
+    .map(
+      ([n, title, description, page]) =>
+        `<button data-page="${page}" class="workflow-step"><span class="step-number">${n}</span><strong>${title}</strong><small>${esc(description)}</small>${icon("arrow")}</button>`,
+    )
+    .join("")}</div>`;
+}
+function trainingMethods() {
+  return `<div class="method-grid">${Object.entries(trainingOptions)
+    .map(
+      ([method, item], i) =>
+        `<button class="method-card" data-action="new-plan" data-kind="training" data-method="${method}"><span class="method-kicker">${i < 2 ? (i === 0 ? "START HERE" : "PREFERENCE TUNING") : "RLHF · STAGE " + (i - 1)}</span><strong>${esc(item.short)}</strong><span>${esc(item.text)}</span><small>${esc(method.toUpperCase())} ${icon("arrow")}</small></button>`,
+    )
+    .join("")}</div>`;
+}
+function updateTrainingFields() {
+  const form = $("#action-form");
+  if (form.dataset.planKind !== "training") return;
+  const method = form.elements.method.value;
+  $("#training-explanation").textContent = trainingOptions[method].text;
+  for (const [key, active] of Object.entries({
+    reward_model_pvc: method === "grpo",
+    reward_model_path: method === "grpo",
+    reward_model_sha256: method === "grpo",
+    num_generations: method === "grpo",
+    max_completion_length: method === "grpo",
+    kl_beta: method === "grpo",
+    feedback_origin: method === "reward",
+    feedback_ref: method === "reward",
+  })) {
+    const input = form.elements[key];
+    input.disabled = !active;
+    input.required = active;
+    input.closest("label").hidden = !active;
+  }
+}
+async function usePreparedDataset() {
+  const form = $("#action-form"),
+    id = form.elements.prepared_dataset?.value;
+  if (!id) return;
+  const kind = form.dataset.planKind;
+  const method = form.elements.method?.value || "sft";
+  const file =
+    kind === "evaluation" ? "test.eval.jsonl" : trainingOptions[method].file;
+  const m = await api(`/v1/data/artifacts/datasets/${id}`);
+  // A request for the previous selection must not overwrite a newer one.
+  if (
+    form.elements.prepared_dataset?.value !== id ||
+    form.dataset.planKind !== kind ||
+    (form.elements.method?.value || "sft") !== method
+  )
+    return;
+  if (!m.files[file]) {
+    form.elements.dataset_path.value = "";
+    form.elements.dataset_sha256.value = "";
+    throw new Error(
+      `${file} is missing. ${method === "grpo" ? "Rebuild the dataset to export training-only prompts." : "Build with a rejected answer field to use preferences."}`,
+    );
+  }
+  form.elements.dataset_path.value = `/datasets/${id}/${file}`;
+  form.elements.dataset_sha256.value = m.files[file];
+  if (form.elements.metric) form.elements.metric.value = m.spec.metric;
+}
+async function suggestFields() {
+  const form = $("#build-form");
+  const ids = [...form.querySelectorAll('[name="snapshot_ids"]:checked')].map(
+    (e) => e.value,
+  );
+  const key = ids.join(",");
+  form.dataset.previewKey = key;
+  $("#mapping-preview").innerHTML =
+    '<p class="hint">Reading source fields…</p>';
+  if (!ids.length) {
+    $("#mapping-preview").textContent =
+      "Select a source to preview its fields.";
+    return;
+  }
+  const previews = await Promise.all(
+    ids.map((id) => api(`/v1/data/snapshots/${id}/preview`)),
+  );
+  if (form.dataset.previewKey !== key) return;
+  const shared = previews[0].fields.filter((f) =>
+    previews.every((p) => p.fields.some((other) => other.path === f.path)),
+  );
+  $("#field-options").innerHTML = shared
+    .map(
+      (f) =>
+        `<option value="${esc(f.path)}">${esc(f.types.join(", "))}</option>`,
+    )
+    .join("");
+  for (const role of [
+    "input_field",
+    "target_field",
+    "group_field",
+    "rejected_field",
+  ]) {
+    const guess = previews[0].suggestions[role];
+    form.elements[role].value =
+      guess && previews.every((p) => p.suggestions[role] === guess)
+        ? guess
+        : "";
+  }
+  const metric = previews[0].suggestions.metric;
+  if (metric && previews.every((p) => p.suggestions.metric === metric))
+    form.elements.metric.value = metric;
+  $("#mapping-preview").innerHTML =
+    `<p class="hint">Suggested from up to 50 records per source. Review each field, especially the entity group.</p><details><summary>Preview first records</summary>${previewTable(previews[0])}</details>`;
+}
+function previewTable(preview) {
+  const fields = preview.fields.slice(0, 8);
+  return `<div class="table-wrap preview-table"><table><thead><tr>${fields.map((f) => `<th>${esc(f.path)}</th>`).join("")}</tr></thead><tbody>${preview.sample.map((row) => `<tr>${fields.map((f) => `<td>${esc(row[f.path])}</td>`).join("")}</tr>`).join("")}</tbody></table></div><p class="hint">Up to 5 records, 8 columns and 500 characters per cell shown. Full files remain available for download.</p>`;
+}
+function decisionPanel() {
+  const cards = state.scorecards
+    .map(
+      (r) =>
+        `<div class="file-row"><div><button class="row-button" data-action="scorecard" data-id="${r.id}">${esc(r.content.name)}</button><small>${esc(labelStatus(r.content.recommendation.action))}</small></div>${badge(r.content.transport === "fixture" ? "Simulated" : r.content.evidence_kind)}</div>`,
+    )
+    .join("");
+  const policies = state.policies
+    .map(
+      (p) =>
+        `<button class="text-button" data-action="policy" data-id="${p.id}">${esc(p.content.name)} · ${short(p.id)}</button>`,
+    )
+    .join("");
+  return panel(
+    "Quality & cost",
+    `<div class="panel-body"><p>Compare cost per successful task, including training, idle compute and human review.</p>${cards || '<p class="hint">Set assumptions before testing, then open a report to create a scorecard.</p>'}<div class="button-row">${policies}</div></div>`,
+    button("Set cost assumptions", "new-policy"),
+  );
+}
+function newProfile() {
+  const fields = [
+    slugField("name", "Setup name"),
+    { name: "storage_class", label: "Storage class", required: true },
+  ];
+  for (const [name, label] of [
+    ["training_image", "Training image"],
+    ["evaluation_image", "Evaluation image"],
+    ["serving_image", "Serving image"],
+  ])
+    fields.push({
+      name,
+      label,
+      placeholder: "private-registry/image@sha256:…",
+      hint: "Use an image you built and pinned. Leave unused workload types empty.",
+    });
+  for (const [name, label, value] of [
+    ["weights_gib", "Model volume size (GiB)", 100],
+    ["dataset_gib", "Dataset volume size (GiB)", 10],
+    ["output_gib", "Output volume size (GiB)", 100],
+  ])
+    fields.push({
+      name,
+      label,
+      value,
+      type: "number",
+      min: 1,
+      max: 16384,
+      required: true,
+      advanced: true,
+    });
+  openForm(
+    "Add compute setup",
+    `Saved for ${state.workspace.cluster_context || "the operator's explicit context"}. This stores configuration only. It creates no cloud resources.`,
+    fields,
+    "Save setup",
+    async (v) => {
+      await post("/v1/cluster/profiles", v);
+      await refresh();
+      navigate("deployment");
+      notify("Compute setup saved.");
+    },
+  );
+}
+function preparePlan() {
+  const plan = state.selected.record;
+  const profiles = state.profiles.filter(
+    (p) => p.content.context === plan.target_context,
+  );
+  if (!profiles.length) {
+    notify("Add a compute setup for this plan's cluster context first.", true);
+    return;
+  }
+  openForm(
+    "Prepare private storage",
+    "Download namespace, isolation and storage resources for review. Input volumes must be populated before submission.",
+    [
+      {
+        name: "profile_id",
+        label: "Compute setup",
+        required: true,
+        options: profiles.map((p) => ({ value: p.id, label: p.content.name })),
+      },
+    ],
+    "Download preparation",
+    async (v) => {
+      const r = await api(
+        `/v1/plans/${plan.id}/preparation?profile_id=${encodeURIComponent(v.profile_id)}`,
+      );
+      saveBlob(
+        new Blob(
+          [json({ apiVersion: "v1", kind: "List", items: r.resources })],
+          { type: "application/json" },
+        ),
+        `${plan.id}-preparation.json`,
+      );
+      notify("Preparation downloaded. No cluster resources changed.");
+    },
+  );
+}
+function newPolicy(report = null) {
+  const targets = report
+    ? Object.entries(report.targets)
+    : [
+        ["frontier-api", {}],
+        ["private-model", {}],
+      ];
+  const fields = [
+    slugField("name", "Comparison name"),
+    {
+      name: "price_date",
+      label: "Price date",
+      type: "date",
+      value: new Date().toISOString().slice(0, 10),
+      required: true,
+    },
+    {
+      name: "price_source",
+      label: "Price source",
+      placeholder: "Provider price page or your compute quote",
+      required: true,
+    },
+    {
+      name: "monthly_tasks",
+      label: "Tasks per month",
+      type: "number",
+      value: 10000,
+      min: 1,
+      required: true,
+    },
+    {
+      name: "min_score",
+      label: "Minimum pass rate",
+      type: "number",
+      value: 0.9,
+      min: 0,
+      max: 1,
+      step: 0.01,
+      required: true,
+    },
+    {
+      name: "min_samples",
+      label: "Minimum test cases",
+      type: "number",
+      value: 30,
+      min: 1,
+      required: true,
+    },
+  ];
+  for (let i = 0; i < targets.length; i++) {
+    const prefix = `Model ${i + 1}`;
+    fields.push(
+      slugField(`m${i}.target`, `${prefix} · target name`, targets[i][0]),
+      {
+        name: `m${i}.model`,
+        label: `${prefix} · model ID`,
+        value: targets[i][1].model || "",
+        required: true,
+      },
+      {
+        name: `m${i}.model_revision`,
+        label: `${prefix} · exact version`,
+        value: targets[i][1].model_revision || "",
+        required: true,
+      },
+      {
+        name: `m${i}.category`,
+        label: `${prefix} · type`,
+        options: [
+          { value: "frontier_api", label: "Frontier API" },
+          { value: "open_base", label: "Open base model" },
+          { value: "tuned_model", label: "Tuned model" },
+        ],
+        value: i ? "open_base" : "frontier_api",
+        required: true,
+      },
+    );
+    for (const [key, label] of [
+      ["input_usd_per_million", "Input price / 1M tokens ($)"],
+      ["output_usd_per_million", "Output price / 1M tokens ($)"],
+    ])
+      fields.push({
+        name: `m${i}.${key}`,
+        label: `${prefix} · ${label}`,
+        type: "number",
+        min: 0,
+        step: "any",
+        required: true,
+        hint: "Enter 0 for dedicated compute, then add its costs below.",
+      });
+    for (const [key, label, value] of [
+      ["retry_factor", "Attempts per task", 1],
+      ["scoring_usd_per_attempt", "Scoring cost per attempt ($)", 0],
+      ["gpu_hourly_usd", "GPU price per hour ($)", 0],
+      ["gpu_count", "GPUs", 0],
+      ["provisioned_hours_per_month", "Provisioned hours / month", 0],
+      ["productive_hours_per_month", "Productive hours / month", 0],
+      ["other_monthly_usd", "Other operations / month ($)", 0],
+      ["training_usd", "Training cost ($)", 0],
+      ["amortization_tasks", "Tasks sharing training cost", 10000],
+      ["review_minutes_baseline", "Review minutes without lessons", 0],
+      ["review_minutes_with_lessons", "Review minutes with lessons", 0],
+      ["reviewer_hourly_usd", "Reviewer hourly rate ($)", 0],
+    ])
+      fields.push({
+        name: `m${i}.${key}`,
+        label: `${prefix} · ${label}`,
+        type: "number",
+        min: key === "amortization_tasks" || key === "retry_factor" ? 1 : 0,
+        step: "any",
+        value,
+        advanced: true,
+      });
+  }
+  fields.push(
+    {
+      name: "max_p95_ms",
+      label: "p95 latency limit (ms)",
+      type: "number",
+      min: 1,
+      advanced: true,
+    },
+    {
+      name: "max_usd_per_success",
+      label: "Cost limit per success ($)",
+      type: "number",
+      min: 0,
+      step: "any",
+      advanced: true,
+    },
+    confirmation(
+      "I reviewed the cost inputs, including compute, retries and review time.",
+    ),
+  );
+  openForm(
+    "Set comparison assumptions",
+    "Save quality thresholds and costs before the final test. Unknown prices must be filled in; zero means you explicitly expect no charge.",
+    fields,
+    "Save assumptions",
+    async (v) => {
+      const models = targets.map((_, i) =>
+        Object.fromEntries(
+          Object.entries(v)
+            .filter(([k]) => k.startsWith(`m${i}.`))
+            .map(([k, value]) => [k.slice(3), value]),
+        ),
+      );
+      const body = Object.fromEntries(
+        Object.entries(v).filter(
+          ([k]) => !/^m\d+\./.test(k) && k !== "confirmed",
+        ),
+      );
+      const p = await post("/v1/decisions/policies", {
+        ...body,
+        models,
+        assumptions_reviewed: v.confirmed,
+      });
+      await refresh();
+      if (report) {
+        const card = await post("/v1/decisions/scorecards", {
+          report_id: report.id,
+          policy_id: p.id,
+        });
+        await refresh();
+        await inspectScorecard(card.id);
+        return;
+      }
+      inspectPolicy(p.id);
+      notify(
+        "Assumptions saved. Bind this policy when running the comparison.",
+      );
+    },
+  );
+}
+function inspectPolicy(id) {
+  const p = state.policies.find((p) => p.id === id);
+  showDetail(
+    p.content.name,
+    "Saved cost assumptions",
+    `<p>Use this policy before running the final comparison. Set <code>evaluation_split: test</code> in an independently held-out suite and match each model revision.</p><pre class="code">faraday learn compare LESSON_SET suite.yaml targets.yaml --decision-policy ${esc(id)}</pre><p class="hint">The command calls your configured model endpoints. A saved policy makes no requests and changes no deployment.</p>${rawDetails(p, "Policy and model costs")}`,
+  );
+}
+function assessReport() {
+  const report = state.selected.record;
+  const policies = state.policies.filter(
+    (p) =>
+      p.content.models.length === Object.keys(report.targets).length &&
+      p.content.models.every(
+        (m) => report.targets[m.target]?.model === m.model,
+      ),
+  );
+  if (!policies.length) {
+    newPolicy(report);
+    return;
+  }
+  openForm(
+    "Compare quality & cost",
+    "Uses the saved report. It does not call models or deploy anything. A policy added after testing produces an exploratory scorecard only.",
+    [
+      {
+        name: "policy_id",
+        label: "Cost assumptions",
+        required: true,
+        options: policies.map((p) => ({
+          value: p.id,
+          label: p.content.name,
+        })),
+      },
+    ],
+    "Create scorecard",
+    async (v) => {
+      const card = await post("/v1/decisions/scorecards", {
+        ...v,
+        report_id: report.id,
+      });
+      await refresh();
+      await inspectScorecard(card.id);
+    },
+  );
+}
+async function inspectScorecard(id) {
+  const r = await api(`/v1/decisions/scorecards/${id}`),
+    c = r.content;
+  showDetail(
+    c.name,
+    "Quality & cost",
+    `<div class="method-note"><strong>${esc(labelStatus(c.recommendation.action))}</strong><p>${esc(c.recommendation.reasons.map(labelStatus).join(" · "))}</p></div><p>${c.monthly_tasks.toLocaleString()} tasks / month · Prices dated ${esc(c.price_date)}</p><div class="table-wrap"><table><thead><tr><th>Model</th><th>Pass rate</th><th>95% interval</th><th>p95</th><th>Cost / success</th><th>Criteria</th></tr></thead><tbody>${c.rows.map((row) => `<tr><td>${esc(row.target)}<small>${row.arm === "baseline" ? "Baseline" : "With lessons"}</small></td><td>${(row.score * 100).toFixed(1)}%</td><td>${row.confidence_interval_95.map((v) => (v * 100).toFixed(1)).join("–")}%</td><td>${row.latency_ms.p95} ms</td><td>${row.cost.usd_per_success === null ? "Unknown" : "$" + row.cost.usd_per_success.toFixed(4)}</td><td>${badge(row.criteria_passed ? "passed" : "blocked")}</td></tr>`).join("")}</tbody></table></div><p class="hint">Cost is an estimate using your inputs. No production setting changed.</p>${rawDetails(c, "Cost breakdowns, reasons and assumptions")}`,
+  );
+}
 const planLabels = {
+  reward_model_pvc: "Reward model volume",
+  reward_model_path: "Reward model path",
+  reward_model_sha256: "Reward manifest SHA-256",
+  feedback_origin: "Preference origin",
+  feedback_ref: "Preference review reference",
+  num_generations: "Answers per prompt",
+  max_completion_length: "Maximum answer tokens",
+  kl_beta: "KL penalty",
   image: "Container image",
   name: "Plan name",
   target_namespace: "Target namespace",
@@ -774,7 +1325,7 @@ const planLabels = {
   memory_mib: "Memory (MiB)",
   ephemeral_storage_mib: "Ephemeral storage (MiB)",
 };
-function newPlan(kind) {
+function newPlan(kind, method = "sft", datasetId = "") {
   if (!requireConnection()) return;
   const schema =
     state.schemas[
@@ -787,6 +1338,61 @@ function newPlan(kind) {
   if (!schema)
     throw new Error("Refresh the workspace to load the plan schema.");
   const fields = [];
+  if (kind === "training")
+    fields.push(
+      {
+        name: "compute_budget.max_compute_usd",
+        label: "Training compute budget ($)",
+        type: "number",
+        min: 0.01,
+        step: "any",
+        hint: "Required before submitting. Checked against the job deadline and GPU rate.",
+      },
+      {
+        name: "compute_budget.gpu_hourly_usd",
+        label: "GPU rate per hour ($)",
+        type: "number",
+        min: 0.01,
+        step: "any",
+        advanced: true,
+      },
+      {
+        name: "compute_budget.price_ref",
+        label: "GPU price source",
+        advanced: true,
+        hint: "Your quote or provider price reference. Storage and idle cluster costs are separate.",
+      },
+    );
+  if (kind !== "model" && art("datasets").length)
+    fields.push({
+      name: "prepared_dataset",
+      label: "Dataset",
+      value: datasetId,
+      options: [
+        { value: "", label: "Choose a prepared dataset" },
+        ...art("datasets").map((a) => ({
+          value: a.id,
+          label: `${a.name} · ${a.counts.train} training examples`,
+        })),
+      ],
+      hint: "Fills the file path and verified hash. Your operator stages this version on the compute volume.",
+    });
+  if (plansOf(kind).length || state.profiles.length)
+    fields.push({
+      name: "compute_setup",
+      label: "Compute setup",
+      options: [
+        { value: "", label: "Configure a new setup" },
+        ...state.profiles
+          .filter((p) => p.content.context === state.workspace.cluster_context)
+          .map((p) => ({ value: `profile:${p.id}`, label: p.content.name })),
+        ...plansOf(kind).map((p) => ({
+          value: p.id,
+          label: `Reuse ${p.spec.name}`,
+        })),
+      ],
+      hint: "Saved compute setups fill infrastructure settings. Inspect advanced settings before submitting.",
+    });
   if (kind === "evaluation" && plansOf("model").length)
     fields.push({
       name: "existing_model",
@@ -800,15 +1406,31 @@ function newPlan(kind) {
       ],
       hint: "Fills the target namespace, service and served model name.",
     });
-  for (const [key, s] of Object.entries(schema.properties)) {
-    if (["kind", "tenant", "resources"].includes(key)) continue;
+  for (const [key, property] of Object.entries(schema.properties)) {
+    if (["kind", "tenant", "resources", "compute_budget"].includes(key))
+      continue;
+    const s = property.anyOf
+      ? { ...property, ...property.anyOf.find((item) => item.type !== "null") }
+      : property;
     fields.push({
       name: key,
       label: planLabels[key] || s.title,
       required: (schema.required || []).includes(key),
       type: s.type === "integer" || s.type === "number" ? "number" : "text",
-      options: s.enum,
-      value: s.default ?? "",
+      options:
+        key === "method"
+          ? Object.entries(trainingOptions).map(([value, item]) => ({
+              value,
+              label: item.title,
+            }))
+          : key === "feedback_origin"
+            ? [
+                { value: "", label: "Choose preference origin" },
+                { value: "human", label: "Reviewed human preferences" },
+                { value: "synthetic", label: "Synthetic preferences" },
+              ]
+            : s.enum,
+      value: key === "method" ? method : (s.default ?? ""),
       pattern: s.pattern,
       min:
         s.minimum ??
@@ -818,11 +1440,13 @@ function newPlan(kind) {
       max: s.maximum,
       step: s.type === "integer" ? 1 : "any",
       maxLength: s.maxLength,
-      advanced:
-        !schema.required.includes(key) &&
-        !["method", "min_score", "metric", "max_steps", "gpu_count"].includes(
-          key,
-        ),
+      advanced: ![
+        "name",
+        "method",
+        "min_score",
+        "metric",
+        "max_steps",
+      ].includes(key),
       placeholder:
         key === "image"
           ? "registry/image@sha256:…"
@@ -875,8 +1499,14 @@ function newPlan(kind) {
     async (v) => {
       const body = { kind, tenant: state.workspace.tenant, resources: {} };
       for (const [key, value] of Object.entries(v)) {
-        if (key === "existing_model") continue;
-        if (key.startsWith("resources."))
+        if (
+          ["existing_model", "prepared_dataset", "compute_setup"].includes(key)
+        )
+          continue;
+        if (key.startsWith("compute_budget.")) {
+          body.compute_budget ||= {};
+          body.compute_budget[key.split(".")[1]] = value;
+        } else if (key.startsWith("resources."))
           body.resources[key.split(".")[1]] = value;
         else body[key] = value;
       }
@@ -892,9 +1522,22 @@ function newPlan(kind) {
       await inspectPlan(p.id);
       notify("Draft plan created. Review it before approval.");
     },
+    {
+      extra:
+        kind === "training"
+          ? '<div id="training-explanation" class="method-note" aria-live="polite"></div>'
+          : "",
+    },
   );
+  $("#action-form").dataset.planKind = kind;
+  const settings = $("#action-fields details");
+  if (settings)
+    settings.querySelector("summary").textContent =
+      "Compute setup & advanced settings";
+  updateTrainingFields();
+  if (datasetId) usePreparedDataset().catch((e) => notify(e.message, true));
 }
-function openBuild() {
+async function openBuild(selectedId = "") {
   if (!requireConnection()) return;
   const sources = art("snapshots").filter((a) =>
     ["erp_jsonl", "erp_csv"].includes(a.source_kind),
@@ -906,11 +1549,12 @@ function openBuild() {
   $("#snapshot-options").innerHTML = sources
     .map(
       (a, i) =>
-        `<label class="check-label"><input type="checkbox" name="snapshot_ids" value="${a.id}" ${i === 0 ? "checked" : ""} />${esc(a.name)} · ${short(a.id)} · ${esc(a.evidence_kind)}</label>`,
+        `<label class="check-label"><input type="checkbox" name="snapshot_ids" value="${a.id}" ${(selectedId ? selectedId === a.id : i === 0) ? "checked" : ""} />${esc(a.name)} · ${short(a.id)} · ${esc(a.evidence_kind)}</label>`,
     )
     .join("");
   $("#build-form .form-error").textContent = "";
   $("#build-dialog").showModal();
+  await suggestFields();
 }
 function newCorrection() {
   openForm(
@@ -1241,7 +1885,7 @@ function compareHelp(id) {
   showDetail(
     "Compare model endpoints",
     "CLI workflow",
-    `<p class="muted">Use an independent evaluation suite and an explicit list of model endpoints. The comparison calls each model with and without the reviewed lessons.</p><pre class="code">${esc(snippets.compare.replace("CAPABILITY_ID", c))}</pre><p class="muted">Endpoint execution stays in the CLI so credentials and permitted destinations are configured on the host. Refresh Evaluations after the command finishes to review the saved report.</p><a class="text-button" href="https://github.com/Faraday-Cage-AI/faraday-compute/blob/codex/portable-company-learning/docs/company-learning.md" target="_blank" rel="noreferrer">Suite and target configuration ↗</a>`,
+    `<p class="muted">Use an independent evaluation suite and an explicit list of model endpoints. The comparison calls each model with and without the reviewed lessons.</p><pre class="code">${esc(snippets.compare.replace("CAPABILITY_ID", c))}</pre><p class="muted">Endpoint execution stays in the CLI so credentials and permitted destinations are configured on the host. Refresh Evaluations after the command finishes to review the saved report.</p><a class="text-button" href="https://github.com/Faraday-Cage-AI/faraday-compute/blob/main/docs/company-learning.md" target="_blank" rel="noreferrer">Suite and target configuration ↗</a>`,
   );
 }
 function saveBlob(blob, filename) {
@@ -1354,7 +1998,24 @@ document.addEventListener("click", async (event) => {
       $("#import-form .form-error").textContent = "";
       $("#import-dialog").showModal();
     }
-    if (action === "build") openBuild();
+    if (action === "build") await openBuild(b.dataset.id || "");
+    if (action === "new-policy") newPolicy();
+    if (action === "policy") inspectPolicy(b.dataset.id);
+    if (action === "assess") assessReport();
+    if (action === "scorecard") await inspectScorecard(b.dataset.id);
+    if (action === "new-profile") newProfile();
+    if (action === "prepare-plan") preparePlan();
+    if (action === "cluster-check") {
+      const r = await api("/v1/cluster/check");
+      if ($("#cluster-output"))
+        $("#cluster-output").innerHTML =
+          r.checks
+            .map(
+              (c) =>
+                `<div class="file-row"><div><strong>${esc(labelStatus(c.name))}</strong><small>${esc(c.detail)}</small></div>${badge(c.status)}</div>`,
+            )
+            .join("") + rawDetails(r, "Inventory and remaining checks");
+    }
     if (action === "demo") {
       await post("/v1/data/demo");
       await refresh();
@@ -1382,7 +2043,12 @@ document.addEventListener("click", async (event) => {
       );
     }
     if (action === "plan") await inspectPlan(b.dataset.id);
-    if (action === "new-plan") newPlan(b.dataset.kind || "model");
+    if (action === "new-plan")
+      newPlan(
+        b.dataset.kind || "model",
+        b.dataset.method || "sft",
+        b.dataset.dataset || "",
+      );
     if (action === "approve-plan") approvePlan();
     if (action === "apply-plan") mutatePlan();
     if (action === "delete-plan") mutatePlan(true);
@@ -1481,6 +2147,9 @@ function disconnect() {
     corrections: [],
     capabilities: [],
     reports: [],
+    policies: [],
+    scorecards: [],
+    profiles: [],
     selected: null,
     updated: null,
     schemas: {},
@@ -1661,6 +2330,69 @@ document.querySelector(".brand").addEventListener("click", (e) => {
   navigate("overview");
 });
 $("#action-form").addEventListener("change", (event) => {
+  if (event.target.name === "method") updateTrainingFields();
+  if (["method", "prepared_dataset"].includes(event.target.name))
+    usePreparedDataset().catch((e) => notify(e.message, true));
+  if (event.target.name === "compute_setup") {
+    if (event.target.value.startsWith("profile:")) {
+      const profile = state.profiles.find(
+        (p) => `profile:${p.id}` === event.target.value,
+      )?.content;
+      if (!profile) return;
+      const form = event.currentTarget,
+        kind = form.dataset.planKind;
+      const values = {
+        image:
+          profile[
+            {
+              model: "serving_image",
+              training: "training_image",
+              evaluation: "evaluation_image",
+            }[kind]
+          ] || "",
+        base_model_pvc: "base-model",
+        base_model_path: "/models/base",
+        model_pvc: "model",
+        model_path: "/models/model",
+        dataset_pvc: "dataset",
+        output_pvc: "trained-model",
+        api_key_secret: "inference-key",
+        reward_model_pvc: "reward-model",
+        reward_model_path: "/rewards/model",
+      };
+      for (const [key, value] of Object.entries(values))
+        if (form.elements[key]) form.elements[key].value = value;
+      notify(
+        "Compute setup selected. Inputs must be staged at the configured paths before a run.",
+      );
+      return;
+    }
+    const setup = state.plans.find((p) => p.id === event.target.value)?.spec;
+    if (!setup) return;
+    const form = event.currentTarget;
+    for (const key of [
+      "image",
+      "base_model_pvc",
+      "base_model_path",
+      "model_pvc",
+      "model_path",
+      "dataset_pvc",
+      "output_pvc",
+      "api_key_secret",
+      "reward_model_pvc",
+      "reward_model_path",
+      "reward_model_sha256",
+    ])
+      if (form.elements[key] && setup[key])
+        form.elements[key].value = setup[key];
+    for (const [key, value] of Object.entries(setup.resources || {}))
+      if (form.elements[`resources.${key}`])
+        form.elements[`resources.${key}`].value = value;
+    notify(
+      "Compute settings copied. Check them in advanced settings before creating the plan.",
+    );
+    return;
+  }
   if (event.target.name !== "existing_model") return;
   const plan = state.plans.find((p) => p.id === event.target.value);
   if (!plan) return;
@@ -1669,6 +2401,19 @@ $("#action-form").addEventListener("change", (event) => {
   form.elements.target_service.value = plan.spec.name;
   form.elements.served_model_name.value = plan.spec.served_model_name;
 });
+$("#build-form").addEventListener("change", (event) => {
+  if (event.target.name === "snapshot_ids")
+    suggestFields().catch((e) => notify(e.message, true));
+});
+document.addEventListener(
+  "invalid",
+  (event) => {
+    // Required operator settings must be visible when native validation focuses them.
+    const details = event.target.closest("details");
+    if (details) details.open = true;
+  },
+  true,
+);
 window.addEventListener("hashchange", () => {
   state.page = location.hash.slice(1) || "overview";
   state.filter = "";

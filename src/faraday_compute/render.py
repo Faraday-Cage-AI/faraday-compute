@@ -267,11 +267,14 @@ def render(spec: Spec, plan_id: str) -> list[dict[str, Any]]:
                 ],
             }
         )
-        for name, claim, mount, readonly in (
+        mounts = [
             ("weights", spec.base_model_pvc, "/models", True),
             ("dataset", spec.dataset_pvc, "/datasets", True),
             ("output", spec.output_pvc, "/outputs", False),
-        ):
+        ]
+        if spec.method == "grpo":
+            mounts.append(("reward", spec.reward_model_pvc, "/rewards", True))
+        for name, claim, mount, readonly in mounts:
             pod["volumes"].append(
                 {
                     "name": name,

@@ -1,0 +1,34 @@
+# Synthetic prices for exercising the schema. Replace every assumption before real use.
+name: example-comparison
+price_date: '2026-12-07'
+price_source: 'Synthetic example only; not actual vendor pricing'
+monthly_tasks: 10000
+min_score: 0.9
+min_samples: 30
+min_confidence_lower_bound: 0.8
+max_p95_ms: 10000
+max_usd_per_success: 1
+assumptions_reviewed: true
+models:
+  - target: frontier
+    model: REPLACE_WITH_MODEL_ID
+    model_revision: REPLACE_WITH_EXACT_REVISION
+    category: frontier_api
+    input_usd_per_million: 1
+    output_usd_per_million: 2
+    retry_factor: 1
+    review_minutes_baseline: 0
+    review_minutes_with_lessons: 0
+    reviewer_hourly_usd: 0
+  - target: private
+    model: REPLACE_WITH_PRIVATE_MODEL_ID
+    model_revision: REPLACE_WITH_ARTIFACT_DIGEST
+    category: open_base
+    input_usd_per_million: 0
+    output_usd_per_million: 0
+    gpu_hourly_usd: 1
+    gpu_count: 1
+    provisioned_hours_per_month: 100
+    productive_hours_per_month: 50
+    training_usd: 0
+    amortization_tasks: 10000

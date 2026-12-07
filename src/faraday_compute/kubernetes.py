@@ -71,6 +71,8 @@ class Kubernetes:
             if isinstance(spec, TrainingSpec)
             else [spec.dataset_pvc]
         )
+        if isinstance(spec, TrainingSpec) and spec.method == "grpo":
+            claims.append(spec.reward_model_pvc)
         for claim in claims:
             pvc = json.loads(self.run("get", "pvc", claim, "-n", plan["namespace"], "-o", "json"))
             if pvc.get("status", {}).get("phase") != "Bound":

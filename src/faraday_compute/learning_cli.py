@@ -88,13 +88,26 @@ def show(capability_id: str):
 
 @learn.command("compare")
 @handled
-def compare_models(capability_id: str, suite: Path, targets: Path):
+def compare_models(
+    capability_id: str,
+    suite: Path,
+    targets: Path,
+    decision_policy: Annotated[str | None, typer.Option()] = None,
+):
     """Call each configured endpoint with and without lessons; retain the comparison."""
     svc = service()
+    evaluation = EvaluationSuite.model_validate(yaml.safe_load(suite.read_text()))
+    spec = ComparisonSpec.model_validate(yaml.safe_load(targets.read_text()))
+    if spec.decision_policy_digest is not None:
+        raise ValueError("Bind a saved policy with --decision-policy, not a hand-written digest")
+    if decision_policy:
+        from .decisions import DecisionService
+
+        spec = DecisionService(svc.settings).bind(decision_policy, spec, evaluation)
     report = compare(
         svc.capability(capability_id),
-        EvaluationSuite.model_validate(yaml.safe_load(suite.read_text())),
-        ComparisonSpec.model_validate(yaml.safe_load(targets.read_text())),
+        evaluation,
+        spec,
     )
     output(svc.save_report(capability_id, report))
     if not report["gate_passed"]:

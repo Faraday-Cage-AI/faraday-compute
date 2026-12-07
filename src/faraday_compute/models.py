@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 Slug = Annotated[str, Field(pattern=r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$", max_length=20)]
 KubeName = Annotated[str, Field(pattern=r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", max_length=63)]
@@ -58,15 +58,32 @@ class ModelSpec(Workload):
     )
 
 
+class ComputeBudget(StrictModel):
+    gpu_hourly_usd: float = Field(gt=0, le=100000, allow_inf_nan=False)
+    max_compute_usd: float = Field(gt=0, le=1000000, allow_inf_nan=False)
+    price_ref: str = Field(min_length=1, max_length=1000, pattern=r"\S")
+
+
 class TrainingSpec(Workload):
     kind: Literal["training"]
-    method: Literal["sft", "dpo"] = "sft"
+    method: Literal["sft", "dpo", "reward", "grpo"] = "sft"
     base_model_pvc: KubeName
     base_model_path: str = Field(pattern=r"^/models(?:/[a-zA-Z0-9_-][a-zA-Z0-9._-]*)+$")
     dataset_pvc: KubeName
     dataset_path: str = Field(pattern=r"^/datasets(?:/[a-zA-Z0-9_-][a-zA-Z0-9._-]*)+$")
     dataset_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     output_pvc: KubeName
+    compute_budget: ComputeBudget | None = None
+    reward_model_pvc: KubeName | None = None
+    reward_model_path: str | None = Field(
+        default=None, pattern=r"^/rewards(?:/[a-zA-Z0-9_-][a-zA-Z0-9._-]*)+$"
+    )
+    reward_model_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    feedback_origin: Literal["human", "synthetic"] | None = None
+    feedback_ref: str | None = Field(default=None, min_length=1, max_length=1000)
+    num_generations: int = Field(default=2, ge=2, le=16)
+    max_completion_length: int = Field(default=256, ge=1, le=8192)
+    kl_beta: float = Field(default=0.04, gt=0, le=1, allow_inf_nan=False)
     max_steps: int = Field(default=100, ge=1, le=10000)
     max_length: int = Field(default=2048, ge=32, le=32768)
     lora_rank: int = Field(default=16, ge=1, le=128)
@@ -80,6 +97,31 @@ class TrainingSpec(Workload):
             cpu_millis=4000, memory_mib=32768, ephemeral_storage_mib=8192
         )
     )
+
+    @model_validator(mode="after")
+    def training_stages(self):
+        if self.compute_budget:
+            estimated = self.compute_budget.gpu_hourly_usd * self.timeout_seconds / 3600
+            if estimated > self.compute_budget.max_compute_usd + 1e-9:
+                raise ValueError(
+                    "Training deadline at the declared GPU rate exceeds compute budget"
+                )
+        reward_fields = (self.reward_model_pvc, self.reward_model_path, self.reward_model_sha256)
+        if self.method == "grpo":
+            if not all(reward_fields):
+                raise ValueError("GRPO requires a reward-model volume, path and manifest SHA-256")
+            if self.max_completion_length >= self.max_length:
+                raise ValueError("Completion limit must leave room for prompts")
+            if self.batch_size * self.gradient_accumulation_steps % self.num_generations:
+                raise ValueError("Effective batch size must be divisible by num_generations")
+        elif any(reward_fields):
+            raise ValueError("Reward-model inputs only apply to GRPO")
+        if self.method == "reward":
+            if not self.feedback_origin or not self.feedback_ref or not self.feedback_ref.strip():
+                raise ValueError("Reward training requires feedback origin and a review reference")
+        elif self.feedback_origin or self.feedback_ref:
+            raise ValueError("Feedback provenance is recorded by the reward-training stage")
+        return self
 
 
 Spec = Annotated[EvaluationSpec | ModelSpec | TrainingSpec, Field(discriminator="kind")]
