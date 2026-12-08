@@ -1,0 +1,314 @@
+{
+  "date": "2026-12-08",
+  "scope": "Local compatibility and synthetic development-task improvement; not customer, HTTP/vLLM, CUDA or VPC qualification.",
+  "source_model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "source_revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+  "hardware": "Apple M1 Pro, 32 GiB memory; CPU training with four threads; MPS float32 generation",
+  "original_failure": {
+    "commit": "6f5241d896d7a3519160d55c3b04620087a29d9e",
+    "method": "grpo_env",
+    "steps": 2,
+    "training_loss": 0.0,
+    "reward": 0.0,
+    "reward_std": 0.0,
+    "frac_reward_zero_std": 1.0,
+    "exported": true
+  },
+  "corrected_rl": {
+    "method": "grpo_env",
+    "dataset_sha256": "8e255388b980389828dc162419ebdbab714683e8987656542057b117cdcabd78",
+    "rows": 1,
+    "steps": 2,
+    "training_loss": 0.0,
+    "status": "no_reward_signal",
+    "learning_kind": "verifiable_reward_rl",
+    "training_tasks": 1,
+    "environment_spec_sha256": "16fdbfcbb0221ea09c7e824ebacf32cadc0e6ea5c2a606108bea7103d41be791",
+    "evidence_kind": "synthetic",
+    "environment_runtime": "recorded-path-v1",
+    "protocol_contract": {
+      "protocol": "native_tools",
+      "version": "workflow-act-v1",
+      "runtime_sha256": "43872e077948b56e62b3f93d77133f56f16cc66ca6f931fa880ee16461e7f4bd",
+      "tool_schema_sha256": "0dd85ba522032840cd8bcfeac10141e57ea8911e95a547c423e487bcdc6038f9"
+    },
+    "chat_template_sha256": "cd8e9439f0570856fd70470bf8889ebd8b5d1107207f67a5efb46e342330527f",
+    "reward_signal": {
+      "status": "no_reward_signal",
+      "groups": 2,
+      "groups_with_reward_contrast": 0,
+      "rollouts": 4,
+      "passed_rollouts": 0,
+      "scope": "training rollouts only; not held-out quality or proof of improvement"
+    },
+    "generation": {
+      "max_completion_length": 256,
+      "max_length": 2048,
+      "max_tool_calling_iterations": 2,
+      "temperature": 1.0,
+      "top_p": 1.0,
+      "top_k": 0
+    },
+    "next_action": "Check baseline tool calls, use workflow SFT, then rerun a bounded RL pilot.",
+    "exported": false
+  },
+  "sft_config": {
+    "method": "sft_env",
+    "dataset_sha256": "f9a30c978738136568f381891e79806f5c6558b8b93dc8cdac6c38b261c0c12f",
+    "max_steps": 16,
+    "max_length": 2048,
+    "lora_rank": 8,
+    "learning_rate": 0.0003,
+    "batch_size": 1,
+    "gradient_accumulation_steps": 2,
+    "num_generations": 2,
+    "max_completion_length": 256,
+    "kl_beta": 0.04
+  },
+  "sft_result": {
+    "method": "sft_env",
+    "dataset_sha256": "f9a30c978738136568f381891e79806f5c6558b8b93dc8cdac6c38b261c0c12f",
+    "rows": 64,
+    "steps": 16,
+    "training_loss": 0.10886770486831665,
+    "status": "completed_pending_evaluation",
+    "learning_kind": "workflow_supervision",
+    "training_tasks": 32,
+    "environment_spec_sha256": "16fdbfcbb0221ea09c7e824ebacf32cadc0e6ea5c2a606108bea7103d41be791",
+    "evidence_kind": "synthetic",
+    "environment_runtime": "recorded-path-v1",
+    "protocol_contract": {
+      "protocol": "native_tools",
+      "version": "workflow-act-v1",
+      "runtime_sha256": "43872e077948b56e62b3f93d77133f56f16cc66ca6f931fa880ee16461e7f4bd",
+      "tool_schema_sha256": "0dd85ba522032840cd8bcfeac10141e57ea8911e95a547c423e487bcdc6038f9"
+    },
+    "chat_template_sha256": "cd8e9439f0570856fd70470bf8889ebd8b5d1107207f67a5efb46e342330527f",
+    "exported": true
+  },
+  "sft_training_runtime_seconds": 118.2,
+  "sft_total_wall_seconds": 125.87135237501934,
+  "sft_lora_B_modules_changed": 168,
+  "sft_lora_B_modules_total": 168,
+  "training_development_task_overlap": 0,
+  "test_partition_used": false,
+  "provider_calls": 0,
+  "aws_resources_created": 0,
+  "operating_cost_usd": null,
+  "comparison": {
+    "evidence_kind": "synthetic_tasks_pretrained_weights",
+    "scope": "Local generation only. Not enterprise, serving or VPC qualification.",
+    "environment_id": "a1806e5e05ee12d4722277409362a0582a57b985b8137398e7dbb822a1f7c754",
+    "split": "dev",
+    "protocol_contract": {
+      "protocol": "native_tools",
+      "version": "workflow-act-v1",
+      "runtime_sha256": "43872e077948b56e62b3f93d77133f56f16cc66ca6f931fa880ee16461e7f4bd",
+      "tool_schema_sha256": "0dd85ba522032840cd8bcfeac10141e57ea8911e95a547c423e487bcdc6038f9"
+    },
+    "generation": {
+      "do_sample": false,
+      "max_new_tokens": 256
+    },
+    "runtime": {
+      "device": "mps",
+      "dtype": "float32",
+      "torch": "2.14.1",
+      "transformers": "5.26.0",
+      "trl": "1.19.0"
+    },
+    "models": {
+      "baseline": {
+        "files": {
+          "config.json": "18e18afcaccafade98daf13a54092927904649e1dd4eba8299ab717d5d94ff45",
+          "generation_config.json": "e558847a8b4402616f1273797b015104dc266fe4b520056fca88823ba8f8ebe6",
+          "model.safetensors": "fdf756fa7fcbe7404d5c60e26bff1a0c8b8aa1f72ced49e7dd0210fe288fb7fe",
+          "tokenizer.json": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+          "tokenizer_config.json": "5b5d4f65d0acd3b2d56a35b56d374a36cbc1c8fa5cf3b3febbbfabf22f359583",
+          "vocab.json": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+        },
+        "chat_template_sha256": "cd8e9439f0570856fd70470bf8889ebd8b5d1107207f67a5efb46e342330527f",
+        "passed": 0,
+        "cases": 10,
+        "outcomes": [
+          {
+            "task_id": "2aa93cd0a431f5f6e96df6330567171670f9a6b47429c68074e0790bce207ba8",
+            "status": "invalid_tool_call",
+            "generations": 1,
+            "input_tokens": 301,
+            "output_tokens": 26,
+            "seconds": 1.739
+          },
+          {
+            "task_id": "3c11c2d34f364ae81194f3f7a4a84e80bc0c68d17f6e9f56a58bd4f8e33adf4f",
+            "status": "invalid_tool_call",
+            "generations": 1,
+            "input_tokens": 301,
+            "output_tokens": 26,
+            "seconds": 0.759
+          },
+          {
+            "task_id": "4d7dd0287968848dfe2d43e4fad7df831e7535f37c0644e73e8ffbc87e3e55e6",
+            "status": "invalid_tool_call",
+            "generations": 1,
+            "input_tokens": 301,
+            "output_tokens": 26,
+            "seconds": 0.703
+          },
+          {
+            "task_id": "541b1dbe4011c6480bf67252820c0a231d1ad7cf415b79d78c537d5da88a0486",
+            "status": "invalid_tool_call",
+            "generations": 1,
+            "input_tokens": 297,
+            "output_tokens": 21,
+            "seconds": 0.636
+          },
+          {
+            "task_id": "68cc448de5566712905244d64cd20fd4b5c33ef7f093023ac124afa4056ae49c",
+            "status": "invalid_tool_call",
+            "generations": 1,
+            "input_tokens": 301,
+            "output_tokens": 26,
+            "seconds": 0.757
+          },
+          {
+            "task_id": "6f2e0a2f3ede522f0f3e59043a058c46c01ed45cf5891583bd409c2f5d062f84",
+            "status": "invalid_tool_call",
+            "generations": 1,
+            "input_tokens": 297,
+            "output_tokens": 21,
+            "seconds": 0.659
+          },
+          {
+            "task_id": "73b76429fdab23be05e863c5f6c336ea52fc0cf14194262d32b2cfd0390bef9d",
+            "status": "invalid_tool_call",
+            "generations": 1,
+            "input_tokens": 301,
+            "output_tokens": 26,
+            "seconds": 0.949
+          },
+          {
+            "task_id": "7ac7cbe88c0cc7a05c5cbd50bba2f7cebd5494fb318733863311bbd507c24f7a",
+            "status": "invalid_tool_call",
+            "generations": 1,
+            "input_tokens": 297,
+            "output_tokens": 21,
+            "seconds": 0.685
+          },
+          {
+            "task_id": "b7446e20b4ea34f90ed0bb46496c140baa66af96e220ee66714b3265a60f22b8",
+            "status": "invalid_tool_call",
+            "generations": 1,
+            "input_tokens": 297,
+            "output_tokens": 21,
+            "seconds": 0.661
+          },
+          {
+            "task_id": "fc72077728e5a29d6ef420e138343c3c57f1e68eccaa12fc9853d9dae5e54db1",
+            "status": "invalid_tool_call",
+            "generations": 1,
+            "input_tokens": 301,
+            "output_tokens": 26,
+            "seconds": 0.757
+          }
+        ]
+      },
+      "candidate": {
+        "files": {
+          "chat_template.jinja": "cd8e9439f0570856fd70470bf8889ebd8b5d1107207f67a5efb46e342330527f",
+          "config.json": "221bf915b4cd33576a7cab2c1cc3f275d18864d4502c0de1808e8bf9ea88a31f",
+          "generation_config.json": "bb63101672fa7eebc1e5be02575beb023d43450a610db3508bbb5d2ec7965df0",
+          "model.safetensors": "9702b14f7eb439f7128bd7ef5f5d3cfd7415d81eba1e48b38800fb8b45568684",
+          "tokenizer.json": "3fd169731d2cbde95e10bf356d66d5997fd885dd8dbb6fb4684da3f23b2585d8",
+          "tokenizer_config.json": "14e7f4d2579b047c1d355c94197c89c8f67acfe44f1c95b7d7b74c7563ef91a3"
+        },
+        "chat_template_sha256": "cd8e9439f0570856fd70470bf8889ebd8b5d1107207f67a5efb46e342330527f",
+        "passed": 10,
+        "cases": 10,
+        "outcomes": [
+          {
+            "task_id": "2aa93cd0a431f5f6e96df6330567171670f9a6b47429c68074e0790bce207ba8",
+            "status": "passed",
+            "generations": 2,
+            "input_tokens": 671,
+            "output_tokens": 63,
+            "seconds": 3.032
+          },
+          {
+            "task_id": "3c11c2d34f364ae81194f3f7a4a84e80bc0c68d17f6e9f56a58bd4f8e33adf4f",
+            "status": "passed",
+            "generations": 2,
+            "input_tokens": 672,
+            "output_tokens": 64,
+            "seconds": 2.621
+          },
+          {
+            "task_id": "4d7dd0287968848dfe2d43e4fad7df831e7535f37c0644e73e8ffbc87e3e55e6",
+            "status": "passed",
+            "generations": 2,
+            "input_tokens": 671,
+            "output_tokens": 63,
+            "seconds": 2.391
+          },
+          {
+            "task_id": "541b1dbe4011c6480bf67252820c0a231d1ad7cf415b79d78c537d5da88a0486",
+            "status": "passed",
+            "generations": 2,
+            "input_tokens": 654,
+            "output_tokens": 62,
+            "seconds": 1.823
+          },
+          {
+            "task_id": "68cc448de5566712905244d64cd20fd4b5c33ef7f093023ac124afa4056ae49c",
+            "status": "passed",
+            "generations": 2,
+            "input_tokens": 671,
+            "output_tokens": 63,
+            "seconds": 1.826
+          },
+          {
+            "task_id": "6f2e0a2f3ede522f0f3e59043a058c46c01ed45cf5891583bd409c2f5d062f84",
+            "status": "passed",
+            "generations": 2,
+            "input_tokens": 656,
+            "output_tokens": 64,
+            "seconds": 2.135
+          },
+          {
+            "task_id": "73b76429fdab23be05e863c5f6c336ea52fc0cf14194262d32b2cfd0390bef9d",
+            "status": "passed",
+            "generations": 2,
+            "input_tokens": 671,
+            "output_tokens": 63,
+            "seconds": 2.758
+          },
+          {
+            "task_id": "7ac7cbe88c0cc7a05c5cbd50bba2f7cebd5494fb318733863311bbd507c24f7a",
+            "status": "passed",
+            "generations": 2,
+            "input_tokens": 654,
+            "output_tokens": 62,
+            "seconds": 3.102
+          },
+          {
+            "task_id": "b7446e20b4ea34f90ed0bb46496c140baa66af96e220ee66714b3265a60f22b8",
+            "status": "passed",
+            "generations": 2,
+            "input_tokens": 656,
+            "output_tokens": 64,
+            "seconds": 2.955
+          },
+          {
+            "task_id": "fc72077728e5a29d6ef420e138343c3c57f1e68eccaa12fc9853d9dae5e54db1",
+            "status": "passed",
+            "generations": 2,
+            "input_tokens": 671,
+            "output_tokens": 63,
+            "seconds": 3.186
+          }
+        ]
+      }
+    }
+  },
+  "qualification_script_sha256": "44e4167024368dd09e221641b103b6f679cf99c623004e627399eb521d1f8b75"
+}

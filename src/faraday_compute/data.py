@@ -8,8 +8,10 @@ from pathlib import Path
 def read_dataset(
     path: Path, kind: str, expected_sha256: str | None = None
 ) -> tuple[list[dict], str]:
-    if kind not in ("sft", "dpo", "reward", "grpo", "grpo_env", "evaluation"):
-        raise ValueError("Dataset kind must be sft, dpo, reward, grpo, grpo_env, or evaluation")
+    if kind not in ("sft", "sft_env", "dpo", "reward", "grpo", "grpo_env", "evaluation"):
+        raise ValueError(
+            "Dataset kind must be sft, sft_env, dpo, reward, grpo, grpo_env, or evaluation"
+        )
     with path.open("rb") as handle:
         data = handle.read(64 * 1024 * 1024 + 1)
     if len(data) > 64 * 1024 * 1024:
@@ -17,7 +19,7 @@ def read_dataset(
     digest = hashlib.sha256(data).hexdigest()
     if expected_sha256 is not None and digest != expected_sha256:
         raise ValueError("Dataset SHA-256 mismatch")
-    if kind == "grpo_env":
+    if kind in ("sft_env", "grpo_env"):
         from .connectors import strict_json
         from .environment_data import training_rows
 
@@ -68,7 +70,7 @@ def check_overlap(training: Path, evaluation: Path, method: str = "sft") -> dict
     def normalize(text):
         return " ".join(text.split()).casefold()
 
-    if method == "grpo_env":
+    if method in ("sft_env", "grpo_env"):
         from .environment_runtime import canonical
 
         prompts = {

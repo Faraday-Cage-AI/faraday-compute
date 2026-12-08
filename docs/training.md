@@ -2,7 +2,9 @@
 
 The first adapter uses [TRL](https://github.com/huggingface/trl) and
 [PEFT](https://github.com/huggingface/peft). SFT, DPO, reward-model training, learned-reward GRPO
-and recorded-workflow GRPO run with LoRA and export adapter weights, merged weights, tokenizer files, and a JSON training report.
+and recorded-workflow SFT/GRPO run with LoRA. Successful runs export adapter weights, merged
+weights, tokenizer files and a JSON training report. Workflow GRPO without reward contrast exports
+only a diagnostic report and exits unsuccessfully.
 Reward outputs are scalar classifiers, not serving language models. The training image reads local
 model/data artifacts and has no workload network access.
 
@@ -86,7 +88,8 @@ Each run writes to `/outputs/PLAN_ID/`:
 
 - `adapter/`: PEFT adapter artifacts.
 - `merged/`: merged model and tokenizer files for serving.
-- `training-report.json`: method, dataset hash, row count, steps and training loss.
+- `training-report.json`: method, dataset hash, row count, steps, training loss and explicit status.
+  Exported models have `completed_pending_evaluation`, not a quality or deployment approval.
 
 An existing nonempty run directory causes failure rather than silent overwrite. Preserve outputs
 before deleting the run namespace. Copy or restore the selected merged model into the serving
@@ -113,6 +116,7 @@ Choose the least expensive method that addresses a measured failure:
 | Method | Input | Result |
 | --- | --- | --- |
 | `sft` | Prompt and reviewed completion | Language-model adapter and merged model |
+| `sft_env` | Reviewed training-only workflow package | Native tool-call and final-answer supervision |
 | `dpo` | Prompt, preferred and rejected answer | Preference-tuned language model; no reward model |
 | `reward` | Prompt, preferred and rejected answer | Scalar reward classifier and provenance manifest |
 | `grpo` | Training-only prompts and a verified reward model | Language model optimized against learned rewards |
@@ -157,3 +161,23 @@ See [workflow environments](workflow-environments.md) for reviewed traffic/tool 
 reference checks, budgeted comparisons and the TRL environment adapter. Its deterministic task
 rewards are labeled `verifiable_reward_rl`, separately from learned human-feedback rewards.
 Run `uv run --extra training pytest tests/test_environments.py -q` to include its real tiny CPU smoke test.
+
+Start with **Teach this workflow** in Studio (`method: sft_env`) when the base model cannot use the
+workflow protocol. It consumes the same reviewed `train.grpo.jsonl` package as workflow RL, so existing
+environments need no rebuild. Each recorded action and final answer becomes a separate next-call
+example. Instructions, prior actions and tool observations are masked out of the loss; future results
+never appear in the prompt. The model learns native `act` calls with the same prompt, schema and
+resolved chat template as RL. Unsupported templates and examples over `max_length` fail before model
+weights load; no examples are silently truncated. Plain `sft` remains answer/text training.
+
+Workflow RL records training-only rollout counts and reward contrast **within each task's generation
+group**. If every group has identical rewards (including all-zero or all-one rewards), GRPO has no
+task-reward advantage signal. The run writes `status: no_reward_signal`, `exported: false` and counts
+to `training-report.json`, exits with code 2 and does not create `adapter/` or `merged/`. Review baseline
+tool use, task coverage and token limits; use workflow SFT for protocol failures. If all sampled
+rollouts already pass, the base may be sufficient. Do not just increase the paid run budget.
+
+This gate checks whether reward contrast was observed, not whether gradients improved a model. It is
+currently specific to workflow GRPO in the single-process adapter. A successful SFT/RL export still
+needs an unchanged held-out comparison. See the [pretrained local check](native-tool-qualification.md)
+for a reproducible synthetic check that does not require cloud setup.

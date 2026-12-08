@@ -882,6 +882,12 @@ const trainingOptions = {
     text: "Start here. Teach a model using inputs and your best answers.",
     file: "train.sft.jsonl",
   },
+  sft_env: {
+    title: "Learn a workflow · SFT",
+    short: "Workflow examples",
+    text: "Teach the model which tool to call and how to finish the task using reviewed workflow recordings. Start here before workflow RL.",
+    file: "train.grpo.jsonl",
+  },
   dpo: {
     title: "Learn preferences · DPO",
     short: "Preferences",
@@ -943,7 +949,7 @@ function trainingMethods() {
   return `<div class="method-grid">${Object.entries(trainingOptions)
     .map(
       ([method, item]) =>
-        `<button class="method-card" data-action="new-plan" data-kind="training" data-method="${method}"><span class="method-kicker">${{ sft: "START HERE", dpo: "PREFERENCE TUNING", reward: "RLHF · STAGE 1", grpo: "RLHF · STAGE 2", grpo_env: "WORKFLOW REWARDS" }[method]}</span><strong>${esc(item.short)}</strong><span>${esc(item.text)}</span><small>${esc(method.toUpperCase())} ${icon("arrow")}</small></button>`,
+        `<button class="method-card" data-action="new-plan" data-kind="training" data-method="${method}"><span class="method-kicker">${{ sft: "START HERE", sft_env: "TEACH TOOL USE", dpo: "PREFERENCE TUNING", reward: "RLHF · STAGE 1", grpo: "RLHF · STAGE 2", grpo_env: "WORKFLOW REWARDS" }[method]}</span><strong>${esc(item.short)}</strong><span>${esc(item.text)}</span><small>${esc({ sft_env: "SFT", grpo_env: "GRPO" }[method] || method.toUpperCase())} ${icon("arrow")}</small></button>`,
     )
     .join("")}</div>`;
 }
@@ -952,6 +958,24 @@ function updateTrainingFields() {
   if (form.dataset.planKind !== "training") return;
   const method = form.elements.method.value;
   $("#training-explanation").textContent = trainingOptions[method].text;
+  const dataset = form.elements.prepared_dataset;
+  if (dataset) {
+    const workflow = ["sft_env", "grpo_env"].includes(method);
+    const environments = new Set(state.environments.items.map((e) => e.id));
+    for (const option of dataset.options) {
+      option.disabled =
+        workflow && !!option.value && !environments.has(option.value);
+      option.hidden = option.disabled;
+    }
+    dataset.options[0].textContent = workflow
+      ? "Choose a workflow environment"
+      : "Choose a prepared dataset";
+    if (dataset.selectedOptions[0]?.disabled) {
+      dataset.value = "";
+      form.elements.dataset_path.value = "";
+      form.elements.dataset_sha256.value = "";
+    }
+  }
   for (const [key, active] of Object.entries({
     reward_model_pvc: method === "grpo",
     reward_model_path: method === "grpo",
@@ -991,7 +1015,7 @@ async function usePreparedDataset() {
     form.elements.dataset_path.value = "";
     form.elements.dataset_sha256.value = "";
     throw new Error(
-      `${file} is missing. ${method === "grpo_env" ? "Choose a workflow environment for this method." : method === "grpo" ? "Rebuild the dataset to export training-only prompts." : "Build with a rejected answer field to use preferences."}`,
+      `${file} is missing. ${["sft_env", "grpo_env"].includes(method) ? "Choose a workflow environment for this method." : method === "grpo" ? "Rebuild the dataset to export training-only prompts." : "Build with a rejected answer field to use preferences."}`,
     );
   }
   form.elements.dataset_path.value = `/datasets/${id}/${file}`;

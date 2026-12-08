@@ -67,7 +67,7 @@ class ComputeBudget(StrictModel):
 
 class TrainingSpec(Workload):
     kind: Literal["training"]
-    method: Literal["sft", "dpo", "reward", "grpo", "grpo_env"] = "sft"
+    method: Literal["sft", "sft_env", "dpo", "reward", "grpo", "grpo_env"] = "sft"
     base_model_pvc: KubeName
     base_model_path: str = Field(pattern=r"^/models(?:/[a-zA-Z0-9_-][a-zA-Z0-9._-]*)+$")
     dataset_pvc: KubeName

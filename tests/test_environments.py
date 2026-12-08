@@ -398,7 +398,8 @@ def test_api_auth_limits_and_cli(settings, monkeypatch, tmp_path):
     assert runner.invoke(app, ["env", "benchmark", "--help"]).exit_code == 0
 
 
-def test_real_trl_environment_training_on_local_tiny_model(environment, tmp_path):
+@pytest.mark.parametrize("method", ["sft_env", "grpo_env"])
+def test_real_trl_environment_training_on_local_tiny_model(environment, tmp_path, method):
     pytest.importorskip("trl")
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
@@ -452,7 +453,7 @@ def test_real_trl_environment_training_on_local_tiny_model(environment, tmp_path
         )
     ).save_pretrained(base)
     config = {
-        "method": "grpo_env",
+        "method": method,
         "base_model_path": str(base),
         "dataset_path": str(dataset),
         "dataset_sha256": sha(dataset.read_bytes()),
@@ -467,14 +468,40 @@ def test_real_trl_environment_training_on_local_tiny_model(environment, tmp_path
         "max_completion_length": 256,
         "kl_beta": 0.04,
     }
-    with pytest.raises(ValueError, match="completion token budget"):
-        train(config | {"max_completion_length": 4})
-    report = train(config)
-    assert report["steps"] == 2 and report["learning_kind"] == "verifiable_reward_rl"
+    if method == "grpo_env":
+        from faraday_compute.workflow_training import NoRewardSignalError
+
+        with pytest.raises(ValueError, match="completion token budget"):
+            train(config | {"max_completion_length": 4})
+        with pytest.raises(NoRewardSignalError, match="no model exported"):
+            train(config)
+        report = json.loads((tmp_path / "output/training-report.json").read_text())
+        assert report["status"] == "no_reward_signal"
+        assert report["reward_signal"]["rollouts"] == 4
+        assert report["reward_signal"]["groups"] == 2
+        assert report["reward_signal"]["groups_with_reward_contrast"] == 0
+        assert not report["exported"]
+        assert not (tmp_path / "output/merged").exists()
+        assert not (tmp_path / "output/adapter").exists()
+        assert report["learning_kind"] == "verifiable_reward_rl"
+    else:
+        import torch
+        from safetensors.torch import load_file
+
+        with pytest.raises(ValueError, match="sequence limit"):
+            train(config | {"max_length": 8})
+        report = train(config)
+        assert report["rows"] == 2 and report["training_tasks"] == 1
+        assert report["learning_kind"] == "workflow_supervision"
+        assert report["status"] == "completed_pending_evaluation"
+        weights = load_file(tmp_path / "output/adapter/adapter_model.safetensors")
+        # LoRA B starts at zero: optimizer counters alone are not evidence of weight updates.
+        assert any(torch.count_nonzero(v).item() for k, v in weights.items() if "lora_B" in k)
+        restored = GPT2LMHeadModel.from_pretrained(tmp_path / "output/merged")
+        assert restored.config.vocab_size == len(vocab)
+    assert report["steps"] == 2
     assert report["evidence_kind"] == "synthetic"
     from faraday_compute.environment_runtime import protocol_metadata
 
     assert report["protocol_contract"] == protocol_metadata()
     assert len(report["chat_template_sha256"]) == 64
-    assert (tmp_path / "output/merged/model.safetensors").exists()
-    assert (tmp_path / "output/adapter/adapter_model.safetensors").exists()

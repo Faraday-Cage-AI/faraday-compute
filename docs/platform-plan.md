@@ -20,8 +20,11 @@ compare task success and full operating cost, and retain a frontier baseline whe
 
 Per Datta, product chat, 8 December 2026, the immediate priority is post-training and workflow RL
 environments from approved enterprise traffic/data/tools. FC-32 delivers [recorded-path environments](workflow-environments.md),
-group-separated training/eval exports and budgeted model comparisons. Next qualify one actual
-workflow and model before expanding tool coverage. Automatic AWS billing reconciliation remains FC-19.
+group-separated training/eval exports and budgeted model comparisons. FC-33 aligns native tools;
+FC-34 adds workflow SFT and blocks signal-free RL exports, with a measured local pretrained
+[synthetic check](native-tool-qualification.md#local-pretrained-check-8-december-2026).
+Next qualify one authorized customer workflow, full operating cost and private serving under FC-9
+before expanding tool coverage. Automatic AWS billing reconciliation remains FC-19.
 
 ## Execution order
 
@@ -31,7 +34,7 @@ and dependencies. This document describes planned scope, not completed competito
 
 | Priority | Tickets | Deliverable |
 | --- | --- | --- |
-| P0, post-training priority | FC-32 | Reviewed traces to replay environments, SFT/RL, independent evals and bounded benchmarks |
+| P0, post-training priority | FC-32–FC-34 | Reviewed traces, native tool-call SFT/RL, reward-signal checks, independent evals and bounded benchmarks |
 | P0, data foundation | FC-2 | Local ERP/Git/docs snapshots and approved, group-separated train/dev/test data |
 | P0 | FC-3 | Fair quality, latency and total-cost comparison before choosing to tune |
 | P0 | FC-4 | Bounded SFT/DPO LoRA runs, checkpoints and portable model artifacts |

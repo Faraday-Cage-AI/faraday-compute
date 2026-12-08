@@ -23,9 +23,54 @@ bad/parallel/repeated tool calls, budget holds, content privacy and the shared r
 the optional training dependencies installed, the CPU smoke test performs actual optimizer steps
 using random tiny weights. It is not a pretrained-model or GPU qualification.
 
+## Local pretrained check, 8 December 2026
+
+FC-34 reproduced a failure with real [Qwen2.5-0.5B-Instruct weights](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct)
+at revision `7ae557604adf67be50417f59c2c2f167def9a775`. Before the fix, two workflow GRPO steps
+had zero rewards, reward variation, KL and loss, yet exported a model. The corrected run saved
+`no_reward_signal`, counted four failed rollouts in two groups, and exported no candidate.
+
+We then ran native workflow SFT and reloaded its merged checkpoint:
+
+| Check | Measured result |
+| --- | --- |
+| Training input | 32 synthetic training tasks, expanded into 64 next-action examples |
+| SFT settings | 16 steps, batch 1, accumulation 2, LoRA rank 8, learning rate 0.0003, seed 42 |
+| Compute | Apple M1 Pro, 32 GiB; four CPU threads for training; float32 MPS generation |
+| Training runtime | 118.2 seconds; 125.9 seconds including setup and export |
+| Weight changes | All 168 LoRA B modules changed from their zero initialization |
+| Untuned baseline | 0/10 synthetic development tasks; undeclared tool calls |
+| Reloaded SFT model | 10/10 on the same development tasks, 20 model generations |
+| Comparison controls | Same task IDs, prompt, schema, template hash, greedy decoding, 256 tokens per turn |
+| Data separation | Zero train/dev task overlap; the 18-case test partition was not used |
+| External compute | No provider calls or AWS resources; full local operating cost not measured |
+
+[Machine-readable evidence](validation/workflow-training-qwen-2026-12-08.json) includes checkpoint file
+hashes, configuration, per-task outcomes, token counts and timings. These are ten simple synthetic
+ERP/code tasks using one training seed. They establish local protocol learning and artifact reload,
+not enterprise generalization, a frontier-provider comparison, vLLM compatibility, CUDA training,
+private AWS deployment or cost savings. FC-9 remains open.
+
+To repeat the bounded generation check, stage a checkpoint locally first. The script never downloads
+models, calls providers or loads remote model code:
+
+```bash
+uv sync --locked --extra training --dev
+uv run --no-sync python scripts/workflow_model_check.py \
+  --baseline /models/workflow-base --candidate /outputs/workflow-sft/merged \
+  --output /tmp/faraday-model-check --cases 10 --device cpu
+```
+
+Use a new output directory. `--device mps` is optional on a supported Mac. This script deliberately
+uses only the repository's synthetic development tasks and writes aggregate/per-task metadata without
+raw generated text. It prepares the same prefix-preserving template in memory for both models. For
+SFT, use `method: sft_env` with the existing `train.grpo.jsonl` training package and the settings above;
+the ordinary worker entry point is `python -m faraday_compute.training --config CONFIG.json`.
+Select your actual local paths and dataset hash. Training stays offline and saves artifacts locally.
+
 ## Qualify a representative model
 
-This is a recipe to run on approved compute, not a completed benchmark. A small starting checkpoint is
+This is an AWS/private-serving recipe to run on approved compute, not a completed cloud benchmark. A small starting checkpoint is
 [Qwen2.5-1.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct), under Apache-2.0. Freeze
 revision `989aa7980e4cf806f80c7fef2b1adb7bc71aa306` (repository HEAD checked 8 December 2026). Use
 the vLLM 0.34.0 image digest already pinned in `examples/model.yaml`, with the
