@@ -1212,6 +1212,16 @@ td:last-child {
   gap: 12px;
   font-size: 12px;
 }
+.env-contract strong,
+.env-contract small,
+.env-contract code {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.env-contract small,
+.env-contract code {
+  margin-top: 4px;
+}
 .code {
   font:
     11px/1.7 ui-monospace,

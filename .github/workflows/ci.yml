@@ -32,6 +32,7 @@ jobs:
       - run: uv run faraday learn demo /tmp/faraday-learning-demo
       - run: uv run faraday data demo /tmp/faraday-data-demo
       - run: uv run faraday env example
+      - run: uv run python scripts/workflow_tool_demo.py /tmp/faraday-native-demo
       - name: Use an exported capability without installed packages
         run: >-
           python -I -S /tmp/faraday-learning-demo/owned-capability/runtime.py

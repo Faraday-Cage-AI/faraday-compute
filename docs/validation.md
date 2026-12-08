@@ -248,3 +248,31 @@ Remaining boundaries: text-JSON benchmark wrappers differ from native TRL `act` 
 live capture/connectors, no arbitrary code execution, no durable job resumption/cancellation, no
 representative pretrained-model or GPU qualification. Live-system success and cost advantage remain
 unproven. See [workflow environment guide](workflow-environments.md).
+
+## Native workflow tools (FC-33, 8 December 2026)
+
+Local verification: **334 tests passed**, including the optional SFT, DPO, reward-model,
+learned-GRPO and workflow-GRPO CPU tests. Added coverage for sequential native HTTP tool conversations,
+AWS SigV4 and pinned private-route request bodies, bad/parallel/repeated calls, orphan results,
+schema/input limits, capability registration, shared budget holds, content privacy, no automatic retry,
+CLI defaults, benchmark reports and protocol/template provenance. Native transcript reward tests
+reject parallel calls, wrong results and truncated observations even when an internal replay might
+otherwise have reached the final answer. The serving parser option preserves internal networking
+and passes Kubernetes schema validation.
+
+The deterministic loopback demonstration completed three tasks in six responses with no external
+requests. Its fixture knows the synthetic references; this proves wiring only. It deliberately omits
+fabricated token usage and prices. Training preflight, export and reporting use the resolved training
+template; actual server/template parity still requires operator verification.
+
+Studio checks at 1440×1080 and 390×844 verified native/JSON selection, the unsupported-endpoint
+blocker, edit-with-settings-preserved, explicit destination/budget approval, report revisions and
+template details, and no document overflow. The native fixture completed three dev tasks in six
+requests; its six $0.10 holds stayed reserved and unknown usage/cost stayed unknown. The endpoint
+wizard produced a native configuration preview without registration or dispatch. The serving-plan
+parser selector defaults to text only. Lint/format, JavaScript syntax, wheel/sdist builds and local
+example plan rendering passed. The wheel contains the native contracts, runtime and Studio assets.
+
+This closes the native transport gap described under FC-32. It does not establish pretrained-model
+quality, GPU compatibility, live AWS inference, live-system success, total operating cost or a price/
+speed advantage. See [qualification recipe and remaining evidence](native-tool-qualification.md).

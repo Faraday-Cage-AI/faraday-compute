@@ -1,11 +1,13 @@
-"""Operator-registered destinations and a deliberately small text inference contract."""
+"""Operator-registered destinations and bounded inference contracts."""
 
 import re
 from datetime import date
 from typing import Annotated, Literal
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 
+from .chat_contract import ChatMessage as ChatMessage
+from .chat_contract import ChatRequest as ChatRequest
 from .learning_models import Contract, Name, Target
 from .provider_config import provider_url
 from .providers import ProviderSelection
@@ -55,9 +57,14 @@ class InferenceEndpoint(Target):
     data_policy_ref: Annotated[str, Field(min_length=1, max_length=1000)]
     limits: InferenceLimits = Field(default_factory=InferenceLimits)
     pricing: TokenPricing | None = None
+    tool_calling: Literal["disabled", "native"] = "disabled"
+    chat_template_ref: Annotated[str | None, Field(min_length=1, max_length=500)] = None
+    chat_template_sha256: Annotated[str | None, Field(pattern=r"^[a-f0-9]{64}$")] = None
 
     @model_validator(mode="after")
     def authentication(self):
+        if self.tool_calling == "native" and not self.chat_template_ref:
+            raise ValueError("Native tools require a template or provider-contract reference")
         if self.aws:
             if self.provider != "bedrock" or self.base_url != provider_url(
                 "bedrock", self.aws.region
@@ -82,6 +89,9 @@ class InferenceSetup(ProviderSelection):
     data_policy_ref: Annotated[str, Field(min_length=1, max_length=1000)]
     limits: InferenceLimits = Field(default_factory=InferenceLimits)
     pricing: TokenPricing | None = None
+    tool_calling: Literal["disabled", "native"] = "disabled"
+    chat_template_ref: Annotated[str | None, Field(min_length=1, max_length=500)] = None
+    chat_template_sha256: Annotated[str | None, Field(pattern=r"^[a-f0-9]{64}$")] = None
 
     def endpoint(self) -> InferenceEndpoint:
         if self.aws:
@@ -103,27 +113,7 @@ class InferenceSetup(ProviderSelection):
             data_policy_ref=self.data_policy_ref,
             limits=self.limits,
             pricing=self.pricing,
+            tool_calling=self.tool_calling,
+            chat_template_ref=self.chat_template_ref,
+            chat_template_sha256=self.chat_template_sha256,
         )
-
-
-class ChatMessage(Contract):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
-    role: Literal["system", "user", "assistant"]
-    content: Annotated[str, Field(min_length=1, max_length=128000)]
-
-
-class ChatRequest(Contract):
-    model: Name
-    messages: Annotated[list[ChatMessage], Field(min_length=1, max_length=20)]
-    max_tokens: Annotated[int | None, Field(ge=1, le=8192)] = None
-    stream: Literal[False] = False
-
-    @model_validator(mode="after")
-    def bounded_conversation(self):
-        if sum(len(m.content) for m in self.messages) > 128000:
-            raise ValueError("Start a new conversation or shorten the messages")
-        if self.messages[-1].role != "user":
-            raise ValueError("End the conversation with a user message")
-        if any(m.role == "system" for m in self.messages[1:]):
-            raise ValueError("Put system instructions first")
-        return self

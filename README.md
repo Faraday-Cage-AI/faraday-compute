@@ -66,6 +66,11 @@ Requests are never automatically retried. Conversations stay in tab memory; the 
 stores metadata without prompts or answers. Token costs remain unknown unless complete usage and
 operator prices are available. [AWS setup, API examples and limits](docs/inference.md).
 
+Workflow comparisons support native function calls using the same `act` prompt, schema and reward
+contract as workflow RL. Register native tool support and the deployed template reference, then choose
+**Compare models** from an environment. Preview the destinations and budget before running.
+[Local demonstration and model qualification recipe](docs/native-tool-qualification.md).
+
 ## Start with company data
 
 ```bash

@@ -79,6 +79,7 @@ def benchmark(
     identifier: str,
     model: Annotated[list[str], typer.Option("--model")],
     split: str = "dev",
+    protocol: str = "native_tools",
     max_cases: int = 3,
     max_requests: int = 24,
     run: bool = False,
@@ -87,10 +88,16 @@ def benchmark(
     """Preview a bounded comparison. --run explicitly permits budgeted model requests."""
     try:
         spec = EnvironmentBenchmark(
-            models=model, split=split, max_cases=max_cases, max_requests=max_requests
+            models=model,
+            split=split,
+            protocol=protocol,
+            max_cases=max_cases,
+            max_requests=max_requests,
         )
     except ValidationError:
-        raise ValueError("Check model aliases, dev/test split and benchmark limits") from None
+        raise ValueError(
+            "Check model aliases, protocol, dev/test split and benchmark limits"
+        ) from None
     svc = service()
     output(svc.run(identifier, spec, run_id) if run else svc.plan(identifier, spec))
 

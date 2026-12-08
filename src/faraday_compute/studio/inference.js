@@ -117,7 +117,7 @@ function inferencePage() {
         : '<div class="panel-body"><p class="muted">No requests yet. Only metadata appears here. Prompt and answer text are not saved.</p></div>',
       button("Refresh", "inference-refresh", "", "text-button"),
     ) +
-    '<p class="inline-note">Latest 10 matching records from the last 50 requests. Text responses only; streaming and tool calls are not supported yet.</p>'
+    '<p class="inline-note">Latest 10 matching records from the last 50 requests. This chat is text-only. Native tool calls are available in workflow comparisons and the API. Streaming is not enabled.</p>'
   );
 }
 async function refreshInference() {
@@ -415,6 +415,32 @@ async function inferenceSetup() {
       hint: "Record the deployed version. This label does not pin a changing provider alias.",
     },
     {
+      name: "tool_calling",
+      label: "Tool support",
+      value: "disabled",
+      required: true,
+      options: [
+        { value: "disabled", label: "Text only" },
+        { value: "native", label: "Native function calls" },
+      ],
+      hint: "Enable when this model and server support sequential function calls. Needed for workflow RL comparisons.",
+    },
+    {
+      name: "chat_template_ref",
+      label: "Template or provider contract",
+      required: true,
+      maxLength: 500,
+      hint: "Record the deployed template and parser version. For a managed model, reference the provider's tool contract and state that its template is private.",
+    },
+    {
+      name: "chat_template_sha256",
+      label: "Chat template SHA-256",
+      pattern: "[a-f0-9]{64}",
+      maxLength: 64,
+      advanced: true,
+      hint: "Optional for managed providers. For your own model, use the training report's template hash and verify the server uses that file.",
+    },
+    {
       name: "base_url",
       label: "Base URL",
       type: "url",
@@ -590,6 +616,13 @@ async function inferenceSetup() {
             ["Endpoint", esc(config.name)],
             ["Destination", esc(config.base_url)],
             ["Model", esc(config.model)],
+            [
+              "Tool support",
+              config.tool_calling === "native"
+                ? "Native function calls"
+                : "Text only",
+            ],
+            ["Template", esc(config.chat_template_ref || "Not recorded")],
             ["Budget", esc(config.budget || "Attach before sending")],
             ["Request allowance", config.limits.max_requests],
             ["Output ceiling", `${config.limits.max_output_tokens} tokens`],
@@ -608,6 +641,11 @@ function updateInferenceFields() {
   const provider = form.elements.provider.value;
   const iam = provider === "bedrock" && form.elements.auth_mode.value === "iam";
   const privateRoute = iam && form.elements.network_mode.value === "private";
+  for (const name of ["chat_template_ref", "chat_template_sha256"]) {
+    const field = form.elements.namedItem(name);
+    field.disabled = form.elements.tool_calling.value !== "native";
+    field.closest("label").hidden = field.disabled;
+  }
   for (const name of [
     "base_url",
     "api_key_env",

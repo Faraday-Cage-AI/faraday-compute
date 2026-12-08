@@ -86,6 +86,23 @@ def test_model_cannot_escape_weights_mount(model):
         spec_adapter.validate_python({**model.model_dump(), "model_path": "/models/../../etc"})
 
 
+def test_native_serving_parser_is_explicit_bounded_and_does_not_change_network(model):
+    spec = spec_adapter.validate_python({**model.model_dump(), "tool_call_parser": "hermes"})
+    docs = render(spec, "e" * 32)
+    pod = next(d for d in docs if d["kind"] == "Deployment")["spec"]["template"]["spec"]
+    assert pod["containers"][0]["args"][-3:] == [
+        "--enable-auto-tool-choice",
+        "--tool-call-parser",
+        "hermes",
+    ]
+    assert next(d for d in docs if d["kind"] == "Service")["spec"]["type"] == "ClusterIP"
+    assert pod["automountServiceAccountToken"] is False
+    for resource in docs:
+        validate(resource, desired_version="1.31.0", strict=True)
+    with pytest.raises(ValidationError):
+        spec_adapter.validate_python({**model.model_dump(), "tool_call_parser": "custom-plugin"})
+
+
 def test_training_cannot_access_network_and_preserves_inputs(training):
     docs = render(training, "d" * 32)
     job = next(d for d in docs if d["kind"] == "Job")

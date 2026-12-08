@@ -1,5 +1,23 @@
 "use strict";
 
+function environmentProtocol(protocol) {
+  return protocol === "native_tools" ? "Native tool calls" : "JSON actions";
+}
+
+function environmentContracts(plan) {
+  if (!plan.model_contracts) return "";
+  return `<details><summary>Models and templates</summary>${Object.entries(
+    plan.model_contracts,
+  )
+    .map(
+      ([name, c]) =>
+        `<div class="file-row env-contract"><div><strong>${esc(name)} · ${esc(c.model_revision)}</strong><small>${esc(c.chat_template_ref || "Template not recorded")}</small>${c.chat_template_sha256 ? `<code>${esc(c.chat_template_sha256)}</code>` : ""}</div></div>`,
+    )
+    .join(
+      "",
+    )}<p class="hint">${esc(plan.template_evidence)} Keep the same template, protocol and generation settings when comparing a base model with a trained model.</p></details>`;
+}
+
 function environmentsPage() {
   const items = state.environments.items;
   const total = (split) => items.reduce((n, e) => n + e.counts[split], 0);
@@ -170,7 +188,7 @@ function importEnvironment() {
   );
 }
 
-function compareEnvironment(id) {
+function compareEnvironment(id, previous = {}) {
   if (!state.endpoints.length) {
     notify(
       "Add an inference endpoint and budget first. Then return to compare models.",
@@ -187,15 +205,33 @@ function compareEnvironment(id) {
         name: "models",
         label: "Endpoints (up to four)",
         type: "choices",
+        value: previous.models || [],
         options: state.endpoints.map((e) => ({
           value: e.config.name,
           label: `${e.config.name} · ${e.config.model}`,
         })),
       },
       {
+        name: "protocol",
+        label: "How the model uses tools",
+        value: previous.protocol || "native_tools",
+        required: true,
+        options: [
+          {
+            value: "native_tools",
+            label: "Native tool calls · matches workflow RL",
+          },
+          {
+            value: "json_actions",
+            label: "JSON actions · text-only endpoints",
+          },
+        ],
+        hint: "Use the same protocol for baseline and trained models. Native calls need an endpoint registered with tool support.",
+      },
+      {
         name: "split",
         label: "Evaluation partition",
-        value: "dev",
+        value: previous.split || "dev",
         required: true,
         options: [
           { value: "dev", label: "Development · use while iterating" },
@@ -206,7 +242,7 @@ function compareEnvironment(id) {
         name: "max_cases",
         label: "Tasks per model",
         type: "number",
-        value: 3,
+        value: previous.max_cases || 3,
         min: 1,
         max: 20,
         required: true,
@@ -215,7 +251,7 @@ function compareEnvironment(id) {
         name: "max_requests",
         label: "Maximum requests across models",
         type: "number",
-        value: 24,
+        value: previous.max_requests || 24,
         min: 1,
         max: 256,
         required: true,
@@ -237,9 +273,10 @@ function compareEnvironment(id) {
         `${kv([
           ["Tasks per model", plan.cases_per_model],
           ["Partition", esc(plan.spec.split)],
+          ["Tool protocol", environmentProtocol(plan.spec.protocol)],
           ["Maximum model requests", plan.maximum_model_requests],
           ["Data origin", esc(plan.evidence_kind)],
-        ])}<h3>Data goes to</h3>${destinations.map((e) => `<div class="file-row"><div><strong>${esc(e.config.name)} · ${esc(e.config.model)}</strong><small>${esc(e.config.base_url)}</small><p class="hint">${esc(e.config.data_policy_ref)}</p></div></div>`).join("")}<h3>Budget allowance</h3>${Object.entries(
+        ])}${environmentContracts(plan)}<h3>Data goes to</h3>${destinations.map((e) => `<div class="file-row"><div><strong>${esc(e.config.name)} · ${esc(e.config.model)}</strong><small>${esc(e.config.base_url)}</small><p class="hint">${esc(e.config.data_policy_ref)}</p></div></div>`).join("")}<h3>Budget allowance</h3>${Object.entries(
           plan.budgets,
         )
           .map(
@@ -248,7 +285,7 @@ function compareEnvironment(id) {
           )
           .join(
             "",
-          )}<p class="hint">Holds are conservative allowances, not quoted prices. Usage estimates do not release funds. Review provider charges in Inference.</p><p class="method-note">The selected endpoints receive task inputs, tool definitions and revealed recorded results. Reference answers stay on this instance. Confirm that each destination is permitted for this data.</p>${plan.blockers.length ? `<p class="alert-box">${plan.blockers.map(esc).join("<br>")}</p>` : `<label class="check-label"><input id="environment-approval" type="checkbox" />I approve these destinations and this request allowance.</label><div class="detail-actions">${button("Run comparison", "env-run", "", "primary")}</div>`}<div id="environment-run-status" aria-live="polite"></div>`,
+          )}<p class="hint">Holds are conservative allowances, not quoted prices. Usage estimates do not release funds. Review provider charges in Inference.</p><p class="method-note">The selected endpoints receive task inputs, tool definitions and revealed recorded results. Reference answers stay on this instance. Confirm that each destination is permitted for this data.</p>${plan.blockers.length ? `<p class="alert-box">${plan.blockers.map(esc).join("<br>")}</p>` : `<label class="check-label"><input id="environment-approval" type="checkbox" />I approve these destinations and this request allowance.</label><div class="detail-actions">${button("Run comparison", "env-run", "", "primary")}</div>`}${button("Edit comparison", "env-edit", "", "text-button")}<div id="environment-run-status" aria-live="polite"></div>`,
       );
     },
   );
@@ -262,11 +299,12 @@ async function showEnvironmentReport(id) {
     `${badge(r.status)} ${badge(r.plan.evidence_kind)}${kv([
       ["Run ID", `<span class="mono">${esc(r.id)}</span>`],
       ["Partition", esc(r.plan.spec.split)],
+      ["Tool protocol", environmentProtocol(r.plan.spec.protocol)],
       ["Reserved request attempts", r.request_accounting.reserved_attempts],
       ["Responses received", r.responses_received],
       ["Pending requests", r.request_accounting.pending],
       ["Unknown outcomes", r.request_accounting.unknown],
-    ])}${r.status === "incomplete" ? '<p class="alert-box">This run is unfinished or was interrupted. Refresh this report and inspect request holds before starting another run.</p>' : ""}<div class="table-wrap"><table><thead><tr><th>Endpoint</th><th>Passed</th><th>Coverage gaps</th><th>Attempted / planned</th></tr></thead><tbody>${(r.summary || []).map((s) => `<tr><td>${esc(s.model)}</td><td>${s.passed}</td><td>${s.coverage_gaps}</td><td>${s.completed_cases} / ${s.planned_cases}</td></tr>`).join("")}</tbody></table></div><p class="hint">Coverage gaps mean the action was not in the recorded path. They are not evidence that the action would fail in the live system.</p><div class="table-wrap"><table><thead><tr><th>Endpoint / task</th><th>Outcome</th><th>Tokens</th><th>Token estimate</th></tr></thead><tbody>${r.cases.map((c) => `<tr><td>${esc(c.model)}<small>${short(c.task_id)}</small></td><td>${esc(labelStatus(c.status))}</td><td>${c.usage_complete ? c.tokens : "Unknown"}</td><td>${c.estimated_token_cost_usd === null ? "Unknown" : "$" + esc(c.estimated_token_cost_usd)}</td></tr>`).join("")}</tbody></table></div><p class="inline-note">${esc(r.meaning)}</p><div class="button-row">${button("Refresh report", "env-report", `data-id="${r.id}"`)}${button("Download report", "env-export-report", `data-id="${r.id}"`)}</div>${rawDetails(r, "Results and request IDs")}`,
+    ])}${environmentContracts(r.plan)}${r.status === "incomplete" ? '<p class="alert-box">This run is unfinished or was interrupted. Refresh this report and inspect request holds before starting another run.</p>' : ""}<div class="table-wrap"><table><thead><tr><th>Endpoint</th><th>Passed</th><th>Coverage gaps</th><th>Attempted / planned</th></tr></thead><tbody>${(r.summary || []).map((s) => `<tr><td>${esc(s.model)}</td><td>${s.passed}</td><td>${s.coverage_gaps}</td><td>${s.completed_cases} / ${s.planned_cases}</td></tr>`).join("")}</tbody></table></div><p class="hint">Coverage gaps mean the action was not in the recorded path. They are not evidence that the action would fail in the live system.</p><div class="table-wrap"><table><thead><tr><th>Endpoint / task</th><th>Outcome</th><th>Tokens</th><th>Token estimate</th></tr></thead><tbody>${r.cases.map((c) => `<tr><td>${esc(c.model)}<small>${short(c.task_id)}</small></td><td>${esc(labelStatus(c.status))}</td><td>${c.usage_complete ? c.tokens : "Unknown"}</td><td>${c.estimated_token_cost_usd === null ? "Unknown" : "$" + esc(c.estimated_token_cost_usd)}</td></tr>`).join("")}</tbody></table></div><p class="inline-note">${esc(r.meaning)}</p><div class="button-row">${button("Refresh report", "env-report", `data-id="${r.id}"`)}${button("Download report", "env-export-report", `data-id="${r.id}"`)}</div>${rawDetails(r, "Results and request IDs")}`,
   );
 }
 
@@ -298,6 +336,11 @@ async function environmentAction(action, b) {
       `<p class="method-note">${r.checked} reference paths passed. No model called. This checks the recorded tasks and grader, not model quality.</p>`;
   }
   if (action === "env-compare") compareEnvironment(b.dataset.id);
+  if (action === "env-edit") {
+    const preview = state.environmentPreview;
+    if (preview && !preview.started)
+      compareEnvironment(preview.id, preview.plan.spec);
+  }
   if (action === "env-report") await showEnvironmentReport(b.dataset.id);
   if (action === "env-export-report")
     saveBlob(
@@ -317,6 +360,7 @@ async function environmentAction(action, b) {
         "Review and approve destinations and the request allowance first.",
       );
     preview.started = true;
+    $('[data-action="env-edit"]').disabled = true;
     $("#detail-label").textContent = "Comparison in progress";
     $("#environment-approval").disabled = true;
     $("#environment-run-status").innerHTML =
