@@ -202,3 +202,26 @@ access, effective invocation permissions, actual PrivateLink/VPC/EKS operation, 
 provider billing remain unqualified. Private runtime observation does not imply control-plane isolation
 or ownership of Bedrock-managed weights.
 
+# Shared inference budgets
+
+December 8, 2026, FC-31: **275 local tests passed**, including optional CPU training. Twenty new cases
+cover mandatory budget attachment, immutable definitions/bindings, shared atomic admission across
+service instances and endpoints, duplicate IDs, durable holds, missing usage, failures and interrupted
+runner recovery, revision-checked charge corrections, concurrent reconciliation, estimate/charge
+overruns, pause/resume, exact decimal boundaries, paginated older holds, integrity checks, authentication,
+safe validation, body/cursor limits and CLI parity. Existing inference and AWS tests use explicit
+synthetic budgets. Lint/format, three JavaScript syntax checks and wheel/source builds passed; the new
+budget UI asset is present in the wheel.
+
+Browser checks created and attached a $0.20 synthetic local budget with a $0.10 hold per request.
+A successful loopback HTTP response and a simulated HTTP failure both retained their holds, leaving
+$0 available and Send disabled. Recording the failed fixture's evidenced $0 charge released only
+that request's hold. Pause/resume preserved accounting; held requests, charge details and the audit
+trail remained visible. The endpoint setup offers the budget selector. Desktop and 390px mobile
+layouts were inspected with no document overflow; temporary viewport overrides were reset.
+
+The loopback fixture is not a language model and incurs no provider charge. No AWS account, real
+model request, customer data, IAM grant, provisioning or GPU run was used for budget validation.
+This establishes local admission/accounting behavior, not an AWS invoice cap, automated billing
+reconciliation, organization-wide authorization or a cheaper-than-provider performance claim.
+

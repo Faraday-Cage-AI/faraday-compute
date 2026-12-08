@@ -5,21 +5,16 @@ import os
 import time
 import urllib.error
 import uuid
+from decimal import Decimal
 
 from .aws_inference import AwsCompleter, AwsFailure, access_plan, readiness
 from .config import Settings
-from .inference_models import ChatRequest, InferenceEndpoint
+from .inference_budget import BudgetLedger
+from .inference_models import ChatRequest, InferenceEndpoint, InferenceError
 from .learning import LearningService
 from .portability import CompletionSettings, HTTPCompleter
 from .portable_runtime import content_digest
 from .store import Conflict, now
-
-
-class InferenceError(ValueError):
-    def __init__(self, status: int, message: str, request_id: str | None = None):
-        self.status = status
-        self.request_id = request_id
-        super().__init__(message)
 
 
 class InferenceService:
@@ -38,6 +33,7 @@ class InferenceService:
                 CREATE INDEX IF NOT EXISTS inference_endpoint_requests
                     ON inference_requests(endpoint, status);
             """)
+        self.budgets = BudgetLedger(self.store)
 
     def register(self, endpoint: InferenceEndpoint) -> dict:
         # Local CLI only. No API write route can add or alter a dispatch destination.
@@ -55,14 +51,31 @@ class InferenceService:
                 "INSERT INTO inference_endpoints VALUES (?, 1, ?)",
                 (endpoint.name, json.dumps(body)),
             )
+            if endpoint.budget:
+                self.budgets.bind(db, endpoint.name, endpoint.budget)
         return self.endpoint(endpoint.name)
 
-    @staticmethod
-    def _describe(db, row) -> dict:
+    def bind_budget(self, endpoint: str, budget: str) -> dict:
+        # One-time binding; destination, request limits and credentials stay immutable.
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT * FROM inference_endpoints WHERE name=?", (endpoint,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(endpoint)
+            self._describe(db, row)
+            self.budgets.bind(db, endpoint, budget)
+        return self.endpoint(endpoint)
+
+    def _describe(self, db, row) -> dict:
         body = json.loads(row["body"])
         config = InferenceEndpoint.model_validate(body["config"])
         if content_digest(body["config"]) != body["digest"]:
             raise Conflict("Endpoint configuration failed its integrity check")
+        budget = self.budgets.for_endpoint(db, config.name)
+        if config.budget and (not budget or config.budget != budget["config"]["name"]):
+            raise Conflict("Endpoint budget binding failed its integrity check")
         counts = db.execute(
             "SELECT COUNT(*) AS used, COALESCE(SUM(status='pending'), 0) AS pending "
             "FROM inference_requests WHERE endpoint=?",
@@ -70,6 +83,7 @@ class InferenceService:
         ).fetchone()
         return {
             **body,
+            "budget": budget,
             "enabled": bool(row["enabled"]),
             "requests_used": counts["used"],
             "pending": counts["pending"],
@@ -112,19 +126,24 @@ class InferenceService:
 
     def requests(self) -> list[dict]:
         with self.store.connection() as db:
+            db.execute("BEGIN")
             rows = db.execute(
-                "SELECT body FROM inference_requests ORDER BY rowid DESC LIMIT 50"
+                "SELECT id, body FROM inference_requests ORDER BY rowid DESC LIMIT 50"
             ).fetchall()
-        return [json.loads(row["body"]) for row in rows]
+            return [
+                {**json.loads(row["body"]), "budget": self.budgets.reservation(db, row["id"])}
+                for row in rows
+            ]
 
     def request(self, request_id: str) -> dict:
         with self.store.connection() as db:
+            db.execute("BEGIN")
             row = db.execute(
                 "SELECT body FROM inference_requests WHERE id=?", (request_id,)
             ).fetchone()
-        if row is None:
-            raise KeyError(request_id)
-        return json.loads(row["body"])
+            if row is None:
+                raise KeyError(request_id)
+            return {**json.loads(row["body"]), "budget": self.budgets.reservation(db, request_id)}
 
     def acknowledge_unknown(self, request_id: str) -> dict:
         # Explicit operator recovery after checking that the old runner has stopped.
@@ -158,10 +177,12 @@ class InferenceService:
                     429,
                     "This model already has its allowed requests in flight. Check recent requests.",
                 )
+            budget = self.budgets.reserve(db, endpoint.name, request_id)
             body = {
                 "id": request_id,
                 "endpoint": endpoint.name,
                 "endpoint_digest": profile["digest"],
+                "budget_snapshot": budget,
                 "status": "pending",
                 "started_at": now(),
                 "max_output_tokens": output_limit,
@@ -174,7 +195,7 @@ class InferenceService:
                 (request_id, endpoint.name, json.dumps(body)),
             )
 
-    def _settle(self, request_id: str, **detail):
+    def _settle(self, request_id: str, estimated_cost: Decimal | None = None, **detail):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
@@ -187,6 +208,7 @@ class InferenceService:
                 "UPDATE inference_requests SET status=?, body=? WHERE id=?",
                 (body["status"], json.dumps(body), request_id),
             )
+            self.budgets.estimate(db, request_id, estimated_cost)
 
     def preview(self, request: ChatRequest) -> dict:
         profile = self.endpoint(request.model)
@@ -254,14 +276,15 @@ class InferenceService:
         cost = None
         if usage is not None and endpoint.pricing is not None:
             cost = (
-                response.prompt_tokens * endpoint.pricing.input_usd_per_million
-                + response.completion_tokens * endpoint.pricing.output_usd_per_million
+                response.prompt_tokens * Decimal(str(endpoint.pricing.input_usd_per_million))
+                + response.completion_tokens * Decimal(str(endpoint.pricing.output_usd_per_million))
             ) / 1_000_000
         self._settle(
             request_id,
             status="completed",
             usage=usage,
-            estimated_token_cost_usd=cost,
+            estimated_cost=cost,
+            estimated_token_cost_usd=float(cost) if cost is not None else None,
             elapsed_ms=round((time.perf_counter() - started) * 1000, 3),
             finish_reason=response.finish_reason,
             provider_request_id=response.request_id,

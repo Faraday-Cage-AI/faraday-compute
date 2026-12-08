@@ -47,12 +47,15 @@ It leaves the capability in draft; fixture results cannot activate it.
 ## Use a model
 
 Open **Inference** in Studio, add an Amazon Bedrock or private AWS endpoint, then register the
-downloaded configuration once on the operator host. Choose the model and chat, or call
+downloaded configuration once on the operator host. Create and attach a shared inference budget
+in Studio's **Budgets** view. Choose the model and chat, or call
 `POST /v1/chat/completions` from your application. CLI users can start with
 `uv run faraday inference ask MODEL_NAME --input-file prompt.txt --dry-run`.
 
 Destinations and limits are operator-controlled. Each attempted call consumes the configured
-allowance; requests are never automatically retried. Conversations stay in tab memory; the ledger
+request allowance and holds a reviewed USD reserve until its charge is reconciled. Failed and unknown
+calls keep their holds; token estimates never release funds. The local budget is not an AWS billing cap.
+Requests are never automatically retried. Conversations stay in tab memory; the ledger
 stores metadata without prompts or answers. Token costs remain unknown unless complete usage and
 operator prices are available. [AWS setup, API examples and limits](docs/inference.md).
 

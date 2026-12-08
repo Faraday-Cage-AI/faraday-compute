@@ -3,11 +3,12 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Header, Response
+from fastapi import APIRouter, Header, Query, Response
 from fastapi.responses import JSONResponse
 
 from .aws_inference import access_plan as aws_access_plan
 from .inference import InferenceService
+from .inference_budget import BudgetBinding, BudgetState, InferenceBudget, ReconcileCharge
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceSetup
 
 
@@ -19,11 +20,9 @@ class InferenceBodyLimit:
         if (
             scope["type"] != "http"
             or scope.get("method") != "POST"
-            or scope.get("path")
-            not in (
-                "/v1/chat/completions",
-                "/v1/inference/configuration",
-                "/v1/inference/access-plan",
+            or not (
+                scope.get("path") == "/v1/chat/completions"
+                or scope.get("path", "").startswith("/v1/inference/")
             )
         ):
             return await self.app(scope, receive, send)
@@ -57,6 +56,35 @@ class InferenceBodyLimit:
 def inference_router(service: InferenceService) -> APIRouter:
     router = APIRouter(prefix="/v1", tags=["Inference"])
 
+    @router.post("/inference/budgets", status_code=201)
+    def create_budget(body: InferenceBudget):
+        return service.budgets.create(body)
+
+    @router.get("/inference/budgets")
+    def budgets():
+        return service.budgets.list()
+
+    @router.get("/inference/budgets/{name}")
+    def budget(name: str):
+        return service.budgets.get(name)
+
+    @router.get("/inference/budgets/{name}/events")
+    def budget_events(name: str, after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0):
+        return service.budgets.audit(name, after)
+
+    @router.get("/inference/budgets/{name}/holds")
+    def held_requests(name: str, after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0):
+        return service.budgets.held_requests(name, after)
+
+    @router.post("/inference/budgets/{name}/state")
+    def budget_state(name: str, body: BudgetState):
+        return service.budgets.set_state(name, body)
+
+    @router.post("/inference/requests/{request_id}/charge")
+    def reconcile_charge(request_id: UUID, body: ReconcileCharge):
+        service.budgets.reconcile(str(request_id), body)
+        return service.request(str(request_id))
+
     @router.post("/inference/configuration")
     def configuration(body: InferenceSetup):
         return body.endpoint().model_dump(mode="json")
@@ -68,6 +96,10 @@ def inference_router(service: InferenceService) -> APIRouter:
     @router.get("/inference/endpoints")
     def endpoints():
         return service.endpoints()
+
+    @router.post("/inference/endpoints/{name}/budget")
+    def attach_budget(name: str, body: BudgetBinding):
+        return service.bind_budget(name, body.budget)
 
     @router.post("/inference/endpoints/{name}/readiness")
     def readiness(name: str):

@@ -11,12 +11,23 @@ from typer.testing import CliRunner
 from faraday_compute.api import create_app
 from faraday_compute.cli import app
 from faraday_compute.inference import InferenceError, InferenceService
+from faraday_compute.inference_budget import InferenceBudget
 from faraday_compute.inference_models import ChatRequest, InferenceEndpoint
 from faraday_compute.store import Conflict
 
 
 @pytest.fixture
-def wire(monkeypatch):
+def wire(monkeypatch, settings):
+    InferenceService(settings).budgets.create(
+        InferenceBudget(
+            name="fixture-budget",
+            project="fixture",
+            max_usd="100",
+            reserve_per_request_usd="0.01",
+            max_concurrency=128,
+            approval_ref="Synthetic tests only",
+        )
+    )
     state = {"requests": [], "status": 200, "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
     entered, release = threading.Event(), threading.Event()
     release.set()
@@ -69,6 +80,7 @@ def config(wire, **changes):
     return InferenceEndpoint.model_validate(
         {
             "name": "test-model",
+            "budget": "fixture-budget",
             "provider": "custom",
             "base_url": wire["url"],
             "model": "model-under-test",

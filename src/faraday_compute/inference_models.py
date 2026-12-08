@@ -11,6 +11,13 @@ from .provider_config import provider_url
 from .providers import ProviderSelection
 
 
+class InferenceError(ValueError):
+    def __init__(self, status: int, message: str, request_id: str | None = None):
+        self.status = status
+        self.request_id = request_id
+        super().__init__(message)
+
+
 class PrivateRoute(Contract):
     vpc_id: Annotated[str, Field(pattern=r"^vpc-([a-f0-9]{8}|[a-f0-9]{17})$")]
     endpoint_id: Annotated[str, Field(pattern=r"^vpce-([a-f0-9]{8}|[a-f0-9]{17})$")]
@@ -41,6 +48,7 @@ class TokenPricing(Contract):
 
 
 class InferenceEndpoint(Target):
+    budget: Name | None = None
     api_key_env: Annotated[str | None, Field(pattern=r"^[A-Z][A-Z0-9_]{0,100}$")] = None
     aws: AwsIam | None = None
     model_revision: Annotated[str, Field(min_length=1, max_length=200)]
@@ -69,6 +77,7 @@ class InferenceEndpoint(Target):
 
 
 class InferenceSetup(ProviderSelection):
+    budget: Name | None = None
     aws: AwsIam | None = None
     data_policy_ref: Annotated[str, Field(min_length=1, max_length=1000)]
     limits: InferenceLimits = Field(default_factory=InferenceLimits)
@@ -90,6 +99,7 @@ class InferenceSetup(ProviderSelection):
             )
         return InferenceEndpoint(
             **self.target().model_dump(),
+            budget=self.budget,
             data_policy_ref=self.data_policy_ref,
             limits=self.limits,
             pricing=self.pricing,

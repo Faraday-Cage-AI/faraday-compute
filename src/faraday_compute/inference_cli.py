@@ -10,16 +10,122 @@ from pydantic import ValidationError
 from .cli_support import handled, output
 from .config import Settings
 from .inference import InferenceService
+from .inference_budget import BudgetState, InferenceBudget, ReconcileCharge
 from .inference_models import ChatRequest, InferenceEndpoint
 from .validation import schema_fields, validation_details
 
 inference = typer.Typer(
     help="Register models and run bounded text inference. Keys stay on the host."
 )
+budget = typer.Typer(help="Shared lifetime USD allowances. Holds require explicit reconciliation.")
+inference.add_typer(budget, name="budget")
 
 
 def service():
     return InferenceService(Settings.from_env())
+
+
+def validated(model, value):
+    try:
+        return model.model_validate(value)
+    except ValidationError as exc:
+        output(
+            {"detail": validation_details(exc.errors(), schema_fields(model.model_json_schema()))}
+        )
+        raise typer.Exit(1) from None
+
+
+@budget.command("create")
+@handled
+def create_budget(file: Annotated[Path, typer.Argument(exists=True, dir_okay=False)]):
+    """Save a reviewed, immutable budget. No provider calls or funds transferred."""
+    if file.stat().st_size > 65536:
+        raise ValueError("Budget configuration must fit within 64 KiB")
+    try:
+        config = yaml.safe_load(file.read_text())
+    except yaml.YAMLError:
+        raise ValueError("Use a valid JSON or YAML budget configuration") from None
+    output(service().budgets.create(validated(InferenceBudget, config)))
+
+
+@budget.command("list")
+@handled
+def list_budgets():
+    """Show holds, recorded charges and funds available across endpoints."""
+    output(service().budgets.list())
+
+
+@budget.command("show")
+@handled
+def show_budget(name: str):
+    output(service().budgets.get(name))
+
+
+@budget.command("events")
+@handled
+def budget_events(name: str, after: Annotated[int, typer.Option(min=0, max=2**63 - 1)] = 0):
+    """Read up to 200 audit events after a sequence number."""
+    output(service().budgets.audit(name, after))
+
+
+@budget.command("pause")
+@handled
+def pause_budget(name: str, reason: Annotated[str, typer.Option()]):
+    """Stop new dispatches. Reserved calls may still finish and incur charges."""
+    output(
+        service().budgets.set_state(
+            name, validated(BudgetState, {"enabled": False, "reason": reason})
+        )
+    )
+
+
+@budget.command("holds")
+@handled
+def budget_holds(name: str, after: Annotated[int, typer.Option(min=0, max=2**63 - 1)] = 0):
+    """Find unreconciled requests, oldest first, including those outside recent history."""
+    output(service().budgets.held_requests(name, after))
+
+
+@budget.command("resume")
+@handled
+def resume_budget(name: str, reason: Annotated[str, typer.Option()]):
+    """Resume a reviewed budget without resetting holds or charges."""
+    output(
+        service().budgets.set_state(
+            name, validated(BudgetState, {"enabled": True, "reason": reason})
+        )
+    )
+
+
+@inference.command("attach-budget")
+@handled
+def attach_budget(endpoint: str, budget: str):
+    """Bind a budget once to an existing endpoint; cannot rebind."""
+    output(service().bind_budget(endpoint, budget))
+
+
+@inference.command("reconcile-charge")
+@handled
+def reconcile_charge(
+    request_id: str,
+    charge_usd: Annotated[str, typer.Option()],
+    evidence_ref: Annotated[str, typer.Option()],
+    expected_revision: Annotated[int, typer.Option(min=0)],
+):
+    """Replace a finalized request's hold with an evidenced operator-recorded charge."""
+    output(
+        service().budgets.reconcile(
+            request_id,
+            validated(
+                ReconcileCharge,
+                {
+                    "charge_usd": charge_usd,
+                    "evidence_ref": evidence_ref,
+                    "expected_revision": expected_revision,
+                },
+            ),
+        )
+    )
 
 
 @inference.command()
@@ -123,7 +229,7 @@ def requests():
 @inference.command("acknowledge-unknown")
 @handled
 def acknowledge_unknown(request_id: str, runner_stopped: Annotated[bool, typer.Option()] = False):
-    """Release an interrupted local reservation after checking its runner has stopped."""
+    """Release a concurrency slot after the runner stops. The money hold remains."""
     if not runner_stopped:
         raise ValueError(
             "Check that the old runner has stopped, then pass --runner-stopped. "

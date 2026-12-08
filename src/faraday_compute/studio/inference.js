@@ -41,6 +41,11 @@ function inferenceBlocked(endpoint) {
     return "This endpoint is disabled. Ask the operator to enable it.";
   if (endpoint.credential_configured === false)
     return `Set ${endpoint.config.api_key_env} on the operator host and restart the server.`;
+  if (!endpoint.budget) return "Set up a budget before sending a request.";
+  if (!endpoint.budget.enabled)
+    return "This budget is paused. Review charges before resuming.";
+  if (!endpoint.budget.can_dispatch)
+    return "Budget unavailable. Review held funds and shared requests in flight.";
   if (!endpoint.requests_remaining)
     return "Request allowance reached. Review usage with the operator.";
   if (endpoint.pending >= endpoint.config.limits.max_concurrency)
@@ -89,8 +94,8 @@ function inferencePage() {
     ? `<div class="inference-error" role="alert"><strong>Request needs attention</strong><p>${esc(chat.error)}</p>${chat.requestId ? `<span class="mono">${esc(chat.requestId)}</span><div>${button("Check request", "inference-check", "", "text-button")}</div>` : ""}</div>`
     : "";
   const controls = config
-    ? `<div class="endpoint-status">${badge(endpoint.enabled ? "Enabled" : "Disabled", endpoint.enabled ? "good" : "")}${badge(config.aws ? "AWS IAM" : endpoint.credential_configured ? "Key configured" : "Key missing", config.aws || endpoint.credential_configured ? "" : "warn")}</div><p class="hint">${config.aws ? "Identity is checked again on every request." : "Configuration only. Availability is checked when you send."}</p><div class="endpoint-details"><span class="eyebrow">Destination</span><strong>${esc(config.model)}</strong><code>${esc(config.base_url)}</code><small>Revision: ${esc(config.model_revision)}</small></div><div class="request-allowance"><strong>${endpoint.requests_remaining}</strong><span>requests left <small>of ${config.limits.max_requests} total</small></span></div><dl class="inference-limits"><dt>Output ceiling</dt><dd>${config.limits.max_output_tokens.toLocaleString()} tokens</dd><dt>Conversation limit</dt><dd>${config.limits.max_input_chars.toLocaleString()} characters</dd><dt>In flight</dt><dd>${endpoint.pending} / ${config.limits.max_concurrency}</dd></dl><div class="endpoint-details"><span class="eyebrow">Data permission</span><p>${esc(config.data_policy_ref)}</p></div><p class="hint">${config.pricing ? `Token estimate uses operator rates reviewed ${esc(config.pricing.reviewed_on)}. Source: ${esc(config.pricing.source)}. Other charges may apply.` : "No token prices configured. Cost stays unknown."}</p><p class="hint">Failed requests count. Request limits do not enforce a provider dollar budget.</p>`
-    : `<ol class="inference-steps"><li><strong>Choose your endpoint</strong><span>Amazon Bedrock first. Your private AWS endpoint when ready.</span></li><li><strong>Set a request allowance</strong><span>Start small. Review usage as you go.</span></li><li><strong>Register once, use anywhere</strong><span>Studio, CLI and API share the same limits.</span></li></ol>`;
+    ? `<div class="endpoint-status">${badge(endpoint.enabled ? "Enabled" : "Disabled", endpoint.enabled ? "good" : "")}${badge(config.aws ? "AWS IAM" : endpoint.credential_configured ? "Key configured" : "Key missing", config.aws || endpoint.credential_configured ? "" : "warn")}</div><p class="hint">${config.aws ? "Identity is checked again on every request." : "Configuration only. Availability is checked when you send."}</p><div class="endpoint-details"><span class="eyebrow">Destination</span><strong>${esc(config.model)}</strong><code>${esc(config.base_url)}</code><small>Revision: ${esc(config.model_revision)}</small></div><div class="request-allowance"><strong>${endpoint.requests_remaining}</strong><span>requests left <small>of ${config.limits.max_requests} total</small></span></div><dl class="inference-limits"><dt>Output ceiling</dt><dd>${config.limits.max_output_tokens.toLocaleString()} tokens</dd><dt>Conversation limit</dt><dd>${config.limits.max_input_chars.toLocaleString()} characters</dd><dt>In flight</dt><dd>${endpoint.pending} / ${config.limits.max_concurrency}</dd></dl><div class="endpoint-details"><span class="eyebrow">Data permission</span><p>${esc(config.data_policy_ref)}</p></div><p class="hint">${config.pricing ? `Token estimate uses operator rates reviewed ${esc(config.pricing.reviewed_on)}. Source: ${esc(config.pricing.source)}. Other charges may apply.` : "No token prices configured. Cost stays unknown."}</p><p class="hint">Failed requests count and keep their budget hold. The local allowance does not cap your provider bill.</p>`
+    : `<ol class="inference-steps"><li><strong>Choose your endpoint</strong><span>Amazon Bedrock first. Your private AWS endpoint when ready.</span></li><li><strong>Set a shared budget</strong><span>Start small. Review holds and charges as you go.</span></li><li><strong>Register once, use anywhere</strong><span>Studio, CLI and API share the same limits.</span></li></ol>`;
   const rows = state.inferenceRequests
     .filter((r) => !config || r.endpoint === config.name)
     .slice(0, 10);
@@ -98,9 +103,11 @@ function inferencePage() {
     heading(
       "Inference",
       "Talk to your model. See what each request uses.",
-      button("API & CLI", "inference-code") +
+      button("Budgets", "inference-budgets") +
+        button("API & CLI", "inference-code") +
         button("Add endpoint", "inference-setup", "", "primary"),
     ) +
+    inferenceBudgetCard(endpoint) +
     awsReadinessCard(endpoint) +
     `<div class="inference-layout"><section class="panel chat-panel" aria-label="Conversation"><div class="chat-toolbar">${selector}${button("New chat", "inference-new", chat.pending ? "disabled" : "", "text-button")}</div><div class="chat-scroll" aria-live="polite" aria-busy="${chat.pending}">${chat.sample ? sample : chat.messages.length ? chat.messages.map(inferenceMessage).join("") : welcome}${chat.pending ? `<article class="chat-message user"><div class="chat-author">You</div><div class="chat-text">${esc(chat.draft)}</div></article><p class="chat-wait" role="status">Waiting for the model. This request will not be retried automatically.</p>` : ""}</div>${error}${chat.sample ? "" : composer}<p class="chat-privacy">Conversation stays in this tab and is sent to the selected endpoint. Reload or disconnect to clear it. Faraday saves request metadata; the provider’s retention rules still apply.</p></section><aside class="panel endpoint-panel"><div class="panel-head"><h3>${config ? "Endpoint details" : "Start with a model"}</h3></div><div class="panel-body">${controls}</div></aside></div>` +
     panel(
@@ -221,6 +228,7 @@ function inferenceCode() {
   );
 }
 async function inferenceAction(action, element) {
+  await inferenceBudgetAction(action, element);
   if (action === "inference-aws-check") {
     const endpoint = inferenceEndpoint(),
       epoch = state.epoch;
@@ -284,7 +292,7 @@ async function inferenceAction(action, element) {
     showDetail(
       `Request ${short(id)}`,
       "Metadata only",
-      `${badge(record.status)}${inferenceMetrics(record)}<p>Conversation text is not stored. A completed record cannot replay a lost answer. Pending calls need operator review if the runner has stopped.</p>${rawDetails(record, "Request metadata")}`,
+      `${badge(record.status)}${inferenceMetrics(record)}<p>Conversation text is not stored. A completed record cannot replay a lost answer. Pending calls need operator review if the runner has stopped.</p>${inferenceChargeDetails(record)}${rawDetails(record, "Request metadata")}`,
     );
   }
   if (action === "inference-download" && state.inference.configuration)
@@ -296,7 +304,10 @@ async function inferenceAction(action, element) {
     );
 }
 async function inferenceSetup() {
-  const catalog = await api("/v1/providers");
+  const [catalog, budgets] = await Promise.all([
+    api("/v1/providers"),
+    api("/v1/inference/budgets"),
+  ]);
   $("#detail-dialog").close();
   state.inference.configuration = null;
   state.inference.accessPlan = null;
@@ -314,6 +325,19 @@ async function inferenceSetup() {
         })),
     },
     slugField("name", "Endpoint name", "my-model"),
+    {
+      name: "budget",
+      label: "Inference budget",
+      value: "",
+      options: [
+        { value: "", label: "Attach after registration" },
+        ...budgets.map((b) => ({
+          value: b.config.name,
+          label: `${b.config.name} · ${budgetMoney(b.available_usd)} available`,
+        })),
+      ],
+      hint: "Choose a shared allowance now or attach one from Budgets later. Sending is blocked until a budget is attached.",
+    },
     {
       name: "auth_mode",
       label: "AWS authentication",
@@ -566,6 +590,7 @@ async function inferenceSetup() {
             ["Endpoint", esc(config.name)],
             ["Destination", esc(config.base_url)],
             ["Model", esc(config.model)],
+            ["Budget", esc(config.budget || "Attach before sending")],
             ["Request allowance", config.limits.max_requests],
             ["Output ceiling", `${config.limits.max_output_tokens} tokens`],
             ["Data permission", esc(config.data_policy_ref)],
