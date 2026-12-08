@@ -78,18 +78,24 @@ positive applications, exceptions, exclusions and critical failures. Choose a me
 the suite's `system_prompt` and `reference_context` should contain the task instructions and existing
 reference information a well-built application already uses. Avoid weakening the baseline.
 
-Copy `examples/learning/targets.yaml.template` outside the tracked tree and configure at least two
-distinct model endpoints or identifiers. They must implement `/chat/completions` with text responses,
-`temperature: 0` and `max_tokens`. API keys are read from the named environment variables. Set them
+Use [provider setup](provider-comparisons.md) in Studio or the CLI, or copy
+`examples/learning/targets.yaml.template` outside the tracked tree. Configure at least two distinct
+model endpoints or identifiers implementing text-only `/chat/completions`. API keys are read from
+the named environment variables. Set them
 through your secret manager or protected environment; no credential values belong in YAML.
 
 ```bash
 uv run faraday learn compare CAPABILITY_ID \
-  /customer-data/held-out-suite.yaml /customer-data/targets.yaml
+  /customer-data/held-out-suite.yaml /customer-data/targets.yaml --dry-run --max-requests 200
+# Review the preview before running, then supply its exact digest.
+uv run faraday learn compare CAPABILITY_ID \
+  /customer-data/held-out-suite.yaml /customer-data/targets.yaml \
+  --max-requests 200 --approved-plan PLAN_DIGEST
 uv run faraday learn report REPORT_ID
 ```
 
-This command sends the task, reference context, request and applicable lessons to each configured
+The dry run sends no provider requests. The approved command sends the task, reference context,
+request and applicable lessons to each configured
 endpoint. Choose endpoints permitted to receive that customer data. Customer-hosted vLLM is supported
 through the same protocol. No requests occur until all required key variables are present. HTTP
 redirects and environment proxies are disabled. HTTPS/private-network choices remain the operator's

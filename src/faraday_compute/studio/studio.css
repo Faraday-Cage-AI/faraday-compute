@@ -1145,6 +1145,18 @@ fieldset {
   padding: 6px 14px 14px;
   margin: 20px 0 0;
 }
+.provider-target > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.provider-target strong,
+.provider-target small {
+  display: block;
+}
+.provider-target small {
+  margin-top: 5px;
+  color: var(--muted);
+}
 legend {
   font-size: 11px;
   color: #858d99;

@@ -11,7 +11,11 @@ not establish a faster-or-cheaper claim or measure whole-workflow throughput und
 
 ```bash
 faraday decide policy my-cost-assumptions.yaml
-faraday learn compare LESSON_SET suite.yaml targets.yaml --decision-policy POLICY_ID
+faraday learn compare LESSON_SET suite.yaml targets.yaml \
+  --decision-policy POLICY_ID --dry-run --max-requests 200
+# Review the preview before approving its digest.
+faraday learn compare LESSON_SET suite.yaml targets.yaml \
+  --decision-policy POLICY_ID --max-requests 200 --approved-plan PLAN_DIGEST
 faraday decide assess REPORT_ID POLICY_ID
 faraday decide show SCORECARD_ID
 ```

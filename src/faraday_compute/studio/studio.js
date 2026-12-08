@@ -57,6 +57,7 @@ const state = {
   policies: [],
   scorecards: [],
   profiles: [],
+  providerConfiguration: null,
   schemas: {},
   selected: null,
   dataTab: "snapshots",
@@ -414,7 +415,7 @@ const snippets = {
   sources:
     "uv run faraday data snapshot source.yaml\nuv run faraday data build dataset.yaml\nuv run faraday data verify datasets DATASET_SHA256",
   compare:
-    "uv run faraday learn compare CAPABILITY_ID \\\n  suite.yaml targets.yaml\nuv run faraday learn report REPORT_ID",
+    "uv run faraday learn compare CAPABILITY_ID \\\n  suite.yaml targets.json --dry-run --max-requests 200\n\n# Review the preview, then use its plan_digest\nuv run faraday learn compare CAPABILITY_ID \\\n  suite.yaml targets.json --max-requests 200 \\\n  --approved-plan PLAN_DIGEST\nuv run faraday learn report REPORT_ID",
   checks:
     "uv run faraday dataset-check train.sft.jsonl --kind sft\nuv run faraday leakage-check train.sft.jsonl test.eval.jsonl\nuv run faraday feedback-prepare feedback.jsonl approved.sft.jsonl",
   export:
@@ -432,9 +433,10 @@ function developerPage() {
     heading(
       "Developer tools",
       "CLI commands, API reference and local utilities.",
-      '<a class="secondary" href="/docs" target="_blank" rel="noreferrer">API reference ↗</a>',
+      button("Set up model providers", "provider-setup") +
+        '<a class="secondary" href="/docs" target="_blank" rel="noreferrer">API reference ↗</a>',
     ) +
-    `<div class="two-col equal"><div>${codeCard("Start Studio", "quickstart", "Set FARADAY_API_TOKEN before starting the server.")}${codeCard("Import local sources", "sources", "Use a source config for committed Git content, document folders or larger ERP exports.")}${codeCard("Check local datasets", "checks", "Validate records, detect prompt overlap and prepare approved feedback.")}</div><div>${codeCard("Compare model endpoints", "compare", "Set endpoint credentials in the local environment. This command sends evaluation data to the endpoints in targets.yaml.")}${codeCard("Export a lesson set", "export", "The export includes a standalone runtime, reviewed examples and file hashes.")}${codeCard("Use the API", "api", "The CLI and Studio share the same plan store. API requests require the instance token.")}</div></div><p class="inline-note">Local file access, endpoint execution and offline demos stay in the CLI. Studio supports the saved records and existing operator API.</p>`
+    `<div class="two-col equal"><div>${codeCard("Start Studio", "quickstart", "Set FARADAY_API_TOKEN before starting the server.")}${codeCard("Import local sources", "sources", "Use a source config for committed Git content, document folders or larger ERP exports.")}${codeCard("Check local datasets", "checks", "Validate records, detect prompt overlap and prepare approved feedback.")}</div><div>${codeCard("Compare model endpoints", "compare", "Set credentials on the CLI host. Preview destinations and request limits before approving the comparison.")}${codeCard("Export a lesson set", "export", "The export includes a standalone runtime, reviewed examples and file hashes.")}${codeCard("Use the API", "api", "The CLI and Studio share the same plan store. API requests require the instance token.")}</div></div><p class="inline-note">Local file access, endpoint execution and offline demos stay in the CLI. Studio supports the saved records and existing operator API.</p>`
   );
 }
 function render() {
@@ -748,6 +750,7 @@ function openForm(
   if (!requireConnection()) return;
   const form = $("#action-form");
   delete form.dataset.planKind;
+  delete form.dataset.providerSetup;
   form.reset();
   form.querySelector(".form-error").textContent = "";
   $("#action-title").textContent = title;
@@ -1233,7 +1236,7 @@ function inspectPolicy(id) {
   showDetail(
     p.content.name,
     "Saved cost assumptions",
-    `<p>Use this policy before running the final comparison. Set <code>evaluation_split: test</code> in an independently held-out suite and match each model revision.</p><pre class="code">faraday learn compare LESSON_SET suite.yaml targets.yaml --decision-policy ${esc(id)}</pre><p class="hint">The command calls your configured model endpoints. A saved policy makes no requests and changes no deployment.</p>${rawDetails(p, "Policy and model costs")}`,
+    `<p>Use this policy before running the final comparison. Set <code>evaluation_split: test</code> in an independently held-out suite and match each model revision.</p><pre class="code">faraday learn compare LESSON_SET suite.yaml targets.json \\\n  --decision-policy ${esc(id)} --dry-run --max-requests 200\n\n# Review the preview before approving its digest.\nfaraday learn compare LESSON_SET suite.yaml targets.json \\\n  --decision-policy ${esc(id)} --max-requests 200 --approved-plan PLAN_DIGEST</pre><p class="hint">The dry run makes no provider requests. Only the approved command calls your configured model endpoints.</p>${rawDetails(p, "Policy and model costs")}`,
   );
 }
 function assessReport() {
@@ -1886,8 +1889,206 @@ function compareHelp(id) {
   showDetail(
     "Compare model endpoints",
     "CLI workflow",
-    `<p class="muted">Use an independent evaluation suite and an explicit list of model endpoints. The comparison calls each model with and without the reviewed lessons.</p><pre class="code">${esc(snippets.compare.replace("CAPABILITY_ID", c))}</pre><p class="muted">Endpoint execution stays in the CLI so credentials and permitted destinations are configured on the host. Refresh Evaluations after the command finishes to review the saved report.</p><a class="text-button" href="https://github.com/Faraday-Cage-AI/faraday-compute/blob/main/docs/company-learning.md" target="_blank" rel="noreferrer">Suite and target configuration ↗</a>`,
+    `<p class="muted">Choose the models, then preview a comparison against your independent test set. Each model is tested with and without the reviewed lessons.</p>${button("Set up model providers", "provider-setup", "", "primary")}<pre class="code">${esc(snippets.compare.replaceAll("CAPABILITY_ID", c))}</pre><p class="muted">The preview makes no model requests. It shows destinations, credential checks and the request count. Execution stays in the CLI, with an explicit approval of that preview. Refresh Evaluations after the command finishes to review the saved report.</p><a class="text-button" href="https://github.com/Faraday-Cage-AI/faraday-compute/blob/main/docs/provider-comparisons.md" target="_blank" rel="noreferrer">Provider setup guide ↗</a>`,
   );
+}
+async function providerSetup() {
+  const catalog = await api("/v1/providers");
+  const count = {
+    name: "target_count",
+    label: "Models to compare",
+    type: "number",
+    value: 2,
+    options: [2, 3, 4, 5].map((n) => ({ value: n, label: `${n} models` })),
+    required: true,
+  };
+  const groups = Array.from({ length: 5 }, (_, i) => [
+    {
+      name: `provider_${i}`,
+      label: "Provider",
+      value: i === 0 ? "together" : "custom",
+      required: true,
+      options: catalog.providers.map((p) => ({ value: p.id, label: p.name })),
+    },
+    slugField(
+      `name_${i}`,
+      "Report name",
+      i === 0 ? "reference" : `candidate-${i}`,
+    ),
+    {
+      name: `model_${i}`,
+      label: "Model ID",
+      required: true,
+      maxLength: 200,
+      hint: "Use the exact model ID accepted by this endpoint.",
+    },
+    {
+      name: `model_revision_${i}`,
+      label: "Model revision",
+      required: true,
+      maxLength: 200,
+      hint: "Record the version or deployment revision. A model alias does not pin a version.",
+    },
+    {
+      name: `region_${i}`,
+      label: "AWS region",
+      required: true,
+      placeholder: "us-east-1",
+      maxLength: 40,
+    },
+    {
+      name: `base_url_${i}`,
+      label: "Base URL",
+      type: "url",
+      required: true,
+      placeholder: "https://model.example.com/v1",
+      maxLength: 2000,
+    },
+    {
+      name: `api_key_env_${i}`,
+      label: "Credential variable name",
+      required: true,
+      value: "PRIVATE_MODEL_API_KEY",
+      pattern: "[A-Z][A-Z0-9_]{0,100}",
+      hint: "An environment-variable name, never the API key itself.",
+    },
+    {
+      name: `completion_limit_parameter_${i}`,
+      label: "Token limit parameter",
+      value: "",
+      options: [
+        { value: "", label: "Provider default" },
+        "max_tokens",
+        "max_completion_tokens",
+      ],
+    },
+    {
+      name: `sampling_${i}`,
+      label: "Sampling",
+      required: true,
+      value: "zero",
+      options: [
+        { value: "zero", label: "Temperature 0" },
+        { value: "default", label: "Omit temperature (provider default)" },
+      ],
+    },
+  ]);
+  const limits = [
+    {
+      name: "max_tokens",
+      label: "Max output tokens per request",
+      type: "number",
+      value: 512,
+      min: 1,
+      max: 8192,
+      required: true,
+    },
+    {
+      name: "timeout_seconds",
+      label: "Timeout per request (seconds)",
+      type: "number",
+      value: 30,
+      min: 1,
+      max: 120,
+      required: true,
+    },
+    {
+      name: "min_score",
+      label: "Minimum passing score",
+      type: "number",
+      value: 0.9,
+      min: 0,
+      max: 1,
+      step: 0.01,
+      required: true,
+    },
+    {
+      name: "max_regression",
+      label: "Allowed score drop against reference",
+      type: "number",
+      value: 0,
+      min: 0,
+      max: 1,
+      step: 0.01,
+      required: true,
+    },
+  ];
+  openForm(
+    "Set up model providers",
+    "The first model is your reference. Choose the candidates you want to test against it. Setup makes no provider requests.",
+    [count, ...groups.flat(), ...limits],
+    "Review configuration",
+    async (v) => {
+      const targets = Array.from({ length: v.target_count }, (_, i) => {
+        const target = {};
+        for (const key of [
+          "name",
+          "provider",
+          "model",
+          "model_revision",
+          "region",
+          "base_url",
+          "api_key_env",
+          "completion_limit_parameter",
+        ])
+          if (v[`${key}_${i}`] !== undefined) target[key] = v[`${key}_${i}`];
+        target.temperature = v[`sampling_${i}`] === "zero" ? 0 : null;
+        return target;
+      });
+      const configuration = await post("/v1/providers/configuration", {
+        source_target: targets[0].name,
+        targets,
+        ...Object.fromEntries(limits.map((f) => [f.name, v[f.name]])),
+      });
+      state.providerConfiguration = configuration;
+      showDetail(
+        "Your comparison configuration",
+        "Ready to download",
+        `<p class="muted">Save this file next to your test suite. Set the credential variables on the machine that will run the comparison.</p>${configuration.targets.map((t) => `<div class="file-row provider-target"><div><strong>${esc(t.name)}${t.name === configuration.source_target ? " · Reference" : ""}</strong><small>${esc(t.model)} · ${esc(t.model_revision)}</small><p class="mono">${esc(t.base_url)}/chat/completions</p><small>Credential variable: <code>${esc(t.api_key_env)}</code></small></div></div>`).join("")}<div class="button-row">${button("Download targets.json", "download-provider-config", "", "primary")}</div><p class="inline-note">No provider credentials were read and no models were called. Confirm model availability, pricing and data permissions before running. Token and request limits are not a dollar spending cap.</p><pre class="code">${esc(snippets.compare)}</pre>${rawDetails(configuration, "Configuration JSON")}`,
+      );
+    },
+  );
+  const form = $("#action-form");
+  form.dataset.providerSetup = "true";
+  $("#action-fields").innerHTML =
+    field(count) +
+    groups
+      .map(
+        (fields, i) =>
+          `<fieldset data-provider-index="${i}"><legend>${i === 0 ? "Reference model" : `Candidate ${i}`}</legend><div class="form-grid">${fields.slice(0, 7).map(field).join("")}</div><p class="hint" data-provider-note></p><details><summary>Request options</summary><div class="form-grid">${fields.slice(7).map(field).join("")}</div></details></fieldset>`,
+      )
+      .join("") +
+    `<details><summary>Comparison limits & quality checks</summary><div class="form-grid">${limits.map(field).join("")}</div></details>`;
+  form.providerCatalog = catalog.providers;
+  updateProviderFields();
+  form.elements.target_count.focus();
+}
+function updateProviderFields() {
+  const form = $("#action-form");
+  if (form.dataset.providerSetup !== "true") return;
+  const count = Number(form.elements.target_count.value);
+  form.querySelectorAll("[data-provider-index]").forEach((group) => {
+    const i = Number(group.dataset.providerIndex),
+      active = i < count;
+    const provider = form.elements[`provider_${i}`].value;
+    group.hidden = !active;
+    group.querySelectorAll("input,select").forEach((input) => {
+      const visible =
+        input.name === `region_${i}`
+          ? provider === "bedrock"
+          : [`base_url_${i}`, `api_key_env_${i}`].includes(input.name)
+            ? provider === "custom"
+            : true;
+      input.disabled = !active || !visible;
+      input.closest("label").hidden = !visible;
+    });
+    const preset = form.providerCatalog.find((p) => p.id === provider);
+    group.querySelector("[data-provider-note]").textContent =
+      preset.note +
+      (provider !== "custom"
+        ? ` Credential variable: ${preset.api_key_env}.`
+        : "");
+  });
 }
 function saveBlob(blob, filename) {
   const url = URL.createObjectURL(blob),
@@ -2109,6 +2310,14 @@ document.addEventListener("click", async (event) => {
         `${state.selected.id}.json`,
       );
     if (action === "compare-help") compareHelp(b.dataset.id);
+    if (action === "provider-setup") await providerSetup();
+    if (action === "download-provider-config" && state.providerConfiguration)
+      saveBlob(
+        new Blob([json(state.providerConfiguration) + "\n"], {
+          type: "application/json",
+        }),
+        "targets.json",
+      );
   } catch (error) {
     notify(error.message, true);
   } finally {
@@ -2151,6 +2360,7 @@ function disconnect() {
     policies: [],
     scorecards: [],
     profiles: [],
+    providerConfiguration: null,
     selected: null,
     updated: null,
     schemas: {},
@@ -2331,6 +2541,10 @@ document.querySelector(".brand").addEventListener("click", (e) => {
   navigate("overview");
 });
 $("#action-form").addEventListener("change", (event) => {
+  if (event.currentTarget.dataset.providerSetup === "true") {
+    updateProviderFields();
+    return;
+  }
   if (event.target.name === "method") updateTrainingFields();
   if (["method", "prepared_dataset"].includes(event.target.name))
     usePreparedDataset().catch((e) => notify(e.message, true));

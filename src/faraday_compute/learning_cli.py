@@ -18,7 +18,7 @@ from .learning_models import (
     EvaluationSuite,
     Review,
 )
-from .portability import compare
+from .portability import compare, comparison_preview
 from .portable_runtime import matching_lessons
 
 learn = typer.Typer(help="Capture, review, evaluate and export company-owned expertise.")
@@ -93,8 +93,11 @@ def compare_models(
     suite: Path,
     targets: Path,
     decision_policy: Annotated[str | None, typer.Option()] = None,
+    dry_run: Annotated[bool, typer.Option()] = False,
+    approved_plan: Annotated[str | None, typer.Option()] = None,
+    max_requests: Annotated[int, typer.Option(min=1, max=5000)] = 2000,
 ):
-    """Call each configured endpoint with and without lessons; retain the comparison."""
+    """Preview first with --dry-run, then execute exactly the --approved-plan digest."""
     svc = service()
     evaluation = EvaluationSuite.model_validate(yaml.safe_load(suite.read_text()))
     spec = ComparisonSpec.model_validate(yaml.safe_load(targets.read_text()))
@@ -104,11 +107,17 @@ def compare_models(
         from .decisions import DecisionService
 
         spec = DecisionService(svc.settings).bind(decision_policy, spec, evaluation)
-    report = compare(
-        svc.capability(capability_id),
-        evaluation,
-        spec,
-    )
+    capability = svc.capability(capability_id)
+    preview = comparison_preview(capability, evaluation, spec, max_requests)
+    if dry_run:
+        output(preview)
+        return
+    if approved_plan != preview["plan_digest"]:
+        raise ValueError("Review --dry-run, then supply its exact --approved-plan digest")
+    if not preview["ready"]:
+        raise ValueError("Comparison is blocked: " + ", ".join(preview["block_reasons"]))
+    report = compare(capability, evaluation, spec, max_requests=max_requests)
+    report["approved_plan_digest"] = preview["plan_digest"]
     output(svc.save_report(capability_id, report))
     if not report["gate_passed"]:
         raise typer.Exit(2)

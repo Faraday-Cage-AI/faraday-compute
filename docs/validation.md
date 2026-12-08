@@ -1,5 +1,20 @@
 # Validation boundaries
 
+## December 7, 2026: provider setup and request previews
+
+- **163 tests passed** locally on Python 3.12, including the optional tiny CPU training stages.
+  Provider tests cover request formats, preset endpoint restrictions, bounded metadata, missing
+  credentials, no-network configuration/preview, request ceilings and changed-approval rejection.
+- Studio generated a five-target config for Together, Fireworks, Baseten, Bedrock and a custom
+  local endpoint using synthetic model names. No real provider was called. The generated file
+  downloaded locally; model/revision availability remains unverified.
+- The GitHub repository shortcut was removed from the sidebar. Product navigation and technical
+  documentation links remain available.
+- A preview binds source/suite/config/policy digests and request limits. This is an operator
+  review control, not data classification, an enterprise policy engine or a currency billing cap.
+- Live provider qualification, paid competitive benchmarks and customer VPC qualification remain
+  open. No customer data or paid provider credentials were used.
+
 ## December 7, 2026: guided setup, decisions and RLHF
 
 - **144 tests passed** locally on Python 3.12. Three optional integration tests execute four real
