@@ -11,6 +11,8 @@ model_path: /models/model
 api_key_secret: inference-api-key
 gpu_count: 1
 max_model_len: 4096
+# Enable only with a matching model/template. Supported: hermes, openai, qwen3_xml.
+# tool_call_parser: hermes
 resources:
   cpu_millis: 4000
   memory_mib: 16384

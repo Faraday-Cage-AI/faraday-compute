@@ -1,13 +1,23 @@
 """TRL + PEFT training adapter. Optional dependencies; never downloads models or uploads weights."""
 
 import argparse
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
 
 from .data import read_dataset
-from .environment_runtime import ReplayTrainingEnvironment, canonical
+from .environment_runtime import (
+    NATIVE_PROMPT_PREFIX,
+    NativeReplaySession,
+    ReplayTools,
+    ReplayTrainingEnvironment,
+    act_tool,
+    native_action,
+    native_rollout_reward,
+    protocol_metadata,
+)
 from .reward_artifact import verify_reward, write_manifest
 
 
@@ -50,9 +60,7 @@ def train(config: dict) -> dict:
     if environment_rows:
         rows = [
             {
-                "prompt": [
-                    {"role": "user", "content": "Complete the recorded workflow using act.\n"}
-                ],
+                "prompt": [{"role": "user", "content": NATIVE_PROMPT_PREFIX}],
                 "task_id": task["id"],
             }
             for task in environment_tasks
@@ -115,13 +123,22 @@ def train(config: dict) -> dict:
             )
     if environment_tasks:
         from transformers.utils import get_json_schema
+        from trl.chat_template_utils import (
+            get_training_chat_template,
+            is_chat_template_prefix_preserving,
+        )
 
+        # TRL may substitute a prefix-preserving template. Check, export and hash the
+        # template actually used, so serving can use it for both baseline and candidate.
+        if not is_chat_template_prefix_preserving(tokenizer):
+            tokenizer.chat_template = get_training_chat_template(tokenizer)
         env = ReplayTrainingEnvironment(environment_tasks)
         tool_schema = [get_json_schema(env.act)]
+        if tool_schema != [act_tool()]:
+            raise ValueError("Training and benchmark tool schemas differ; update the adapter")
         for task in environment_tasks:
-            messages = [
-                {"role": "user", "content": rows[0]["prompt"][0]["content"] + env.reset(task["id"])}
-            ]
+            reference = NativeReplaySession(task)
+            messages = reference.messages
             try:
                 prompt_tokens = tokenizer.apply_chat_template(
                     messages,
@@ -138,29 +155,12 @@ def train(config: dict) -> dict:
                 {"tool": call["name"], "arguments": call["arguments"]} for call in task["calls"]
             ] + [{"final": task["expected"]}]
             for index, value in enumerate(actions):
-                action = canonical(value)
-                messages.extend(
-                    [
-                        {
-                            "role": "assistant",
-                            "tool_calls": [
-                                {
-                                    "id": f"call-{index}",
-                                    "type": "function",
-                                    "function": {
-                                        "name": "act",
-                                        "arguments": {"action_json": action},
-                                    },
-                                }
-                            ],
-                        },
-                        {
-                            "role": "tool",
-                            "tool_call_id": f"call-{index}",
-                            "content": env.act(action),
-                        },
-                    ]
-                )
+                reference.step(native_action(value, f"call-{index}"))
+            # HF templates consume parsed arguments; the HTTP API carries their JSON string.
+            messages = json.loads(json.dumps(reference.messages))
+            for message in messages:
+                for call in message.get("tool_calls", []):
+                    call["function"]["arguments"] = json.loads(call["function"]["arguments"])
             try:
                 tokens = tokenizer.apply_chat_template(
                     messages,
@@ -229,9 +229,18 @@ def train(config: dict) -> dict:
         )
     elif method == "grpo_env":
         common.pop("max_length")
+        tasks_by_id = {task["id"]: task for task in environment_tasks}
+
+        def workflow_reward(completions, task_id, **kwargs):
+            return [
+                native_rollout_reward(tasks_by_id[identifier], completion)
+                for identifier, completion in zip(task_id, completions, strict=True)
+            ]
+
         trainer = GRPOTrainer(
             model=model,
-            environment_factory=lambda: ReplayTrainingEnvironment(environment_tasks),
+            environment_factory=lambda: ReplayTools(environment_tasks),
+            reward_funcs=workflow_reward,
             args=GRPOConfig(
                 **common,
                 num_generations=generations,
@@ -285,6 +294,8 @@ def train(config: dict) -> dict:
     trainer.model.save_pretrained(output / "adapter", safe_serialization=True)
     merged = trainer.model.merge_and_unload()
     merged.save_pretrained(output / "merged", safe_serialization=True)
+    if environment_rows and trainer.chat_template is not None:
+        tokenizer.chat_template = trainer.chat_template
     tokenizer.save_pretrained(output / "merged")
     report = {
         "method": config["method"],
@@ -316,6 +327,16 @@ def train(config: dict) -> dict:
             environment_spec_sha256=environment_rows[0]["environment_spec_sha256"],
             evidence_kind=environment_rows[0]["evidence_kind"],
             environment_runtime="recorded-path-v1",
+            protocol_contract=protocol_metadata(),
+            generation={
+                "max_completion_length": completion_limit,
+                "max_length": config["max_length"],
+                "max_tool_calling_iterations": trainer.max_tool_calling_iterations,
+                "temperature": trainer.args.temperature,
+                "top_p": trainer.args.top_p,
+                "top_k": trainer.args.top_k,
+            },
+            chat_template_sha256=hashlib.sha256(tokenizer.get_chat_template().encode()).hexdigest(),
         )
     (output / "training-report.json").write_text(json.dumps(report, indent=2))
     return report

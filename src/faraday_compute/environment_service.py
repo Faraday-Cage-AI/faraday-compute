@@ -8,7 +8,14 @@ from decimal import Decimal
 from .config import Settings
 from .environment_data import EnvironmentStore
 from .environment_models import EnvironmentBenchmark, EnvironmentSpec
-from .environment_runtime import ReplaySession, parse_action
+from .environment_runtime import (
+    NativeReplaySession,
+    ReplaySession,
+    act_tool,
+    native_action,
+    parse_action,
+    protocol_metadata,
+)
 from .inference import InferenceError, InferenceService
 from .inference_models import ChatRequest
 from .source_data import encode, sha
@@ -64,6 +71,11 @@ class EnvironmentService:
         reservations, blockers = {}, []
         for endpoint in endpoints:
             name, budget = endpoint["config"]["name"], endpoint["budget"]
+            if (
+                spec.protocol == "native_tools"
+                and endpoint["config"].get("tool_calling") != "native"
+            ):
+                blockers.append(f"{name}: register native tool support and a template reference")
             if not endpoint["enabled"] or endpoint["requests_remaining"] < per_model:
                 blockers.append(
                     f"{name}: endpoint is disabled or has insufficient request allowance"
@@ -86,13 +98,23 @@ class EnvironmentService:
             if endpoint["credential_configured"] is False:
                 blockers.append(f"{name}: configure the host credential")
             for task in tasks:
-                reference = ReplaySession(task)
-                for call in task["calls"]:
-                    reference.step({"tool": call["name"], "arguments": call["arguments"]})
-                if (
-                    sum(len(m["content"]) for m in reference.messages)
-                    > endpoint["config"]["limits"]["max_input_chars"]
-                ):
+                reference = self.session(task, spec)
+                for index, call in enumerate(task["calls"]):
+                    action = {"tool": call["name"], "arguments": call["arguments"]}
+                    reference.step(
+                        native_action(action, f"call-{index}")
+                        if spec.protocol == "native_tools"
+                        else action
+                    )
+                try:
+                    request = self.chat_request(name, reference, spec)
+                    fits = (
+                        request.input_characters()
+                        <= endpoint["config"]["limits"]["max_input_chars"]
+                    )
+                except ValueError:
+                    fits = False
+                if not fits:
                     blockers.append(
                         f"{name}: recorded context exceeds the endpoint conversation limit"
                     )
@@ -111,11 +133,42 @@ class EnvironmentService:
             "maximum_model_requests": maximum,
             "budgets": reservations,
             "endpoint_digests": {e["config"]["name"]: e["digest"] for e in endpoints},
+            "protocol_contract": protocol_metadata(spec.protocol),
+            "model_contracts": {
+                e["config"]["name"]: {
+                    k: e["config"].get(k)
+                    for k in (
+                        "model",
+                        "model_revision",
+                        "chat_template_ref",
+                        "chat_template_sha256",
+                        "temperature",
+                        "completion_limit_parameter",
+                        "limits",
+                    )
+                }
+                for e in endpoints
+            },
+            "template_evidence": (
+                "Operator declarations; remote templates are not verified by Faraday."
+            ),
             "blockers": blockers,
             "model_requests_made": 0,
         }
         body["digest"] = sha(encode(body))
         return body
+
+    @staticmethod
+    def session(task, spec):
+        return NativeReplaySession(task) if spec.protocol == "native_tools" else ReplaySession(task)
+
+    @staticmethod
+    def chat_request(name, session, spec):
+        return ChatRequest(
+            model=name,
+            messages=session.messages,
+            tools=[act_tool()] if spec.protocol == "native_tools" else None,
+        )
 
     def _save(self, report: dict):
         with self.store.connection() as db:
@@ -189,7 +242,7 @@ class EnvironmentService:
         stop = False
         for name in spec.models:
             for task in tasks:
-                session = ReplaySession(task)
+                session = self.session(task, spec)
                 row = {
                     "model": name,
                     "task_id": task["id"],
@@ -213,7 +266,7 @@ class EnvironmentService:
                     self._save(report)
                     try:
                         result = self.inference.complete(
-                            ChatRequest(model=name, messages=session.messages), request_id
+                            self.chat_request(name, session, spec), request_id
                         )
                     except (InferenceError, ValueError, OSError):
                         row["status"], stop = "model_request_failed_or_blocked", True
@@ -234,7 +287,12 @@ class EnvironmentService:
                             Decimal(row["estimated_token_cost_usd"]) + Decimal(str(cost))
                         )
                     try:
-                        session.step(parse_action(result["choices"][0]["message"]["content"]))
+                        message = result["choices"][0]["message"]
+                        session.step(
+                            message
+                            if spec.protocol == "native_tools"
+                            else parse_action(message["content"])
+                        )
                     except (ValueError, TypeError, RecursionError):
                         session.status = "invalid_action"
                     row["status"] = session.status

@@ -53,6 +53,7 @@ class ModelSpec(Workload):
     served_model_name: Slug
     gpu_count: int = Field(default=1, ge=1, le=8)
     max_model_len: int = Field(default=4096, ge=256, le=131072)
+    tool_call_parser: Literal["hermes", "openai", "qwen3_xml"] | None = None
     resources: Resources = Field(
         default_factory=lambda: Resources(cpu_millis=4000, memory_mib=16384)
     )

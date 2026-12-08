@@ -82,7 +82,8 @@ are still **not captured automatically**. Only explicitly imported reviewed trac
 
 Register inference endpoints and attach an inference budget first. In Studio choose **Compare models**,
 select endpoints and the dev/test partition, then review destinations and the maximum allowance.
-Only **Run comparison** dispatches requests. CLI equivalents:
+Only **Run comparison** dispatches requests. Native tool calls are the default in Studio, CLI and
+API. Register native support and a template reference on each endpoint first. CLI equivalents:
 
 ```bash
 # Preview only: no model requests
@@ -102,12 +103,24 @@ tasks for the final comparison.
 
 The endpoint receives task instructions, available tool names/descriptions/argument names, and tool
 results only as it requests the correct recorded actions. It never receives the reference answer.
-Return one JSON action per response: `{"tool":"erp.get_order","arguments":{"id":"42"}}`, then
-`{"final":"available"}`. Any unrecorded tool/argument/order is **out_of_coverage**, with zero reward.
+Native mode supplies the same `act(action_json)` function schema and reset prompt as workflow RL.
+Call `act` once per turn with `action_json` containing `{"tool":"erp.get_order","arguments":{"id":"42"}}`,
+then `{"final":"available"}`. Responses use native assistant/tool messages with matching call IDs.
+Plain text is an `invalid_tool_call` in native mode, not silently treated as an action. Parallel or
+malformed provider calls fail the request and stop the run; no unreviewed tool can execute.
+
+For text-only endpoints, explicitly select **JSON actions** or pass `--protocol json_actions`.
+That legacy mode expects the bare JSON action as response text. Existing saved reports without a
+protocol remain labeled JSON actions. Never mix protocols when attributing a score difference to training.
+Existing API callers that expect the old text wrapper must now send `protocol: "json_actions"`.
+Any unrecorded tool/argument/order is **out_of_coverage**, with zero reward.
 That means the recording cannot evaluate the action; it does not prove that the action is incorrect
 in the live system. Recorded outcomes cannot establish live authorization or live-world success.
 
 Reports retain outcomes, request IDs, timing, usage and token estimates, not raw prompts or answers.
+They also retain the protocol/runtime/schema hashes, registered model revision, declared template
+reference/hash and endpoint generation limits. Template and revision declarations are not verification
+of a remote provider's actual weights or formatting. Expand **Models and templates** to review them.
 Full token costs are unknown when usage or prices are missing. Ledger holds remain until charges are
 reconciled, including failed/unknown calls. These local allowances do not cap provider invoices or
 represent total operating costs. No result automatically promotes a model or changes a release gate.
@@ -149,11 +162,22 @@ neither the grade nor the reference. There is no arbitrary Python tool/reward ex
 TRL's API is experimental; a local model must have a supported tool-calling chat template and response
 parser. The package checks that the complete reference path fits the completion-token budget (including tool observations), and that prompt plus allowance fits the sequence limit before training.
 
-Benchmarks use JSON actions over the text inference API; TRL uses native `act` tool calls. They share
-task state and grading rules, but **not the wire prompt/template**. Qualify prompt/protocol effects
-before treating a score difference as training improvement. A native-tool inference transport remains
-future work. This adapter reports `verifiable_reward_rl`; learned human-feedback rewards use the
-separate [RLHF path](training.md).
+Native benchmarks and TRL share the initial prompt, `act` schema, replay state and grader. HTTP carries
+JSON-encoded function arguments and tool IDs; TRL consumes parsed arguments and constructs its own tool
+messages. The reward adapter replays the emitted transcript and requires one call per assistant turn
+plus the matching observation. Parallel calls, missing/truncated observations and fabricated results
+receive zero, even if TRL's internal tool runner reached a correct answer. Benchmarking ends on the
+final `act` call; TRL can generate a suffix after it, which does not change the terminal reward.
+
+Training resolves TRL's prefix-preserving template before token-budget preflight, exports that template
+with the merged model, and records its SHA-256, the protocol contract and generation settings in
+`training-report.json`. Use the same exported template for baseline and candidate serving. Request
+limits, tokenization, sampling and provider templates still need qualification; shared action semantics
+do not establish identical token sequences on every server. This adapter reports `verifiable_reward_rl`;
+learned human-feedback rewards use the separate [RLHF path](training.md).
+
+See [native-tool qualification](native-tool-qualification.md) for an offline protocol demonstration
+and a pinned Qwen/vLLM recipe. FC-33 adds this path; FC-9 still requires actual model/GPU results.
 
 The local smoke test runs two real optimization steps and exports adapter/merged weights from a
 random tiny CPU model. It checks compatibility, not useful learning. Qualify a real model/GPU, untouched

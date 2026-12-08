@@ -60,6 +60,8 @@ def wire(monkeypatch, settings):
                     "error": "provider-error-secret-canary",
                 },
             )
+            if "responder" in state:
+                payload = state["responder"](body)
             self.wfile.write(json.dumps(payload).encode())
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

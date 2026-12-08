@@ -285,7 +285,9 @@ def benchmark(environment, monkeypatch):
 
 def test_benchmark_budgeted_durable_and_no_content_in_report(benchmark):
     service, manifest, calls, _ = benchmark
-    spec = EnvironmentBenchmark(models=["baseline", "candidate"], max_cases=2)
+    spec = EnvironmentBenchmark(
+        protocol="json_actions", models=["baseline", "candidate"], max_cases=2
+    )
     plan = service.plan(manifest["id"], spec)
     assert not calls and plan["maximum_model_requests"] == 8
     assert plan["budgets"]["workflow"]["reserved_usd"] == "0.80"
@@ -301,7 +303,10 @@ def test_benchmark_budgeted_durable_and_no_content_in_report(benchmark):
         service.run(manifest["id"], spec, run_id)
     assert len(calls) == 8 and len(service.reports()) == 1
     assert service.plan(
-        manifest["id"], EnvironmentBenchmark(models=["baseline", "candidate"], max_cases=4)
+        manifest["id"],
+        EnvironmentBenchmark(
+            protocol="json_actions", models=["baseline", "candidate"], max_cases=4
+        ),
     )["blockers"]
 
 
@@ -309,7 +314,7 @@ def test_benchmark_budgeted_durable_and_no_content_in_report(benchmark):
 def test_benchmark_failure_coverage_and_crash_are_not_success(benchmark, kind):
     service, manifest, calls, behavior = benchmark
     behavior["kind"] = kind
-    spec = EnvironmentBenchmark(models=["baseline"], max_cases=2)
+    spec = EnvironmentBenchmark(protocol="json_actions", models=["baseline"], max_cases=2)
     if kind == "crash":
         with pytest.raises(SystemExit):
             service.run(manifest["id"], spec)
@@ -336,7 +341,7 @@ def test_api_benchmark_approval_and_duplicate_submission(benchmark, settings):
     _, manifest, calls, _ = benchmark
     client = TestClient(create_app(settings), headers={"Authorization": f"Bearer {settings.token}"})
     path = f"/v1/environments/{manifest['id']}/benchmarks"
-    body = {"models": ["baseline"], "max_cases": 1}
+    body = {"models": ["baseline"], "max_cases": 1, "protocol": "json_actions"}
     assert client.post(path, json=body).status_code == 422
     assert not calls
     headers = {"Idempotency-Key": str(uuid.uuid4())}
@@ -467,5 +472,9 @@ def test_real_trl_environment_training_on_local_tiny_model(environment, tmp_path
     report = train(config)
     assert report["steps"] == 2 and report["learning_kind"] == "verifiable_reward_rl"
     assert report["evidence_kind"] == "synthetic"
+    from faraday_compute.environment_runtime import protocol_metadata
+
+    assert report["protocol_contract"] == protocol_metadata()
+    assert len(report["chat_template_sha256"]) == 64
     assert (tmp_path / "output/merged/model.safetensors").exists()
     assert (tmp_path / "output/adapter/adapter_model.safetensors").exists()

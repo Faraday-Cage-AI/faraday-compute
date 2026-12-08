@@ -105,10 +105,10 @@ review; it cannot register a destination or contact AWS. CLI `check-aws` exits 1
 
 ## Application API
 
-The authenticated, non-streaming text subset accepts `model`, `messages`, optional `max_tokens`
-and `stream: false`. Roles are system, user and assistant; put system instructions first and end
+The authenticated, non-streaming API accepts `model`, `messages`, optional `max_tokens`
+and `stream: false`. Text roles are system, user and assistant; put system instructions first and end
 with a user message. Up to 20 messages and the endpoint's character limit are allowed. Unknown fields,
-tools, images and streaming are rejected before dispatch. Model output is plain text in Studio.
+images and streaming are rejected before dispatch. Model output is plain text in Studio's chat.
 
 ```bash
 curl http://127.0.0.1:8080/v1/chat/completions \
@@ -122,6 +122,30 @@ Use a fresh UUID for each intended call. Reusing an ID returns 409 without anoth
 not replay a response, because responses are not stored. Omit the header to let Faraday generate an ID.
 The response includes standard text choices and usage plus `faraday` request metadata. A complete usage
 record is required to show tokens or a token-cost estimate; missing usage is `null`, never zero.
+
+### Native function calls
+
+Register an endpoint with `tool_calling: native` and `chat_template_ref` to enable tools. Existing
+endpoints default to text only. Registration is immutable; use a new name when changing capability,
+template, revision or destination. Studio's **Add an inference endpoint** exposes these fields;
+`examples/inference-native-tools.json` is the equivalent starting file. Attach a reviewed budget
+before sending. Optional `chat_template_sha256` records an operator-verified deployed template hash;
+Faraday does not inspect a provider's private template or pin a provider alias by recording a label.
+
+The request can include up to 16 named `type: function` definitions with object `parameters` and
+bounded descriptions. Tool schemas, arguments and result text count toward the input limit. The
+supported choice is `auto`, with `parallel_tool_calls: false`; both are sent when tools are supplied.
+One assistant function call is allowed per turn. Its `function.arguments` must be a JSON object
+encoded as a string. Preserve its `id` in the next `role: tool` message's `tool_call_id`, then submit
+the complete history and the same tool definitions. The API returns tool requests; it never executes
+them. [Workflow comparisons](workflow-environments.md) execute only the recorded `act` environment.
+
+Orphan results, missing/reused call IDs, undeclared functions, multiple calls, duplicate JSON argument
+keys and invalid arguments are rejected. Provider failures are not retried; their budget holds remain
+and usage can be unknown. Prompts, arguments, tool results and replies are absent from request logs.
+The native path uses the same AWS SigV4 signing and private ENI routing checks as text requests.
+It supports [Bedrock's Chat Completions tool interface](https://docs.aws.amazon.com/bedrock/latest/userguide/tool-use-client-side.html)
+for a model that supports it; it does not switch APIs, models or routes on failure.
 Read a record with `GET /v1/inference/requests/REQUEST_ID`; `/v1/inference/requests` returns the latest 50.
 `GET /v1/inference/endpoints` returns up to 200 configurations and their current allowances.
 

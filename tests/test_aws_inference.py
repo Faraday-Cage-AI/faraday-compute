@@ -175,7 +175,12 @@ def aws(monkeypatch, settings):
         return Response(
             json.dumps(
                 {
-                    "choices": [{"message": {"content": "answer-canary"}, "finish_reason": "stop"}],
+                    "choices": [
+                        {
+                            "message": getattr(state, "message", {"content": "answer-canary"}),
+                            "finish_reason": "stop",
+                        }
+                    ],
                     "usage": {"prompt_tokens": 5, "completion_tokens": 2},
                 }
             ).encode()

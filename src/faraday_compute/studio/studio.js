@@ -779,7 +779,7 @@ function field(f) {
   if (f.type === "checkbox")
     return `<label class="check-label"><input type="checkbox" ${attrs} ${value ? "checked" : ""} />${esc(f.label)}</label>`;
   if (f.type === "choices")
-    return `<fieldset><legend>${esc(f.label)}</legend><div class="choice-list">${f.options.map((o) => `<label class="check-label"><input type="checkbox" name="${esc(f.name)}" value="${esc(o.value)}" />${esc(o.label)}</label>`).join("")}</div></fieldset>`;
+    return `<fieldset><legend>${esc(f.label)}</legend><div class="choice-list">${f.options.map((o) => `<label class="check-label"><input type="checkbox" name="${esc(f.name)}" value="${esc(o.value)}" ${Array.isArray(value) && value.includes(o.value) ? "checked" : ""} />${esc(o.label)}</label>`).join("")}</div></fieldset>`;
   if (f.options)
     input = `<select ${attrs}>${f.options
       .map((o) => {
@@ -1405,6 +1405,7 @@ const planLabels = {
   model_pvc: "Model volume (PVC)",
   gpu_count: "GPU count",
   max_model_len: "Context length",
+  tool_call_parser: "Native tool parser",
   method: "Training method",
   base_model_pvc: "Base model volume (PVC)",
   base_model_path: "Base model path",
@@ -1524,7 +1525,12 @@ function newPlan(kind, method = "sft", datasetId = "") {
                 { value: "human", label: "Reviewed human preferences" },
                 { value: "synthetic", label: "Synthetic preferences" },
               ]
-            : s.enum,
+            : key === "tool_call_parser"
+              ? [
+                  { value: "", label: "Text only" },
+                  ...s.enum.map((value) => ({ value, label: value })),
+                ]
+              : s.enum,
       value: key === "method" ? method : (s.default ?? ""),
       pattern: s.pattern,
       min:
@@ -1559,7 +1565,9 @@ function newPlan(kind, method = "sft", datasetId = "") {
             ? "Hash of the exact dataset file mounted in the cluster."
             : key === "api_key_secret"
               ? "Name of an existing Kubernetes Secret. Do not enter the credential here."
-              : "",
+              : key === "tool_call_parser"
+                ? "Choose the parser supported by this model and template. Qwen2.5 uses hermes."
+                : "",
     });
   }
   const resources = state.schemas.Resources;

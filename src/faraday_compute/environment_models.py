@@ -62,6 +62,7 @@ class EnvironmentImport(EnvironmentSpec):
 class EnvironmentBenchmark(Contract):
     models: list[Name] = Field(min_length=1, max_length=4)
     split: Literal["dev", "test"] = "dev"
+    protocol: Literal["native_tools", "json_actions"] = "native_tools"
     max_cases: int = Field(default=3, ge=1, le=20)
     max_requests: int = Field(default=24, ge=1, le=256)
 

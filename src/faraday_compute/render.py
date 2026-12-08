@@ -386,7 +386,12 @@ def render(spec: Spec, plan_id: str) -> list[dict[str, Any]]:
                     str(spec.gpu_count),
                     "--max-model-len",
                     str(spec.max_model_len),
-                ],
+                ]
+                + (
+                    ["--enable-auto-tool-choice", "--tool-call-parser", spec.tool_call_parser]
+                    if spec.tool_call_parser
+                    else []
+                ),
                 "ports": [{"name": "http", "containerPort": 8000}],
                 "startupProbe": {
                     "httpGet": {"path": "/health", "port": "http"},

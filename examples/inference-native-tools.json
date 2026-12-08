@@ -1,0 +1,18 @@
+{
+  "name": "workflow-baseline",
+  "provider": "custom",
+  "base_url": "http://127.0.0.1:8000/v1",
+  "model": "customer-model",
+  "model_revision": "Qwen/Qwen2.5-1.5B-Instruct@989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+  "api_key_env": "PRIVATE_MODEL_API_KEY",
+  "data_policy_ref": "Replace with approval for the endpoint and selected data",
+  "tool_calling": "native",
+  "chat_template_ref": "Replace with deployed template hash/reference; vLLM 0.34.0 hermes parser",
+  "limits": {
+    "max_requests": 24,
+    "max_concurrency": 1,
+    "max_input_chars": 16000,
+    "max_output_tokens": 512,
+    "timeout_seconds": 60
+  }
+}

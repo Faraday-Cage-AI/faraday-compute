@@ -213,7 +213,11 @@ class InferenceService:
     def preview(self, request: ChatRequest) -> dict:
         profile = self.endpoint(request.model)
         endpoint = InferenceEndpoint.model_validate(profile["config"])
-        length = sum(len(message.content) for message in request.messages)
+        length = request.input_characters()
+        if request.tools and endpoint.tool_calling != "native":
+            raise InferenceError(
+                422, "Register native tool support and a template reference for this endpoint."
+            )
         tokens = request.max_tokens or endpoint.limits.max_output_tokens
         if length > endpoint.limits.max_input_chars:
             raise InferenceError(
@@ -246,8 +250,19 @@ class InferenceService:
         self._reserve(endpoint, request_id, preview["max_output_tokens"])
         started = time.perf_counter()
         try:
-            response = complete(endpoint, [message.model_dump() for message in request.messages])
-        except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+            options = {"tools": [t.model_dump() for t in request.tools]} if request.tools else {}
+            response = complete(
+                endpoint, [message.wire() for message in request.messages], **options
+            )
+        except (
+            urllib.error.URLError,
+            OSError,
+            ValueError,
+            KeyError,
+            IndexError,
+            TypeError,
+            RecursionError,
+        ) as exc:
             self._settle(
                 request_id,
                 status="failed",
@@ -259,7 +274,7 @@ class InferenceService:
                 str(exc)
                 if isinstance(exc, AwsFailure)
                 else (
-                    "The model request did not return a valid text response. "
+                    "The model request did not return a valid response. "
                     "Usage may be unknown; no automatic retry was made."
                 ),
                 request_id,
@@ -288,6 +303,7 @@ class InferenceService:
             elapsed_ms=round((time.perf_counter() - started) * 1000, 3),
             finish_reason=response.finish_reason,
             provider_request_id=response.request_id,
+            response_model=response.response_model,
         )
         return {
             "id": request_id,
@@ -297,7 +313,13 @@ class InferenceService:
             "choices": [
                 {
                     "index": 0,
-                    "message": {"role": "assistant", "content": response.text},
+                    "message": {
+                        "role": "assistant",
+                        "content": response.text or (None if response.tool_calls else ""),
+                        **(
+                            {"tool_calls": list(response.tool_calls)} if response.tool_calls else {}
+                        ),
+                    },
                     "finish_reason": response.finish_reason,
                 }
             ],

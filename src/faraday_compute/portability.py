@@ -11,6 +11,7 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from .chat_contract import ChatMessage
 from .evaluator import MAX_RESPONSE_BYTES, NoRedirect, score_answer
 from .learning_models import ComparisonSpec, EvaluationSuite, Target
 from .portable_runtime import build_messages, content_digest, matching_lessons, verify_bundle
@@ -27,6 +28,7 @@ class Completion:
     cached_prompt_tokens: int | None = None
     reasoning_tokens: int | None = None
     finish_reason: str | None = None
+    tool_calls: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -88,7 +90,7 @@ class HTTPCompleter:
             )
         return self._openers.value
 
-    def __call__(self, target: Target, messages: list[dict]) -> Completion:
+    def __call__(self, target: Target, messages: list[dict], *, tools=None) -> Completion:
         body = {
             "model": target.model,
             "messages": messages,
@@ -98,6 +100,8 @@ class HTTPCompleter:
             body["temperature"] = target.temperature
         if target.provider == "fireworks":
             body["context_length_exceeded_behavior"] = "error"
+        if tools:
+            body.update(tools=tools, tool_choice="auto", parallel_tool_calls=False)
         data = json.dumps(body).encode()
         request = urllib.request.Request(
             target.base_url + "/chat/completions",
@@ -115,9 +119,24 @@ class HTTPCompleter:
         response = json.loads(raw)
         if not isinstance(response, dict):
             raise ValueError("Expected a completion object")
-        text = response["choices"][0]["message"]["content"]
-        if not isinstance(text, str):
-            raise ValueError("Expected a text completion")
+        raw_message = response["choices"][0]["message"]
+        if not isinstance(raw_message, dict):
+            raise ValueError("Expected an assistant message")
+        text, calls = raw_message.get("content"), ()
+        if raw_message.get("tool_calls"):
+            if not tools or raw_message.get("role", "assistant") != "assistant":
+                raise ValueError("Unexpected tool completion")
+            message = ChatMessage(
+                role="assistant", content=text, tool_calls=raw_message["tool_calls"]
+            )
+            call = message.tool_calls[0]
+            names = {t["function"]["name"] for t in tools}
+            seen = {c["id"] for m in messages for c in m.get("tool_calls", [])}
+            if call.function.name not in names or call.id in seen:
+                raise ValueError("Undeclared tool or repeated call ID")
+            calls = tuple(c.model_dump() for c in message.tool_calls)
+        elif not isinstance(text, str):
+            raise ValueError("Expected a text or tool completion")
         usage = response.get("usage")
         if usage is None:
             usage = {}
@@ -129,7 +148,8 @@ class HTTPCompleter:
         ):
             raise ValueError("Invalid token usage")
         return Completion(
-            text=text,
+            text=text if text is not None else "",
+            tool_calls=calls,
             prompt_tokens=prompt,
             completion_tokens=completion,
             usage_reported="prompt_tokens" in usage and "completion_tokens" in usage,

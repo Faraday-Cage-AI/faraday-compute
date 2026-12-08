@@ -4,7 +4,48 @@ No network, shell, filesystem tools or customer-system writes. Unrecorded action
 rollout as out_of_coverage rather than inventing a system response.
 """
 
+import hashlib
 import json
+from pathlib import Path
+
+NATIVE_PROMPT_PREFIX = "Complete the recorded workflow using act.\n"
+NATIVE_PROTOCOL = "workflow-act-v1"
+
+
+def protocol_metadata(protocol="native_tools"):
+    return {
+        "protocol": protocol,
+        "version": NATIVE_PROTOCOL if protocol == "native_tools" else "workflow-json-v1",
+        "runtime_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "tool_schema_sha256": (
+            hashlib.sha256(canonical(act_tool()).encode()).hexdigest()
+            if protocol == "native_tools"
+            else None
+        ),
+    }
+
+
+def act_tool():
+    """Matches transformers.get_json_schema(ReplayTrainingEnvironment.act); tested for drift."""
+    return {
+        "type": "function",
+        "function": {
+            "name": "act",
+            "description": "Submit one tool action or the final answer to the recorded workflow.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action_json": {
+                        "type": "string",
+                        "description": (
+                            "JSON object containing tool and arguments, or final answer text."
+                        ),
+                    }
+                },
+                "required": ["action_json"],
+            },
+        },
+    }
 
 
 def canonical(value):
@@ -128,14 +169,12 @@ class ReplayTrainingEnvironment:
         self._session = ReplaySession(self._tasks[task_id])
         return instruction(self._tasks[task_id]) + "\nSubmit each JSON action with the act tool."
 
-    def act(self, action_json: str) -> str:
+    def act(self, action_json: str):
         """Submit one tool action or the final answer to the recorded workflow.
 
         Args:
             action_json: JSON object containing tool and arguments, or final answer text.
 
-        Returns:
-            The recorded observation or acknowledgement, never the expected answer or grade.
         """
         if self._session is None or self._session.status != "running":
             return "This rollout is closed."
@@ -147,3 +186,119 @@ class ReplayTrainingEnvironment:
 
     def get_reward(self) -> float:
         return self._session.reward if self._session else 0.0
+
+
+class ReplayTools:
+    """TRL tools; validate reward against the emitted sequential transcript separately.
+
+    TRL can execute multiple calls in one assistant turn and truncate tool observations.
+    Environment-only get_reward misses those failures. Reuse the tool implementation,
+    but let native_rollout_reward validate the actual completed transcript.
+    """
+
+    __init__ = ReplayTrainingEnvironment.__init__
+    reset = ReplayTrainingEnvironment.reset
+    act = ReplayTrainingEnvironment.act
+
+
+def native_rollout_reward(task, completion):
+    """Score TRL's parsed messages with the same one-call, recorded-path contract as HTTP."""
+    reference = ReplayTrainingEnvironment([task])
+    reference.reset(task["id"])
+    if not isinstance(completion, list):
+        return 0.0
+    cursor = 0
+    for _ in range(len(task["calls"]) + 1):
+        try:
+            assistant, result = completion[cursor : cursor + 2]
+            calls = assistant["tool_calls"]
+            if assistant["role"] != "assistant" or len(calls) != 1:
+                return 0.0
+            call = calls[0]
+            arguments = call["function"]["arguments"]
+            if (
+                call["type"] != "function"
+                or call["function"]["name"] != "act"
+                or not isinstance(arguments, dict)
+                or set(arguments) != {"action_json"}
+                or not isinstance(arguments["action_json"], str)
+            ):
+                return 0.0
+            observation = reference.act(arguments["action_json"])
+            if (
+                result.get("role") != "tool"
+                or result.get("content") != observation
+                or result.get("name", "act") != "act"
+                or ("tool_call_id" in result and result["tool_call_id"] != call.get("id"))
+            ):
+                return 0.0
+            if reference._session.status != "running":
+                return reference.get_reward()
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
+            return 0.0
+        cursor += 2
+    return 0.0
+
+
+class NativeReplaySession:
+    """The training environment exposed as a sequential Chat Completions conversation."""
+
+    def __init__(self, task):
+        self.env = ReplayTrainingEnvironment([task])
+        self.messages = [
+            {"role": "user", "content": NATIVE_PROMPT_PREFIX + self.env.reset(task["id"])}
+        ]
+        self.seen = set()
+
+    @property
+    def status(self):
+        return self.env._session.status
+
+    @status.setter
+    def status(self, value):
+        self.env._session.status = value
+
+    def step(self, message):
+        # Only act can run, and act only replays this task's approved recorded results.
+        calls = message.get("tool_calls")
+        if not isinstance(calls, list) or len(calls) != 1:
+            self.status = "invalid_tool_call"
+            return
+        call = calls[0]
+        try:
+            if call["type"] != "function" or call["function"]["name"] != "act":
+                raise ValueError("Only act is available")
+            if not isinstance(call["id"], str) or not call["id"] or call["id"] in self.seen:
+                raise ValueError("Invalid or repeated call ID")
+            arguments = parse_action(call["function"]["arguments"])
+            if not isinstance(arguments, dict) or set(arguments) != {"action_json"}:
+                raise ValueError("act requires action_json")
+            self.seen.add(call["id"])
+            observation = self.env.act(arguments["action_json"])
+        except (KeyError, ValueError, TypeError, RecursionError):
+            self.status = "invalid_tool_call"
+            return
+        self.messages.extend(
+            [
+                message,
+                {"role": "tool", "tool_call_id": call["id"], "content": observation},
+            ]
+        )
+
+
+def native_action(action, call_id):
+    """Construct a wire message for reference-path checks and offline protocol fixtures."""
+    return {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": "act",
+                    "arguments": canonical({"action_json": canonical(action)}),
+                },
+            }
+        ],
+    }
