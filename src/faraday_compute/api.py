@@ -4,9 +4,11 @@ from typing import Annotated
 
 import yaml
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
 
 from .cluster import ClusterProfile, ClusterSetup, check_cluster
 from .config import Settings
@@ -21,6 +23,7 @@ from .providers import ProviderComparison
 from .service import Service
 from .source_api import data_router
 from .store import Conflict
+from .validation import ValidationIssues, schema_fields, validation_details
 
 
 def create_app(settings: Settings | None = None, service: Service | None = None) -> FastAPI:
@@ -75,6 +78,16 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     @api.exception_handler(ValueError)
     def invalid(_, exc):
         return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+    @api.exception_handler(RequestValidationError)
+    @api.exception_handler(ValidationError)
+    @api.exception_handler(ValidationIssues)
+    def invalid_fields(_, exc):
+        errors = exc.issues if isinstance(exc, ValidationIssues) else exc.errors()
+        return JSONResponse(
+            status_code=422,
+            content={"detail": validation_details(errors, schema_fields(api.openapi()))},
+        )
 
     @api.exception_handler(ClusterError)
     def cluster_error(_, exc):

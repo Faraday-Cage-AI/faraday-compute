@@ -149,3 +149,14 @@ December 7, 2026, FC-26:
 - JavaScript syntax and diff checks passed. No provider call or paid execution was made. Raw backend
   validation details were identified as a separate follow-up; this change preserves draft recovery.
 
+# Clear validation errors
+
+December 7, 2026, FC-27: 190 local tests passed. Request-body and nested schema validation
+return at most 20 concise messages with field locations; input values, arbitrary field names,
+validator contexts and framework URLs are omitted. Synthetic canaries cover malformed JSON,
+missing/extra fields, invalid numbers/providers/custom URLs and nested errors. Authentication
+and missing-resource boundaries remain intact. Studio preserves the provider draft, names the
+affected field and focuses it; duplicate names show “Each model needs a unique report name.”
+Lint, formatting, JavaScript syntax and package builds passed. Domain conflict and operational
+error handlers retain their existing behavior; this change is scoped to schema validation.
+
