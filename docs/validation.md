@@ -135,3 +135,17 @@ December 7, 2026, FC-25:
 - These measurements validate local orchestration only. Live provider qualification, full-workflow
   timing, currency spending enforcement, invoice reconciliation and customer deployment remain open.
 
+# Provider setup draft reuse
+
+December 7, 2026, FC-26:
+
+- Browser checks covered review/edit/review, closing and reopening setup, three models reduced
+  to two and restored, custom/Fireworks switching, retained Bedrock region, sampling and limits.
+- A duplicate-name validation error left the draft intact. Correcting it and downloading produced
+  a validated three-model file with the revised model/revision, custom endpoint, omitted temperature
+  and 256-token limit. Hidden candidates and custom fields were excluded when not selected.
+- Disconnect/reconnect restored empty model fields, two models and default limits. Drafts use only
+  tab memory. A 390px viewport kept the document at 390px and dialog at 356px; the override was reset.
+- JavaScript syntax and diff checks passed. No provider call or paid execution was made. Raw backend
+  validation details were identified as a separate follow-up; this change preserves draft recovery.
+

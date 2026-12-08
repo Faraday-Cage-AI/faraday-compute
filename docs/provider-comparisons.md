@@ -9,6 +9,11 @@ the reference. Enter explicit model IDs and revisions, then download `targets.js
 presets use documented shared endpoints. Choose **Private or custom endpoint** for your own
 vLLM server or a different region/deployment URL. Setup does not create accounts or compute.
 
+Use **Edit choices** from the configuration review to revise a model without re-entering the
+others. Closing and reopening setup also keeps your draft in the current tab, including hidden
+candidate/provider fields. Reloading or disconnecting clears it. Drafts are not saved to browser
+storage or the server. Only currently selected providers and models enter the validated download.
+
 ## Configure with the CLI
 
 `faraday providers list` lists endpoint contracts and credential-variable names. To generate the
