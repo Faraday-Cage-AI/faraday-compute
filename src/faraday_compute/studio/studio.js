@@ -59,6 +59,7 @@ const state = {
   scorecards: [],
   profiles: [],
   providerConfiguration: null,
+  providerDraft: null,
   schemas: {},
   selected: null,
   dataTab: "snapshots",
@@ -1954,6 +1955,9 @@ async function inspectLoadTest(id) {
 }
 async function providerSetup() {
   const catalog = await api("/v1/providers");
+  // Editing leaves the old preview behind; only a new validated configuration can be downloaded.
+  $("#detail-dialog").close();
+  state.providerConfiguration = null;
   const count = {
     name: "target_count",
     label: "Models to compare",
@@ -2073,10 +2077,14 @@ async function providerSetup() {
       required: true,
     },
   ];
+  const fields = [count, ...groups.flat(), ...limits];
+  for (const f of fields)
+    if (Object.hasOwn(state.providerDraft || {}, f.name))
+      f.value = state.providerDraft[f.name];
   openForm(
     "Set up model providers",
-    "The first model is your reference. Choose the candidates you want to test against it. Setup makes no provider requests.",
-    [count, ...groups.flat(), ...limits],
+    "The first model is your reference. Choices stay in this tab until you reload or disconnect. Setup makes no provider requests.",
+    fields,
     "Review configuration",
     async (v) => {
       const targets = Array.from({ length: v.target_count }, (_, i) => {
@@ -2104,7 +2112,7 @@ async function providerSetup() {
       showDetail(
         "Your comparison configuration",
         "Ready to download",
-        `<p class="muted">Save this file next to your test suite. Set the credential variables on the machine that will run the comparison.</p>${configuration.targets.map((t) => `<div class="file-row provider-target"><div><strong>${esc(t.name)}${t.name === configuration.source_target ? " · Reference" : ""}</strong><small>${esc(t.model)} · ${esc(t.model_revision)}</small><p class="mono">${esc(t.base_url)}/chat/completions</p><small>Credential variable: <code>${esc(t.api_key_env)}</code></small></div></div>`).join("")}<div class="button-row">${button("Download targets.json", "download-provider-config", "", "primary")}</div><p class="inline-note">No provider credentials were read and no models were called. Confirm model availability, pricing and data permissions before running. Token and request limits are not a dollar spending cap.</p><pre class="code">${esc(snippets.compare)}</pre>${rawDetails(configuration, "Configuration JSON")}`,
+        `<p class="muted">Save this file next to your test suite. Set the credential variables on the machine that will run the comparison.</p>${configuration.targets.map((t) => `<div class="file-row provider-target"><div><strong>${esc(t.name)}${t.name === configuration.source_target ? " · Reference" : ""}</strong><small>${esc(t.model)} · ${esc(t.model_revision)}</small><p class="mono">${esc(t.base_url)}/chat/completions</p><small>Credential variable: <code>${esc(t.api_key_env)}</code></small></div></div>`).join("")}<div class="button-row">${button("Download targets.json", "download-provider-config", "", "primary")}${button("Edit choices", "provider-setup")}</div><p class="inline-note">No provider credentials were read and no models were called. Confirm model availability, pricing and data permissions before running. Token and request limits are not a dollar spending cap.</p><pre class="code">${esc(snippets.compare)}</pre>${rawDetails(configuration, "Configuration JSON")}`,
       );
     },
   );
@@ -2122,6 +2130,18 @@ async function providerSetup() {
   form.providerCatalog = catalog.providers;
   updateProviderFields();
   form.elements.target_count.focus();
+}
+function rememberProviderDraft() {
+  const form = $("#action-form");
+  if (form.dataset.providerSetup !== "true") return;
+  // Include disabled fields so switching providers or reducing model count doesn't erase work.
+  // Submission still uses parseFields, which excludes disabled inputs.
+  state.providerDraft = Object.fromEntries(
+    [...form.querySelectorAll("input[name],select[name]")].map((input) => [
+      input.name,
+      input.value,
+    ]),
+  );
 }
 function updateProviderFields() {
   const form = $("#action-form");
@@ -2424,6 +2444,7 @@ function disconnect() {
     scorecards: [],
     profiles: [],
     providerConfiguration: null,
+    providerDraft: null,
     selected: null,
     updated: null,
     schemas: {},
@@ -2603,8 +2624,10 @@ document.querySelector(".brand").addEventListener("click", (e) => {
   e.preventDefault();
   navigate("overview");
 });
+$("#action-form").addEventListener("input", rememberProviderDraft);
 $("#action-form").addEventListener("change", (event) => {
   if (event.currentTarget.dataset.providerSetup === "true") {
+    rememberProviderDraft();
     updateProviderFields();
     return;
   }
