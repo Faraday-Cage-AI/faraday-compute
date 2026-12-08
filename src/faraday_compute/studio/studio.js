@@ -106,25 +106,67 @@ async function api(path, options = {}) {
       body = await response.json();
     } catch {}
     const detail = body.detail;
-    throw new Error(
+    const error = new Error(
       response.status === 401
         ? "Token not accepted. Check the token for this instance."
         : typeof detail === "string"
           ? detail
           : Array.isArray(detail)
             ? detail
-                .map(
-                  (d) =>
-                    `${(d.loc || []).filter((x) => x !== "body").join(" → ")}: ${d.msg}`,
-                )
+                .map((d) => `${validationLabel(d.loc)}: ${d.msg}`)
                 .join("\n")
             : `Request failed (${response.status}).`,
     );
+    error.fields = Array.isArray(detail) ? detail : [];
+    throw error;
   }
   const result = await (options.blob ? response.blob() : response.json());
   if (epoch !== state.epoch)
     throw new Error("The connection changed. Reconnect to load this record.");
   return result;
+}
+function validationField(location = []) {
+  const form = $("#action-form");
+  const parts = location.filter((x) => x !== "body");
+  const name =
+    form.dataset.providerSetup === "true" && parts[0] === "targets"
+      ? `${parts[2]}_${parts[1]}`
+      : parts.join(".");
+  return form.elements.namedItem(name);
+}
+function validationLabel(location = []) {
+  const input = validationField(location);
+  if (input?.closest) {
+    const label = input.closest("label");
+    const title = [...(label?.childNodes || [])]
+      .filter((n) => n.nodeType === Node.TEXT_NODE)
+      .map((n) => n.textContent)
+      .join("")
+      .trim();
+    const group = input
+      .closest("fieldset")
+      ?.querySelector("legend")?.textContent;
+    if (title) return [group, title].filter(Boolean).join(" · ");
+  }
+  return location.length
+    ? location
+        .map((x) => (typeof x === "number" ? x + 1 : labelStatus(x)))
+        .join(" → ")
+    : "Configuration";
+}
+function focusInvalidField(error) {
+  for (const item of error.fields || []) {
+    const input = validationField(item.loc);
+    if (input && !input.disabled && input.focus) {
+      let parent = input.parentElement;
+      while (parent) {
+        if (parent.tagName === "DETAILS") parent.open = true;
+        parent = parent.parentElement;
+      }
+      input.focus();
+      break;
+    }
+  }
 }
 const post = (path, body) =>
   api(path, {
@@ -2426,6 +2468,7 @@ $("#action-form").addEventListener("submit", async (event) => {
     $("#action-dialog").close();
   } catch (error) {
     form.querySelector(".form-error").textContent = error.message;
+    focusInvalidField(error);
   } finally {
     busy(form, false);
   }

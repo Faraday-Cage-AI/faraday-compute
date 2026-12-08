@@ -2,10 +2,11 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from .learning_models import ComparisonSpec, Contract, Name, Target
 from .provider_config import PROVIDERS, Provider, provider_url
+from .validation import ValidationIssues
 
 
 class ProviderSelection(Contract):
@@ -56,6 +57,33 @@ class ProviderComparison(Contract):
     timeout_seconds: Annotated[int, Field(ge=1, le=120)] = 30
 
     def configuration(self) -> ComparisonSpec:
-        return ComparisonSpec(
-            **self.model_dump(exclude={"targets"}), targets=[s.target() for s in self.targets]
-        )
+        seen, targets = set(), []
+        for i, selection in enumerate(self.targets):
+            if selection.name in seen:
+                raise ValidationIssues(
+                    [{"loc": ("targets", i, "name"), "type": "duplicate_target"}]
+                )
+            seen.add(selection.name)
+            try:
+                targets.append(selection.target())
+            except ValidationError as exc:
+                raise ValidationIssues(
+                    [{**e, "loc": ("targets", i, *e["loc"])} for e in exc.errors()]
+                ) from None
+            except ValueError as exc:
+                raise ValidationIssues(
+                    [
+                        {
+                            "loc": (
+                                "targets",
+                                i,
+                                "region" if selection.provider == "bedrock" else "base_url",
+                            ),
+                            "type": "value_error",
+                            "msg": str(exc),
+                        }
+                    ]
+                ) from None
+        if self.source_target not in seen:
+            raise ValidationIssues([{"loc": ("source_target",), "type": "reference_target"}])
+        return ComparisonSpec(**self.model_dump(exclude={"targets"}), targets=targets)
