@@ -53,6 +53,8 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         if request.url.path.startswith("/v1/"):
             response.headers["Cache-Control"] = "no-store"
         if request.url.path.startswith("/studio"):
+            # Assets have stable names; revalidate them when the installed package changes.
+            response.headers["Cache-Control"] = "no-cache"
             response.headers["Content-Security-Policy"] = (
                 "default-src 'self'; script-src 'self'; style-src 'self'; "
                 "connect-src 'self'; img-src 'self' data:; object-src 'none'; "

@@ -8,6 +8,9 @@
 - Studio generated a five-target config for Together, Fireworks, Baseten, Bedrock and a custom
   local endpoint using synthetic model names. No real provider was called. The generated file
   downloaded locally; model/revision availability remains unverified.
+- The form and review fit a 390px viewport, with no horizontal document overflow. Reducing five
+  targets to two excludes the hidden fields. Studio assets now revalidate after package updates;
+  the asset URL revision also clears styles cached by older server versions.
 - The GitHub repository shortcut was removed from the sidebar. Product navigation and technical
   documentation links remain available.
 - A preview binds source/suite/config/policy digests and request limits. This is an operator
