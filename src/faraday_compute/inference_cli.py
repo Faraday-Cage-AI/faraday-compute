@@ -51,6 +51,23 @@ def endpoints():
     output(service().endpoints())
 
 
+@inference.command("check-aws")
+@handled
+def check_aws(name: str):
+    """Check host identity, model access and TLS/private routing. No prompts or paid inference."""
+    result = service().aws_readiness(name)
+    output(result)
+    if not result["ready_for_smoke_test"]:
+        raise typer.Exit(1)
+
+
+@inference.command("access-plan")
+@handled
+def access_plan(name: str):
+    """Print a reviewable AWS permission proposal. Offline; no grants or provisioning."""
+    output(service().aws_access_plan(name))
+
+
 @inference.command()
 @handled
 def disable(name: str):

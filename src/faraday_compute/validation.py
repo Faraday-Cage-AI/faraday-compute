@@ -30,6 +30,11 @@ MESSAGES = {
 # Only exact application-authored messages are retained for custom validators. Arbitrary
 # validator exception text may contain input, so unrecognized messages use a fixed fallback.
 SAFE_MESSAGES = {
+    "IAM requires the Bedrock runtime URL in the configured region",
+    "Choose IAM or an API key, not both",
+    "Use a regional foundation model ID for IAM inference",
+    "Choose IAM or supply a credential variable name",
+    "The AWS regions must match",
     "Start a new conversation or shorten the messages",
     "End the conversation with a user message",
     "Put system instructions first",

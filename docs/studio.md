@@ -61,6 +61,8 @@ on narrow screens. The logo and favicon use the existing Faraday website's `logo
 | Endpoint load tests | Evaluations → Load tests → View results / Download results | CLI execution; stopped and incomplete runs stay inspectable; never release evidence |
 | Interactive inference | Inference → Add endpoint → select model → Send | AWS-first setup; CLI registration; bounded text requests with tab-only conversations |
 | Inference usage | Recent requests → record detail | Metadata only; missing usage and cost stay unknown; failed attempts consume allowance |
+| AWS readiness | Inference → Check AWS connection | Read-only identity/model/TLS/private-route checks; no prompts or inference allowance consumed |
+| AWS access review | Endpoint review or Inference → Access plan | Download proposed policies before any grants; no cloud resources changed |
 
 The UI covers the operator API. Host-local filesystem tools and batch model comparisons retain
 CLI entry points. Interactive inference shares its request limits with the API and CLI. A VPC is
@@ -116,6 +118,8 @@ All operational routes require bearer authentication and return `Cache-Control: 
 | `GET /v1/plans/{id}/preparation?profile_id=ID` | Private namespace and PVC resources; no cluster write |
 | `POST /v1/inference/configuration` | Validated endpoint file only; no registration or provider request |
 | `GET /v1/inference/endpoints` and `/v1/models` | Registered destinations and limits; no discovery request |
+| `POST /v1/inference/endpoints/{name}/readiness` | Explicit read-only checks from the operator host; no inference request |
+| `GET /v1/inference/endpoints/{name}/access-plan` and `POST /v1/inference/access-plan` | Offline AWS policy proposal; no grants or registration |
 | `POST /v1/chat/completions` | One bounded text request; optional UUID Idempotency-Key rejects repeats |
 | `GET /v1/inference/requests` and `/v1/inference/requests/{id}` | Request metadata without conversation text |
 

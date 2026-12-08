@@ -7,8 +7,9 @@ workflow through the complete lifecycle, with ERP, code and documents as its inp
 Per Datta, product chat, 7 December 2026, AWS is now the first cloud target. Inference onboarding
 starts with Bedrock; private owned-model training/serving targets AWS VPC/EKS. Keep reusable endpoint
 and Kubernetes contracts, but defer GCP/Azure/on-premises setup and compatibility qualification.
-The [inference workspace](inference.md) supplies bounded operator-hosted text calls; AWS account,
-IAM-role, VPC/EKS provisioning and private-network verification are still separate deliverables.
+The [inference workspace](inference.md) supplies bounded operator-hosted text calls, IAM authentication,
+read-only AWS readiness and an offline access proposal. VPC/EKS provisioning, IAM grants and a real
+private deployment qualification remain separate deliverables.
 
 The product advantage we should test is **company expertise that improves measured work and survives
 model changes**, with a simple private deployment and ownership handoff. Generic fine-tuning and private

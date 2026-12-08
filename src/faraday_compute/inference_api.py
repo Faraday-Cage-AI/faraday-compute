@@ -6,8 +6,9 @@ from uuid import UUID
 from fastapi import APIRouter, Header, Response
 from fastapi.responses import JSONResponse
 
+from .aws_inference import access_plan as aws_access_plan
 from .inference import InferenceService
-from .inference_models import ChatRequest, InferenceSetup
+from .inference_models import ChatRequest, InferenceEndpoint, InferenceSetup
 
 
 class InferenceBodyLimit:
@@ -18,7 +19,12 @@ class InferenceBodyLimit:
         if (
             scope["type"] != "http"
             or scope.get("method") != "POST"
-            or scope.get("path") not in ("/v1/chat/completions", "/v1/inference/configuration")
+            or scope.get("path")
+            not in (
+                "/v1/chat/completions",
+                "/v1/inference/configuration",
+                "/v1/inference/access-plan",
+            )
         ):
             return await self.app(scope, receive, send)
         body = bytearray()
@@ -55,9 +61,21 @@ def inference_router(service: InferenceService) -> APIRouter:
     def configuration(body: InferenceSetup):
         return body.endpoint().model_dump(mode="json")
 
+    @router.post("/inference/access-plan")
+    def proposed_access_plan(body: InferenceEndpoint):
+        return aws_access_plan(body)
+
     @router.get("/inference/endpoints")
     def endpoints():
         return service.endpoints()
+
+    @router.post("/inference/endpoints/{name}/readiness")
+    def readiness(name: str):
+        return service.aws_readiness(name)
+
+    @router.get("/inference/endpoints/{name}/access-plan")
+    def access_plan(name: str):
+        return service.aws_access_plan(name)
 
     @router.get("/inference/requests")
     def requests():

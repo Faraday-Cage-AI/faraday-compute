@@ -181,3 +181,24 @@ No AWS inference request, customer data, cloud provisioning or GPU execution was
 account/region/model access, IAM roles, VPC routing, real model quality and provider billing are not
 qualified by these tests. Text inference is non-streaming; tools and multimodal input are rejected.
 
+# AWS IAM and private-route checks
+
+December 8, 2026, FC-29: **255 local tests passed**, including optional CPU training. Thirty-nine
+new cases cover SigV4 region/service/session-token scope, credential rotation and refresh failures,
+account mismatch, denied/expired credentials, unavailable model/region access, reviewed policy hashes,
+VPC/interface ownership, private DNS, TLS hostname preservation, no public fallback, immutable dispatch
+limits, secret/error redaction, offline access proposals and authenticated API/CLI checks. An installed
+botocore client is exercised with stubbed AWS responses; no real AWS credentials or network are used.
+Ruff lint/format, JavaScript syntax checks and wheel/source builds passed.
+
+Browser checks verified IAM as the Bedrock default, the optional later VPC connection, private-route
+fields, credential-mode/provider switching, draft recovery, offline access-plan and endpoint downloads,
+and readiness feedback for an intentionally missing synthetic profile. The failure leaves model and
+route checks unclaimed, preserves the full request allowance and keeps Send disabled. Desktop and
+390px mobile layouts were inspected; the document stays 390px wide and viewport overrides were reset.
+
+No AWS resources, IAM grants, real model requests, customer data or GPU runs were used. Live account
+access, effective invocation permissions, actual PrivateLink/VPC/EKS operation, model quality and
+provider billing remain unqualified. Private runtime observation does not imply control-plane isolation
+or ownership of Bedrock-managed weights.
+

@@ -11,14 +11,18 @@ function newInferenceState() {
     sample: false,
     configuration: null,
     setupDraft: null,
+    readiness: {},
+    checkingAws: "",
+    accessPlan: null,
   };
 }
 function inferenceEndpoint() {
   const chat = state.inference;
   if (!chat.model && state.endpoints.length)
     chat.model = (
-      state.endpoints.find((e) => e.enabled && e.credential_configured) ||
-      state.endpoints[0]
+      state.endpoints.find(
+        (e) => e.enabled && (e.credential_configured || e.config.aws),
+      ) || state.endpoints[0]
     ).config.name;
   return state.endpoints.find((e) => e.config.name === chat.model);
 }
@@ -35,13 +39,42 @@ function inferenceBlocked(endpoint) {
   if (!endpoint) return "Add an endpoint to send your first request.";
   if (!endpoint.enabled)
     return "This endpoint is disabled. Ask the operator to enable it.";
-  if (!endpoint.credential_configured)
+  if (endpoint.credential_configured === false)
     return `Set ${endpoint.config.api_key_env} on the operator host and restart the server.`;
   if (!endpoint.requests_remaining)
     return "Request allowance reached. Review usage with the operator.";
   if (endpoint.pending >= endpoint.config.limits.max_concurrency)
     return "A request is still in flight. Refresh to check its status.";
+  if (
+    endpoint.config.aws &&
+    !state.inference.readiness[endpoint.config.name]?.ready_for_smoke_test
+  )
+    return "Check the AWS connection and resolve any blocked checks before sending.";
   return "";
+}
+function awsReadinessCard(endpoint) {
+  if (!endpoint?.config.aws) return "";
+  const aws = endpoint.config.aws,
+    result = state.inference.readiness[endpoint.config.name],
+    checking = state.inference.checkingAws === endpoint.config.name;
+  const labels = {
+    configured: "Configured",
+    reachable: "Runtime reachable",
+    privately_verified: "Private route verified",
+  };
+  const steps = result
+    ? [
+        ["Identity", result.identity],
+        ["Model access", result.model_access],
+        ["Network route", result.route],
+      ]
+        .map(
+          ([label, step]) =>
+            `<li><div><strong>${label}</strong>${badge(step.status.replaceAll("_", " "), step.status === "blocked" ? "warn" : "")}</div>${step.message ? `<p>${esc(step.message)}</p>` : ""}</li>`,
+        )
+        .join("")
+    : "";
+  return `<section class="aws-readiness" aria-label="AWS connection"><div class="aws-readiness-title"><div><h4>AWS connection ${badge(result ? labels[result.state] : "Not checked", result?.state === "privately_verified" ? "good" : "")}</h4><p class="hint">${esc(endpoint.config.name)} · ${esc(aws.account_id)} · ${esc(aws.region)} · ${aws.private_route ? "Private VPC endpoint required" : "Regional endpoint; private route not required"}</p></div><div class="button-row">${button(checking ? "Checking AWS…" : "Check AWS connection", "inference-aws-check", state.inference.checkingAws ? "disabled" : "")}${button("Access plan", "inference-aws-plan", "", "text-button")}</div></div>${steps ? `<ul class="aws-checks">${steps}</ul>` : '<p class="hint">Check identity, model access and the network route. No prompt is sent.</p>'}${result ? `<details><summary>Connection details · ${esc(new Date(result.checked_at).toLocaleTimeString())}</summary><p class="hint">A point-in-time check from this server. No prompt sent. Effective invoke permission and model API support still need a bounded smoke test. PrivateLink keeps the network route private; Bedrock still manages the weights.</p><pre class="code">${esc(json(result))}</pre></details>` : ""}</section>`;
 }
 function inferencePage() {
   const chat = state.inference,
@@ -56,7 +89,7 @@ function inferencePage() {
     ? `<div class="inference-error" role="alert"><strong>Request needs attention</strong><p>${esc(chat.error)}</p>${chat.requestId ? `<span class="mono">${esc(chat.requestId)}</span><div>${button("Check request", "inference-check", "", "text-button")}</div>` : ""}</div>`
     : "";
   const controls = config
-    ? `<div class="endpoint-status">${badge(endpoint.enabled ? "Enabled" : "Disabled", endpoint.enabled ? "good" : "")}${badge(endpoint.credential_configured ? "Key configured" : "Key missing", endpoint.credential_configured ? "" : "warn")}</div><p class="hint">Configuration only. Availability is checked when you send.</p><div class="endpoint-details"><span class="eyebrow">Destination</span><strong>${esc(config.model)}</strong><code>${esc(config.base_url)}</code><small>Revision: ${esc(config.model_revision)}</small></div><div class="request-allowance"><strong>${endpoint.requests_remaining}</strong><span>requests left <small>of ${config.limits.max_requests} total</small></span></div><dl class="inference-limits"><dt>Output ceiling</dt><dd>${config.limits.max_output_tokens.toLocaleString()} tokens</dd><dt>Conversation limit</dt><dd>${config.limits.max_input_chars.toLocaleString()} characters</dd><dt>In flight</dt><dd>${endpoint.pending} / ${config.limits.max_concurrency}</dd></dl><div class="endpoint-details"><span class="eyebrow">Data permission</span><p>${esc(config.data_policy_ref)}</p></div><p class="hint">${config.pricing ? `Token estimate uses operator rates reviewed ${esc(config.pricing.reviewed_on)}. Source: ${esc(config.pricing.source)}. Other charges may apply.` : "No token prices configured. Cost stays unknown."}</p><p class="hint">Failed requests count. Request limits do not enforce a provider dollar budget.</p>`
+    ? `<div class="endpoint-status">${badge(endpoint.enabled ? "Enabled" : "Disabled", endpoint.enabled ? "good" : "")}${badge(config.aws ? "AWS IAM" : endpoint.credential_configured ? "Key configured" : "Key missing", config.aws || endpoint.credential_configured ? "" : "warn")}</div><p class="hint">${config.aws ? "Identity is checked again on every request." : "Configuration only. Availability is checked when you send."}</p><div class="endpoint-details"><span class="eyebrow">Destination</span><strong>${esc(config.model)}</strong><code>${esc(config.base_url)}</code><small>Revision: ${esc(config.model_revision)}</small></div><div class="request-allowance"><strong>${endpoint.requests_remaining}</strong><span>requests left <small>of ${config.limits.max_requests} total</small></span></div><dl class="inference-limits"><dt>Output ceiling</dt><dd>${config.limits.max_output_tokens.toLocaleString()} tokens</dd><dt>Conversation limit</dt><dd>${config.limits.max_input_chars.toLocaleString()} characters</dd><dt>In flight</dt><dd>${endpoint.pending} / ${config.limits.max_concurrency}</dd></dl><div class="endpoint-details"><span class="eyebrow">Data permission</span><p>${esc(config.data_policy_ref)}</p></div><p class="hint">${config.pricing ? `Token estimate uses operator rates reviewed ${esc(config.pricing.reviewed_on)}. Source: ${esc(config.pricing.source)}. Other charges may apply.` : "No token prices configured. Cost stays unknown."}</p><p class="hint">Failed requests count. Request limits do not enforce a provider dollar budget.</p>`
     : `<ol class="inference-steps"><li><strong>Choose your endpoint</strong><span>Amazon Bedrock first. Your private AWS endpoint when ready.</span></li><li><strong>Set a request allowance</strong><span>Start small. Review usage as you go.</span></li><li><strong>Register once, use anywhere</strong><span>Studio, CLI and API share the same limits.</span></li></ol>`;
   const rows = state.inferenceRequests
     .filter((r) => !config || r.endpoint === config.name)
@@ -68,6 +101,7 @@ function inferencePage() {
       button("API & CLI", "inference-code") +
         button("Add endpoint", "inference-setup", "", "primary"),
     ) +
+    awsReadinessCard(endpoint) +
     `<div class="inference-layout"><section class="panel chat-panel" aria-label="Conversation"><div class="chat-toolbar">${selector}${button("New chat", "inference-new", chat.pending ? "disabled" : "", "text-button")}</div><div class="chat-scroll" aria-live="polite" aria-busy="${chat.pending}">${chat.sample ? sample : chat.messages.length ? chat.messages.map(inferenceMessage).join("") : welcome}${chat.pending ? `<article class="chat-message user"><div class="chat-author">You</div><div class="chat-text">${esc(chat.draft)}</div></article><p class="chat-wait" role="status">Waiting for the model. This request will not be retried automatically.</p>` : ""}</div>${error}${chat.sample ? "" : composer}<p class="chat-privacy">Conversation stays in this tab and is sent to the selected endpoint. Reload or disconnect to clear it. Faraday saves request metadata; the provider’s retention rules still apply.</p></section><aside class="panel endpoint-panel"><div class="panel-head"><h3>${config ? "Endpoint details" : "Start with a model"}</h3></div><div class="panel-body">${controls}</div></aside></div>` +
     panel(
       "Recent requests",
@@ -141,7 +175,10 @@ async function sendInference(event) {
     const result = await api("/v1/chat/completions", {
       method: "POST",
       headers: { "Idempotency-Key": chat.requestId },
-      timeoutMs: (endpoint.config.limits.timeout_seconds + 5) * 1000,
+      timeoutMs:
+        (endpoint.config.limits.timeout_seconds +
+          (endpoint.config.aws ? 65 : 5)) *
+        1000,
       body: JSON.stringify({ model: chat.model, messages }),
     });
     if (epoch !== state.epoch) return;
@@ -184,6 +221,45 @@ function inferenceCode() {
   );
 }
 async function inferenceAction(action, element) {
+  if (action === "inference-aws-check") {
+    const endpoint = inferenceEndpoint(),
+      epoch = state.epoch;
+    if (!endpoint?.config.aws || state.inference.checkingAws) return;
+    state.inference.checkingAws = endpoint.config.name;
+    render();
+    try {
+      const result = await api(
+        `/v1/inference/endpoints/${endpoint.config.name}/readiness`,
+        { method: "POST", timeoutMs: 120000 },
+      );
+      if (epoch === state.epoch)
+        state.inference.readiness[endpoint.config.name] = result;
+    } finally {
+      if (epoch === state.epoch) {
+        state.inference.checkingAws = "";
+        render();
+      }
+    }
+  }
+  if (action === "inference-aws-plan") {
+    const endpoint = inferenceEndpoint();
+    const plan = await api(
+      `/v1/inference/endpoints/${endpoint.config.name}/access-plan`,
+    );
+    state.inference.accessPlan = plan;
+    showDetail(
+      "Review AWS access",
+      "No resources changed",
+      `<p>This proposal is scoped to the registered account, region and model. Review the workload role and its existing permissions before applying anything in AWS.</p><div class="button-row">${button("Download access plan", "inference-plan-download", "", "primary")}</div>${rawDetails(plan, "Proposed policies and review steps")}`,
+    );
+  }
+  if (action === "inference-plan-download" && state.inference.accessPlan)
+    saveBlob(
+      new Blob([json(state.inference.accessPlan) + "\n"], {
+        type: "application/json",
+      }),
+      "aws-access-plan.json",
+    );
   if (action === "inference-new") resetInferenceConversation();
   if (action === "inference-refresh") {
     await refreshInference();
@@ -223,6 +299,7 @@ async function inferenceSetup() {
   const catalog = await api("/v1/providers");
   $("#detail-dialog").close();
   state.inference.configuration = null;
+  state.inference.accessPlan = null;
   const fields = [
     {
       name: "provider",
@@ -237,6 +314,68 @@ async function inferenceSetup() {
         })),
     },
     slugField("name", "Endpoint name", "my-model"),
+    {
+      name: "auth_mode",
+      label: "AWS authentication",
+      value: "iam",
+      required: true,
+      options: [
+        { value: "iam", label: "IAM role or local profile" },
+        { value: "key", label: "Existing Bedrock API key" },
+      ],
+      hint: "Credentials stay on the host. No AWS secret is entered here.",
+    },
+    {
+      name: "aws.account_id",
+      label: "AWS account ID",
+      required: true,
+      pattern: "[0-9]{12}",
+      maxLength: 12,
+      placeholder: "123456789012",
+      hint: "Requests stop if the host signs in to a different account.",
+    },
+    {
+      name: "aws.profile",
+      label: "Local AWS profile",
+      maxLength: 100,
+      pattern: "[A-Za-z0-9_.-]{1,100}",
+      advanced: true,
+      hint: "Optional. Leave blank on EKS to use the workload role and standard AWS credential chain.",
+    },
+    {
+      name: "network_mode",
+      label: "VPC connection",
+      value: "regional",
+      required: true,
+      options: [
+        { value: "regional", label: "Add later" },
+        { value: "private", label: "Use an existing VPC endpoint" },
+      ],
+      hint: "Add later uses the regional AWS endpoint without enforcing a private route.",
+    },
+    {
+      name: "aws.private_route.vpc_id",
+      label: "VPC ID",
+      required: true,
+      pattern: "vpc-([a-f0-9]{8}|[a-f0-9]{17})",
+      placeholder: "vpc-…",
+    },
+    {
+      name: "aws.private_route.endpoint_id",
+      label: "VPC endpoint ID",
+      required: true,
+      pattern: "vpce-([a-f0-9]{8}|[a-f0-9]{17})",
+      placeholder: "vpce-…",
+      hint: "The bedrock-runtime interface endpoint. Private DNS must be enabled.",
+    },
+    {
+      name: "aws.private_route.policy_sha256",
+      label: "Reviewed endpoint policy SHA-256",
+      pattern: "[a-f0-9]{64}",
+      maxLength: 64,
+      advanced: true,
+      hint: "Optional for checking. Required before private inference. See the access plan for review steps.",
+    },
     {
       name: "model",
       label: "Model ID",
@@ -401,11 +540,23 @@ async function inferenceSetup() {
       };
       for (const [key, value] of Object.entries(v)) {
         if (key.startsWith("limits.")) setup.limits[key.slice(7)] = value;
+        else if (key.startsWith("aws.private_route."))
+          ((setup.aws ||= {}).private_route ||= {})[key.slice(18)] = value;
+        else if (key.startsWith("aws."))
+          (setup.aws ||= {})[key.slice(4)] = value;
         else if (key.startsWith("pricing."))
           (setup.pricing ||= {})[key.slice(8)] = value;
-        else if (key !== "sampling") setup[key] = value;
+        else if (!["sampling", "auth_mode", "network_mode"].includes(key))
+          setup[key] = value;
       }
+      if (v.provider === "bedrock" && v.auth_mode === "iam")
+        (setup.aws ||= {}).region = v.region;
       const config = await post("/v1/inference/configuration", setup);
+      if (config.aws)
+        state.inference.accessPlan = await post(
+          "/v1/inference/access-plan",
+          config,
+        );
       state.inference.configuration = config;
       showDetail(
         "Register your endpoint",
@@ -419,7 +570,7 @@ async function inferenceSetup() {
             ["Output ceiling", `${config.limits.max_output_tokens} tokens`],
             ["Data permission", esc(config.data_policy_ref)],
           ],
-        )}<p>Set <code>${esc(config.api_key_env)}</code> in the server environment through your secret manager, then restart Studio. Refresh the Inference page to load the endpoint.</p><div class="button-row">${button("Download endpoint.json", "inference-download", "", "primary")}${button("Edit choices", "inference-setup")}</div><p class="inline-note">Registration does not call the model. Names and destinations cannot be overwritten. Review prices and provider retention before sending data.</p>${rawDetails(config, "Endpoint JSON")}`,
+        )}${config.aws ? `<p>Use ${config.aws.profile ? `the <code>${esc(config.aws.profile)}</code> AWS profile` : "the host’s AWS credential chain or EKS workload role"}. Review the access plan before granting permissions. Then refresh Inference and choose <strong>Check AWS connection</strong>.</p><pre class="code">uv run faraday inference check-aws ${esc(config.name)}</pre>${button("Download access plan", "inference-plan-download")}` : `<p>Set <code>${esc(config.api_key_env)}</code> in the server environment through your secret manager, then restart Studio. Refresh Inference to load the endpoint.</p>`}<div class="button-row">${button("Download endpoint.json", "inference-download", "", "primary")}${button("Edit choices", "inference-setup")}</div><p class="inline-note">Registration does not call the model. Names and destinations cannot be overwritten. Review prices and provider retention before sending data.</p>${rawDetails(config, "Endpoint JSON")}`,
       );
     },
   );
@@ -430,12 +581,38 @@ function updateInferenceFields() {
   const form = $("#action-form");
   if (form.dataset.inferenceSetup !== "true") return;
   const provider = form.elements.provider.value;
-  for (const name of ["base_url", "api_key_env", "region"]) {
+  const iam = provider === "bedrock" && form.elements.auth_mode.value === "iam";
+  const privateRoute = iam && form.elements.network_mode.value === "private";
+  for (const name of [
+    "base_url",
+    "api_key_env",
+    "region",
+    "auth_mode",
+    "aws.account_id",
+    "aws.profile",
+    "network_mode",
+    "aws.private_route.vpc_id",
+    "aws.private_route.endpoint_id",
+    "aws.private_route.policy_sha256",
+  ]) {
     const field = form.elements.namedItem(name);
-    field.disabled =
-      name === "region" ? provider !== "bedrock" : provider !== "custom";
+    field.disabled = name.startsWith("aws.private_route.")
+      ? !privateRoute
+      : ["aws.account_id", "aws.profile", "network_mode"].includes(name)
+        ? !iam
+        : name === "api_key_env"
+          ? iam
+          : ["region", "auth_mode"].includes(name)
+            ? provider !== "bedrock"
+            : provider !== "custom";
     field.closest("label").hidden = field.disabled;
   }
+  const key = form.elements.api_key_env;
+  if (["PRIVATE_MODEL_API_KEY", "AWS_BEARER_TOKEN_BEDROCK"].includes(key.value))
+    key.value =
+      provider === "bedrock"
+        ? "AWS_BEARER_TOKEN_BEDROCK"
+        : "PRIVATE_MODEL_API_KEY";
 }
 document.addEventListener("input", (event) => {
   if (event.target.id === "inference-prompt")

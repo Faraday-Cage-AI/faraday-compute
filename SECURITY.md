@@ -49,5 +49,10 @@ No secrets, customer datasets, kubeconfigs, cloud credentials or real model weig
 this public repository. Local state belongs in `.faraday/` or an external protected directory.
 API error messages may contain Kubernetes resource names; protect access and downstream logs.
 The shared operator token also permits inference against registered endpoints, even with Kubernetes
-apply disabled. Request limits are not a provider currency cap. Provider retention, AWS IAM roles,
-private-route qualification, scoped application credentials and metadata expiry need separate work.
+apply disabled. Request limits are not a provider currency cap. IAM inference verifies the configured
+AWS account for every credential snapshot. Private mode requires matching endpoint metadata, DNS and
+a reviewed policy digest, then pins TLS to an endpoint ENI; it never falls back to the public route.
+Readiness is a point-in-time runtime observation, not proof of effective invoke permissions or complete
+deployment isolation. Credential-chain configuration remains trusted host configuration. Provider
+retention, live deployment qualification, scoped application credentials and metadata expiry remain
+separate work. [AWS access boundaries](docs/aws-access.md).

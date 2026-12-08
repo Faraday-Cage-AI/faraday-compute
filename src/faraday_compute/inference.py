@@ -6,6 +6,7 @@ import time
 import urllib.error
 import uuid
 
+from .aws_inference import AwsCompleter, AwsFailure, access_plan, readiness
 from .config import Settings
 from .inference_models import ChatRequest, InferenceEndpoint
 from .learning import LearningService
@@ -73,7 +74,9 @@ class InferenceService:
             "requests_used": counts["used"],
             "pending": counts["pending"],
             "requests_remaining": max(0, config.limits.max_requests - counts["used"]),
-            "credential_configured": bool(os.getenv(config.api_key_env, "")),
+            "credential_configured": None
+            if config.aws
+            else bool(os.getenv(config.api_key_env, "")),
         }
 
     def endpoint(self, name: str) -> dict:
@@ -91,6 +94,12 @@ class InferenceService:
                 "SELECT * FROM inference_endpoints ORDER BY rowid DESC LIMIT 200"
             ).fetchall()
             return [self._describe(db, row) for row in rows]
+
+    def aws_readiness(self, name: str) -> dict:
+        return readiness(InferenceEndpoint.model_validate(self.endpoint(name)["config"]))
+
+    def aws_access_plan(self, name: str) -> dict:
+        return access_plan(InferenceEndpoint.model_validate(self.endpoint(name)["config"]))
 
     def set_enabled(self, name: str, enabled: bool) -> dict:
         with self.store.connection() as db:
@@ -203,7 +212,7 @@ class InferenceService:
         preview = self.preview(request)
         endpoint = InferenceEndpoint.model_validate(preview["endpoint"]["config"])
         try:
-            complete = HTTPCompleter(
+            complete = (AwsCompleter if endpoint.aws else HTTPCompleter)(
                 CompletionSettings(
                     (endpoint,), preview["max_output_tokens"], endpoint.limits.timeout_seconds
                 )
@@ -225,8 +234,12 @@ class InferenceService:
             )
             raise InferenceError(
                 502,
-                "The model request did not return a valid text response. "
-                "Usage may be unknown; no automatic retry was made.",
+                str(exc)
+                if isinstance(exc, AwsFailure)
+                else (
+                    "The model request did not return a valid text response. "
+                    "Usage may be unknown; no automatic retry was made."
+                ),
                 request_id,
             ) from None
         usage = (
