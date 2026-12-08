@@ -98,15 +98,13 @@ class HTTPCompleter:
             body["temperature"] = target.temperature
         if target.provider == "fireworks":
             body["context_length_exceeded_behavior"] = "error"
+        data = json.dumps(body).encode()
         request = urllib.request.Request(
             target.base_url + "/chat/completions",
-            data=json.dumps(body).encode(),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.keys[target.name]}",
-            },
+            data=data,
+            headers=self.request_headers(target, data),
         )
-        with self.opener.open(request, timeout=self.spec.timeout_seconds) as response:
+        with self.open_request(request) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
             headers = getattr(response, "headers", {})
             request_id = _identifier(headers.get("x-request-id")) or _identifier(
@@ -145,6 +143,15 @@ class HTTPCompleter:
             ),
             finish_reason=_identifier(response["choices"][0].get("finish_reason")),
         )
+
+    def request_headers(self, target, data):
+        return {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.keys[target.name]}",
+        }
+
+    def open_request(self, request):
+        return self.opener.open(request, timeout=self.spec.timeout_seconds)
 
 
 def measure_completion(complete, target, messages, case) -> dict:

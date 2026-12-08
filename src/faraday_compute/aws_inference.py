@@ -1,0 +1,417 @@
+"""Account-bound SigV4 inference and read-only AWS readiness. Never provisions resources."""
+
+import hashlib
+import http.client
+import ipaddress
+import json
+import re
+import socket
+import ssl
+import threading
+import urllib.request
+from contextlib import closing
+from urllib.parse import urlsplit
+
+import botocore.session
+from botocore.auth import SigV4Auth
+from botocore.awsrequest import AWSRequest
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
+
+from .evaluator import NoRedirect
+from .inference_models import InferenceEndpoint
+from .portability import HTTPCompleter
+from .store import now
+
+MESSAGES = {
+    "credentials": "Sign in to the configured AWS profile or attach the workload role on the host.",
+    "account": "AWS identity is in a different account. Check the host profile or role.",
+    "denied": "AWS denied this check. Review the access plan and the role permissions.",
+    "expired": "AWS credentials expired or are invalid. Renew the host session and check again.",
+    "unavailable": "Model unavailable in this account or region. No fallback was attempted.",
+    "network": "AWS could not be reached. Check regional service access and host networking.",
+    "endpoint": (
+        "The VPC endpoint must be available, in the configured account and VPC, "
+        "with private DNS enabled."
+    ),
+    "dns": "Runtime DNS must resolve only to the selected VPC endpoint's network interfaces.",
+    "policy": "Review the endpoint policy, then register its SHA-256 in a new configuration.",
+    "tls": "The runtime TLS connection failed. Check routing and TCP 443 security-group access.",
+}
+
+
+class AwsFailure(ValueError):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(MESSAGES[code])
+
+
+def aws_failure(exc):
+    if isinstance(exc, ClientError):
+        code = exc.response.get("Error", {}).get("Code")
+        if code in {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation"}:
+            return AwsFailure("denied")
+        if code in {
+            "ExpiredToken",
+            "ExpiredTokenException",
+            "InvalidClientTokenId",
+            "UnrecognizedClientException",
+        }:
+            return AwsFailure("expired")
+        if code in {"ResourceNotFoundException", "ValidationException"}:
+            return AwsFailure("unavailable")
+    return AwsFailure("network")
+
+
+def policy_digest(policy):
+    """Canonical JSON digest, independent of whitespace and object key ordering."""
+    try:
+        value = json.loads(policy) if isinstance(policy, str) else policy
+    except (ValueError, TypeError):
+        raise AwsFailure("policy") from None
+    if not isinstance(value, dict) or not isinstance(value.get("Statement"), (list, dict)):
+        raise AwsFailure("policy")
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+class AwsConnection:
+    def __init__(self, endpoint: InferenceEndpoint):
+        self.endpoint = endpoint
+        self.aws = endpoint.aws
+        self.timeout = min(endpoint.limits.timeout_seconds, 10)
+        self.host = urlsplit(endpoint.base_url).hostname
+        # Construction is lazy: registration, list and previews never resolve credentials.
+        self.session = None
+        self.credentials = None
+
+    def client(self, service):
+        # Fixed regional HTTPS endpoints ignore SDK endpoint overrides and environment proxies.
+        return self.session.create_client(
+            service,
+            region_name=self.aws.region,
+            endpoint_url=f"https://{service}.{self.aws.region}.amazonaws.com",
+            aws_access_key_id=self.credentials.access_key,
+            aws_secret_access_key=self.credentials.secret_key,
+            aws_session_token=self.credentials.token,
+            config=Config(
+                signature_version="v4",
+                connect_timeout=self.timeout,
+                read_timeout=self.timeout,
+                retries={"total_max_attempts": 1},
+                proxies={},
+                ignore_configured_endpoint_urls=True,
+            ),
+        )
+
+    def identity(self):
+        try:
+            self.session = botocore.session.Session(profile=self.aws.profile)
+            self.session.set_config_variable("region", self.aws.region)
+            self.session.set_config_variable("sts_regional_endpoints", "regional")
+            credentials = self.session.get_credentials()
+            if credentials is None:
+                raise AwsFailure("credentials")
+            # A fresh snapshot is used for BOTH STS and inference. No cached account verdict
+            # survives credential rotation, and no key/session token is persisted or returned.
+            self.credentials = credentials.get_frozen_credentials()
+        except ClientError as exc:
+            raise aws_failure(exc) from None
+        except (BotoCoreError, RuntimeError, OSError):
+            raise AwsFailure("credentials") from None
+        try:
+            with closing(self.client("sts")) as client:
+                identity = client.get_caller_identity()
+        except (BotoCoreError, ClientError, OSError) as exc:
+            raise aws_failure(exc) from None
+        if identity.get("Account") != self.aws.account_id:
+            raise AwsFailure("account")
+        arn = identity.get("Arn", "")
+        if not re.fullmatch(
+            r"arn:aws:(?:iam|sts)::" + self.aws.account_id + r":[A-Za-z0-9_+=,.@:/-]{1,512}", arn
+        ):
+            raise AwsFailure("account")
+        return {"account_id": self.aws.account_id, "principal": arn}
+
+    def model_access(self):
+        try:
+            with closing(self.client("bedrock")) as client:
+                result = client.get_foundation_model_availability(modelId=self.endpoint.model)
+        except (BotoCoreError, ClientError, OSError) as exc:
+            raise aws_failure(exc) from None
+        if (
+            result.get("modelId") != self.endpoint.model
+            or result.get("authorizationStatus") != "AUTHORIZED"
+            or result.get("regionAvailability") != "AVAILABLE"
+            or result.get("entitlementAvailability") != "AVAILABLE"
+            or result.get("agreementAvailability", {}).get("status") != "AVAILABLE"
+        ):
+            raise AwsFailure("unavailable")
+        return {
+            "status": "available",
+            "note": (
+                "AWS reports model availability. Invoke permission and Chat Completions support "
+                "still need a bounded smoke test."
+            ),
+        }
+
+    def private_route(self):
+        route = self.aws.private_route
+        try:
+            with closing(self.client("ec2")) as client:
+                result = client.describe_vpc_endpoints(VpcEndpointIds=[route.endpoint_id])
+                endpoints = result.get("VpcEndpoints", [])
+                if len(endpoints) != 1:
+                    raise AwsFailure("endpoint")
+                endpoint = endpoints[0]
+                if (
+                    endpoint.get("VpcEndpointId") != route.endpoint_id
+                    or endpoint.get("VpcId") != route.vpc_id
+                    or endpoint.get("OwnerId") != self.aws.account_id
+                    or endpoint.get("State") != "available"
+                    or endpoint.get("VpcEndpointType") != "Interface"
+                    or endpoint.get("ServiceName")
+                    != f"com.amazonaws.{self.aws.region}.bedrock-runtime"
+                    or endpoint.get("PrivateDnsEnabled") is not True
+                ):
+                    raise AwsFailure("endpoint")
+                digest = policy_digest(endpoint.get("PolicyDocument"))
+                ids = endpoint.get("NetworkInterfaceIds", [])
+                if not ids or len(ids) > 20:
+                    raise AwsFailure("endpoint")
+                interfaces = client.describe_network_interfaces(NetworkInterfaceIds=ids).get(
+                    "NetworkInterfaces", []
+                )
+        except (BotoCoreError, ClientError, OSError) as exc:
+            raise aws_failure(exc) from None
+        addresses = set()
+        if {i.get("NetworkInterfaceId") for i in interfaces} != set(ids):
+            raise AwsFailure("endpoint")
+        for interface in interfaces:
+            if (
+                interface.get("VpcId") != route.vpc_id
+                or interface.get("OwnerId") != self.aws.account_id
+            ):
+                raise AwsFailure("endpoint")
+            addresses.update(i["PrivateIpAddress"] for i in interface.get("PrivateIpAddresses", []))
+            addresses.update(i["Ipv6Address"] for i in interface.get("Ipv6Addresses", []))
+        try:
+            resolved = {
+                row[4][0] for row in socket.getaddrinfo(self.host, 443, type=socket.SOCK_STREAM)
+            }
+        except OSError:
+            raise AwsFailure("dns") from None
+        if not resolved or not resolved.issubset(addresses):
+            raise AwsFailure("dns")
+        for address in resolved:
+            ip = ipaddress.ip_address(address)
+            if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+                raise AwsFailure("dns")
+        # Pin one observed ENI address. No second DNS resolution and no public fallback.
+        return sorted(resolved)[0], {
+            "endpoint_id": route.endpoint_id,
+            "vpc_id": route.vpc_id,
+            "private_dns": "verified",
+            "policy_sha256": digest,
+            "policy_review": "matched" if digest == route.policy_sha256 else "required",
+            "policy_note": (
+                "Digest match records operator review; it does not prove effective IAM "
+                "or endpoint permissions."
+            ),
+        }
+
+    def tls_probe(self, address=None):
+        try:
+            with socket.create_connection(
+                (address or self.host, 443), timeout=self.timeout
+            ) as sock:
+                with ssl.create_default_context().wrap_socket(sock, server_hostname=self.host):
+                    pass
+        except OSError:
+            raise AwsFailure("tls") from None
+
+    def signed_headers(self, data):
+        request = AWSRequest(
+            method="POST",
+            url=self.endpoint.base_url + "/chat/completions",
+            data=data,
+            headers={"Content-Type": "application/json", "Host": self.host},
+        )
+        SigV4Auth(self.credentials, "bedrock", self.aws.region).add_auth(request)
+        return dict(request.headers.items())
+
+
+class PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """Connect to a verified ENI while retaining the AWS hostname for TLS and HTTP."""
+
+    def __init__(self, host, *, address, **kwargs):
+        super().__init__(host, **kwargs)
+        self.address = address
+
+    def connect(self):
+        sock = socket.create_connection((self.address, 443), timeout=self.timeout)
+        try:
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            sock.close()
+            raise
+
+
+class PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, address):
+        super().__init__(context=ssl.create_default_context())
+        self.address = address
+
+    def https_open(self, request):
+        def connection(host, **kwargs):
+            return PinnedHTTPSConnection(host, address=self.address, **kwargs)
+
+        return self.do_open(connection, request, context=self._context)
+
+
+class AwsCompleter(HTTPCompleter):
+    def __init__(self, spec):
+        self.spec = spec
+        self._openers = threading.local()
+        self.address = None
+
+    def request_headers(self, target, data):
+        connection = AwsConnection(target)
+        connection.identity()
+        # Reconfirm this is an available regional foundation model, even for API/CLI callers
+        # that did not use Studio's readiness check. Inference profiles are not a fallback.
+        connection.model_access()
+        if target.aws.private_route:
+            self.address, route = connection.private_route()
+            if route["policy_review"] != "matched":
+                raise AwsFailure("policy")
+        return connection.signed_headers(data)
+
+    def open_request(self, request):
+        if self.address:
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}), NoRedirect(), PinnedHTTPSHandler(self.address)
+            )
+            return opener.open(request, timeout=self.spec.timeout_seconds)
+        return super().open_request(request)
+
+
+def readiness(endpoint):
+    if endpoint.aws is None:
+        raise ValueError("Register an IAM endpoint before checking AWS readiness")
+    result = {
+        "endpoint": endpoint.name,
+        "checked_at": now(),
+        "state": "configured",
+        "region": endpoint.aws.region,
+        "model": endpoint.model,
+        "model_requests_made": 0,
+        "identity": {"status": "not_checked"},
+        "model_access": {"status": "not_checked"},
+        "route": {"status": "not_checked", "private": endpoint.aws.private_route is not None},
+        "ready_for_smoke_test": False,
+    }
+    connection = AwsConnection(endpoint)
+    try:
+        result["identity"] = {"status": "verified", **connection.identity()}
+    except AwsFailure as exc:
+        result["identity"] = {"status": "blocked", "code": exc.code, "message": str(exc)}
+        return result
+    try:
+        result["model_access"] = connection.model_access()
+    except AwsFailure as exc:
+        result["model_access"] = {"status": "blocked", "code": exc.code, "message": str(exc)}
+    route = result["route"]
+    try:
+        address = None
+        if endpoint.aws.private_route:
+            address, details = connection.private_route()
+            route.update(details)
+        connection.tls_probe(address)
+        result["state"] = route["status"] = "reachable"
+        if endpoint.aws.private_route:
+            if route["policy_review"] != "matched":
+                raise AwsFailure("policy")
+            result["state"] = route["status"] = "privately_verified"
+    except AwsFailure as exc:
+        route.update(status="blocked", code=exc.code, message=str(exc))
+    result["ready_for_smoke_test"] = (
+        result["model_access"]["status"] == "available" and route["status"] != "blocked"
+    )
+    return result
+
+
+def access_plan(endpoint):
+    """Offline proposal only. Deliberately does not attach policies or select a trust principal."""
+    if endpoint.aws is None:
+        raise ValueError("Register an IAM endpoint before preparing an AWS access plan")
+    aws = endpoint.aws
+    resource = f"arn:aws:bedrock:{aws.region}::foundation-model/{endpoint.model}"
+    condition = {"StringEquals": {"aws:RequestedRegion": aws.region}}
+    if aws.private_route:
+        condition["StringEquals"]["aws:SourceVpce"] = aws.private_route.endpoint_id
+    invoke = {
+        "Effect": "Allow",
+        "Action": "bedrock:InvokeModel",
+        "Resource": resource,
+        "Condition": condition,
+    }
+    checks = [
+        {
+            "Effect": "Allow",
+            "Action": "bedrock:GetFoundationModelAvailability",
+            # This read action does not support resource-level permissions.
+            "Resource": "*",
+            "Condition": {"StringEquals": {"aws:RequestedRegion": aws.region}},
+        }
+    ]
+    if aws.private_route:
+        checks.append(
+            {
+                "Effect": "Allow",
+                "Action": ["ec2:DescribeVpcEndpoints", "ec2:DescribeNetworkInterfaces"],
+                "Resource": "*",
+                "Condition": {"StringEquals": {"aws:RequestedRegion": aws.region}},
+            }
+        )
+    endpoint_policy = None
+    if aws.private_route:
+        endpoint_policy = {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "bedrock:InvokeModel",
+                    "Resource": resource,
+                    "Condition": {"StringEquals": {"aws:PrincipalAccount": aws.account_id}},
+                }
+            ],
+        }
+    return {
+        "endpoint": endpoint.name,
+        "account_id": aws.account_id,
+        "region": aws.region,
+        "resources_changed": 0,
+        "model_requests_made": 0,
+        "runtime_policy": {"Version": "2012-10-17", "Statement": [invoke]},
+        "readiness_policy": {"Version": "2012-10-17", "Statement": checks},
+        "vpc_endpoint_policy": endpoint_policy,
+        "vpc_endpoint_policy_sha256": policy_digest(endpoint_policy) if endpoint_policy else None,
+        "review": [
+            "Select a dedicated workload role and review its complete effective permissions "
+            "before attaching any policy.",
+            "STS GetCallerIdentity checks the active account; it needs no identity-policy grant.",
+            "Bind EKS trust to the exact cluster, namespace and service account. "
+            "Do not reuse the node role.",
+            "Grant only required S3 prefix, KMS key and ECR repository permissions for training "
+            "or owned-weight serving; Bedrock inference needs none of these.",
+            "Private mode needs runtime private DNS and TCP 443 to endpoint security groups. "
+            "STS, Bedrock control plane, EC2 and credential services need separate network access.",
+            "Restrict endpoint policy to the workload role if required. Hash the actual reviewed "
+            "policy; never copy a digest for a different policy.",
+            "No policy simulation or inference is performed. Model API compatibility, effective "
+            "invoke permissions and cost need an approved bounded smoke test.",
+        ],
+    }

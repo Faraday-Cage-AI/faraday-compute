@@ -7,14 +7,16 @@ The backend retains the existing provider contracts for compatibility and evalua
 
 ## First request
 
-1. In Studio, choose Amazon Bedrock, enter the approved region, exact model ID, revision and
+1. In Studio, choose Amazon Bedrock and IAM, enter the AWS account ID, approved region, model ID, revision and
    data-permission reference. Keep the initial allowance small. Setup makes no model requests.
 2. Review and download `endpoint.json`. On the operator host, using Studio's `FARADAY_DATA_DIR`
    and `FARADAY_TENANT`, run `uv run faraday inference register endpoint.json`.
-3. Supply `AWS_BEARER_TOKEN_BEDROCK` through the server's secret environment and restart Studio.
-   Refresh Inference, select the endpoint and send a prompt. Keys never go into the browser.
+3. Review the downloadable AWS access plan. Use an existing local AWS profile (optional in Advanced
+   settings) or the host's workload role. Refresh Inference and choose **Check AWS connection**.
+   The check sends no prompt. Studio enables Send after the checks pass; review the results before
+   sending an approved test request. Reloading or disconnecting clears the tab's check result.
 
-For a file-first workflow, copy [the Bedrock example](../examples/inference-bedrock.json) and review
+For a file-first workflow, copy [the IAM example](../examples/inference-bedrock-iam.json) and review
 its region, model, revision and data permission. The example model is taken from AWS documentation;
 account access, regional availability and model behavior still need verification. No key or model
 request is required to register a configuration or preview a prompt.
@@ -22,16 +24,79 @@ request is required to register a configuration or preview a prompt.
 ```bash
 uv run faraday inference register endpoint.json
 uv run faraday inference list
-uv run faraday inference ask bedrock-trial --input-file prompt.txt --dry-run
+uv run faraday inference access-plan bedrock-iam-trial
+uv run faraday inference check-aws bedrock-iam-trial
+uv run faraday inference ask bedrock-iam-trial --input-file prompt.txt --dry-run
 # Sending may incur AWS charges. Review the destination and allowance first.
-uv run faraday inference ask bedrock-trial --input-file prompt.txt
+uv run faraday inference ask bedrock-iam-trial --input-file prompt.txt
 uv run faraday inference requests
 ```
 
-The current adapter uses Bedrock's `bedrock-runtime` Chat Completions route and API-key authentication.
-It does not use SigV4, Converse, model discovery or automatic cross-region fallback. AWS does not
-provide `GET /models` on this runtime route; Faraday's `/v1/models` lists locally registered names.
+The adapter uses Bedrock's `bedrock-runtime` Chat Completions route with SigV4 when `aws` is configured.
+Existing API-key endpoints remain supported; use [the API-key example](../examples/inference-bedrock.json)
+and supply `AWS_BEARER_TOKEN_BEDROCK` through the host's secret environment. Choose one authentication
+method. There is no automatic region, model, authentication or provider fallback. IAM currently accepts
+regional foundation model IDs, not cross-region inference profiles, imported-model ARNs or Converse.
+Faraday's `/v1/models` lists locally registered names; it does not discover Bedrock models.
 [AWS Chat Completions reference](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html).
+
+## AWS checks and adding a VPC later
+
+IAM uses the standard AWS credential chain, including local profiles, SSO sessions, IRSA and EKS Pod
+Identity. Omit `aws.profile` on a workload. Each inference attempt obtains fresh credentials and checks
+the active account with regional STS before signing the model request with the same credential snapshot.
+Each attempt also rechecks foundation-model availability. The selected model, region and destination
+stay immutable. Keys and session tokens are never returned
+to Studio or stored in endpoint files or request records. Host credential providers may perform their
+normal token refresh/role-assumption calls. Protect AWS profiles and credential-process configuration.
+
+`check-aws` and Studio's **Check AWS connection** make read-only calls to STS, Bedrock model availability
+and, in private mode, EC2 endpoint/interface descriptions, followed by a TLS handshake. They do not invoke
+a model, consume the Faraday inference allowance, provision infrastructure, grant permissions or accept
+model agreements. Results are point-in-time observations from the server host, not from the browser:
+
+| State | Evidence |
+| --- | --- |
+| Configured | Registered settings; no successful runtime TLS observation yet |
+| Runtime reachable | TLS to the regional runtime succeeds; a private route is not established by this alone |
+| Private route verified | Selected endpoint/account/VPC/service/state, private DNS to its ENIs, TLS, and the reviewed endpoint-policy digest match |
+
+Identity, model availability and route checks have separate outcomes. A reachable runtime can still have
+denied model access. Effective invoke permissions, model API compatibility, provider retention and real
+cost require a separately approved smoke test. An endpoint-policy digest records operator review; it is
+not an IAM policy evaluator. This check does not qualify an entire private deployment or control-plane route.
+
+**VPC connection → Add later** permits the standard regional endpoint. To require PrivateLink, prepare
+an existing `bedrock-runtime` interface endpoint with private DNS, then register a new endpoint name with:
+
+```json
+"aws": {
+  "region": "us-east-1",
+  "account_id": "123456789012",
+  "private_route": {
+    "vpc_id": "vpc-12345678",
+    "endpoint_id": "vpce-12345678",
+    "policy_sha256": "<SHA-256 of the reviewed canonical JSON endpoint policy>"
+  }
+}
+```
+
+The policy hash may be omitted for a readiness check, which reports the observed hash for review.
+Private inference remains blocked until a new registration contains the matching reviewed hash. Hashes
+are computed over `json.dumps(policy, sort_keys=True, separators=(",", ":"))` encoded as UTF-8. Review the
+actual AWS policy before using its hash. A changed policy blocks future private calls until reviewed again.
+
+Every private inference attempt rechecks the endpoint and DNS, then pins the TLS connection to one
+verified ENI address while retaining the AWS hostname for certificate verification and signing. A failed
+private connection, mixed public/private DNS, changed VPC or policy, or denied inspection stops the
+attempt. No public retry occurs. Readiness does not send an HTTP inference probe. STS, Bedrock control
+plane, EC2 and credential services need their own approved network access; checking a private runtime
+does not prove those other routes are private. See [AWS access boundaries](aws-access.md) before grants.
+
+The API offers `POST /v1/inference/endpoints/NAME/readiness` and
+`GET /v1/inference/endpoints/NAME/access-plan` for registered destinations only. The offline
+`POST /v1/inference/access-plan` accepts a validated proposed configuration and returns policies for
+review; it cannot register a destination or contact AWS. CLI `check-aws` exits 1 if a prerequisite fails.
 
 ## Application API
 
@@ -45,7 +110,7 @@ curl http://127.0.0.1:8080/v1/chat/completions \
   -H "Authorization: Bearer $FARADAY_API_TOKEN" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: 123e4567-e89b-42d3-a456-426614174000" \
-  --data '{"model":"bedrock-trial","messages":[{"role":"user","content":"Hello"}]}'
+  --data '{"model":"bedrock-iam-trial","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
 Use a fresh UUID for each intended call. Reusing an ID returns 409 without another dispatch. It does
@@ -57,14 +122,15 @@ Read a record with `GET /v1/inference/requests/REQUEST_ID`; `/v1/inference/reque
 
 ## Limits, cost and recovery
 
-The operator registers an immutable destination, credential-variable name, data-policy reference and
+The operator registers an immutable destination, AWS identity scope or credential-variable name, data-policy reference and
 limits. API clients cannot alter them. Disable or enable the existing record with
 `faraday inference disable NAME` / `enable NAME`. Disabling stops new reservations; existing calls may
 finish. A new configuration needs a new name and a fresh explicit operator registration.
 
 Every dispatch reserves an ID durably in SQLite before the HTTP request. All attempts, including
 failed and unknown outcomes, consume the lifetime allowance. The concurrency limit applies across
-processes sharing that store. There are no automatic retries. Redirects and environment proxies are
+processes sharing that store. IAM identity/routing failures also consume an attempt; run the read-only
+check first. There are no automatic inference retries. Redirects and environment proxies are
 disabled. Use HTTPS for remote endpoints. HTTP remains available for a loopback endpoint or an
 explicitly secured private transport. The request body is capped at 2 MiB and responses are bounded.
 The socket timeout is not a guaranteed end-to-end deadline; the UI can time out while a request runs.
@@ -83,7 +149,7 @@ manually sending another request. Completed or failed records cannot be acknowle
 Optional `pricing` contains `input_usd_per_million`, `output_usd_per_million`, `reviewed_on` and `source`.
 All four are operator declarations. Token estimates exclude provider-specific discounts, caching,
 minimum charges, GPU idle time, storage and networking. Limits are not a dollar budget or invoice
-enforcement. IAM role authentication and AWS budget/usage reconciliation remain separate work.
+enforcement. AWS budget/usage reconciliation remains separate work.
 
 ## Data boundary and private deployment
 
@@ -102,7 +168,7 @@ claiming a private deployment. [AWS PrivateLink guide](https://docs.aws.amazon.c
 
 For customer-owned weights, the next deployment target is vLLM on EKS in the customer's AWS account.
 Use the existing [cluster preparation](customer-cluster.md) for pinned images, storage and namespace
-policies. AWS VPC/EKS provisioning, IAM roles, private-network qualification, GPU sizing and billing
+policies. AWS VPC/EKS provisioning, IAM grants, complete deployment qualification, GPU sizing and billing
 checks are not automated by this release. Registration never provisions infrastructure.
 
 This is a single-installation trusted-operator API. Every route requires the instance bearer token;

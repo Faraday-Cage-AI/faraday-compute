@@ -1,0 +1,22 @@
+{
+  "name": "bedrock-iam-trial",
+  "provider": "bedrock",
+  "base_url": "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
+  "model": "openai.gpt-oss-120b-1:0",
+  "model_revision": "operator-must-confirm-deployed-version",
+  "aws": {
+    "region": "us-east-1",
+    "account_id": "123456789012",
+    "profile": "faraday-dev"
+  },
+  "data_policy_ref": "Replace with your approved AWS data-use reference before registering",
+  "completion_limit_parameter": "max_completion_tokens",
+  "temperature": null,
+  "limits": {
+    "max_requests": 20,
+    "max_concurrency": 1,
+    "max_input_chars": 16000,
+    "max_output_tokens": 512,
+    "timeout_seconds": 30
+  }
+}

@@ -1959,6 +1959,62 @@ footer,
 label[hidden] {
   display: none;
 }
+.aws-readiness {
+  margin: 0 0 24px;
+  padding: 20px 24px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #f7f9fc;
+  min-width: 0;
+}
+.aws-readiness-title,
+.aws-checks li > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+}
+.aws-readiness h4 {
+  margin: 0;
+  font-size: 14px;
+}
+.aws-readiness h4 .badge {
+  margin-left: 8px;
+}
+.aws-readiness .hint {
+  margin: 8px 0 0;
+}
+.aws-checks {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  list-style: none;
+  padding: 0;
+  margin: 16px 0;
+  font-size: 12px;
+}
+.aws-checks li {
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.aws-checks p {
+  margin: 8px 0 0;
+  color: #697586;
+  line-height: 1.6;
+}
+.aws-readiness .button-row {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.aws-readiness details {
+  margin-top: 14px;
+  font-size: 12px;
+}
+.aws-readiness pre {
+  max-height: 300px;
+  overflow: auto;
+}
 @media (max-width: 1100px) {
   .method-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1968,6 +2024,13 @@ label[hidden] {
   }
 }
 @media (max-width: 650px) {
+  .aws-checks {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .aws-readiness {
+    padding: 16px;
+  }
   .workflow-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

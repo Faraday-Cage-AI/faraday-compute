@@ -7,7 +7,9 @@ unrelated cluster: set and review the exact context before creating plans.
 AWS VPC/EKS is the first deployment target, per Datta's 7 December 2026 product decision.
 The Kubernetes contract remains reusable; broader cloud setup is deferred. For an initial model
 request without a new cluster, use [Bedrock inference](inference.md). AWS account bootstrap,
-role authentication, VPC/EKS provisioning and a real isolation/restore run remain open work.
+VPC/EKS provisioning and a real isolation/restore run remain open work. Bedrock role authentication
+and runtime-route checks are implemented; review the [AWS access plan and workload boundary](aws-access.md)
+before granting permissions.
 
 ## Required capabilities
 

@@ -1,12 +1,28 @@
 """Operator-registered destinations and a deliberately small text inference contract."""
 
+import re
 from datetime import date
 from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, model_validator
 
 from .learning_models import Contract, Name, Target
+from .provider_config import provider_url
 from .providers import ProviderSelection
+
+
+class PrivateRoute(Contract):
+    vpc_id: Annotated[str, Field(pattern=r"^vpc-([a-f0-9]{8}|[a-f0-9]{17})$")]
+    endpoint_id: Annotated[str, Field(pattern=r"^vpce-([a-f0-9]{8}|[a-f0-9]{17})$")]
+    # Optional until reviewed. Private dispatch requires this exact policy digest.
+    policy_sha256: Annotated[str | None, Field(pattern=r"^[a-f0-9]{64}$")] = None
+
+
+class AwsIam(Contract):
+    region: Annotated[str, Field(pattern=r"^[a-z]{2}-[a-z]+-[0-9]$")]
+    account_id: Annotated[str, Field(pattern=r"^[0-9]{12}$")]
+    profile: Annotated[str | None, Field(pattern=r"^[A-Za-z0-9_.-]{1,100}$")] = None
+    private_route: PrivateRoute | None = None
 
 
 class InferenceLimits(Contract):
@@ -25,18 +41,53 @@ class TokenPricing(Contract):
 
 
 class InferenceEndpoint(Target):
+    api_key_env: Annotated[str | None, Field(pattern=r"^[A-Z][A-Z0-9_]{0,100}$")] = None
+    aws: AwsIam | None = None
     model_revision: Annotated[str, Field(min_length=1, max_length=200)]
     data_policy_ref: Annotated[str, Field(min_length=1, max_length=1000)]
     limits: InferenceLimits = Field(default_factory=InferenceLimits)
     pricing: TokenPricing | None = None
 
+    @model_validator(mode="after")
+    def authentication(self):
+        if self.aws:
+            if self.provider != "bedrock" or self.base_url != provider_url(
+                "bedrock", self.aws.region
+            ):
+                raise ValueError("IAM requires the Bedrock runtime URL in the configured region")
+            if self.api_key_env is not None:
+                raise ValueError("Choose IAM or an API key, not both")
+            if (
+                len(self.model) > 140
+                or not re.fullmatch(r"[a-z0-9-]+\.[a-z0-9.-]+(?::[a-z0-9-]+){0,2}", self.model)
+                or self.model.startswith(("us.", "eu.", "apac.", "global."))
+            ):
+                raise ValueError("Use a regional foundation model ID for IAM inference")
+        elif not self.api_key_env:
+            raise ValueError("Choose IAM or supply a credential variable name")
+        return self
+
 
 class InferenceSetup(ProviderSelection):
+    aws: AwsIam | None = None
     data_policy_ref: Annotated[str, Field(min_length=1, max_length=1000)]
     limits: InferenceLimits = Field(default_factory=InferenceLimits)
     pricing: TokenPricing | None = None
 
     def endpoint(self) -> InferenceEndpoint:
+        if self.aws:
+            if self.region is not None and self.region != self.aws.region:
+                raise ValueError("The AWS regions must match")
+            if self.base_url is not None:
+                raise ValueError(
+                    "Do not override a preset URL; select custom for a private endpoint"
+                )
+            return InferenceEndpoint(
+                **self.model_dump(exclude={"region", "base_url", "completion_limit_parameter"}),
+                base_url=provider_url("bedrock", self.aws.region),
+                completion_limit_parameter=self.completion_limit_parameter
+                or "max_completion_tokens",
+            )
         return InferenceEndpoint(
             **self.target().model_dump(),
             data_policy_ref=self.data_policy_ref,

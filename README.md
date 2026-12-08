@@ -119,6 +119,7 @@ comparisons retain CLI entry points. [Studio guide and feature coverage](docs/st
 | Post-training | SFT, DPO, reward-model training and learned-reward GRPO with PEFT; local artifacts, reward integrity and feedback provenance |
 | Evaluation | Exact text, substring and JSON scoring; failures, p50/p95 latency, token usage, thresholds |
 | Serving | vLLM GPU Deployment, read-only weights, Secret-based API key, internal Service |
+| AWS inference | Account-bound SigV4, local profiles/workload credentials, explicit model-access and private-route checks, downloadable access plan; [setup](docs/inference.md) |
 | Release review | Candidate identity, evaluation threshold, live readiness, optional baseline regression check |
 | Control plane | Typed specs, saved manifest bundles, digest-bound approval, explicit Kubernetes context, audit events |
 | Operations | Resource limits, namespace quotas, restricted Pod Security, network policies, Job deadlines and TTL |
