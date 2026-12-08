@@ -24,7 +24,8 @@ not a shared SaaS service or an SSO implementation.
 - **Evaluations:** create evaluation plans, collect results, inspect saved paired model comparisons
   and check release eligibility. Freeze cost assumptions and create quality/cost scorecards.
   Set up two to five provider targets and download a comparison config without entering provider
-  keys. Simulated reports are identified explicitly.
+  keys. Inspect concurrent load-test batches, partial runs and request journals. Simulated reports
+  are identified explicitly.
 - **Models:** create serving plans and inspect the intended model endpoint.
 - **Reviews:** record corrections, compare original/corrected answers, approve or reject the exact
   digest, build lesson-set versions, preview scope, export bundles, activate qualified versions and
@@ -57,6 +58,7 @@ on narrow screens. The logo and favicon use the existing Faraday website's `logo
 | Local Git/doc sources, large exports, local validators and offline demos | Exact commands in Developer tools | Remain host-local CLI operations; browser never supplies server paths |
 | Provider configuration | Evaluations or Developer tools → Set up model providers | Download a validated config; no credential values or provider requests |
 | Running a multi-endpoint comparison | CLI preview and approved command from a lesson-set detail | Execution and credentials remain on the host; refresh to see results |
+| Endpoint load tests | Evaluations → Load tests → View results / Download results | CLI execution; stopped and incomplete runs stay inspectable; never release evidence |
 
 The UI covers the operator API. Host-local filesystem tools and endpoint execution retain
 CLI entry points. A VPC is optional for getting started: imports, datasets, policies and saved reports
@@ -96,6 +98,8 @@ All operational routes require bearer authentication and return `Cache-Control: 
 | `GET /v1/data/artifacts/{kind}/{id}/files/{filename}` | Declared artifact download |
 | `GET /v1/plans/{id}/manifests?foundation_only=false` | YAML export of saved manifests |
 | `GET /v1/learning/reports` | Latest 200 saved comparisons |
+| `GET /v1/learning/load-tests` | Latest 200 endpoint load runs, including incomplete runs |
+| `GET /v1/learning/load-tests/{id}` | Persisted plan, batch results and request journal |
 | `POST /v1/learning/capabilities/{id}/preview` | Scoped draft/historical preview |
 | `GET /v1/learning/capabilities/{id}/export` | ZIP export with audited provenance |
 | `GET /v1/data/snapshots/{id}/preview` | Verified bounded source preview and mapping suggestions |

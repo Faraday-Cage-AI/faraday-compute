@@ -99,6 +99,7 @@ comparisons retain CLI entry points. [Studio guide and feature coverage](docs/st
 | --- | --- |
 | Company learning | Immutable corrections, digest-bound human review, exact scopes, versioned lessons and audit history |
 | Model comparison | Provider setup, no-network request previews, digest-bound CLI approval, paired baseline/lesson runs, critical-case and per-slice gates, exact leakage rejection |
+| Endpoint load tests | Bounded concurrency, seeded repeated batches, warmup separation, stop controls, durable partial results and Studio inspection; [usage and limits](docs/load-tests.md) |
 | Ownership | Standalone runtime, source provenance, SFT/DPO datasets, explicit activation and withdrawal of guidance |
 | Data | Read-only ERP JSONL/CSV, committed Git and text-directory imports; permission metadata, hashed snapshots, group-separated SFT/DPO/dev/test artifacts, exact prompt leakage checks |
 | Post-training | SFT, DPO, reward-model training and learned-reward GRPO with PEFT; local artifacts, reward integrity and feedback provenance |

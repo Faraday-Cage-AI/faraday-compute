@@ -5,6 +5,7 @@ from typing import Annotated
 import typer
 import yaml
 
+from .benchmark_cli import benchmark, load_report
 from .cli_support import handled, output
 from .config import Settings
 from .learning import LearningService
@@ -22,6 +23,8 @@ from .portability import compare, comparison_preview
 from .portable_runtime import matching_lessons
 
 learn = typer.Typer(help="Capture, review, evaluate and export company-owned expertise.")
+learn.command("benchmark")(benchmark)
+learn.command("load-report")(load_report)
 
 
 def service() -> LearningService:

@@ -94,7 +94,9 @@ Provider requests do not follow redirects or use environment proxies. An HTTP cu
 transport encryption; the preview labels that. Confirm destination access, model availability,
 region and data-use permissions before approval. This serial runner does not establish throughput,
 time to first token or end-to-end latency under load. Contract tests use local responses; live
-provider qualification and a competitive result remain pending.
+provider qualification and a competitive result remain pending. For bounded concurrent endpoint
+measurements, use the separate [load-test runner](load-tests.md); its repeated cases cannot
+qualify a release or cost decision.
 
 Endpoint contracts checked 7 December 2026 against primary documentation:
 [Together](https://docs.together.ai/docs/inference/openai-compatibility),

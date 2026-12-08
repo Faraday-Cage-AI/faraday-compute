@@ -54,6 +54,7 @@ const state = {
   corrections: [],
   capabilities: [],
   reports: [],
+  loadTests: [],
   policies: [],
   scorecards: [],
   profiles: [],
@@ -337,7 +338,9 @@ function workloadPage(kind) {
           button("Set cost assumptions", "new-policy") +
             button("Compare models", "compare-help"),
           state.reports.length,
-        ) + decisionPanel()
+        ) +
+        decisionPanel() +
+        loadPanel()
       : "")
   );
 }
@@ -416,6 +419,8 @@ const snippets = {
     "uv run faraday data snapshot source.yaml\nuv run faraday data build dataset.yaml\nuv run faraday data verify datasets DATASET_SHA256",
   compare:
     "uv run faraday learn compare CAPABILITY_ID \\\n  suite.yaml targets.json --dry-run --max-requests 200\n\n# Review the preview, then use its plan_digest\nuv run faraday learn compare CAPABILITY_ID \\\n  suite.yaml targets.json --max-requests 200 \\\n  --approved-plan PLAN_DIGEST\nuv run faraday learn report REPORT_ID",
+  benchmark:
+    "uv run faraday learn benchmark CAPABILITY_ID \\\n  suite.yaml targets.json --concurrency 2 --repetitions 3 \\\n  --max-requests 200 --dry-run\n\n# Review the preview, then use its plan_digest\nuv run faraday learn benchmark CAPABILITY_ID \\\n  suite.yaml targets.json --concurrency 2 --repetitions 3 \\\n  --max-requests 200 --approved-plan PLAN_DIGEST\n\n# Ctrl-C stops new requests and saves partial results.\nuv run faraday learn load-report RUN_ID",
   checks:
     "uv run faraday dataset-check train.sft.jsonl --kind sft\nuv run faraday leakage-check train.sft.jsonl test.eval.jsonl\nuv run faraday feedback-prepare feedback.jsonl approved.sft.jsonl",
   export:
@@ -498,6 +503,7 @@ async function refresh() {
     corrections,
     capabilities,
     reports,
+    loadTests,
     policies,
     scorecards,
     profiles,
@@ -508,6 +514,7 @@ async function refresh() {
     api("/v1/learning/corrections"),
     api("/v1/learning/capabilities"),
     api("/v1/learning/reports"),
+    api("/v1/learning/load-tests"),
     api("/v1/decisions/policies"),
     api("/v1/decisions/scorecards"),
     api("/v1/cluster/profiles"),
@@ -522,6 +529,7 @@ async function refresh() {
     corrections,
     capabilities,
     reports,
+    loadTests,
     policies,
     scorecards,
     profiles,
@@ -1892,6 +1900,58 @@ function compareHelp(id) {
     `<p class="muted">Choose the models, then preview a comparison against your independent test set. Each model is tested with and without the reviewed lessons.</p>${button("Set up model providers", "provider-setup", "", "primary")}<pre class="code">${esc(snippets.compare.replaceAll("CAPABILITY_ID", c))}</pre><p class="muted">The preview makes no model requests. It shows destinations, credential checks and the request count. Execution stays in the CLI, with an explicit approval of that preview. Refresh Evaluations after the command finishes to review the saved report.</p><a class="text-button" href="https://github.com/Faraday-Cage-AI/faraday-compute/blob/main/docs/provider-comparisons.md" target="_blank" rel="noreferrer">Provider setup guide ↗</a>`,
   );
 }
+function loadPanel() {
+  return panel(
+    "Load tests",
+    state.loadTests.length
+      ? `<div class="table-wrap"><table><thead><tr><th>Run</th><th>State</th><th>Models / concurrency</th><th>Recorded / planned</th><th></th></tr></thead><tbody>${state.loadTests.map((r) => `<tr><td><button class="row-button mono" data-action="load-report" data-id="${esc(r.id)}">${short(r.id)}</button><small>${date(r.created_at)} · ${esc(r.transport === "fixture" ? "Simulated" : r.evidence_kind)}</small></td><td>${badge(r.status)}</td><td>${r.targets} / ${r.concurrency}</td><td>${r.settled} / ${r.planned}</td><td>${button("View results", "load-report", `data-id="${esc(r.id)}"`, "text-button")}</td></tr>`).join("")}</tbody></table></div>`
+      : empty(
+          "No load tests yet",
+          "Measure endpoint latency and throughput with a bounded number of concurrent requests. Start with a preview.",
+          button("Set up a load test", "load-help"),
+          "evals",
+        ),
+    button("Load test command", "load-help"),
+    state.loadTests.length,
+  );
+}
+function loadHelp() {
+  showDetail(
+    "Run a load test",
+    "CLI workflow",
+    `<p class="muted">Choose your model providers and use the same independent suite and lesson set as your quality comparison.</p>${button("Set up model providers", "provider-setup")}<pre class="code">${esc(snippets.benchmark)}</pre><p class="muted">The preview sends no provider requests. Defaults include one warmup request per model/arm, an error limit of five, and a five-minute deadline for starting new requests. Every setting is included in the approved preview.</p><p class="inline-note">Running calls may finish after cancellation. These limits are not a dollar spending cap. Results measure endpoint requests, not the full ERP or code workflow, and cannot approve a model release.</p>`,
+  );
+}
+async function inspectLoadTest(id) {
+  const r = await api(`/v1/learning/load-tests/${id}`);
+  state.selected = { type: "load-test", id, record: r };
+  const number = (value) =>
+    value == null ? "Unknown" : Number(value).toFixed(1);
+  const table = (batches) =>
+    batches.length
+      ? `<div class="table-wrap"><table><thead><tr><th>Model / arm</th><th>Round</th><th>Requests</th><th>Passed / errors</th><th>p95 ms</th><th>Completed / sec</th></tr></thead><tbody>${batches.map((b) => `<tr><td>${esc(b.target)}<small>${esc(labelStatus(b.arm))}</small></td><td>${b.repetition}</td><td>${b.summary.completed} / ${b.case_ids.length}${b.complete ? "" : " · partial"}</td><td>${b.summary.passed} / ${b.summary.errors}</td><td>${number(b.summary.latency_ms.p95)}</td><td>${number(b.completed_per_second)}</td></tr>`).join("")}</tbody></table></div>`
+      : '<p class="muted">No finalized batches yet. The request journal below includes recorded partial work.</p>';
+  showDetail(
+    "Load test results",
+    short(id),
+    `${badge(r.status)} ${badge(r.transport === "fixture" ? "Simulated" : r.plan.evidence_kind)}${kv(
+      [
+        ["Concurrency", esc(r.plan.load.concurrency)],
+        ["Repetitions", esc(r.plan.load.repetitions)],
+        ["Planned requests", esc(r.plan.requests_planned)],
+        ["Completed attempts", esc(r.summary.completed)],
+        ["Unfinished outcomes", esc(r.summary.pending)],
+        ["Distinct measured cases", esc(r.measured.unique_cases)],
+        [
+          "Reported tokens, including warmup",
+          r.summary.usage_complete
+            ? `${r.summary.reported_tokens.prompt} input / ${r.summary.reported_tokens.completion} output`
+            : "Incomplete / unknown total",
+        ],
+      ],
+    )}${r.status === "incomplete" ? '<p class="method-note">This run has not been finalized. Check the CLI or refresh to see new results. Unfinished requests may still have incurred charges.</p>' : ""}<h3>Measured batches</h3>${table(r.batches.filter((b) => b.phase === "measured"))}<details><summary>Warmup batches</summary>${table(r.batches.filter((b) => b.phase === "warmup"))}</details><p class="inline-note">Latency covers the client request and grading. Throughput includes scheduling and local journaling overhead; it is not a production capacity claim. Repeated cases are not independent quality samples. Use a separate quality comparison before release.</p><div class="button-row">${button("Refresh results", "load-report", `data-id="${esc(id)}"`)}${button("Download results", "download-report")}</div>${rawDetails(r, "Request journal and reviewed plan")}`,
+  );
+}
 async function providerSetup() {
   const catalog = await api("/v1/providers");
   const count = {
@@ -2310,6 +2370,8 @@ document.addEventListener("click", async (event) => {
         `${state.selected.id}.json`,
       );
     if (action === "compare-help") compareHelp(b.dataset.id);
+    if (action === "load-help") loadHelp();
+    if (action === "load-report") await inspectLoadTest(b.dataset.id);
     if (action === "provider-setup") await providerSetup();
     if (action === "download-provider-config" && state.providerConfiguration)
       saveBlob(
@@ -2357,6 +2419,7 @@ function disconnect() {
     corrections: [],
     capabilities: [],
     reports: [],
+    loadTests: [],
     policies: [],
     scorecards: [],
     profiles: [],
