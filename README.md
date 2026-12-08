@@ -26,6 +26,13 @@ its scores demonstrate plumbing, not model quality or generalization. Local test
 evaluation, export portability and tiny CPU SFT/DPO/reward/GRPO. Live model comparisons, GPU training and
 customer-cluster rollout remain unverified. [Validation details](docs/validation.md)
 
+## Build a workflow environment
+
+Open **Environments** in Studio or run `uv run faraday env example`. Reviewed task/tool traces become
+immutable training, development and test packages. Check the reference paths without model calls,
+compare registered models under inference budgets, then draft SFT or workflow RL training plans.
+No cloud setup is needed to prepare data. [Workflow environments and limits](docs/workflow-environments.md).
+
 ## Run the learning demo
 
 ```bash
@@ -114,6 +121,7 @@ comparisons retain CLI entry points. [Studio guide and feature coverage](docs/st
 
 | Stage | Initial implementation |
 | --- | --- |
+| Workflow environments | Reviewed task/chat imports, recorded tool replay, group-separated SFT/RL/eval exports, budgeted comparisons and a pinned TRL environment adapter |
 | Company learning | Immutable corrections, digest-bound human review, exact scopes, versioned lessons and audit history |
 | Model comparison | Provider setup, no-network request previews, digest-bound CLI approval, paired baseline/lesson runs, critical-case and per-slice gates, exact leakage rejection |
 | Endpoint load tests | Bounded concurrency, seeded repeated batches, warmup separation, stop controls, durable partial results and Studio inspection; [usage and limits](docs/load-tests.md) |

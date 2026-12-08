@@ -18,6 +18,11 @@ model changes**, with a simple private deployment and ownership handoff. Generic
 hosting alone are established capabilities. Do not promise that a tuned model is always cheaper or better:
 compare task success and full operating cost, and retain a frontier baseline where policy permits.
 
+Per Datta, product chat, 8 December 2026, the immediate priority is post-training and workflow RL
+environments from approved enterprise traffic/data/tools. FC-32 delivers [recorded-path environments](workflow-environments.md),
+group-separated training/eval exports and budgeted model comparisons. Next qualify one actual
+workflow and model before expanding tool coverage. Automatic AWS billing reconciliation remains FC-19.
+
 ## Execution order
 
 The working backlog is in [Roma](https://roma.app/lists/b111a351-c86b-4cd3-9a60-2a35e78f2013).
@@ -26,7 +31,8 @@ and dependencies. This document describes planned scope, not completed competito
 
 | Priority | Tickets | Deliverable |
 | --- | --- | --- |
-| P0, first | FC-2 | Local ERP/Git/docs snapshots and approved, group-separated train/dev/test data |
+| P0, post-training priority | FC-32 | Reviewed traces to replay environments, SFT/RL, independent evals and bounded benchmarks |
+| P0, data foundation | FC-2 | Local ERP/Git/docs snapshots and approved, group-separated train/dev/test data |
 | P0 | FC-3 | Fair quality, latency and total-cost comparison before choosing to tune |
 | P0 | FC-4 | Bounded SFT/DPO LoRA runs, checkpoints and portable model artifacts |
 | P0, alongside model work | FC-5 | Tested AWS customer-VPC/EKS install and private network profile |

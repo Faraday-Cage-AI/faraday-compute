@@ -7,12 +7,13 @@ import os
 from pathlib import Path
 
 from .data import read_dataset
+from .environment_runtime import ReplayTrainingEnvironment, canonical
 from .reward_artifact import verify_reward, write_manifest
 
 
 def train(config: dict) -> dict:
-    if config.get("method") not in ("sft", "dpo", "reward", "grpo"):
-        raise ValueError("Training method must be sft, dpo, reward or grpo")
+    if config.get("method") not in ("sft", "dpo", "reward", "grpo", "grpo_env"):
+        raise ValueError("Training method must be sft, dpo, reward, grpo or grpo_env")
     for key, value in {
         "HF_HUB_OFFLINE": "1",
         "HF_DATASETS_OFFLINE": "1",
@@ -44,6 +45,18 @@ def train(config: dict) -> dict:
         Path(config["dataset_path"]), config["method"], config["dataset_sha256"]
     )
     method = config["method"]
+    environment_rows = rows if method == "grpo_env" else None
+    environment_tasks = [row["task"] for row in rows] if environment_rows else None
+    if environment_rows:
+        rows = [
+            {
+                "prompt": [
+                    {"role": "user", "content": "Complete the recorded workflow using act.\n"}
+                ],
+                "task_id": task["id"],
+            }
+            for task in environment_tasks
+        ]
     provenance = None
     if method == "reward" and (
         config.get("feedback_origin") not in ("human", "synthetic")
@@ -57,6 +70,7 @@ def train(config: dict) -> dict:
         provenance = verify_reward(
             Path(config["reward_model_path"]), config.get("reward_model_sha256")
         )
+    if method in ("grpo", "grpo_env"):
         generations = config.get("num_generations", 2)
         completion_limit = config.get("max_completion_length", 256)
         if (
@@ -99,6 +113,72 @@ def train(config: dict) -> dict:
             raise ValueError(
                 "GRPO prompt and completion exceed sequence limit; shorten prompts explicitly"
             )
+    if environment_tasks:
+        from transformers.utils import get_json_schema
+
+        env = ReplayTrainingEnvironment(environment_tasks)
+        tool_schema = [get_json_schema(env.act)]
+        for task in environment_tasks:
+            messages = [
+                {"role": "user", "content": rows[0]["prompt"][0]["content"] + env.reset(task["id"])}
+            ]
+            try:
+                prompt_tokens = tokenizer.apply_chat_template(
+                    messages,
+                    tools=tool_schema,
+                    tokenize=True,
+                    add_generation_prompt=True,
+                    return_dict=False,
+                )
+            except (ValueError, TypeError):
+                raise ValueError(
+                    "Environment RL requires a tool-calling chat template on the local model"
+                ) from None
+            actions = [
+                {"tool": call["name"], "arguments": call["arguments"]} for call in task["calls"]
+            ] + [{"final": task["expected"]}]
+            for index, value in enumerate(actions):
+                action = canonical(value)
+                messages.extend(
+                    [
+                        {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "id": f"call-{index}",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "act",
+                                        "arguments": {"action_json": action},
+                                    },
+                                }
+                            ],
+                        },
+                        {
+                            "role": "tool",
+                            "tool_call_id": f"call-{index}",
+                            "content": env.act(action),
+                        },
+                    ]
+                )
+            try:
+                tokens = tokenizer.apply_chat_template(
+                    messages,
+                    tools=tool_schema,
+                    tokenize=True,
+                    add_generation_prompt=True,
+                    return_dict=False,
+                )
+            except (ValueError, TypeError):
+                raise ValueError(
+                    "Environment RL requires a tool-calling chat template on the local model"
+                ) from None
+            # TRL counts tool observations inside its total completion budget. Reject a run
+            # whose reviewed path cannot fit instead of silently training on truncated rollouts.
+            if len(tokens) - len(prompt_tokens) > completion_limit:
+                raise ValueError("Recorded workflow exceeds the completion token budget")
+            if len(prompt_tokens) + completion_limit > config["max_length"]:
+                raise ValueError("Workflow prompt and completion exceed the sequence limit")
     common = dict(
         output_dir=str(output),
         max_steps=config["max_steps"],
@@ -143,6 +223,23 @@ def train(config: dict) -> dict:
         trainer = RewardTrainer(
             model=model,
             args=RewardConfig(**common),
+            train_dataset=Dataset.from_list(rows),
+            processing_class=tokenizer,
+            peft_config=adapter,
+        )
+    elif method == "grpo_env":
+        common.pop("max_length")
+        trainer = GRPOTrainer(
+            model=model,
+            environment_factory=lambda: ReplayTrainingEnvironment(environment_tasks),
+            args=GRPOConfig(
+                **common,
+                num_generations=generations,
+                max_completion_length=completion_limit,
+                max_tool_calling_iterations=max(len(t["calls"]) + 1 for t in environment_tasks),
+                beta=config.get("kl_beta", 0.04),
+                use_vllm=False,
+            ),
             train_dataset=Dataset.from_list(rows),
             processing_class=tokenizer,
             peft_config=adapter,
@@ -212,6 +309,13 @@ def train(config: dict) -> dict:
             learning_kind="rlhf"
             if provenance["feedback_origin"] == "human"
             else "synthetic_reward_rl",
+        )
+    if environment_rows:
+        report.update(
+            learning_kind="verifiable_reward_rl",
+            environment_spec_sha256=environment_rows[0]["environment_spec_sha256"],
+            evidence_kind=environment_rows[0]["evidence_kind"],
+            environment_runtime="recorded-path-v1",
         )
     (output / "training-report.json").write_text(json.dumps(report, indent=2))
     return report

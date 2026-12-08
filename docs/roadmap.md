@@ -63,7 +63,10 @@ criteria and hardware compatibility before claiming production support.
 5. SSO, customer IAM roles, separate reviewer permissions, signed artifacts and audit export.
 6. Approved release objects, canary routing, rollback, and live quality monitoring.
 7. Feedback ingestion and proposed retraining runs with held-out regression protection.
-8. GRPO, distillation, and a distributed backend when supported by measured workflow demand.
+8. Broader workflow tool coverage, distillation and a distributed backend when supported by measured demand.
+
+Recorded-path environments and single-GPU GRPO adapters now exist; see [workflow environments](workflow-environments.md).
+Live connectors, representative model qualification and distributed rollout workers remain open.
 
 The initial repository does not implement an autonomous post-training product, a full model-lifecycle UI,
 VPC/cluster provisioning, or production compliance certification. These boundaries are deliberate

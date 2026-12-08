@@ -63,3 +63,9 @@ Readiness is a point-in-time runtime observation, not proof of effective invoke 
 deployment isolation. Credential-chain configuration remains trusted host configuration. Provider
 retention, live deployment qualification, scoped application credentials and metadata expiry remain
 separate work. [AWS access boundaries](docs/aws-access.md).
+
+Workflow environment imports contain explicitly reviewed task content and reference answers.
+The operator token can export all partitions; recorded principals do not provide per-user access control.
+Redact before import and use customer-controlled storage/retention. Replay never executes uploaded
+code or live tool calls. Unrecorded actions are coverage gaps. Only separately approved benchmark
+runs transmit task context and revealed observations to registered inference destinations.

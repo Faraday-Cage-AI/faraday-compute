@@ -13,6 +13,7 @@ const short = (value) => String(value || "").slice(0, 10);
 const names = {
   overview: "Overview",
   data: "Data",
+  environments: "Environments",
   training: "Training",
   evals: "Evaluations",
   models: "Models",
@@ -62,6 +63,9 @@ const state = {
   profiles: [],
   endpoints: [],
   inferenceRequests: [],
+  environments: { items: [], errors: [] },
+  environmentReports: [],
+  environmentPreview: null,
   inference: newInferenceState(),
   providerConfiguration: null,
   providerDraft: null,
@@ -291,7 +295,7 @@ function overview() {
     heading(
       "Overview",
       "Build a model for your work. Start with a few good examples.",
-      button("Try with sample data", "demo") +
+      button("Workflow environments", "page", 'data-id="environments"') +
         button(`${icon("plus")} Add examples`, "import", "", "primary"),
     ) +
     workflowSteps() +
@@ -540,6 +544,7 @@ function render() {
     {
       overview,
       data: dataPage,
+      environments: environmentsPage,
       training: () => workloadPage("training"),
       evals: () => workloadPage("evaluation"),
       models: () => workloadPage("model"),
@@ -563,6 +568,8 @@ async function refresh() {
     profiles,
     endpoints,
     inferenceRequests,
+    environments,
+    environmentReports,
     schema,
   ] = await Promise.all([
     api("/v1/data/workspace"),
@@ -576,6 +583,8 @@ async function refresh() {
     api("/v1/cluster/profiles"),
     api("/v1/inference/endpoints"),
     api("/v1/inference/requests"),
+    api("/v1/environments"),
+    api("/v1/environments/reports"),
     Object.keys(state.schemas).length
       ? Promise.resolve(null)
       : api("/openapi.json"),
@@ -593,6 +602,8 @@ async function refresh() {
     profiles,
     endpoints,
     inferenceRequests,
+    environments,
+    environmentReports,
     updated: Date.now(),
   });
   if (schema) state.schemas = schema.components.schemas;
@@ -768,7 +779,7 @@ function field(f) {
   if (f.type === "checkbox")
     return `<label class="check-label"><input type="checkbox" ${attrs} ${value ? "checked" : ""} />${esc(f.label)}</label>`;
   if (f.type === "choices")
-    return `<fieldset><legend>${esc(f.label)}</legend><div class="choice-list">${f.options.map((o) => `<label class="check-label"><input type="checkbox" name="${esc(f.name)}" value="${esc(o.value)}" />${esc(o.label)}</label>`).join("")}</div>`;
+    return `<fieldset><legend>${esc(f.label)}</legend><div class="choice-list">${f.options.map((o) => `<label class="check-label"><input type="checkbox" name="${esc(f.name)}" value="${esc(o.value)}" />${esc(o.label)}</label>`).join("")}</div></fieldset>`;
   if (f.options)
     input = `<select ${attrs}>${f.options
       .map((o) => {
@@ -889,6 +900,12 @@ const trainingOptions = {
     text: "Generate answers and improve against your trained reward model. Human feedback provenance is required to label a run RLHF.",
     file: "train.rl.jsonl",
   },
+  grpo_env: {
+    title: "Practice a workflow · RL",
+    short: "Workflow RL",
+    text: "Practice recorded tool tasks with verifiable rewards. Use a prepared environment and a model with a supported tool-calling template.",
+    file: "train.grpo.jsonl",
+  },
 };
 function workflowSteps() {
   return `<div class="workflow-strip" aria-label="Build workflow">${[
@@ -925,8 +942,8 @@ function workflowSteps() {
 function trainingMethods() {
   return `<div class="method-grid">${Object.entries(trainingOptions)
     .map(
-      ([method, item], i) =>
-        `<button class="method-card" data-action="new-plan" data-kind="training" data-method="${method}"><span class="method-kicker">${i < 2 ? (i === 0 ? "START HERE" : "PREFERENCE TUNING") : "RLHF · STAGE " + (i - 1)}</span><strong>${esc(item.short)}</strong><span>${esc(item.text)}</span><small>${esc(method.toUpperCase())} ${icon("arrow")}</small></button>`,
+      ([method, item]) =>
+        `<button class="method-card" data-action="new-plan" data-kind="training" data-method="${method}"><span class="method-kicker">${{ sft: "START HERE", dpo: "PREFERENCE TUNING", reward: "RLHF · STAGE 1", grpo: "RLHF · STAGE 2", grpo_env: "WORKFLOW REWARDS" }[method]}</span><strong>${esc(item.short)}</strong><span>${esc(item.text)}</span><small>${esc(method.toUpperCase())} ${icon("arrow")}</small></button>`,
     )
     .join("")}</div>`;
 }
@@ -939,9 +956,9 @@ function updateTrainingFields() {
     reward_model_pvc: method === "grpo",
     reward_model_path: method === "grpo",
     reward_model_sha256: method === "grpo",
-    num_generations: method === "grpo",
-    max_completion_length: method === "grpo",
-    kl_beta: method === "grpo",
+    num_generations: ["grpo", "grpo_env"].includes(method),
+    max_completion_length: ["grpo", "grpo_env"].includes(method),
+    kl_beta: ["grpo", "grpo_env"].includes(method),
     feedback_origin: method === "reward",
     feedback_ref: method === "reward",
   })) {
@@ -959,7 +976,10 @@ async function usePreparedDataset() {
   const method = form.elements.method?.value || "sft";
   const file =
     kind === "evaluation" ? "test.eval.jsonl" : trainingOptions[method].file;
-  const m = await api(`/v1/data/artifacts/datasets/${id}`);
+  const artifactKind = state.environments.items.some((e) => e.id === id)
+    ? "environments"
+    : "datasets";
+  const m = await api(`/v1/data/artifacts/${artifactKind}/${id}`);
   // A request for the previous selection must not overwrite a newer one.
   if (
     form.elements.prepared_dataset?.value !== id ||
@@ -971,12 +991,13 @@ async function usePreparedDataset() {
     form.elements.dataset_path.value = "";
     form.elements.dataset_sha256.value = "";
     throw new Error(
-      `${file} is missing. ${method === "grpo" ? "Rebuild the dataset to export training-only prompts." : "Build with a rejected answer field to use preferences."}`,
+      `${file} is missing. ${method === "grpo_env" ? "Choose a workflow environment for this method." : method === "grpo" ? "Rebuild the dataset to export training-only prompts." : "Build with a rejected answer field to use preferences."}`,
     );
   }
   form.elements.dataset_path.value = `/datasets/${id}/${file}`;
   form.elements.dataset_sha256.value = m.files[file];
-  if (form.elements.metric) form.elements.metric.value = m.spec.metric;
+  if (form.elements.metric)
+    form.elements.metric.value = m.metric || m.spec.metric;
 }
 async function suggestFields() {
   const form = $("#build-form");
@@ -1436,14 +1457,15 @@ function newPlan(kind, method = "sft", datasetId = "") {
         hint: "Your quote or provider price reference. Storage and idle cluster costs are separate.",
       },
     );
-  if (kind !== "model" && art("datasets").length)
+  const prepared = [...art("datasets"), ...state.environments.items];
+  if (kind !== "model" && prepared.length)
     fields.push({
       name: "prepared_dataset",
       label: "Dataset",
       value: datasetId,
       options: [
         { value: "", label: "Choose a prepared dataset" },
-        ...art("datasets").map((a) => ({
+        ...prepared.map((a) => ({
           value: a.id,
           label: `${a.name} · ${a.counts.train} training examples`,
         })),
@@ -2341,6 +2363,7 @@ document.addEventListener("click", async (event) => {
     if (!requireConnection()) return;
     b.disabled = true;
     if (action.startsWith("inference-")) await inferenceAction(action, b);
+    if (action.startsWith("env-")) await environmentAction(action, b);
     if (action === "import") {
       $("#import-form .form-error").textContent = "";
       $("#import-dialog").showModal();
@@ -2511,6 +2534,9 @@ function disconnect() {
     profiles: [],
     endpoints: [],
     inferenceRequests: [],
+    environments: { items: [], errors: [] },
+    environmentReports: [],
+    environmentPreview: null,
     inference: newInferenceState(),
     providerConfiguration: null,
     providerDraft: null,

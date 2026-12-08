@@ -14,6 +14,8 @@ from .cluster import ClusterProfile, ClusterSetup, check_cluster
 from .config import Settings
 from .decision_api import decision_router
 from .decisions import DecisionService
+from .environment_api import environment_router
+from .environment_service import EnvironmentService
 from .inference import InferenceError, InferenceService
 from .inference_api import InferenceBodyLimit, inference_router
 from .kubernetes import ClusterError
@@ -74,6 +76,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     def conflict(_, exc):
         return JSONResponse(status_code=409, content={"detail": str(exc)})
 
+    @api.exception_handler(FileNotFoundError)
     @api.exception_handler(KeyError)
     def missing(_, exc):
         return JSONResponse(status_code=404, content={"detail": "Resource not found"})
@@ -172,6 +175,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
 
     api.include_router(learning_router(LearningService(settings)))
     api.include_router(inference_router(InferenceService(settings)))
+    api.include_router(environment_router(EnvironmentService(settings)))
     api.include_router(data_router(settings))
     api.include_router(decision_router(DecisionService(settings)))
     setup = ClusterSetup(settings)

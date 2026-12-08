@@ -1,0 +1,101 @@
+"""Small, local-first workflow environment commands."""
+
+from pathlib import Path
+from typing import Annotated
+
+import typer
+import yaml
+from pydantic import ValidationError
+
+from .cli_support import handled, output
+from .config import Settings
+from .environment_demo import example
+from .environment_models import EnvironmentBenchmark, EnvironmentSpec
+from .environment_service import EnvironmentService
+
+environments = typer.Typer(
+    help="Turn reviewed workflow traces into RL tasks, evals and benchmarks."
+)
+
+
+def service():
+    return EnvironmentService(Settings.from_env())
+
+
+@environments.command("build")
+@handled
+def build(
+    config: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    traces: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+):
+    """Import approved JSONL and freeze group-separated training and eval packages."""
+    if config.stat().st_size > 65536 or traces.stat().st_size > 8 * 1024 * 1024:
+        raise ValueError("Use a configuration under 64 KiB and traces under 8 MiB")
+    try:
+        spec = EnvironmentSpec.model_validate(yaml.safe_load(config.read_text()))
+    except (ValueError, yaml.YAMLError):
+        raise ValueError(
+            "Check environment configuration fields and data-use permissions"
+        ) from None
+    svc = service()
+    output(svc.summary(svc.create(spec, traces.read_text())))
+
+
+@environments.command("example")
+@handled
+def demo():
+    """Build an offline synthetic ERP/code example. No model calls or live systems."""
+    svc = service()
+    spec, content = example(svc.tenant)
+    artifact = svc.create(spec, content)
+    output(
+        {"environment": svc.summary(artifact), "check": svc.artifacts.verify_replay(artifact["id"])}
+    )
+
+
+@environments.command("list")
+@handled
+def listing():
+    output(service().list())
+
+
+@environments.command("show")
+@handled
+def detail(identifier: str):
+    svc = service()
+    output(svc.artifacts.load("environments", identifier))
+
+
+@environments.command("verify")
+@handled
+def verify(identifier: str):
+    """Check reference-path consistency. Does not measure model performance."""
+    output(service().artifacts.verify_replay(identifier))
+
+
+@environments.command("benchmark")
+@handled
+def benchmark(
+    identifier: str,
+    model: Annotated[list[str], typer.Option("--model")],
+    split: str = "dev",
+    max_cases: int = 3,
+    max_requests: int = 24,
+    run: bool = False,
+    run_id: str | None = None,
+):
+    """Preview a bounded comparison. --run explicitly permits budgeted model requests."""
+    try:
+        spec = EnvironmentBenchmark(
+            models=model, split=split, max_cases=max_cases, max_requests=max_requests
+        )
+    except ValidationError:
+        raise ValueError("Check model aliases, dev/test split and benchmark limits") from None
+    svc = service()
+    output(svc.run(identifier, spec, run_id) if run else svc.plan(identifier, spec))
+
+
+@environments.command("report")
+@handled
+def report(identifier: str):
+    output(service().report(identifier))

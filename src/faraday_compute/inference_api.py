@@ -23,6 +23,7 @@ class InferenceBodyLimit:
             or not (
                 scope.get("path") == "/v1/chat/completions"
                 or scope.get("path", "").startswith("/v1/inference/")
+                or scope.get("path", "").startswith("/v1/environments/")
             )
         ):
             return await self.app(scope, receive, send)

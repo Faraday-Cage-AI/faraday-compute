@@ -19,6 +19,11 @@ PACKAGE_FILES = {
     "dev.eval.jsonl",
     "test.eval.jsonl",
     "lineage.jsonl",
+    "train.grpo.jsonl",
+    "train.tasks.jsonl",
+    "dev.tasks.jsonl",
+    "test.tasks.jsonl",
+    "environment.py",
 }
 
 
@@ -47,7 +52,9 @@ class SourceStore:
         self.directory = directory.expanduser().resolve()
 
     def _folder(self, kind: str, identifier: str) -> Path:
-        if kind not in ("snapshots", "datasets") or not re.fullmatch(r"[a-f0-9]{64}", identifier):
+        if kind not in ("snapshots", "datasets", "environments") or not re.fullmatch(
+            r"[a-f0-9]{64}", identifier
+        ):
             raise ValueError("Use a valid artifact kind and SHA-256 identifier")
         return self.directory / kind / identifier
 

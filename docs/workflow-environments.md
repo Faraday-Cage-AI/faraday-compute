@@ -1,0 +1,160 @@
+# Workflow environments and post-training
+
+Per Datta, product chat, 8 December 2026: make it easy to build RL environments from traffic,
+enterprise data, systems and tools, benchmark them, set up evals and focus on post-training.
+FC-32 implements the first recorded-path workflow. Live traffic capture and live tools are separate.
+
+## Start without cloud setup
+
+Open **Environments** in Studio and choose **Try an example**. It builds 60 synthetic ERP/code
+tasks with 32 training, 10 development and 18 test cases. **Check recorded paths** validates the
+reference actions and grader without calling a model. The same entry point is available locally:
+
+```bash
+uv run faraday env example
+uv run faraday env list
+uv run faraday env show ENV_ID
+uv run faraday env verify ENV_ID
+```
+
+Nothing in these commands provisions infrastructure, sends model requests or accesses live systems.
+The package lives in the configured tenant's local source store. It includes file hashes,
+data-use declarations, original source IDs, review references, group splits and a portable
+standard-library `environment.py` runtime. Files are immutable and verified before use/download.
+
+## Import reviewed work
+
+Use `examples/environment.yaml.template` as the configuration for
+`faraday env build environment.yaml traces.jsonl`, or paste JSONL in Studio. Use enough independent
+groups to populate all three splits. A group should represent the business entity that could leak
+between tasks, such as an order, customer or repository. Hashing `(split_seed, group)` keeps related
+tasks together; duplicate IDs and normalized inputs are rejected before splitting. This is not semantic
+duplicate detection. Keep the same group definitions and seed across dataset versions.
+
+One task per line (formatted below for readability):
+
+```json
+{
+  "id": "reviewed-order-42",
+  "group": "order-42",
+  "input": "Look up order 42 and report its availability status.",
+  "calls": [{
+    "name": "erp.get_order",
+    "description": "Read the approved order snapshot by id.",
+    "arguments": {"id": "42"},
+    "result": {"status": "available"}
+  }],
+  "expected": "available",
+  "metric": "exact_match",
+  "review_ref": "Your recorded review reference",
+  "approved": true
+}
+```
+
+`expected` is a reviewed answer, not automatically the output observed in production. Use one
+metric per package: `exact_match` trims surrounding whitespace; `json_match` compares canonical
+JSON and preserves types. Rewards require every recorded action in order and the matching answer.
+No tool calls are required for answer-only tasks. Each task is limited to eight calls and 64 KiB;
+individual tool results are at most 16 KiB. Imports allow up to 1,000 tasks. CLI content is bounded
+to 8 MiB; Studio/API content is 1 MiB inside a 2 MiB request envelope.
+
+For a sequential chat export choose `format: chat_traces`. Each line has `id`, `group`, `approved`,
+`review_ref`, `tools` (function definitions with names/descriptions), and `messages`:
+
+1. One user message with string `content`.
+2. Zero or more pairs of one assistant `tool_calls` message and its matching `tool` result.
+3. One final assistant message with string `content`.
+
+Tool calls use `{id, type: "function", function: {name, arguments}}`; the result uses
+`{role: "tool", tool_call_id, content}`. Arguments can be a JSON object or encoded JSON string.
+An optional `reviewed_answer` replaces the original final answer. Parallel calls, system messages,
+images and arbitrary telemetry envelopes are not imported. Review/transform those exports first.
+This is a deliberately narrow interchange format, not general OpenTelemetry ingestion.
+
+Remove credentials, personal information and unauthorized fields before import. Task review and
+data-use approval must be explicit. Tenant, project, permitted principals, rights reference and
+approver are operator declarations, not proof of legal rights or per-user authorization. The operator
+token can read the approved corpus and held-out answers. Storage remains customer/operator managed;
+SSO, retention automation and distinct reviewer roles remain open work. Inference prompts and replies
+are still **not captured automatically**. Only explicitly imported reviewed traces enter the package.
+
+## Benchmark with a request budget
+
+Register inference endpoints and attach an inference budget first. In Studio choose **Compare models**,
+select endpoints and the dev/test partition, then review destinations and the maximum allowance.
+Only **Run comparison** dispatches requests. CLI equivalents:
+
+```bash
+# Preview only: no model requests
+uv run faraday env benchmark ENV_ID --model baseline --model candidate --max-cases 3
+# Explicitly permit this bounded run after reviewing destinations and limits
+uv run faraday env benchmark ENV_ID --model baseline --model candidate --max-cases 3 --run
+uv run faraday env report RUN_ID
+```
+
+The request bound is the sum of `(recorded calls + final answer)` across selected tasks and models.
+It is checked against endpoint allowances and shared budget availability before dispatch. Each call
+then reserves funds atomically through the existing inference service. Requests are sequential, never
+retried automatically, and stop on a provider error, exhausted limit or a ten-minute run deadline
+(checked between calls; an in-flight call may take up to its configured timeout). At most four models,
+20 cases per model and 256 requests are allowed. Use development tasks while iterating; reserve test
+tasks for the final comparison.
+
+The endpoint receives task instructions, available tool names/descriptions/argument names, and tool
+results only as it requests the correct recorded actions. It never receives the reference answer.
+Return one JSON action per response: `{"tool":"erp.get_order","arguments":{"id":"42"}}`, then
+`{"final":"available"}`. Any unrecorded tool/argument/order is **out_of_coverage**, with zero reward.
+That means the recording cannot evaluate the action; it does not prove that the action is incorrect
+in the live system. Recorded outcomes cannot establish live authorization or live-world success.
+
+Reports retain outcomes, request IDs, timing, usage and token estimates, not raw prompts or answers.
+Full token costs are unknown when usage or prices are missing. Ledger holds remain until charges are
+reconciled, including failed/unknown calls. These local allowances do not cap provider invoices or
+represent total operating costs. No result automatically promotes a model or changes a release gate.
+
+Runs are synchronous but journaled before each dispatch. A crash leaves an incomplete report and
+any reserved request holds for inspection. Reloading Studio does not cancel the server run. Supply
+an `Idempotency-Key` UUID in the API, or `--run-id` in the CLI, to reject duplicate submissions;
+inspect that report before retrying. Background workers, cancellation and crash recovery are future work.
+
+API: `/v1/environments` for listing, `/imports` for imports, `/{id}/verify` for reference checks,
+`/{id}/benchmark-plan` for previews and `/{id}/benchmarks` with `approved: true` for execution.
+Reports live at `/v1/environments/reports/{run_id}`. All require the operator token. Artifact downloads
+use `/v1/data/artifacts/environments/{id}/files/{filename}`.
+
+## Train, then compare again
+
+From an environment choose **Create SFT plan** or **Create workflow RL plan**. The form selects
+the training partition and verified hash. Compute can be connected later; image, storage, model,
+limits and budget still need operator configuration before submission.
+
+| File / method | Purpose |
+| --- | --- |
+| `train.sft.jsonl` / `sft` | Teach reviewed final answers given recorded tool observations; does not teach native tool-call sequences |
+| `train.grpo.jsonl` / `grpo_env` | Training-only task envelopes for the local TRL environment adapter |
+| `dev.tasks.jsonl`, `test.tasks.jsonl` | Held-out workflow action comparisons |
+| `dev.eval.jsonl`, `test.eval.jsonl` | Answer-only evals with recorded observations already supplied |
+
+Stage only the selected training export on the dataset PVC. A `grpo_env` plan uses the existing
+training spec with `method: grpo_env`, the dataset hash and ordinary model/output mounts; it needs
+no learned-reward checkpoint. Effective batch size must be divisible by `num_generations`.
+The positive KL penalty, step limit, completion-token limit, job deadline and compute-budget gates
+also apply. The runtime rejects non-training envelopes, mixed spec provenance and duplicate task IDs.
+Hashes attest the selected file, not that an operator has never relabeled held-out data.
+
+The adapter reuses the pinned [TRL 1.19 environment API](https://huggingface.co/docs/trl/v1.19.0/grpo_trainer).
+Each rollout gets a reset environment with the selected training task ID, one `act(action_json)` tool,
+and a terminal reward. Unknown actions and invalid JSON fail closed. Answer acknowledgements reveal
+neither the grade nor the reference. There is no arbitrary Python tool/reward execution or network access.
+TRL's API is experimental; a local model must have a supported tool-calling chat template and response
+parser. The package checks that the complete reference path fits the completion-token budget (including tool observations), and that prompt plus allowance fits the sequence limit before training.
+
+Benchmarks use JSON actions over the text inference API; TRL uses native `act` tool calls. They share
+task state and grading rules, but **not the wire prompt/template**. Qualify prompt/protocol effects
+before treating a score difference as training improvement. A native-tool inference transport remains
+future work. This adapter reports `verifiable_reward_rl`; learned human-feedback rewards use the
+separate [RLHF path](training.md).
+
+The local smoke test runs two real optimization steps and exports adapter/merged weights from a
+random tiny CPU model. It checks compatibility, not useful learning. Qualify a real model/GPU, untouched
+eval set, reward hacking, deployment boundaries and full costs before a customer rollout.

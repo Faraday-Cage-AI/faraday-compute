@@ -1,0 +1,344 @@
+"use strict";
+
+function environmentsPage() {
+  const items = state.environments.items;
+  const total = (split) => items.reduce((n, e) => n + e.counts[split], 0);
+  return (
+    heading(
+      "Workflow environments",
+      "Turn reviewed work into tasks your models can learn and be tested on.",
+      button("Import traces", "env-import", "", "primary") +
+        button("Try an example", "env-example"),
+    ) +
+    `<div class="env-intro"><div><span class="eyebrow">POST-TRAINING</span><h2>Start with work you already know how to do.</h2><p>Bring a task, the tools used, their recorded results and a reviewed answer. Faraday prepares training data and independent tests together.</p><div class="button-row">${button("Get example JSONL", "env-template", "", "text-button")}${button("CLI commands", "env-cli", "", "text-button")}</div></div><ol class="env-steps"><li><span>01</span><div><strong>Review the work</strong><small>Approved traces from ERP, code or other tools</small></div></li><li><span>02</span><div><strong>Measure a baseline</strong><small>Held-out tasks, tool coverage and request budgets</small></div></li><li><span>03</span><div><strong>Train and compare</strong><small>SFT or workflow RL; connect compute when ready</small></div></li></ol></div>` +
+    `<div class="stats">${stat("Environments", items.length, "Versioned task packages", "models")}${stat("Training tasks", total("train"), "Used by SFT and workflow RL", "training")}${stat("Held-out tasks", total("dev") + total("test"), "Separate business groups", "evals")}${stat("Comparisons", state.environmentReports.length, "Recorded-path benchmark runs", "inference")}</div>` +
+    (state.environments.errors.length
+      ? '<p class="alert-box">Some environments failed integrity checks and are unavailable.</p>'
+      : "") +
+    (state.environments.truncated
+      ? '<p class="hint">Showing the first 200 packages. Use the CLI to inspect more versions.</p>'
+      : "") +
+    panel(
+      "Your environments",
+      items.length
+        ? `<div class="env-grid">${items.map((e) => `<article class="env-card"><div class="button-row">${badge(e.evidence_kind)}<span class="mono muted">${short(e.id)}</span></div><h3>${esc(e.name)}</h3><p>${esc(e.tool_names.length ? e.tool_names.join(" · ") : "Answer-only tasks")}</p><div class="env-splits"><span><strong>${e.counts.train}</strong> train</span><span><strong>${e.counts.dev}</strong> dev</span><span><strong>${e.counts.test}</strong> test</span></div>${button("Open environment", "env-open", `data-id="${e.id}"`)}</article>`).join("")}</div>`
+        : empty(
+            "Your first environment",
+            "Try the synthetic ERP and code example, or import an approved workflow export.",
+            button("Build example", "env-example", "", "primary"),
+          ),
+    ) +
+    panel(
+      "Recent comparisons",
+      environmentReportList(state.environmentReports),
+    ) +
+    '<p class="inline-note">Tools replay approved recorded results. An unrecorded action is a coverage gap. No live systems are called or changed by the environment.</p>'
+  );
+}
+
+function environmentReportList(reports) {
+  return reports.length
+    ? `<div class="table-wrap"><table><thead><tr><th>Run</th><th>State</th><th>Partition</th><th>Responses</th><th></th></tr></thead><tbody>${reports.map((r) => `<tr><td>${esc(timestamp(r.created_at))}<small>${esc(r.plan.spec.models.join(" · "))}</small></td><td>${badge(r.status)}</td><td>${esc(r.plan.spec.split)}</td><td>${r.responses_received} / up to ${r.plan.maximum_model_requests}</td><td>${button("View report", "env-report", `data-id="${r.id}"`, "text-button")}</td></tr>`).join("")}</tbody></table></div>`
+    : '<p class="panel-body muted">No model comparison yet. Open an environment to preview a bounded run.</p>';
+}
+
+async function inspectEnvironment(id) {
+  const e = await api(`/v1/environments/${id}`);
+  state.selected = { type: "artifact", kind: "environments", id, record: e };
+  const info = [
+    ["Training", `${e.counts.train} tasks · ${e.group_counts.train} groups`],
+    ["Development", `${e.counts.dev} tasks · ${e.group_counts.dev} groups`],
+    ["Test", `${e.counts.test} tasks · ${e.group_counts.test} groups`],
+    ["Tools", esc(e.tool_names.join(", ") || "No tools")],
+    ["Reward", "All recorded actions completed + reviewed answer matched"],
+    ["Answer metric", esc(labelStatus(e.metric))],
+  ];
+  showDetail(
+    e.spec.name,
+    "Workflow environment",
+    `<div class="button-row">${badge(e.evidence_kind)}${badge("Group-separated")}</div>${kv(info)}<div class="detail-actions">${button("Compare models", "env-compare", `data-id="${id}"`, "primary")}${button("Check recorded paths", "env-verify", `data-id="${id}"`)}</div><div id="environment-output" aria-live="polite"></div><div class="detail-section"><h3>Train on this workflow</h3><p class="muted">Learn answers from recorded context with SFT, or practice the tool workflow with verifiable rewards. Both use only the training partition.</p><div class="button-row">${button("Create SFT plan", "new-plan", `data-kind="training" data-method="sft" data-dataset="${id}"`)}${button("Create workflow RL plan", "new-plan", `data-kind="training" data-method="grpo_env" data-dataset="${id}"`)}</div><p class="hint">Plans are drafts. Workflow RL needs a local model with a supported tool-calling template. Connect compute and approve a budget before training.</p></div><details><summary>Download training and eval files</summary>${Object.entries(
+      e.files,
+    )
+      .map(
+        ([file, hash]) =>
+          `<div class="file-row"><div><strong>${esc(file)}</strong><small class="mono">${short(hash)}</small></div>${button("Download", "download", `data-file="${file}"`, "text-button")}</div>`,
+      )
+      .join(
+        "",
+      )}<p class="hint">The .eval files test answers given recorded context. Compare models above tests the sequence of tool actions as well.</p></details><details><summary>Data approval and source</summary>${kv(
+      [
+        ["Source", esc(e.spec.source_ref)],
+        ["Approved by", esc(e.policy.approved_by)],
+        ["Rights reference", esc(e.policy.rights_ref)],
+        ["Principals", esc(e.policy.principals.join(", "))],
+        ["Allowed uses", esc(e.policy.allowed_uses.join(", "))],
+      ],
+    )}<p class="hint">These are operator declarations. Redact sensitive fields before import. Per-user enterprise access control is not enabled.</p></details><p class="inline-note">${esc(e.boundary)}</p>${rawDetails(e, "Package manifest and hashes")}`,
+  );
+}
+
+function importEnvironment() {
+  openForm(
+    "Import reviewed workflow traces",
+    "Keep related work in the same group, such as an order, customer or repository. Groups stay together in train, dev or test.",
+    [
+      slugField("name", "Environment name"),
+      {
+        name: "format",
+        label: "Export format",
+        value: "tasks",
+        options: [
+          { value: "tasks", label: "Reviewed tasks" },
+          { value: "chat_traces", label: "Sequential chat and tool traces" },
+        ],
+        required: true,
+      },
+      {
+        name: "content",
+        label: "JSONL records",
+        type: "textarea",
+        rows: 7,
+        required: true,
+        maxLength: 1048576,
+        hint: "One approved task or trace per line. Up to 1 MiB here; CLI supports 8 MiB. Download the example to see the fields.",
+      },
+      {
+        name: "evidence_kind",
+        label: "Data origin",
+        value: "customer",
+        options: [
+          { value: "customer", label: "Company data" },
+          { value: "synthetic", label: "Synthetic examples" },
+        ],
+        required: true,
+      },
+      slugField("project", "Project"),
+      {
+        name: "source_ref",
+        label: "Source reference",
+        required: true,
+        maxLength: 1000,
+        hint: "Export, review or dataset reference. Do not include credentials.",
+      },
+      {
+        name: "reviewer",
+        label: "Data-use approver",
+        required: true,
+        maxLength: 160,
+      },
+      {
+        name: "rights_ref",
+        label: "Approval reference",
+        required: true,
+        maxLength: 1000,
+      },
+      {
+        name: "principals",
+        label: "Permitted people or services",
+        required: true,
+        maxLength: 1000,
+        hint: "Comma-separated identities. No wildcards.",
+      },
+      confirmation(
+        "This export is reviewed, redacted and approved for training and evaluation.",
+      ),
+    ],
+    "Build environment",
+    async (v) => {
+      const e = await post("/v1/environments/imports", {
+        name: v.name,
+        format: v.format,
+        content: v.content,
+        evidence_kind: v.evidence_kind,
+        source_ref: v.source_ref,
+        policy: {
+          tenant: state.workspace.tenant,
+          project: v.project,
+          principals: v.principals
+            .split(",")
+            .map((p) => p.trim())
+            .filter(Boolean),
+          allowed_uses: ["training", "evaluation"],
+          approved_by: v.reviewer,
+          rights_ref: v.rights_ref,
+        },
+      });
+      await refresh();
+      await inspectEnvironment(e.id);
+      notify("Environment built. Training and evaluation groups are separate.");
+    },
+  );
+}
+
+function compareEnvironment(id) {
+  if (!state.endpoints.length) {
+    notify(
+      "Add an inference endpoint and budget first. Then return to compare models.",
+    );
+    $("#detail-dialog").close();
+    navigate("inference");
+    return;
+  }
+  openForm(
+    "Compare models on this workflow",
+    "Preview destinations and the maximum request allowance first. Nothing is sent during the preview.",
+    [
+      {
+        name: "models",
+        label: "Endpoints (up to four)",
+        type: "choices",
+        options: state.endpoints.map((e) => ({
+          value: e.config.name,
+          label: `${e.config.name} · ${e.config.model}`,
+        })),
+      },
+      {
+        name: "split",
+        label: "Evaluation partition",
+        value: "dev",
+        required: true,
+        options: [
+          { value: "dev", label: "Development · use while iterating" },
+          { value: "test", label: "Test · reserve for the final comparison" },
+        ],
+      },
+      {
+        name: "max_cases",
+        label: "Tasks per model",
+        type: "number",
+        value: 3,
+        min: 1,
+        max: 20,
+        required: true,
+      },
+      {
+        name: "max_requests",
+        label: "Maximum requests across models",
+        type: "number",
+        value: 24,
+        min: 1,
+        max: 256,
+        required: true,
+      },
+    ],
+    "Preview comparison",
+    async (v) => {
+      if (!v.models.length || v.models.length > 4)
+        throw new Error("Select one to four endpoints.");
+      const plan = await post(`/v1/environments/${id}/benchmark-plan`, v);
+      const destinations = v.models.map((name) =>
+        state.endpoints.find((e) => e.config.name === name),
+      );
+      const runId = crypto.randomUUID();
+      state.environmentPreview = { id, plan, runId, started: false };
+      showDetail(
+        "Review comparison",
+        "No model calls made",
+        `${kv([
+          ["Tasks per model", plan.cases_per_model],
+          ["Partition", esc(plan.spec.split)],
+          ["Maximum model requests", plan.maximum_model_requests],
+          ["Data origin", esc(plan.evidence_kind)],
+        ])}<h3>Data goes to</h3>${destinations.map((e) => `<div class="file-row"><div><strong>${esc(e.config.name)} · ${esc(e.config.model)}</strong><small>${esc(e.config.base_url)}</small><p class="hint">${esc(e.config.data_policy_ref)}</p></div></div>`).join("")}<h3>Budget allowance</h3>${Object.entries(
+          plan.budgets,
+        )
+          .map(
+            ([name, b]) =>
+              `<p><strong>${esc(name)}</strong>: up to ${budgetMoney(b.reserved_usd)} held · ${budgetMoney(b.available_usd)} currently available</p>`,
+          )
+          .join(
+            "",
+          )}<p class="hint">Holds are conservative allowances, not quoted prices. Usage estimates do not release funds. Review provider charges in Inference.</p><p class="method-note">The selected endpoints receive task inputs, tool definitions and revealed recorded results. Reference answers stay on this instance. Confirm that each destination is permitted for this data.</p>${plan.blockers.length ? `<p class="alert-box">${plan.blockers.map(esc).join("<br>")}</p>` : `<label class="check-label"><input id="environment-approval" type="checkbox" />I approve these destinations and this request allowance.</label><div class="detail-actions">${button("Run comparison", "env-run", "", "primary")}</div>`}<div id="environment-run-status" aria-live="polite"></div>`,
+      );
+    },
+  );
+}
+
+async function showEnvironmentReport(id) {
+  const r = await api(`/v1/environments/reports/${id}`);
+  showDetail(
+    "Workflow comparison",
+    "Recorded-path benchmark",
+    `${badge(r.status)} ${badge(r.plan.evidence_kind)}${kv([
+      ["Run ID", `<span class="mono">${esc(r.id)}</span>`],
+      ["Partition", esc(r.plan.spec.split)],
+      ["Reserved request attempts", r.request_accounting.reserved_attempts],
+      ["Responses received", r.responses_received],
+      ["Pending requests", r.request_accounting.pending],
+      ["Unknown outcomes", r.request_accounting.unknown],
+    ])}${r.status === "incomplete" ? '<p class="alert-box">This run is unfinished or was interrupted. Refresh this report and inspect request holds before starting another run.</p>' : ""}<div class="table-wrap"><table><thead><tr><th>Endpoint</th><th>Passed</th><th>Coverage gaps</th><th>Attempted / planned</th></tr></thead><tbody>${(r.summary || []).map((s) => `<tr><td>${esc(s.model)}</td><td>${s.passed}</td><td>${s.coverage_gaps}</td><td>${s.completed_cases} / ${s.planned_cases}</td></tr>`).join("")}</tbody></table></div><p class="hint">Coverage gaps mean the action was not in the recorded path. They are not evidence that the action would fail in the live system.</p><div class="table-wrap"><table><thead><tr><th>Endpoint / task</th><th>Outcome</th><th>Tokens</th><th>Token estimate</th></tr></thead><tbody>${r.cases.map((c) => `<tr><td>${esc(c.model)}<small>${short(c.task_id)}</small></td><td>${esc(labelStatus(c.status))}</td><td>${c.usage_complete ? c.tokens : "Unknown"}</td><td>${c.estimated_token_cost_usd === null ? "Unknown" : "$" + esc(c.estimated_token_cost_usd)}</td></tr>`).join("")}</tbody></table></div><p class="inline-note">${esc(r.meaning)}</p><div class="button-row">${button("Refresh report", "env-report", `data-id="${r.id}"`)}${button("Download report", "env-export-report", `data-id="${r.id}"`)}</div>${rawDetails(r, "Results and request IDs")}`,
+  );
+}
+
+async function environmentAction(action, b) {
+  if (action === "env-example") {
+    const e = await post("/v1/environments/example");
+    await refresh();
+    await inspectEnvironment(e.id);
+    notify("Synthetic environment ready. No model or live system was called.");
+  }
+  if (action === "env-import") importEnvironment();
+  if (action === "env-open") await inspectEnvironment(b.dataset.id);
+  if (action === "env-template") {
+    const e = await api("/v1/environments/example-file");
+    saveBlob(
+      new Blob([e.content], { type: "application/x-ndjson" }),
+      "workflow-example.jsonl",
+    );
+  }
+  if (action === "env-cli")
+    showDetail(
+      "Workflow environments",
+      "CLI",
+      `<pre class="code">${esc("faraday env example\nfaraday env build environment.yaml traces.jsonl\nfaraday env benchmark ENV_ID --model baseline --model candidate\n# After reviewing destinations and allowance:\nfaraday env benchmark ENV_ID --model baseline --model candidate --run\nfaraday env report RUN_ID")}</pre><p class="hint">CLI previews use saved endpoint and budget configuration on the same operator host.</p>`,
+    );
+  if (action === "env-verify") {
+    const r = await post(`/v1/environments/${b.dataset.id}/verify`);
+    $("#environment-output").innerHTML =
+      `<p class="method-note">${r.checked} reference paths passed. No model called. This checks the recorded tasks and grader, not model quality.</p>`;
+  }
+  if (action === "env-compare") compareEnvironment(b.dataset.id);
+  if (action === "env-report") await showEnvironmentReport(b.dataset.id);
+  if (action === "env-export-report")
+    saveBlob(
+      new Blob([json(await api(`/v1/environments/reports/${b.dataset.id}`))], {
+        type: "application/json",
+      }),
+      `workflow-report-${b.dataset.id}.json`,
+    );
+  if (action === "env-run") {
+    const preview = state.environmentPreview;
+    if (!preview || preview.started)
+      throw new Error(
+        "This comparison was already submitted. Inspect its report before retrying.",
+      );
+    if (!$("#environment-approval").checked)
+      throw new Error(
+        "Review and approve destinations and the request allowance first.",
+      );
+    preview.started = true;
+    $("#detail-label").textContent = "Comparison in progress";
+    $("#environment-approval").disabled = true;
+    $("#environment-run-status").innerHTML =
+      `<p>Running the bounded comparison. You can close this panel and refresh the workspace to find its report.</p><p class="mono">${preview.runId}</p>`;
+    try {
+      await api(`/v1/environments/${preview.id}/benchmarks`, {
+        method: "POST",
+        headers: { "Idempotency-Key": preview.runId },
+        body: json({ ...preview.plan.spec, approved: true }),
+        timeoutMs: 730000,
+      });
+      await refresh();
+      await showEnvironmentReport(preview.runId);
+    } catch (error) {
+      if (
+        state.environmentPreview === preview &&
+        $("#environment-run-status")
+      ) {
+        $("#environment-run-status").innerHTML =
+          `<p class="alert-box">${esc(error.message)}</p>${button("Check saved report", "env-report", `data-id="${preview.runId}"`)}`;
+      }
+      throw error;
+    }
+  }
+}

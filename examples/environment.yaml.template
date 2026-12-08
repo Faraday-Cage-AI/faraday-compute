@@ -1,0 +1,15 @@
+name: order-workflow
+evidence_kind: customer
+format: tasks # Or chat_traces for the documented sequential export format.
+source_ref: REPLACE_WITH_APPROVED_EXPORT_REFERENCE
+policy:
+  tenant: demo
+  project: order-workflow
+  principals: [REPLACE_WITH_PERMITTED_OPERATOR]
+  allowed_uses: [training, evaluation]
+  rights_ref: REPLACE_WITH_DATA_USE_APPROVAL
+  approved_by: REPLACE_WITH_APPROVER
+# Keep groups and seed consistent across revisions; no related work across partitions.
+train_fraction: 0.6
+dev_fraction: 0.2
+split_seed: faraday-workflow-v1
