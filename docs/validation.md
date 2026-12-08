@@ -115,3 +115,23 @@ production endpoint was created. The training Dockerfile has not been built in t
 environment because the Docker daemon was unavailable. Container runtime/CUDA qualification,
 network-policy enforcement, storage handoff and realistic model/evaluation behavior are required
 before a customer deployment. GitHub Actions results are reported separately from local checks.
+# Bounded endpoint load tests
+
+December 7, 2026, FC-25:
+
+- **181 tests passed** locally on Python 3.12, including the optional CPU SFT/DPO/reward/GRPO
+  cases. Ruff lint/format, JavaScript syntax, source distribution and wheel build passed.
+- Eighteen new cases cover seeded schedules, isolated batches, concurrency bounds, all load
+  settings in approval digests, offline previews, credential/revision/request preflight, error
+  limits, cancellation, dispatch deadlines, unknown outcomes after interruption, immutable
+  finalized journals, tenant ownership and authenticated read-only APIs.
+- CLI tests use deterministic local HTTP endpoints. One sends an actual SIGINT and verifies
+  partial results, stopped dispatch, exit status and restoration of the previous signal handler.
+  Load-run IDs cannot be used as release evidence. No paid provider request was made.
+- Browser checks inspected completed, cancelled and incomplete fixture runs. A process-interrupted
+  run showed one unfinished outcome, unknown token total and unknown batch throughput. A downloaded
+  JSON report exactly matched the stored report. At 390px, document width stayed 390px and the
+  dialog fit inside it; tables scroll within the dialog. The temporary viewport was reset.
+- These measurements validate local orchestration only. Live provider qualification, full-workflow
+  timing, currency spending enforcement, invoice reconciliation and customer deployment remain open.
+

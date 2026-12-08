@@ -2,8 +2,8 @@
 
 Product acceptance plan, 7 December 2026, per Datta's request to beat Fireworks, Baseten and
 Bedrock on speed and cost and compare against Together AI. No competitive results have been
-measured. The current workbench is a starting point for collecting evidence, not a completed
-load-testing or invoice-reconciliation system.
+measured. The current workbench includes bounded endpoint load measurements; whole-workflow
+qualification and invoice reconciliation remain unfinished.
 
 ## Compare five candidates on one useful workflow
 
@@ -66,14 +66,19 @@ separate target for a tuned artifact.
 
 ## Priority engineering work remaining
 
+[Endpoint load tests](load-tests.md) now support bounded concurrency, seeded batch order,
+separate warmup, repeated rounds and durable partial results. Tests use deterministic local
+endpoints. Their timings do not establish real provider throughput or competitive advantages.
+
 1. Qualify the provider adapters against approved live models and reconcile observed usage.
    Add a currency budget with conservative price estimates and provider-side spend enforcement
    where available. Include any proxy overhead and confirm data egress authorization before a
    customer-data run. Presets and bounded request previews are implemented; paid qualification
    and currency enforcement remain open.
-2. Add the reproducible load and whole-workflow harness: controlled concurrency, randomized
-   target order, warmup/cold-start separation, repeated trials, end-to-end timing, and saved run
-   configuration. The current serial comparison cannot establish production throughput or p95.
+2. Extend the endpoint harness to whole workflows, controlled arrival rates, independently
+   verified cache/cold-start states and retrieval/tool/retry timing. Qualify representative
+   workloads and record variation across independent runs. Endpoint batches alone cannot
+   establish production workflow throughput or p95.
 3. Reconcile invoices and workload volumes, model caching and batch discounts explicitly, add
    confidence estimates for relative quality/cost/latency, and make win/loss/inconclusive visible.
 4. Optimize only the measured bottleneck. First test a smaller model, reduced context, fewer

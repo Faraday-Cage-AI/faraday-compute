@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -69,7 +70,16 @@ class HTTPCompleter:
             if key != key.strip() or any(ord(c) < 32 or ord(c) > 126 for c in key):
                 raise ValueError(f"Invalid credential format in {target.api_key_env}")
             self.keys[target.name] = key
-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        self._openers = threading.local()
+
+    @property
+    def opener(self):
+        # Each load-run worker has its own urllib handlers; credentials were checked together.
+        if not hasattr(self._openers, "value"):
+            self._openers.value = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}), NoRedirect()
+            )
+        return self._openers.value
 
     def __call__(self, target: Target, messages: list[dict]) -> Completion:
         body = {
@@ -128,6 +138,38 @@ class HTTPCompleter:
             ),
             finish_reason=_identifier(response["choices"][0].get("finish_reason")),
         )
+
+
+def measure_completion(complete, target, messages, case) -> dict:
+    """One measured attempt; never retain prompts, completions or provider error bodies."""
+    start = time.perf_counter()
+    result = {
+        "passed": False,
+        "error": None,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "usage_reported": False,
+    }
+    try:
+        response = complete(target, messages)
+        result.update(
+            passed=(
+                response.finish_reason not in ("length", "tool_calls", "content_filter")
+                and score_answer(response.text, case.expected, case.metric)
+            ),
+            prompt_tokens=response.prompt_tokens,
+            completion_tokens=response.completion_tokens,
+            usage_reported=response.usage_reported,
+            provider_request_id=response.request_id,
+            response_model=response.response_model,
+            cached_prompt_tokens=response.cached_prompt_tokens,
+            reasoning_tokens=response.reasoning_tokens,
+            finish_reason=response.finish_reason,
+        )
+    except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+        result["error"] = type(exc).__name__
+    result["latency_ms"] = round((time.perf_counter() - start) * 1000, 3)
+    return result
 
 
 def _summary(rows: list[dict], arm: str) -> dict:
@@ -274,14 +316,6 @@ def compare(
             # Alternate arm order to avoid always warming caches for the same arm.
             arms = ("baseline", "with_lessons") if index % 2 == 0 else ("with_lessons", "baseline")
             for arm in arms:
-                start = time.perf_counter()
-                result = {
-                    "passed": False,
-                    "error": None,
-                    "prompt_tokens": 0,
-                    "completion_tokens": 0,
-                    "usage_reported": False,
-                }
                 messages = build_messages(
                     bundle,
                     suite.workflow,
@@ -291,34 +325,7 @@ def compare(
                     suite.reference_context,
                     use_lessons=arm == "with_lessons",
                 )
-                try:
-                    response = complete(target, messages)
-                    result.update(
-                        passed=(
-                            response.finish_reason not in ("length", "tool_calls", "content_filter")
-                            and score_answer(response.text, case.expected, case.metric)
-                        ),
-                        prompt_tokens=response.prompt_tokens,
-                        completion_tokens=response.completion_tokens,
-                        usage_reported=response.usage_reported,
-                        provider_request_id=response.request_id,
-                        response_model=response.response_model,
-                        cached_prompt_tokens=response.cached_prompt_tokens,
-                        reasoning_tokens=response.reasoning_tokens,
-                        finish_reason=response.finish_reason,
-                    )
-                except (
-                    urllib.error.URLError,
-                    OSError,
-                    ValueError,
-                    KeyError,
-                    IndexError,
-                    TypeError,
-                ) as exc:
-                    # Provider responses can contain customer data or secrets. Never log their text.
-                    result["error"] = type(exc).__name__
-                result["latency_ms"] = round((time.perf_counter() - start) * 1000, 3)
-                row[arm] = result
+                row[arm] = measure_completion(complete, target, messages, case)
             rows.append(row)
         baseline, learned = _summary(rows, "baseline"), _summary(rows, "with_lessons")
         regressions = [

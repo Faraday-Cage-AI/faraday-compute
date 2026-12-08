@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi import APIRouter
 from fastapi.responses import Response
 
+from .benchmark_store import BenchmarkService
 from .learning import LearningService
 from .learning_models import (
     Activation,
@@ -20,6 +21,15 @@ from .portable_runtime import matching_lessons
 
 def learning_router(service: LearningService) -> APIRouter:
     router = APIRouter(prefix="/v1/learning", tags=["Company learning"])
+    load_runs = BenchmarkService(service.settings)
+
+    @router.get("/load-tests")
+    def list_load_tests():
+        return load_runs.list()
+
+    @router.get("/load-tests/{run_id}")
+    def get_load_test(run_id: str):
+        return load_runs.get(run_id)
 
     @router.post("/corrections", status_code=201)
     def record(body: Correction):
