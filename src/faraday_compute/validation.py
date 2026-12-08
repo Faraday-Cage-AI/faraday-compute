@@ -13,6 +13,9 @@ MESSAGES = {
     "float_parsing": "Enter a number.",
     "float_type": "Enter a number.",
     "finite_number": "Enter a finite number.",
+    "decimal_parsing": "Enter a USD amount.",
+    "decimal_type": "Enter a USD amount.",
+    "decimal_max_places": "Use at most six decimal places for USD amounts.",
     "greater_than": "Increase this value to the allowed range.",
     "greater_than_equal": "Increase this value to the allowed range.",
     "less_than": "Reduce this value to the allowed range.",
@@ -30,6 +33,7 @@ MESSAGES = {
 # Only exact application-authored messages are retained for custom validators. Arbitrary
 # validator exception text may contain input, so unrecognized messages use a fixed fallback.
 SAFE_MESSAGES = {
+    "Use a positive reservation within a budget of at most USD 1,000,000",
     "IAM requires the Bedrock runtime URL in the configured region",
     "Choose IAM or an API key, not both",
     "Use a regional foundation model ID for IAM inference",

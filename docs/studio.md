@@ -59,13 +59,15 @@ on narrow screens. The logo and favicon use the existing Faraday website's `logo
 | Provider configuration | Evaluations or Developer tools → Set up model providers | Download a validated config; no credential values or provider requests |
 | Running a multi-endpoint comparison | CLI preview and approved command from a lesson-set detail | Execution and credentials remain on the host; refresh to see results |
 | Endpoint load tests | Evaluations → Load tests → View results / Download results | CLI execution; stopped and incomplete runs stay inspectable; never release evidence |
-| Interactive inference | Inference → Add endpoint → select model → Send | AWS-first setup; CLI registration; bounded text requests with tab-only conversations |
+| Interactive inference | Inference → Add endpoint → attach budget → select model → Send | AWS-first setup; CLI registration; bounded text requests with tab-only conversations |
+| Inference budgets | Inference → Budgets → Create / Attach / Review | Shared local USD allowance, retained holds and recorded charges; no AWS invoice cap |
+| Charge reconciliation | Review budget → Requests with held funds → request → Reconcile charge | Explicit evidence and revision check; no release on estimates; pause/resume retains accounting |
 | Inference usage | Recent requests → record detail | Metadata only; missing usage and cost stay unknown; failed attempts consume allowance |
 | AWS readiness | Inference → Check AWS connection | Read-only identity/model/TLS/private-route checks; no prompts or inference allowance consumed |
 | AWS access review | Endpoint review or Inference → Access plan | Download proposed policies before any grants; no cloud resources changed |
 
 The UI covers the operator API. Host-local filesystem tools and batch model comparisons retain
-CLI entry points. Interactive inference shares its request limits with the API and CLI. A VPC is
+CLI entry points. Interactive inference shares its request and budget limits with the API and CLI. A VPC is
 optional for getting started: imports, datasets, policies and saved reports
 work locally. Connect compute when ready to run private workloads. This does not add a training queue,
 managed endpoint credentials, canary routing, SSO or cloud-account provisioning.

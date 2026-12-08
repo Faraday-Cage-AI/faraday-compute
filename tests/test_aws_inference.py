@@ -22,6 +22,7 @@ from faraday_compute.api import create_app
 from faraday_compute.aws_inference import AwsConnection, policy_digest, readiness
 from faraday_compute.cli import app
 from faraday_compute.inference import InferenceError, InferenceService
+from faraday_compute.inference_budget import InferenceBudget
 from faraday_compute.inference_models import ChatRequest, InferenceEndpoint, InferenceSetup
 
 ACCOUNT = "123456789012"
@@ -45,6 +46,7 @@ def endpoint(private=False, **changes):
     return InferenceEndpoint.model_validate(
         {
             "name": "aws-model",
+            "budget": "fixture-budget",
             "provider": "bedrock",
             "base_url": "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
             "model": MODEL,
@@ -63,8 +65,18 @@ def chat():
 
 
 @pytest.fixture
-def aws(monkeypatch):
+def aws(monkeypatch, settings):
     """No AWS credentials, network or real model calls can be used by these tests."""
+    InferenceService(settings).budgets.create(
+        InferenceBudget(
+            name="fixture-budget",
+            project="fixture",
+            max_usd="100",
+            reserve_per_request_usd="0.01",
+            max_concurrency=128,
+            approval_ref="Synthetic tests only",
+        )
+    )
     state = SimpleNamespace(
         calls=[],
         profiles=[],

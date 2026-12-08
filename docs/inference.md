@@ -11,7 +11,10 @@ The backend retains the existing provider contracts for compatibility and evalua
    data-permission reference. Keep the initial allowance small. Setup makes no model requests.
 2. Review and download `endpoint.json`. On the operator host, using Studio's `FARADAY_DATA_DIR`
    and `FARADAY_TENANT`, run `uv run faraday inference register endpoint.json`.
-3. Review the downloadable AWS access plan. Use an existing local AWS profile (optional in Advanced
+3. Choose **Budgets → Create budget**. Review the total USD allowance and a conservative per-request
+   hold against the endpoint's limits and provider charges. Attach it to the registered endpoint once.
+   You can share this budget across endpoints. Existing endpoints also need a budget before sending.
+4. Review the downloadable AWS access plan. Use an existing local AWS profile (optional in Advanced
    settings) or the host's workload role. Refresh Inference and choose **Check AWS connection**.
    The check sends no prompt. Studio enables Send after the checks pass; review the results before
    sending an approved test request. Reloading or disconnecting clears the tab's check result.
@@ -23,6 +26,8 @@ request is required to register a configuration or preview a prompt.
 
 ```bash
 uv run faraday inference register endpoint.json
+uv run faraday inference budget create reviewed-budget.json
+uv run faraday inference attach-budget bedrock-iam-trial pilot-inference
 uv run faraday inference list
 uv run faraday inference access-plan bedrock-iam-trial
 uv run faraday inference check-aws bedrock-iam-trial
@@ -148,8 +153,87 @@ manually sending another request. Completed or failed records cannot be acknowle
 
 Optional `pricing` contains `input_usd_per_million`, `output_usd_per_million`, `reviewed_on` and `source`.
 All four are operator declarations. Token estimates exclude provider-specific discounts, caching,
-minimum charges, GPU idle time, storage and networking. Limits are not a dollar budget or invoice
-enforcement. AWS budget/usage reconciliation remains separate work.
+minimum charges, GPU idle time, storage and networking. Token estimates are separate from the
+budget ledger below. Automatic AWS usage/invoice reconciliation remains separate work.
+
+## Shared inference budgets
+
+Per Datta, product chat, 7 December 2026: cost and data governance are paramount. FC-31 adds
+local budget admission and manual charge reconciliation. It does **not** cap the AWS account bill.
+
+Copy [the budget example](../examples/inference-budget.json), review each amount and replace the
+approval reference. Example amounts are illustrative allowances, not model prices. Money accepts up
+to six decimal places, is persisted as integer microdollars and is returned as decimal strings. A budget
+is a named lifetime allowance within one installation, labeled with a project. It has no automatic
+reset, top-up or billing period. Creating a new budget is a separate operator decision; project labels
+are not organization-wide spending ceilings. Do not create a budget per endpoint if they must share a cap.
+
+New endpoint files may include `"budget": "pilot-inference"` after that budget has been created.
+Alternatively attach it after registration in Studio or with `attach-budget`. Attachment is one-time;
+endpoint destinations remain host-registered and immutable. Previously dispatched requests are not
+retroactively charged to the new budget. New endpoints used for a VPC migration can share the same budget.
+
+Before every interactive inference attempt, one SQLite transaction checks the endpoint's request limits,
+the budget's available funds and its shared concurrency limit, then writes the request and money hold.
+Missing, paused or exhausted budgets block dispatch. Dry runs, registration and AWS readiness checks
+do not reserve funds. Separate processes must share the same local data directory to share accounting;
+independent installations and calls made outside these inference routes are not covered.
+
+| Amount | Meaning |
+| --- | --- |
+| Available | Allowance minus all holds and operator-recorded charges, floored at zero |
+| Held | Per-request reserve; retained even on failure, timeout, missing usage or interruption |
+| Token estimate | Complete reported tokens multiplied by operator-declared rates; never releases a hold |
+| Recorded charge | Amount explicitly reconciled by an operator against an evidence reference |
+| Over allowance | Charges plus holds above the approved allowance; remains visible |
+
+Choose the per-request hold conservatively for maximum input/output and all provider fees. There is
+no provider-enforced maximum charge for a reserved call. A token estimate above the original hold
+increases the hold and pauses the shared budget; a recorded charge above that reserve also pauses it.
+Concurrent reserved calls may finish. Pausing never cancels provider work. Estimates round holds up
+to the next microdollar, with the full estimate retained in request metadata.
+
+In Studio, **Review budget → Requests with held funds** lists unreconciled requests oldest first,
+with pagination, including those outside Recent requests. Open one and select **Reconcile charge**.
+Use a billing line or internal review reference, not a token estimate. Zero requires evidence that no
+charge occurred. Enter references only, not raw invoices, payment details, prompts or credentials.
+
+```bash
+uv run faraday inference budget show pilot-inference
+uv run faraday inference budget holds pilot-inference
+uv run faraday inference budget pause pilot-inference --reason "Review usage"
+# Stop an interrupted runner and acknowledge unknown first; its money hold remains.
+uv run faraday inference acknowledge-unknown REQUEST_ID --runner-stopped
+uv run faraday inference reconcile-charge REQUEST_ID \
+  --charge-usd 0.025 --evidence-ref "Internal billing review reference" --expected-revision 0
+uv run faraday inference budget resume pilot-inference --reason "Billing reviewed"
+uv run faraday inference budget events pilot-inference --after 0
+```
+
+Only finalized requests can be reconciled. A charge replaces the hold; corrections require the current
+revision and a new evidence reference. Stale revisions return 409. Every create, attachment, reservation,
+overrun, pause/resume and charge correction appends an audit event. Events retain prior amounts; the
+ledger is not tamper-proof against a host administrator. Resume does not reset charges and is rejected
+while estimate overruns need review or the budget remains over allowance. Recovery of a pending request
+releases only its concurrency slot, never its money hold. No automatic retries are introduced.
+
+The authenticated operator API exposes:
+
+| Route | Action |
+| --- | --- |
+| `POST /v1/inference/budgets` | Create the immutable budget JSON contract |
+| `GET /v1/inference/budgets` or `/v1/inference/budgets/NAME` | Read current accounting |
+| `POST /v1/inference/endpoints/NAME/budget` | Attach once using `{"budget":"pilot-inference"}` |
+| `POST /v1/inference/budgets/NAME/state` | Pause/resume with `enabled` and `reason` |
+| `POST /v1/inference/requests/UUID/charge` | Record `charge_usd`, `evidence_ref`, `expected_revision` |
+| `GET /v1/inference/budgets/NAME/holds?after=0` | 50 oldest unreconciled requests plus `next_cursor` |
+| `GET /v1/inference/budgets/NAME/events?after=0` | Up to 200 events after a sequence number |
+
+The instance token represents a trusted operator who can create allowances and reconcile charges;
+this is not a delegated billing role or independent verification of invoices. Actual AWS charges,
+GPU capacity/idle time, training, evaluation runs, storage, networking and usage outside these routes
+need separate accounting and controls. Provider prices or charges may exceed a hold. Back up the local
+ledger; deleting or restoring old state can lose accounting and allow previously used request IDs again.
 
 ## Data boundary and private deployment
 

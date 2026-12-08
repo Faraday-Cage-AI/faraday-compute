@@ -1,0 +1,8 @@
+{
+  "name": "pilot-inference",
+  "project": "pilot",
+  "max_usd": "10.00",
+  "reserve_per_request_usd": "0.10",
+  "max_concurrency": 4,
+  "approval_ref": "REPLACE with your budget review reference before creating"
+}

@@ -28,6 +28,11 @@ otherwise contact the maintainers privately without posting credentials or custo
   enforce lifetime attempt and local concurrency limits; duplicate IDs cannot dispatch twice.
   Inference records omit conversation text and provider error bodies. Failed/unknown calls consume
   allowance; missing usage is unknown. No automatic retries, redirect following or environment proxies.
+- Interactive inference requires a one-time binding to an immutable USD budget. Request and money
+  reservations are atomic across processes sharing the store. Unknown costs retain holds; estimates
+  above a hold pause dispatch. Charge reconciliation requires a final request, evidence reference and
+  current revision, and appends prior/new amounts to the audit trail. Evidence is operator-provided,
+  not independently verified. Separate installations, training/evals and outside API calls are excluded.
 
 ## Limits to preserve
 
@@ -49,7 +54,9 @@ No secrets, customer datasets, kubeconfigs, cloud credentials or real model weig
 this public repository. Local state belongs in `.faraday/` or an external protected directory.
 API error messages may contain Kubernetes resource names; protect access and downstream logs.
 The shared operator token also permits inference against registered endpoints, even with Kubernetes
-apply disabled. Request limits are not a provider currency cap. IAM inference verifies the configured
+apply disabled. That token can also create budgets, bind unbound endpoints and reconcile charges;
+it must not be given to untrusted application users. Local budget admission is not a provider billing
+cap. Reserved calls may cost more than their holds; pausing does not cancel them. IAM inference verifies the configured
 AWS account for every credential snapshot. Private mode requires matching endpoint metadata, DNS and
 a reviewed policy digest, then pins TLS to an endpoint ENI; it never falls back to the public route.
 Readiness is a point-in-time runtime observation, not proof of effective invoke permissions or complete
