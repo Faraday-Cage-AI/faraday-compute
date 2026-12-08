@@ -1,0 +1,83 @@
+"""Reviewed workflow traces, not arbitrary executable tools or live-system credentials."""
+
+from typing import Annotated, Literal
+
+from pydantic import Field, JsonValue, field_validator, model_validator
+
+from .learning_models import Contract, Name
+from .source_models import SourcePolicy
+
+Text = Annotated[str, Field(min_length=1, max_length=16000)]
+ToolName = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_.-]{0,99}$")]
+
+
+class RecordedCall(Contract):
+    name: ToolName
+    description: Annotated[str, Field(min_length=1, max_length=500)]
+    arguments: dict[str, JsonValue]
+    result: JsonValue
+
+
+class WorkflowTask(Contract):
+    id: Annotated[str, Field(min_length=1, max_length=200)]
+    group: Annotated[str, Field(min_length=1, max_length=200)]
+    input: Text
+    expected: Text
+    metric: Literal["exact_match", "json_match"] = "exact_match"
+    calls: list[RecordedCall] = Field(default_factory=list, max_length=8)
+    review_ref: Annotated[str, Field(min_length=1, max_length=1000)]
+    approved: Literal[True]
+
+    @field_validator("approved", mode="before")
+    @classmethod
+    def explicit_review(cls, value):
+        if value is not True:
+            raise ValueError("Every task needs an explicit reviewed approval")
+        return value
+
+
+class EnvironmentSpec(Contract):
+    name: Name
+    evidence_kind: Literal["synthetic", "customer"]
+    policy: SourcePolicy
+    source_ref: Annotated[str, Field(min_length=1, max_length=1000)]
+    format: Literal["tasks", "chat_traces"] = "tasks"
+    train_fraction: float = Field(default=0.6, gt=0, lt=1, allow_inf_nan=False)
+    dev_fraction: float = Field(default=0.2, gt=0, lt=1, allow_inf_nan=False)
+    split_seed: Annotated[str, Field(min_length=1, max_length=100)] = "faraday-workflow-v1"
+
+    @model_validator(mode="after")
+    def permitted_split(self):
+        if self.train_fraction + self.dev_fraction >= 1:
+            raise ValueError("Reserve a nonempty test fraction")
+        if not {"training", "evaluation"} <= set(self.policy.allowed_uses):
+            raise ValueError("Environment data must permit training and evaluation")
+        return self
+
+
+class EnvironmentImport(EnvironmentSpec):
+    content: Annotated[str, Field(min_length=1, max_length=1048576)]
+
+
+class EnvironmentBenchmark(Contract):
+    models: list[Name] = Field(min_length=1, max_length=4)
+    split: Literal["dev", "test"] = "dev"
+    max_cases: int = Field(default=3, ge=1, le=20)
+    max_requests: int = Field(default=24, ge=1, le=256)
+
+    @model_validator(mode="after")
+    def unique_models(self):
+        if len(self.models) != len(set(self.models)):
+            raise ValueError("Choose distinct endpoint names for the benchmark")
+        return self
+
+
+class EnvironmentRun(EnvironmentBenchmark):
+    approved: Literal[True]
+
+    @field_validator("approved", mode="before")
+    @classmethod
+    def approved_calls(cls, value):
+        if value is not True:
+            raise ValueError("Approve the benchmark request allowance before running")
+        return value

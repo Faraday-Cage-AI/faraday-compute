@@ -66,7 +66,7 @@ class ComputeBudget(StrictModel):
 
 class TrainingSpec(Workload):
     kind: Literal["training"]
-    method: Literal["sft", "dpo", "reward", "grpo"] = "sft"
+    method: Literal["sft", "dpo", "reward", "grpo", "grpo_env"] = "sft"
     base_model_pvc: KubeName
     base_model_path: str = Field(pattern=r"^/models(?:/[a-zA-Z0-9_-][a-zA-Z0-9._-]*)+$")
     dataset_pvc: KubeName
@@ -110,12 +110,13 @@ class TrainingSpec(Workload):
         if self.method == "grpo":
             if not all(reward_fields):
                 raise ValueError("GRPO requires a reward-model volume, path and manifest SHA-256")
+        elif any(reward_fields):
+            raise ValueError("Reward-model inputs only apply to GRPO")
+        if self.method in ("grpo", "grpo_env"):
             if self.max_completion_length >= self.max_length:
                 raise ValueError("Completion limit must leave room for prompts")
             if self.batch_size * self.gradient_accumulation_steps % self.num_generations:
                 raise ValueError("Effective batch size must be divisible by num_generations")
-        elif any(reward_fields):
-            raise ValueError("Reward-model inputs only apply to GRPO")
         if self.method == "reward":
             if not self.feedback_origin or not self.feedback_ref or not self.feedback_ref.strip():
                 raise ValueError("Reward training requires feedback origin and a review reference")

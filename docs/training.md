@@ -1,8 +1,8 @@
 # Post-training
 
 The first adapter uses [TRL](https://github.com/huggingface/trl) and
-[PEFT](https://github.com/huggingface/peft). SFT, DPO, reward-model training and learned-reward GRPO
-run with LoRA and export adapter weights, merged weights, tokenizer files, and a JSON training report.
+[PEFT](https://github.com/huggingface/peft). SFT, DPO, reward-model training, learned-reward GRPO
+and recorded-workflow GRPO run with LoRA and export adapter weights, merged weights, tokenizer files, and a JSON training report.
 Reward outputs are scalar classifiers, not serving language models. The training image reads local
 model/data artifacts and has no workload network access.
 
@@ -116,6 +116,7 @@ Choose the least expensive method that addresses a measured failure:
 | `dpo` | Prompt, preferred and rejected answer | Preference-tuned language model; no reward model |
 | `reward` | Prompt, preferred and rejected answer | Scalar reward classifier and provenance manifest |
 | `grpo` | Training-only prompts and a verified reward model | Language model optimized against learned rewards |
+| `grpo_env` | Reviewed training-only workflow package | Language model optimized against recorded task rewards |
 
 For a reward plan, set `feedback_origin: human` only for reviewed human preferences and provide
 `feedback_ref` linking the review record. Use `synthetic` for generated labels and test fixtures.
@@ -138,7 +139,7 @@ tokenized prompt must fit `max_length`. Effective batch size (`batch_size * grad
 must divide evenly by `num_generations` (default 2). A positive `kl_beta` (default 0.04) constrains
 policy drift. The first adapter requires matching policy/reward vocabularies and compatible context
 lengths, and uses the same prepared text formatting. It does not provide arbitrary Python reward
-execution, tool environments or rollout workers.
+execution or distributed rollout workers. Recorded workflow tasks use the separate `grpo_env` adapter.
 
 GRPO reports `learning_kind: rlhf` only when the verified reward manifest declares human feedback;
 otherwise it reports `synthetic_reward_rl`. Never use training loss or that label as proof of improvement.
@@ -149,3 +150,10 @@ model and optimization state. This is a single-GPU starter adapter, not a distri
 We use [TRL 1.19 GRPO](https://huggingface.co/docs/trl/v1.19.0/grpo_trainer) and
 [RewardTrainer](https://huggingface.co/docs/trl/v1.19.0/reward_trainer). GRPO avoids a separate critic;
 the actual memory/cost tradeoff still requires measurement. PPO is not implemented by this adapter.
+
+## Workflow RL
+
+See [workflow environments](workflow-environments.md) for reviewed traffic/tool imports,
+reference checks, budgeted comparisons and the TRL environment adapter. Its deterministic task
+rewards are labeled `verifiable_reward_rl`, separately from learned human-feedback rewards.
+Run `uv run --extra training pytest tests/test_environments.py -q` to include its real tiny CPU smoke test.

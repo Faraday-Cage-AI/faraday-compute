@@ -1,0 +1,267 @@
+"""Environment imports and durable, budgeted workflow comparisons."""
+
+import json
+import time
+import uuid
+from decimal import Decimal
+
+from .config import Settings
+from .environment_data import EnvironmentStore
+from .environment_models import EnvironmentBenchmark, EnvironmentSpec
+from .environment_runtime import ReplaySession, parse_action
+from .inference import InferenceError, InferenceService
+from .inference_models import ChatRequest
+from .source_data import encode, sha
+from .store import Conflict, now
+
+
+class EnvironmentService:
+    def __init__(self, settings: Settings):
+        self.tenant = settings.tenant
+        self.inference = InferenceService(settings)
+        self.store = self.inference.store
+        self.artifacts = EnvironmentStore(settings.data_dir / settings.tenant / "sources")
+        with self.store.connection() as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS environment_benchmarks "
+                "(id TEXT PRIMARY KEY, body TEXT NOT NULL)"
+            )
+
+    def create(self, spec: EnvironmentSpec, content: str) -> dict:
+        if spec.policy.tenant != self.tenant:
+            raise ValueError("Environment data must belong to this tenant")
+        return self.artifacts.build_environment(spec, content)
+
+    def list(self) -> dict:
+        items, errors = [], []
+        paths = sorted((self.artifacts.directory / "environments").glob("[a-f0-9]" * 64))
+        for path in paths[:200]:
+            try:
+                manifest = self.artifacts.load("environments", path.name)
+                items.append(self.summary(manifest))
+            except (ValueError, OSError, KeyError):
+                errors.append({"id": path.name, "error": "Integrity check failed"})
+        return {"items": items, "errors": errors, "truncated": len(paths) > 200}
+
+    def summary(self, manifest):
+        return {
+            **self.artifacts.summary(manifest),
+            "name": manifest["spec"]["name"],
+            "project": manifest["policy"]["project"],
+            "group_counts": manifest["group_counts"],
+            "tool_names": manifest["tool_names"],
+            "metric": manifest["metric"],
+        }
+
+    def plan(self, identifier: str, spec: EnvironmentBenchmark) -> dict:
+        manifest = self.artifacts.load("environments", identifier)
+        tasks = self.artifacts.tasks(identifier, spec.split)[: spec.max_cases]
+        per_model = sum(len(task["calls"]) + 1 for task in tasks)
+        maximum = per_model * len(spec.models)
+        if maximum > spec.max_requests:
+            raise ValueError("Reduce cases or models, or increase the reviewed request allowance")
+        endpoints = [self.inference.endpoint(name) for name in spec.models]
+        reservations, blockers = {}, []
+        for endpoint in endpoints:
+            name, budget = endpoint["config"]["name"], endpoint["budget"]
+            if not endpoint["enabled"] or endpoint["requests_remaining"] < per_model:
+                blockers.append(
+                    f"{name}: endpoint is disabled or has insufficient request allowance"
+                )
+            if not budget:
+                blockers.append(f"{name}: attach an inference budget")
+            else:
+                budget_name = budget["config"]["name"]
+                item = reservations.setdefault(
+                    budget_name,
+                    {
+                        "reserved_usd": Decimal(0),
+                        "available_usd": budget["available_usd"],
+                        "enabled": budget["enabled"],
+                    },
+                )
+                item["reserved_usd"] += per_model * Decimal(
+                    budget["config"]["reserve_per_request_usd"]
+                )
+            if endpoint["credential_configured"] is False:
+                blockers.append(f"{name}: configure the host credential")
+            for task in tasks:
+                reference = ReplaySession(task)
+                for call in task["calls"]:
+                    reference.step({"tool": call["name"], "arguments": call["arguments"]})
+                if (
+                    sum(len(m["content"]) for m in reference.messages)
+                    > endpoint["config"]["limits"]["max_input_chars"]
+                ):
+                    blockers.append(
+                        f"{name}: recorded context exceeds the endpoint conversation limit"
+                    )
+                    break
+        for name, item in reservations.items():
+            if not item["enabled"] or item["reserved_usd"] > Decimal(item["available_usd"]):
+                blockers.append(
+                    f"{name}: paused or insufficient available funds for the full benchmark"
+                )
+            item["reserved_usd"] = str(item["reserved_usd"])
+        body = {
+            "environment_id": identifier,
+            "evidence_kind": manifest["evidence_kind"],
+            "spec": spec.model_dump(mode="json"),
+            "cases_per_model": len(tasks),
+            "maximum_model_requests": maximum,
+            "budgets": reservations,
+            "endpoint_digests": {e["config"]["name"]: e["digest"] for e in endpoints},
+            "blockers": blockers,
+            "model_requests_made": 0,
+        }
+        body["digest"] = sha(encode(body))
+        return body
+
+    def _save(self, report: dict):
+        with self.store.connection() as db:
+            db.execute(
+                "INSERT INTO environment_benchmarks VALUES (?,?) "
+                "ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+                (report["id"], json.dumps(report)),
+            )
+
+    def reports(self):
+        with self.store.connection() as db:
+            rows = db.execute(
+                "SELECT body FROM environment_benchmarks ORDER BY rowid DESC LIMIT 100"
+            ).fetchall()
+        return [self.report(json.loads(r["body"])["id"]) for r in rows]
+
+    def report(self, identifier: str):
+        with self.store.connection() as db:
+            row = db.execute(
+                "SELECT body FROM environment_benchmarks WHERE id=?", (identifier,)
+            ).fetchone()
+        if not row:
+            raise KeyError(identifier)
+        report = json.loads(row["body"])
+        accounting = dict(
+            reserved_attempts=0, pending=0, failed=0, completed=0, unknown=0, not_reserved=0
+        )
+        for request_id in report["request_ids"]:
+            try:
+                request = self.inference.request(request_id)
+            except KeyError:
+                accounting["not_reserved"] += 1
+                continue
+            accounting["reserved_attempts"] += 1
+            if request["status"] in accounting:
+                accounting[request["status"]] += 1
+        report["request_accounting"] = accounting
+        return report
+
+    def run(self, identifier: str, spec: EnvironmentBenchmark, run_id: str | None = None) -> dict:
+        plan = self.plan(identifier, spec)
+        if plan["blockers"]:
+            raise ValueError("Resolve the benchmark plan blockers before running")
+        tasks = self.artifacts.tasks(identifier, spec.split)[: spec.max_cases]
+        report = {
+            "id": str(uuid.UUID(run_id)) if run_id else str(uuid.uuid4()),
+            "created_at": now(),
+            "status": "incomplete",
+            "plan": plan,
+            "cases": [],
+            "request_ids": [],
+            "responses_received": 0,
+            "meaning": (
+                "Recorded-path benchmark; unrecorded actions are coverage gaps. "
+                "No automatic release or proof of live-system success."
+            ),
+        }
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute(
+                "SELECT 1 FROM environment_benchmarks WHERE id=?", (report["id"],)
+            ).fetchone():
+                raise Conflict(
+                    "Benchmark ID already used; inspect the saved report before retrying"
+                )
+            db.execute(
+                "INSERT INTO environment_benchmarks VALUES (?,?)",
+                (report["id"], json.dumps(report)),
+            )
+        started = time.monotonic()
+        stop = False
+        for name in spec.models:
+            for task in tasks:
+                session = ReplaySession(task)
+                row = {
+                    "model": name,
+                    "task_id": task["id"],
+                    "status": "pending",
+                    "passed": False,
+                    "requests": 0,
+                    "usage_complete": True,
+                    "tokens": 0,
+                    "estimated_token_cost_usd": "0",
+                }
+                report["cases"].append(row)
+                case_start = time.monotonic()
+                self._save(report)
+                for _ in range(len(task["calls"]) + 1):
+                    if time.monotonic() - started > 600:
+                        row["status"], stop = "run_deadline", True
+                        break
+                    request_id = str(uuid.uuid4())
+                    # Journal before dispatch; a crash can never become a completed comparison.
+                    report["request_ids"].append(request_id)
+                    self._save(report)
+                    try:
+                        result = self.inference.complete(
+                            ChatRequest(model=name, messages=session.messages), request_id
+                        )
+                    except (InferenceError, ValueError, OSError):
+                        row["status"], stop = "model_request_failed_or_blocked", True
+                        row["usage_complete"], row["estimated_token_cost_usd"] = False, None
+                        self._save(report)
+                        break
+                    row["requests"] += 1
+                    report["responses_received"] += 1
+                    if result["usage"] is None:
+                        row["usage_complete"] = False
+                    else:
+                        row["tokens"] += result["usage"]["total_tokens"]
+                    cost = result["faraday"]["estimated_token_cost_usd"]
+                    if cost is None or row["estimated_token_cost_usd"] is None:
+                        row["estimated_token_cost_usd"] = None
+                    else:
+                        row["estimated_token_cost_usd"] = str(
+                            Decimal(row["estimated_token_cost_usd"]) + Decimal(str(cost))
+                        )
+                    try:
+                        session.step(parse_action(result["choices"][0]["message"]["content"]))
+                    except (ValueError, TypeError, RecursionError):
+                        session.status = "invalid_action"
+                    row["status"] = session.status
+                    self._save(report)
+                    if session.status != "running":
+                        break
+                row["status"] = "step_limit" if row["status"] == "running" else row["status"]
+                row["passed"] = row["status"] == "passed"
+                row["elapsed_ms"] = round((time.monotonic() - case_start) * 1000, 3)
+                self._save(report)
+                if stop:
+                    break
+            if stop:
+                break
+        report["status"] = "stopped" if stop else "completed"
+        report["finished_at"] = now()
+        report["summary"] = [
+            {
+                "model": name,
+                "completed_cases": len(
+                    selected := [r for r in report["cases"] if r["model"] == name]
+                ),
+                "planned_cases": len(tasks),
+                "passed": sum(r["passed"] for r in selected),
+                "coverage_gaps": sum(r["status"] == "out_of_coverage" for r in selected),
+            }
+            for name in spec.models
+        ]
+        self._save(report)
+        return self.report(report["id"])

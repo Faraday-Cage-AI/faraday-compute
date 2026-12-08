@@ -128,3 +128,12 @@ All operational routes require bearer authentication and return `Cache-Control: 
 Static assets and OpenAPI documentation are public but contain no operator token. Studio's CSP uses
 only self-hosted scripts/styles and rejects framing. The workspace lists up to 200 artifacts and
 reports corruption and truncation; plan and learning lists are bounded at 200 by the existing API.
+
+## Workflow environments
+
+The **Environments** page prepares reviewed task or sequential chat/tool exports, separates business
+groups into train/dev/test, checks reference paths without model calls and compares registered
+endpoints under shared inference budgets. Each preview shows destinations, data policy references
+and conservative request holds. Reports survive reloads and separate coverage gaps from incorrect answers.
+SFT and workflow RL plan buttons prefill the training file and hash; compute setup can happen later.
+[Formats, protocols and limitations](workflow-environments.md).

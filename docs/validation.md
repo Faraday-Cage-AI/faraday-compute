@@ -225,3 +225,26 @@ model request, customer data, IAM grant, provisioning or GPU run was used for bu
 This establishes local admission/accounting behavior, not an AWS invoice cap, automated billing
 reconciliation, organization-wide authorization or a cheaper-than-provider performance claim.
 
+
+## Workflow environments (FC-32, 8 December 2026)
+
+Local verification: **300 tests passed** with optional training dependencies installed. This includes
+approved task/chat imports, group holdouts, immutable file checks, replay isolation, hidden references,
+coverage gaps, strict JSON rewards, dataset provenance, benchmark approval/idempotency, request holds,
+provider failures, interrupted reports and two real CPU `grpo_env` optimization steps. The token-budget
+check rejects a reviewed workflow that cannot fit before starting training. SFT/DPO/reward/learned-GRPO
+CPU tests remain passing. The randomly initialized tiny model establishes adapter compatibility only.
+
+Ruff lint/format, JavaScript syntax checks, `git diff --check` and wheel/sdist builds passed.
+Browser checks at 1440×1080 and 390×844 verified no horizontal page overflow, synthetic example and
+manual imports, reference-path checks, explicit destination/budget confirmation, comparison reports
+and prefilled training-only file/hash for a workflow RL draft. A loopback fixed-response fixture ran
+three dev tasks in six requests, retaining $0.60 of synthetic budget holds. It is not model-quality
+or provider-price evidence. No customer data, AWS calls, live system tools, GPU jobs or provisioning
+were used. CI without optional training dependencies skips the CPU model tests; local verification
+above includes them.
+
+Remaining boundaries: text-JSON benchmark wrappers differ from native TRL `act` tool calls, no
+live capture/connectors, no arbitrary code execution, no durable job resumption/cancellation, no
+representative pretrained-model or GPU qualification. Live-system success and cost advantage remain
+unproven. See [workflow environment guide](workflow-environments.md).
