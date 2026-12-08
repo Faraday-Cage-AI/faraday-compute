@@ -29,6 +29,13 @@ class Completion:
     finish_reason: str | None = None
 
 
+@dataclass(frozen=True)
+class CompletionSettings:
+    targets: tuple[Target, ...]
+    max_tokens: int
+    timeout_seconds: int
+
+
 def _identifier(value, limit=200):
     # Keep only bounded identifiers, never arbitrary provider metadata or error text.
     return (
@@ -58,7 +65,7 @@ def _token_detail(usage: dict, group: str, key: str, total_key: str) -> int | No
 
 
 class HTTPCompleter:
-    def __init__(self, spec: ComparisonSpec):
+    def __init__(self, spec: ComparisonSpec | CompletionSettings):
         self.spec = spec
         self.keys = {}
         for target in spec.targets:

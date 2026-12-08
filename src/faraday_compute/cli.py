@@ -10,6 +10,7 @@ from .cluster_cli import cluster
 from .config import Settings
 from .data import check_overlap, prepare_feedback, read_dataset
 from .decision_cli import decide
+from .inference_cli import inference
 from .learning_cli import learn
 from .models import spec_adapter
 from .provider_cli import providers
@@ -25,6 +26,7 @@ app.add_typer(data_app, name="data")
 app.add_typer(decide, name="decide")
 app.add_typer(cluster, name="cluster")
 app.add_typer(providers, name="providers")
+app.add_typer(inference, name="inference")
 
 
 def service() -> Service:

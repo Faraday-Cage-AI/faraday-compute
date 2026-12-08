@@ -4,6 +4,11 @@ This guide is for a trusted operator working inside a customer-approved private 
 No command in this repository provisions a VPC or cluster. Do not point the operator at an
 unrelated cluster: set and review the exact context before creating plans.
 
+AWS VPC/EKS is the first deployment target, per Datta's 7 December 2026 product decision.
+The Kubernetes contract remains reusable; broader cloud setup is deferred. For an initial model
+request without a new cluster, use [Bedrock inference](inference.md). AWS account bootstrap,
+role authentication, VPC/EKS provisioning and a real isolation/restore run remain open work.
+
 ## Required capabilities
 
 - A supported Kubernetes release with Pod Security admission, Jobs, RuntimeDefault seccomp,

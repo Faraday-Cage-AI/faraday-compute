@@ -30,6 +30,9 @@ MESSAGES = {
 # Only exact application-authored messages are retained for custom validators. Arbitrary
 # validator exception text may contain input, so unrecognized messages use a fixed fallback.
 SAFE_MESSAGES = {
+    "Start a new conversation or shorten the messages",
+    "End the conversation with a user message",
+    "Put system instructions first",
     "Use an explicit HTTP(S) endpoint without credentials, query or fragment",
     "Provider preset must use its documented HTTPS endpoint; use custom otherwise",
     "Use distinct model endpoints or model identifiers for comparison",

@@ -23,6 +23,11 @@ otherwise contact the maintainers privately without posting credentials or custo
   fixtures cannot activate guidance. Reports are written by the operator runner, not uploaded by API.
 - Portable exports use new owner-only directories and carry integrity hashes. API keys remain
   environment-only; comparison reports do not include raw requests, answers or credentials.
+- Inference destinations and credential-variable names are registered only through the host CLI.
+  The API accepts registered aliases, never arbitrary dispatch URLs. Durable request reservations
+  enforce lifetime attempt and local concurrency limits; duplicate IDs cannot dispatch twice.
+  Inference records omit conversation text and provider error bodies. Failed/unknown calls consume
+  allowance; missing usage is unknown. No automatic retries, redirect following or environment proxies.
 
 ## Limits to preserve
 
@@ -43,3 +48,6 @@ customer's TLS/service-mesh requirements before production use.
 No secrets, customer datasets, kubeconfigs, cloud credentials or real model weights belong in
 this public repository. Local state belongs in `.faraday/` or an external protected directory.
 API error messages may contain Kubernetes resource names; protect access and downstream logs.
+The shared operator token also permits inference against registered endpoints, even with Kubernetes
+apply disabled. Request limits are not a provider currency cap. Provider retention, AWS IAM roles,
+private-route qualification, scoped application credentials and metadata expiry need separate work.

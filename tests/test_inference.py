@@ -1,0 +1,370 @@
+import json
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+from fastapi.testclient import TestClient
+from typer.testing import CliRunner
+
+from faraday_compute.api import create_app
+from faraday_compute.cli import app
+from faraday_compute.inference import InferenceError, InferenceService
+from faraday_compute.inference_models import ChatRequest, InferenceEndpoint
+from faraday_compute.store import Conflict
+
+
+@pytest.fixture
+def wire(monkeypatch):
+    state = {"requests": [], "status": 200, "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
+    entered, release = threading.Event(), threading.Event()
+    release.set()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            state["requests"].append((self.path, body, self.headers["Authorization"]))
+            entered.set()
+            release.wait(5)
+            self.send_response(state["status"])
+            if state["status"] == 302:
+                self.send_header("Location", state["url"] + "/redirect")
+            self.send_header("Content-Type", "application/json")
+            self.send_header("x-request-id", "fixture-request")
+            self.end_headers()
+            payload = state.get(
+                "payload",
+                {
+                    "choices": [
+                        {
+                            "message": {"content": "private-answer-canary"},
+                            "finish_reason": state.get("finish_reason", "stop"),
+                        }
+                    ],
+                    "usage": state["usage"],
+                    "error": "provider-error-secret-canary",
+                },
+            )
+            self.wfile.write(json.dumps(payload).encode())
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    state.update(url=f"http://127.0.0.1:{server.server_port}/v1", entered=entered, release=release)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setenv("INFERENCE_TEST_KEY", "credential-secret-canary")
+    try:
+        yield state
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def config(wire, **changes):
+    return InferenceEndpoint.model_validate(
+        {
+            "name": "test-model",
+            "provider": "custom",
+            "base_url": wire["url"],
+            "model": "model-under-test",
+            "model_revision": "fixture-v1",
+            "api_key_env": "INFERENCE_TEST_KEY",
+            "data_policy_ref": "Synthetic test only",
+            "limits": {"max_requests": 2, "max_output_tokens": 64},
+            "pricing": {
+                "input_usd_per_million": 1,
+                "output_usd_per_million": 2,
+                "reviewed_on": "2026-12-07",
+                "source": "Synthetic fixture rates",
+            },
+            **changes,
+        }
+    )
+
+
+def request(**changes):
+    return ChatRequest.model_validate(
+        {
+            "model": "test-model",
+            "messages": [{"role": "user", "content": "  private-prompt-canary\n"}],
+            **changes,
+        }
+    )
+
+
+@pytest.fixture
+def connected(settings, wire):
+    service = InferenceService(settings)
+    service.register(config(wire))
+    with TestClient(create_app(settings)) as client:
+        client.headers["Authorization"] = f"Bearer {settings.token}"
+        yield service, client
+
+
+def test_text_inference_wire_usage_and_no_conversation_persistence(connected, wire, settings):
+    service, client = connected
+    key = str(uuid.uuid4())
+    response = client.post(
+        "/v1/chat/completions", json=request().model_dump(), headers={"Idempotency-Key": key}
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["id"] == response.headers["X-Faraday-Request-ID"] == key
+    assert response.headers["Cache-Control"] == "no-store"
+    assert result["choices"][0]["message"]["content"] == "private-answer-canary"
+    assert result["usage"]["total_tokens"] == 15
+    assert result["faraday"]["estimated_token_cost_usd"] == 0.00002
+    assert result["faraday"]["provider_request_id"] == "fixture-request"
+    route, body, authorization = wire["requests"][0]
+    assert route == "/v1/chat/completions"
+    assert body["model"] == "model-under-test" and body["max_tokens"] == 64
+    assert body["messages"][0]["content"] == "  private-prompt-canary\n"
+    assert authorization == "Bearer credential-secret-canary"
+    assert client.get(f"/v1/inference/requests/{key}").json()["status"] == "completed"
+    assert service.endpoint("test-model")["requests_remaining"] == 1
+    for file in settings.data_dir.rglob("*"):
+        if file.is_file():
+            contents = file.read_bytes()
+            for secret in (
+                b"private-prompt-canary",
+                b"private-answer-canary",
+                b"credential-secret-canary",
+                b"provider-error-secret-canary",
+            ):
+                assert secret not in contents
+
+
+def test_duplicate_ids_and_lifetime_allowance_survive_new_service(connected, wire, settings):
+    service, client = connected
+    key = str(uuid.uuid4())
+    service.complete(request(), key)
+    duplicate = client.post(
+        "/v1/chat/completions", json=request().model_dump(), headers={"Idempotency-Key": key}
+    )
+    assert duplicate.status_code == 409 and len(wire["requests"]) == 1
+    fresh = InferenceService(settings)
+    fresh.complete(request())
+    response = client.post("/v1/chat/completions", json=request().model_dump())
+    assert response.status_code == 429 and len(wire["requests"]) == 2
+    assert fresh.endpoint("test-model")["requests_remaining"] == 0
+
+
+def test_concurrent_reservation_across_service_instances(connected, wire, settings):
+    service, _ = connected
+    wire["release"].clear()
+    other = InferenceService(settings)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        future = pool.submit(service.complete, request())
+        try:
+            assert wire["entered"].wait(3)
+            with pytest.raises(InferenceError, match="in flight") as error:
+                other.complete(request())
+            assert error.value.status == 429
+            assert len(wire["requests"]) == 1
+            assert other.endpoint("test-model")["pending"] == 1
+        finally:
+            wire["release"].set()
+        assert future.result()["faraday"]["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    "status,payload",
+    [
+        (500, None),
+        (302, None),
+        (200, {"choices": []}),
+        (
+            200,
+            {
+                "choices": [{"message": {"content": "secret-canary"}}],
+                "usage": {"prompt_tokens": -1},
+            },
+        ),
+    ],
+)
+def test_failed_attempt_is_counted_once_and_errors_redacted(connected, wire, status, payload):
+    service, client = connected
+    wire["status"] = status
+    if payload is not None:
+        wire["payload"] = payload
+    response = client.post("/v1/chat/completions", json=request().model_dump())
+    assert response.status_code == 502 and "canary" not in response.text
+    record = service.request(response.json()["request_id"])
+    assert record["status"] == "failed" and record["usage"] is None
+    assert record["estimated_token_cost_usd"] is None
+    assert service.endpoint("test-model")["requests_remaining"] == 1
+    assert len(wire["requests"]) == 1
+
+
+@pytest.mark.parametrize("usage", [None, {}, {"prompt_tokens": 10}])
+def test_missing_usage_never_looks_free(connected, wire, usage):
+    service, _ = connected
+    wire["usage"] = usage
+    result = service.complete(request())
+    assert result["usage"] is None and result["faraday"]["estimated_token_cost_usd"] is None
+
+
+def test_output_truncation_is_preserved(connected, wire):
+    wire["finish_reason"] = "length"
+    result = connected[0].complete(request())
+    assert result["choices"][0]["finish_reason"] == "length"
+    assert result["faraday"]["finish_reason"] == "length"
+
+
+def test_missing_key_and_disabled_endpoints_do_not_dispatch(connected, wire, monkeypatch):
+    service, client = connected
+    monkeypatch.delenv("INFERENCE_TEST_KEY")
+    response = client.post("/v1/chat/completions", json=request().model_dump())
+    assert response.status_code == 503
+    assert service.requests() == []
+    monkeypatch.setenv("INFERENCE_TEST_KEY", "credential-secret-canary")
+    service.set_enabled("test-model", False)
+    assert client.get("/v1/models").json()["data"] == []
+    assert client.post("/v1/chat/completions", json=request().model_dump()).status_code == 403
+    service.set_enabled("test-model", True)
+    assert service.endpoint("test-model")["requests_remaining"] == 2
+    assert not wire["requests"]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"stream": True},
+        {"tools": []},
+        {"base_url": "http://unapproved.test/v1"},
+        {"api_key_env": "OTHER_SECRET"},
+        {"max_tokens": 65},
+        {"messages": [{"role": "assistant", "content": "private-prompt-canary"}]},
+        {"messages": [{"role": "user", "content": "x"}] * 21},
+        {"messages": [{"role": "user", "content": "x" * 16001}]},
+    ],
+)
+def test_input_contract_rejected_before_dispatch(connected, wire, changes):
+    service, client = connected
+    response = client.post("/v1/chat/completions", json={**request().model_dump(), **changes})
+    assert response.status_code == 422
+    assert "private-prompt-canary" not in response.text
+    assert service.requests() == [] and not wire["requests"]
+
+
+def test_configuration_is_preview_only_and_auth_required(connected, wire, settings):
+    service, client = connected
+    setup = {
+        "name": "new-model",
+        "provider": "custom",
+        "model": "fixture",
+        "model_revision": "v1",
+        "base_url": wire["url"],
+        "api_key_env": "INFERENCE_TEST_KEY",
+        "data_policy_ref": "synthetic",
+    }
+    response = client.post("/v1/inference/configuration", json=setup)
+    assert response.status_code == 200 and response.json()["limits"]["max_requests"] == 20
+    assert len(service.endpoints()) == 1 and not wire["requests"]
+    assert "credential-secret-canary" not in response.text
+    assert client.post("/v1/inference/endpoints", json=response.json()).status_code == 405
+    client.headers.pop("Authorization")
+    for route in ("/v1/models", "/v1/inference/endpoints", "/v1/inference/requests"):
+        assert client.get(route).status_code == 401
+    for route, body in (
+        ("/v1/chat/completions", request().model_dump()),
+        ("/v1/inference/configuration", setup),
+    ):
+        assert client.post(route, json=body).status_code == 401
+    assert not wire["requests"]
+
+
+def test_oversized_body_and_bad_request_id_prevent_dispatch(connected, wire):
+    _, client = connected
+    response = client.post("/v1/chat/completions", content=b"x" * 2097153)
+    assert response.status_code == 413
+    assert (
+        client.post(
+            "/v1/chat/completions",
+            json=request().model_dump(),
+            headers={"Idempotency-Key": "secret-canary"},
+        ).status_code
+        == 422
+    )
+    assert not wire["requests"]
+
+
+def test_bedrock_configuration_uses_explicit_region_and_native_contract(connected, wire):
+    service, client = connected
+    setup = {
+        "name": "bedrock-trial",
+        "provider": "bedrock",
+        "region": "us-east-1",
+        "model": "operator-selected-model",
+        "model_revision": "reviewed-v1",
+        "data_policy_ref": "Synthetic configuration review",
+        "temperature": None,
+    }
+    response = client.post("/v1/inference/configuration", json=setup)
+    assert response.status_code == 200
+    endpoint = InferenceEndpoint.model_validate(response.json())
+    assert endpoint.base_url == "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1"
+    assert endpoint.api_key_env == "AWS_BEARER_TOKEN_BEDROCK"
+    assert endpoint.completion_limit_parameter == "max_completion_tokens"
+    assert endpoint.temperature is None
+    setup.pop("region")
+    assert client.post("/v1/inference/configuration", json=setup).status_code == 422
+    assert len(service.endpoints()) == 1 and not wire["requests"]
+
+
+def test_pending_recovery_never_refunds_allowance(connected, wire, settings):
+    service, _ = connected
+    key = str(uuid.uuid4())
+    service._reserve(config(wire), key, 64)
+    recovered = InferenceService(settings)
+    assert recovered.endpoint("test-model")["pending"] == 1
+    result = recovered.acknowledge_unknown(key)
+    assert result["status"] == "unknown" and result["usage"] is None
+    assert recovered.endpoint("test-model")["pending"] == 0
+    assert recovered.endpoint("test-model")["requests_remaining"] == 1
+    with pytest.raises(Conflict):
+        recovered.acknowledge_unknown(key)
+    with pytest.raises(InferenceError, match="already used"):
+        recovered.complete(request(), key)
+    assert not wire["requests"]
+
+
+def test_immutable_configuration_and_digest(connected, wire):
+    service, _ = connected
+    with pytest.raises(Conflict, match="immutable"):
+        service.register(config(wire))
+    with service.store.connection() as db:
+        row = db.execute("SELECT body FROM inference_endpoints").fetchone()
+        body = json.loads(row["body"])
+        body["config"]["limits"]["max_requests"] = 100
+        db.execute("UPDATE inference_endpoints SET body=?", (json.dumps(body),))
+    with pytest.raises(Conflict, match="integrity"):
+        service.complete(request())
+    assert not wire["requests"]
+
+
+def test_cli_register_preview_and_ask(settings, wire, tmp_path, monkeypatch):
+    monkeypatch.setenv("FARADAY_DATA_DIR", str(settings.data_dir))
+    runner = CliRunner()
+    file = tmp_path / "endpoint.json"
+    file.write_text(config(wire).model_dump_json())
+    assert runner.invoke(app, ["inference", "register", str(file)]).exit_code == 0
+    prompt = tmp_path / "prompt.txt"
+    prompt.write_text("private-prompt-canary")
+    args = ["inference", "ask", "test-model", "--input-file", str(prompt)]
+    preview = runner.invoke(app, [*args, "--dry-run"])
+    assert preview.exit_code == 0 and not wire["requests"]
+    assert "private-prompt-canary" not in preview.output
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0 and len(wire["requests"]) == 1
+    assert json.loads(result.output)["choices"][0]["message"]["content"] == "private-answer-canary"
+    assert runner.invoke(app, ["inference", "disable", "test-model"]).exit_code == 0
+    assert runner.invoke(app, args).exit_code == 1 and len(wire["requests"]) == 1
+    file.write_text('{"name": "private-prompt-canary!"}')
+    invalid = runner.invoke(app, ["inference", "register", str(file)])
+    assert invalid.exit_code == 1 and "private-prompt-canary" not in invalid.output

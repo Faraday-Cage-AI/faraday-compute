@@ -15,8 +15,10 @@ lessons across model endpoints, and export the knowledge and a standalone runtim
 uses Python's standard library and works without a Faraday server. Lessons are authored and
 reviewed by people; automatic lesson discovery and learning from business outcomes are future work.
 
-The underlying stack also provides TRL/PEFT post-training, vLLM serving, and cloud-neutral Kubernetes
-plans. Model providers are explicit operator choices. There is no Faraday-hosted inference gateway.
+The underlying stack also provides TRL/PEFT post-training, vLLM serving and Kubernetes plans.
+AWS is the first deployment target: start inference with Bedrock, then qualify private models on EKS.
+Broader cloud setup is deferred. The operator-hosted API calls explicitly registered destinations;
+there is no Faraday-hosted inference service.
 Apache 2.0.
 
 **Status: working developer foundation.** The bundled quoting demo uses deterministic fixtures;
@@ -41,6 +43,18 @@ lessons, provenance, SFT/DPO data and a standalone runtime. It needs no GPU, API
 It leaves the capability in draft; fixture results cannot activate it.
 
 [Learning guide: connect real model endpoints and qualify a workflow](docs/company-learning.md).
+
+## Use a model
+
+Open **Inference** in Studio, add an Amazon Bedrock or private AWS endpoint, then register the
+downloaded configuration once on the operator host. Choose the model and chat, or call
+`POST /v1/chat/completions` from your application. CLI users can start with
+`uv run faraday inference ask MODEL_NAME --input-file prompt.txt --dry-run`.
+
+Destinations and limits are operator-controlled. Each attempted call consumes the configured
+allowance; requests are never automatically retried. Conversations stay in tab memory; the ledger
+stores metadata without prompts or answers. Token costs remain unknown unless complete usage and
+operator prices are available. [AWS setup, API examples and limits](docs/inference.md).
 
 ## Start with company data
 
@@ -148,7 +162,8 @@ flowchart LR
 ```
 
 Run one installation per customer. The API is for trusted operators with Kubernetes permissions.
-It is not a shared SaaS endpoint. Customer applications call model endpoints directly.
+It is not a shared SaaS endpoint. Trusted backend applications can use the bounded inference API;
+scoped application credentials are not implemented. Applications can also call model endpoints directly.
 Data upload and artifact storage stay on the customer-run instance. There is no Faraday-hosted
 inference gateway or outbound heartbeat.
 
