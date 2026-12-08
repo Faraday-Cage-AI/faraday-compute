@@ -16,6 +16,7 @@ const names = {
   training: "Training",
   evals: "Evaluations",
   models: "Models",
+  inference: "Inference",
   reviews: "Reviews",
   deployment: "Deployment",
   developer: "Developer tools",
@@ -27,6 +28,7 @@ const icons = {
   training: '<path d="m12 3-8 5 8 5 8-5-8-5ZM4 12l8 5 8-5M4 16l8 5 8-5"/>',
   evals: '<path d="M5 3h14v18H5zM8 8l1 1 2-2M13 8h3M8 14l1 1 2-2M13 14h3"/>',
   models: '<path d="m12 3 9 5v9l-9 5-9-5V8l9-5Zm0 9 9-4M12 12 3 8M12 12v10"/>',
+  inference: '<path d="M4 4h16v12H9l-5 4V4Z"/><path d="m9 8 3 2-3 2m5 0h2"/>',
   reviews:
     '<rect x="4" y="3" width="16" height="18" rx="3"/><path d="m8 12 3 3 5-6"/>',
   deployment:
@@ -58,6 +60,9 @@ const state = {
   policies: [],
   scorecards: [],
   profiles: [],
+  endpoints: [],
+  inferenceRequests: [],
+  inference: newInferenceState(),
   providerConfiguration: null,
   providerDraft: null,
   schemas: {},
@@ -80,16 +85,17 @@ async function api(path, options = {}) {
   if (!state.token) throw new Error("Connect to this instance first.");
   const epoch = state.epoch;
   let response;
+  const { timeoutMs = 30000, ...fetchOptions } = options;
   try {
     response = await fetch(path, {
-      ...options,
+      ...fetchOptions,
       headers: {
         Authorization: `Bearer ${state.token}`,
         "Content-Type": "application/json",
         ...options.headers,
       },
       cache: "no-store",
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
     throw new Error(
@@ -118,6 +124,7 @@ async function api(path, options = {}) {
             : `Request failed (${response.status}).`,
     );
     error.fields = Array.isArray(detail) ? detail : [];
+    error.requestId = body.request_id;
     throw error;
   }
   const result = await (options.blob ? response.blob() : response.json());
@@ -457,6 +464,8 @@ function deploymentPage() {
   );
 }
 const snippets = {
+  inference:
+    "uv run faraday inference register endpoint.json\nuv run faraday inference ask my-model --input-file prompt.txt --dry-run\nuv run faraday inference ask my-model --input-file prompt.txt\nuv run faraday inference requests",
   quickstart: "uv sync --locked --dev\nuv run faraday studio",
   sources:
     "uv run faraday data snapshot source.yaml\nuv run faraday data build dataset.yaml\nuv run faraday data verify datasets DATASET_SHA256",
@@ -481,10 +490,11 @@ function developerPage() {
     heading(
       "Developer tools",
       "CLI commands, API reference and local utilities.",
-      button("Set up model providers", "provider-setup") +
+      button("Try inference", "page", 'data-id="inference"') +
+        button("Set up model providers", "provider-setup") +
         '<a class="secondary" href="/docs" target="_blank" rel="noreferrer">API reference ↗</a>',
     ) +
-    `<div class="two-col equal"><div>${codeCard("Start Studio", "quickstart", "Set FARADAY_API_TOKEN before starting the server.")}${codeCard("Import local sources", "sources", "Use a source config for committed Git content, document folders or larger ERP exports.")}${codeCard("Check local datasets", "checks", "Validate records, detect prompt overlap and prepare approved feedback.")}</div><div>${codeCard("Compare model endpoints", "compare", "Set credentials on the CLI host. Preview destinations and request limits before approving the comparison.")}${codeCard("Export a lesson set", "export", "The export includes a standalone runtime, reviewed examples and file hashes.")}${codeCard("Use the API", "api", "The CLI and Studio share the same plan store. API requests require the instance token.")}</div></div><p class="inline-note">Local file access, endpoint execution and offline demos stay in the CLI. Studio supports the saved records and existing operator API.</p>`
+    `<div class="two-col equal"><div>${codeCard("Start Studio", "quickstart", "Set FARADAY_API_TOKEN before starting the server.")}${codeCard("Import local sources", "sources", "Use a source config for committed Git content, document folders or larger ERP exports.")}${codeCard("Check local datasets", "checks", "Validate records, detect prompt overlap and prepare approved feedback.")}</div><div>${codeCard("Run inference", "inference", "Register a reviewed endpoint, then preview or send a prompt. The same limits apply in Studio and the API.")}${codeCard("Compare model endpoints", "compare", "Set credentials on the CLI host. Preview destinations and request limits before approving the comparison.")}${codeCard("Export a lesson set", "export", "The export includes a standalone runtime, reviewed examples and file hashes.")}${codeCard("Use the API", "api", "The CLI and Studio share the same plan store. API requests require the instance token.")}</div></div><p class="inline-note">Local file access, batch evaluations and offline demos use the CLI. Studio and the operator API also support bounded text inference.</p>`
   );
 }
 function render() {
@@ -533,6 +543,7 @@ function render() {
       training: () => workloadPage("training"),
       evals: () => workloadPage("evaluation"),
       models: () => workloadPage("model"),
+      inference: inferencePage,
       reviews: reviewsPage,
       deployment: deploymentPage,
       developer: developerPage,
@@ -550,6 +561,8 @@ async function refresh() {
     policies,
     scorecards,
     profiles,
+    endpoints,
+    inferenceRequests,
     schema,
   ] = await Promise.all([
     api("/v1/data/workspace"),
@@ -561,6 +574,8 @@ async function refresh() {
     api("/v1/decisions/policies"),
     api("/v1/decisions/scorecards"),
     api("/v1/cluster/profiles"),
+    api("/v1/inference/endpoints"),
+    api("/v1/inference/requests"),
     Object.keys(state.schemas).length
       ? Promise.resolve(null)
       : api("/openapi.json"),
@@ -576,6 +591,8 @@ async function refresh() {
     policies,
     scorecards,
     profiles,
+    endpoints,
+    inferenceRequests,
     updated: Date.now(),
   });
   if (schema) state.schemas = schema.components.schemas;
@@ -802,6 +819,7 @@ function openForm(
   const form = $("#action-form");
   delete form.dataset.planKind;
   delete form.dataset.providerSetup;
+  delete form.dataset.inferenceSetup;
   form.reset();
   form.querySelector(".form-error").textContent = "";
   $("#action-title").textContent = title;
@@ -2316,8 +2334,13 @@ document.addEventListener("click", async (event) => {
       notify("Command copied.");
       return;
     }
+    if (action === "inference-sample") {
+      showInferenceSample();
+      return;
+    }
     if (!requireConnection()) return;
     b.disabled = true;
+    if (action.startsWith("inference-")) await inferenceAction(action, b);
     if (action === "import") {
       $("#import-form .form-error").textContent = "";
       $("#import-dialog").showModal();
@@ -2486,6 +2509,9 @@ function disconnect() {
     policies: [],
     scorecards: [],
     profiles: [],
+    endpoints: [],
+    inferenceRequests: [],
+    inference: newInferenceState(),
     providerConfiguration: null,
     providerDraft: null,
     selected: null,

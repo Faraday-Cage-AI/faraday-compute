@@ -1,0 +1,270 @@
+"""Single-installation inference with immutable destinations and durable dispatch limits."""
+
+import json
+import os
+import time
+import urllib.error
+import uuid
+
+from .config import Settings
+from .inference_models import ChatRequest, InferenceEndpoint
+from .learning import LearningService
+from .portability import CompletionSettings, HTTPCompleter
+from .portable_runtime import content_digest
+from .store import Conflict, now
+
+
+class InferenceError(ValueError):
+    def __init__(self, status: int, message: str, request_id: str | None = None):
+        self.status = status
+        self.request_id = request_id
+        super().__init__(message)
+
+
+class InferenceService:
+    def __init__(self, settings: Settings):
+        self.learning = LearningService(settings)  # Existing tenant-owner boundary.
+        self.store = self.learning.store
+        with self.store.connection() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS inference_endpoints (
+                    name TEXT PRIMARY KEY, enabled INTEGER NOT NULL, body TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS inference_requests (
+                    id TEXT PRIMARY KEY, endpoint TEXT NOT NULL,
+                    status TEXT NOT NULL, body TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS inference_endpoint_requests
+                    ON inference_requests(endpoint, status);
+            """)
+
+    def register(self, endpoint: InferenceEndpoint) -> dict:
+        # Local CLI only. No API write route can add or alter a dispatch destination.
+        config = endpoint.model_dump(mode="json")
+        body = {"config": config, "digest": content_digest(config), "created_at": now()}
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute(
+                "SELECT 1 FROM inference_endpoints WHERE name=?", (endpoint.name,)
+            ).fetchone():
+                raise Conflict(
+                    "Endpoint names are immutable. Use a new name for a new configuration."
+                )
+            db.execute(
+                "INSERT INTO inference_endpoints VALUES (?, 1, ?)",
+                (endpoint.name, json.dumps(body)),
+            )
+        return self.endpoint(endpoint.name)
+
+    @staticmethod
+    def _describe(db, row) -> dict:
+        body = json.loads(row["body"])
+        config = InferenceEndpoint.model_validate(body["config"])
+        if content_digest(body["config"]) != body["digest"]:
+            raise Conflict("Endpoint configuration failed its integrity check")
+        counts = db.execute(
+            "SELECT COUNT(*) AS used, COALESCE(SUM(status='pending'), 0) AS pending "
+            "FROM inference_requests WHERE endpoint=?",
+            (config.name,),
+        ).fetchone()
+        return {
+            **body,
+            "enabled": bool(row["enabled"]),
+            "requests_used": counts["used"],
+            "pending": counts["pending"],
+            "requests_remaining": max(0, config.limits.max_requests - counts["used"]),
+            "credential_configured": bool(os.getenv(config.api_key_env, "")),
+        }
+
+    def endpoint(self, name: str) -> dict:
+        with self.store.connection() as db:
+            db.execute("BEGIN")
+            row = db.execute("SELECT * FROM inference_endpoints WHERE name=?", (name,)).fetchone()
+            if row is None:
+                raise KeyError(name)
+            return self._describe(db, row)
+
+    def endpoints(self) -> list[dict]:
+        with self.store.connection() as db:
+            db.execute("BEGIN")
+            rows = db.execute(
+                "SELECT * FROM inference_endpoints ORDER BY rowid DESC LIMIT 200"
+            ).fetchall()
+            return [self._describe(db, row) for row in rows]
+
+    def set_enabled(self, name: str, enabled: bool) -> dict:
+        with self.store.connection() as db:
+            changed = db.execute(
+                "UPDATE inference_endpoints SET enabled=? WHERE name=?", (enabled, name)
+            )
+            if changed.rowcount != 1:
+                raise KeyError(name)
+        return self.endpoint(name)
+
+    def requests(self) -> list[dict]:
+        with self.store.connection() as db:
+            rows = db.execute(
+                "SELECT body FROM inference_requests ORDER BY rowid DESC LIMIT 50"
+            ).fetchall()
+        return [json.loads(row["body"]) for row in rows]
+
+    def request(self, request_id: str) -> dict:
+        with self.store.connection() as db:
+            row = db.execute(
+                "SELECT body FROM inference_requests WHERE id=?", (request_id,)
+            ).fetchone()
+        if row is None:
+            raise KeyError(request_id)
+        return json.loads(row["body"])
+
+    def acknowledge_unknown(self, request_id: str) -> dict:
+        # Explicit operator recovery after checking that the old runner has stopped.
+        self._settle(
+            request_id, status="unknown", error="operator_acknowledged", acknowledged_at=now()
+        )
+        return self.request(request_id)
+
+    def _reserve(self, endpoint: InferenceEndpoint, request_id: str, output_limit: int):
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM inference_requests WHERE id=?", (request_id,)).fetchone():
+                raise InferenceError(
+                    409,
+                    "This request ID was already used. Inspect its outcome before sending again.",
+                    request_id,
+                )
+            row = db.execute(
+                "SELECT * FROM inference_endpoints WHERE name=?", (endpoint.name,)
+            ).fetchone()
+            profile = self._describe(db, row)
+            if not profile["enabled"]:
+                raise InferenceError(403, "This endpoint is disabled.")
+            if not profile["requests_remaining"]:
+                raise InferenceError(
+                    429,
+                    "This endpoint has used its request allowance. Review usage with the operator.",
+                )
+            if profile["pending"] >= endpoint.limits.max_concurrency:
+                raise InferenceError(
+                    429,
+                    "This model already has its allowed requests in flight. Check recent requests.",
+                )
+            body = {
+                "id": request_id,
+                "endpoint": endpoint.name,
+                "endpoint_digest": profile["digest"],
+                "status": "pending",
+                "started_at": now(),
+                "max_output_tokens": output_limit,
+                "usage": None,
+                "estimated_token_cost_usd": None,
+                "elapsed_ms": None,
+            }
+            db.execute(
+                "INSERT INTO inference_requests VALUES (?, ?, 'pending', ?)",
+                (request_id, endpoint.name, json.dumps(body)),
+            )
+
+    def _settle(self, request_id: str, **detail):
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT body FROM inference_requests WHERE id=? AND status='pending'", (request_id,)
+            ).fetchone()
+            if row is None:
+                raise Conflict("Request is missing or already finalized")
+            body = {**json.loads(row["body"]), **detail, "finished_at": now()}
+            db.execute(
+                "UPDATE inference_requests SET status=?, body=? WHERE id=?",
+                (body["status"], json.dumps(body), request_id),
+            )
+
+    def preview(self, request: ChatRequest) -> dict:
+        profile = self.endpoint(request.model)
+        endpoint = InferenceEndpoint.model_validate(profile["config"])
+        length = sum(len(message.content) for message in request.messages)
+        tokens = request.max_tokens or endpoint.limits.max_output_tokens
+        if length > endpoint.limits.max_input_chars:
+            raise InferenceError(
+                422,
+                "The conversation is too long for this endpoint. Start a new chat or shorten it.",
+            )
+        if tokens > endpoint.limits.max_output_tokens:
+            raise InferenceError(422, "Reduce the output token limit to this endpoint's maximum.")
+        return {
+            "endpoint": profile,
+            "input_characters": length,
+            "max_output_tokens": tokens,
+            "provider_requests_made": 0,
+        }
+
+    def complete(self, request: ChatRequest, request_id: str | None = None) -> dict:
+        request_id = str(uuid.UUID(request_id)) if request_id else str(uuid.uuid4())
+        preview = self.preview(request)
+        endpoint = InferenceEndpoint.model_validate(preview["endpoint"]["config"])
+        try:
+            complete = HTTPCompleter(
+                CompletionSettings(
+                    (endpoint,), preview["max_output_tokens"], endpoint.limits.timeout_seconds
+                )
+            )
+        except ValueError:
+            raise InferenceError(
+                503, "The endpoint credential is missing or invalid on the operator host."
+            ) from None
+        self._reserve(endpoint, request_id, preview["max_output_tokens"])
+        started = time.perf_counter()
+        try:
+            response = complete(endpoint, [message.model_dump() for message in request.messages])
+        except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+            self._settle(
+                request_id,
+                status="failed",
+                error=type(exc).__name__,
+                elapsed_ms=round((time.perf_counter() - started) * 1000, 3),
+            )
+            raise InferenceError(
+                502,
+                "The model request did not return a valid text response. "
+                "Usage may be unknown; no automatic retry was made.",
+                request_id,
+            ) from None
+        usage = (
+            {
+                "prompt_tokens": response.prompt_tokens,
+                "completion_tokens": response.completion_tokens,
+                "total_tokens": response.prompt_tokens + response.completion_tokens,
+            }
+            if response.usage_reported
+            else None
+        )
+        cost = None
+        if usage is not None and endpoint.pricing is not None:
+            cost = (
+                response.prompt_tokens * endpoint.pricing.input_usd_per_million
+                + response.completion_tokens * endpoint.pricing.output_usd_per_million
+            ) / 1_000_000
+        self._settle(
+            request_id,
+            status="completed",
+            usage=usage,
+            estimated_token_cost_usd=cost,
+            elapsed_ms=round((time.perf_counter() - started) * 1000, 3),
+            finish_reason=response.finish_reason,
+            provider_request_id=response.request_id,
+        )
+        return {
+            "id": request_id,
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": endpoint.name,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": response.text},
+                    "finish_reason": response.finish_reason,
+                }
+            ],
+            "usage": usage,
+            "faraday": self.request(request_id),
+        }

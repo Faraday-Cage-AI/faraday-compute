@@ -160,3 +160,24 @@ affected field and focuses it; duplicate names show “Each model needs a unique
 Lint, formatting, JavaScript syntax and package builds passed. Domain conflict and operational
 error handlers retain their existing behavior; this change is scoped to schema validation.
 
+# Interactive inference
+
+December 7, 2026, FC-28: **216 local tests passed**, including optional CPU training. Twenty-six
+new cases cover real local HTTP text transport, preserved whitespace, authentication, immutable
+destinations, digest checks, missing keys, disabled endpoints, duplicate IDs, durable lifetime
+allowances, cross-instance concurrency, interruption recovery, schema/body limits, token ceilings,
+unknown usage, output truncation, failure accounting, CLI previews and Bedrock configuration.
+Stored files are checked for synthetic prompt, answer, credential and provider-error canaries.
+Ruff lint/format, both JavaScript syntax checks and wheel/source builds passed.
+
+Browser checks verified the Bedrock default, region-specific URL and credential-variable name,
+review/edit draft retention, downloaded endpoint validation, connection/refresh, a complete local
+HTTP fixture response, disabled Send while pending, keyboard submission, usage/allowance display,
+failed-request draft recovery, metadata inspection, new-chat clearing and disconnect/reload clearing.
+The 390px mobile viewport kept the document at 390px. Temporary viewport overrides were reset.
+The fixture explicitly labels its answer simulated and its prices synthetic; it is not an LLM.
+
+No AWS inference request, customer data, cloud provisioning or GPU execution was used. Bedrock
+account/region/model access, IAM roles, VPC routing, real model quality and provider billing are not
+qualified by these tests. Text inference is non-streaming; tools and multimodal input are rejected.
+

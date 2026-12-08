@@ -4,6 +4,12 @@ Goal: make useful custom models easy to build, inexpensive to operate and owned 
 including private training and inference in customer infrastructure. The initial scope is one bounded
 workflow through the complete lifecycle, with ERP, code and documents as its inputs.
 
+Per Datta, product chat, 7 December 2026, AWS is now the first cloud target. Inference onboarding
+starts with Bedrock; private owned-model training/serving targets AWS VPC/EKS. Keep reusable endpoint
+and Kubernetes contracts, but defer GCP/Azure/on-premises setup and compatibility qualification.
+The [inference workspace](inference.md) supplies bounded operator-hosted text calls; AWS account,
+IAM-role, VPC/EKS provisioning and private-network verification are still separate deliverables.
+
 The product advantage we should test is **company expertise that improves measured work and survives
 model changes**, with a simple private deployment and ownership handoff. Generic fine-tuning and private
 hosting alone are established capabilities. Do not promise that a tuned model is always cheaper or better:
@@ -20,7 +26,7 @@ and dependencies. This document describes planned scope, not completed competito
 | P0, first | FC-2 | Local ERP/Git/docs snapshots and approved, group-separated train/dev/test data |
 | P0 | FC-3 | Fair quality, latency and total-cost comparison before choosing to tune |
 | P0 | FC-4 | Bounded SFT/DPO LoRA runs, checkpoints and portable model artifacts |
-| P0, alongside model work | FC-5 | Tested customer-VPC Kubernetes install and private network profile |
+| P0, alongside model work | FC-5 | Tested AWS customer-VPC/EKS install and private network profile |
 | P0 | FC-6–FC-7 | Private serving, explicit release gates, shadow/canary and rollback |
 | P0 | FC-8–FC-9 | Guided onboarding and one authorized workflow with measured results and export/restore |
 | P1 | FC-10–FC-13 | Live connectors, permission-aware context/tools, consented traces, expert review/graders |

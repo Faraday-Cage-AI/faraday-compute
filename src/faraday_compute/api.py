@@ -14,6 +14,8 @@ from .cluster import ClusterProfile, ClusterSetup, check_cluster
 from .config import Settings
 from .decision_api import decision_router
 from .decisions import DecisionService
+from .inference import InferenceError, InferenceService
+from .inference_api import InferenceBodyLimit, inference_router
 from .kubernetes import ClusterError
 from .learning import LearningService
 from .learning_api import learning_router
@@ -49,6 +51,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         description="Customer-owned model training, serving and evaluation. Trusted operator API.",
         dependencies=[Depends(authenticate)],
     )
+    api.add_middleware(InferenceBodyLimit)
 
     @api.middleware("http")
     async def studio_headers(request, call_next):
@@ -92,6 +95,14 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     @api.exception_handler(ClusterError)
     def cluster_error(_, exc):
         return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+    @api.exception_handler(InferenceError)
+    def inference_error(_, exc):
+        return JSONResponse(
+            status_code=exc.status,
+            content={"detail": str(exc), "request_id": exc.request_id},
+            headers={"X-Faraday-Request-ID": exc.request_id} if exc.request_id else {},
+        )
 
     @api.get("/healthz")
     def health():
@@ -160,6 +171,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         return service.release_check(model_id, evaluation_id, baseline_id)
 
     api.include_router(learning_router(LearningService(settings)))
+    api.include_router(inference_router(InferenceService(settings)))
     api.include_router(data_router(settings))
     api.include_router(decision_router(DecisionService(settings)))
     setup = ClusterSetup(settings)
