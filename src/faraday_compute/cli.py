@@ -12,6 +12,7 @@ from .data import check_overlap, prepare_feedback, read_dataset
 from .decision_cli import decide
 from .learning_cli import learn
 from .models import spec_adapter
+from .provider_cli import providers
 from .service import Service
 from .source_cli import data_app
 from .store import Conflict
@@ -23,6 +24,7 @@ app.add_typer(learn, name="learn")
 app.add_typer(data_app, name="data")
 app.add_typer(decide, name="decide")
 app.add_typer(cluster, name="cluster")
+app.add_typer(providers, name="providers")
 
 
 def service() -> Service:

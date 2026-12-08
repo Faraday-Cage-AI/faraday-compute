@@ -17,6 +17,8 @@ def test_studio_is_public_but_every_data_operation_requires_auth(settings):
         assert page.status_code == 200 and "Faraday Compute" in page.text
         assert settings.token not in page.text
         assert "script-src 'self'" in page.headers["content-security-policy"]
+        assert page.headers["cache-control"] == "no-cache"
+        assert client.get("/studio/studio.css?v=2").headers["cache-control"] == "no-cache"
         assert client.get("/studio/studio.js").status_code == 200
         assert client.get("/v1/data/workspace").status_code == 401
         assert client.post("/v1/data/demo").status_code == 401

@@ -16,6 +16,8 @@ from .kubernetes import ClusterError
 from .learning import LearningService
 from .learning_api import learning_router
 from .models import Approval, EvaluationSpec, ModelSpec, TrainingSpec
+from .provider_config import provider_catalog
+from .providers import ProviderComparison
 from .service import Service
 from .source_api import data_router
 from .store import Conflict
@@ -51,6 +53,8 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         if request.url.path.startswith("/v1/"):
             response.headers["Cache-Control"] = "no-store"
         if request.url.path.startswith("/studio"):
+            # Assets have stable names; revalidate them when the installed package changes.
+            response.headers["Cache-Control"] = "no-cache"
             response.headers["Content-Security-Policy"] = (
                 "default-src 'self'; script-src 'self'; style-src 'self'; "
                 "connect-src 'self'; img-src 'self' data:; object-src 'none'; "
@@ -83,6 +87,14 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     @api.post("/v1/plans", status_code=201)
     def create(spec: ModelSpec | EvaluationSpec | TrainingSpec):
         return service.create(spec)
+
+    @api.get("/v1/providers")
+    def providers():
+        return provider_catalog()
+
+    @api.post("/v1/providers/configuration")
+    def provider_configuration(body: ProviderComparison):
+        return body.configuration().model_dump(mode="json")
 
     @api.get("/v1/plans")
     def plans():

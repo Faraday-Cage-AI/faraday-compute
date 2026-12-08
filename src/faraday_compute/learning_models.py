@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .provider_config import Provider, validate_provider_url
+
 Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,62}$")]
 Text = Annotated[str, Field(min_length=1, max_length=32000)]
 Actor = Annotated[str, Field(min_length=1, max_length=160)]
@@ -125,6 +127,9 @@ class Target(Contract):
     model: Annotated[str, Field(min_length=1, max_length=200)]
     model_revision: Annotated[str | None, Field(min_length=1, max_length=200)] = None
     api_key_env: Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{0,100}$")]
+    provider: Provider = "custom"
+    completion_limit_parameter: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
+    temperature: Annotated[float | None, Field(ge=0, le=2, allow_inf_nan=False)] = 0.0
 
     @field_validator("base_url")
     @classmethod
@@ -142,6 +147,11 @@ class Target(Contract):
                 "Use an explicit HTTP(S) endpoint without credentials, query or fragment"
             )
         return value.rstrip("/")
+
+    @model_validator(mode="after")
+    def valid_provider(self):
+        validate_provider_url(self.provider, self.base_url)
+        return self
 
 
 class ComparisonSpec(Contract):

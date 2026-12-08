@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -20,6 +21,39 @@ class Completion:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     usage_reported: bool = False
+    request_id: str | None = None
+    response_model: str | None = None
+    cached_prompt_tokens: int | None = None
+    reasoning_tokens: int | None = None
+    finish_reason: str | None = None
+
+
+def _identifier(value, limit=200):
+    # Keep only bounded identifiers, never arbitrary provider metadata or error text.
+    return (
+        value
+        if isinstance(value, str)
+        and len(value) <= limit
+        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]*", value)
+        else None
+    )
+
+
+def _token_detail(usage: dict, group: str, key: str, total_key: str) -> int | None:
+    detail = usage.get(group)
+    if detail is None:
+        return None
+    if not isinstance(detail, dict):
+        raise ValueError("Invalid token usage details")
+    value = detail.get(key)
+    if value is not None and (
+        type(value) is not int
+        or value < 0
+        or value > 10**12
+        or (total_key in usage and value > usage[total_key])
+    ):
+        raise ValueError("Invalid token usage details")
+    return value
 
 
 class HTTPCompleter:
@@ -32,20 +66,24 @@ class HTTPCompleter:
                 raise ValueError(
                     f"Set {target.api_key_env} before starting any evaluation requests"
                 )
+            if key != key.strip() or any(ord(c) < 32 or ord(c) > 126 for c in key):
+                raise ValueError(f"Invalid credential format in {target.api_key_env}")
             self.keys[target.name] = key
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
     def __call__(self, target: Target, messages: list[dict]) -> Completion:
+        body = {
+            "model": target.model,
+            "messages": messages,
+            target.completion_limit_parameter: self.spec.max_tokens,
+        }
+        if target.temperature is not None:
+            body["temperature"] = target.temperature
+        if target.provider == "fireworks":
+            body["context_length_exceeded_behavior"] = "error"
         request = urllib.request.Request(
             target.base_url + "/chat/completions",
-            data=json.dumps(
-                {
-                    "model": target.model,
-                    "messages": messages,
-                    "temperature": 0,
-                    "max_tokens": self.spec.max_tokens,
-                }
-            ).encode(),
+            data=json.dumps(body).encode(),
             headers={
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {self.keys[target.name]}",
@@ -53,18 +91,42 @@ class HTTPCompleter:
         )
         with self.opener.open(request, timeout=self.spec.timeout_seconds) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
+            headers = getattr(response, "headers", {})
+            request_id = _identifier(headers.get("x-request-id")) or _identifier(
+                headers.get("x-amzn-requestid")
+            )
         if len(raw) > MAX_RESPONSE_BYTES:
             raise ValueError("Response exceeds limit")
         response = json.loads(raw)
+        if not isinstance(response, dict):
+            raise ValueError("Expected a completion object")
         text = response["choices"][0]["message"]["content"]
         if not isinstance(text, str):
             raise ValueError("Expected a text completion")
-        usage = response.get("usage") or {}
+        usage = response.get("usage")
+        if usage is None:
+            usage = {}
+        if not isinstance(usage, dict):
+            raise ValueError("Invalid token usage")
         prompt, completion = usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0)
-        if any(type(value) is not int or value < 0 for value in (prompt, completion)):
+        if any(
+            type(value) is not int or not 0 <= value <= 10**12 for value in (prompt, completion)
+        ):
             raise ValueError("Invalid token usage")
         return Completion(
-            text, prompt, completion, "prompt_tokens" in usage and "completion_tokens" in usage
+            text=text,
+            prompt_tokens=prompt,
+            completion_tokens=completion,
+            usage_reported="prompt_tokens" in usage and "completion_tokens" in usage,
+            request_id=request_id or _identifier(response.get("id")),
+            response_model=_identifier(response.get("model")),
+            cached_prompt_tokens=_token_detail(
+                usage, "prompt_tokens_details", "cached_tokens", "prompt_tokens"
+            ),
+            reasoning_tokens=_token_detail(
+                usage, "completion_tokens_details", "reasoning_tokens", "completion_tokens"
+            ),
+            finish_reason=_identifier(response["choices"][0].get("finish_reason")),
         )
 
 
@@ -98,12 +160,8 @@ def _summary(rows: list[dict], arm: str) -> dict:
     }
 
 
-def compare(
-    bundle: dict,
-    suite: EvaluationSuite,
-    spec: ComparisonSpec,
-    completer: Callable[[Target, list[dict]], Completion] | None = None,
-) -> dict:
+def validate_comparison(bundle: dict, suite: EvaluationSuite) -> tuple[dict, list[str]]:
+    """Validate the source and holdout before credentials or network activity are touched."""
     content = verify_bundle(bundle)
     if suite.workflow != content["workflow"]:
         raise ValueError("Evaluation suite belongs to a different workflow")
@@ -121,6 +179,86 @@ def compare(
     }
     covered = {lesson["correction_id"] for group in matches.values() for lesson in group}
     uncovered = sorted({lesson["correction_id"] for lesson in content["lessons"]} - covered)
+    return matches, uncovered
+
+
+def comparison_preview(
+    bundle: dict, suite: EvaluationSuite, spec: ComparisonSpec, max_requests: int = 2000
+) -> dict:
+    validate_comparison(bundle, suite)
+    if type(max_requests) is not int or not 1 <= max_requests <= 5000:
+        raise ValueError("Request ceiling must be between 1 and 5000")
+    request_count = 2 * len(suite.cases) * len(spec.targets)
+    plan = {
+        "schema_version": 1,
+        "capability_digest": bundle["digest"],
+        "suite_digest": content_digest(suite.model_dump()),
+        "comparison_digest": content_digest(spec.model_dump()),
+        "decision_policy_digest": spec.decision_policy_digest,
+        "evidence_kind": suite.evidence_kind,
+        "evaluation_split": suite.evaluation_split,
+        "cases": len(suite.cases),
+        "requests_planned": request_count,
+        "max_requests": max_requests,
+        "retries": 0,
+        "max_output_tokens_per_request": spec.max_tokens,
+        "timeout_seconds_per_request": spec.timeout_seconds,
+        "targets": [
+            {
+                "name": target.name,
+                "provider": target.provider,
+                "model": target.model,
+                "model_revision": target.model_revision,
+                "destination": target.base_url + "/chat/completions",
+                "credential_variable": target.api_key_env,
+                "requests_planned": 2 * len(suite.cases),
+                "completion_limit_parameter": target.completion_limit_parameter,
+                "temperature": target.temperature,
+                "encrypted_transport": target.base_url.startswith("https://"),
+            }
+            for target in spec.targets
+        ],
+        "data_sent": [
+            "System prompt and reference context",
+            "Evaluation inputs and case scope",
+            "Matching approved lessons in the with-lessons arm",
+        ],
+    }
+    # Approval binds inputs, destinations and limits, not the current presence/value of secrets.
+    digest = content_digest(plan)
+    missing = [t.api_key_env for t in spec.targets if not os.getenv(t.api_key_env, "")]
+    blocks = (["request_limit_exceeded"] if request_count > max_requests else []) + (
+        ["missing_credentials"] if missing else []
+    )
+    return {
+        **plan,
+        "plan_digest": digest,
+        "missing_credential_variables": sorted(set(missing)),
+        "ready": not blocks,
+        "block_reasons": blocks,
+        "provider_requests_made": 0,
+        "limitations": [
+            "No connectivity, model availability, permissions or residency check was made.",
+            "A request ceiling is not a currency billing cap. Review provider prices and limits.",
+            "Only provider-reported usage is available; missing usage remains unknown.",
+            "Review the source files for sensitive content; this preview does not classify data.",
+        ],
+    }
+
+
+def compare(
+    bundle: dict,
+    suite: EvaluationSuite,
+    spec: ComparisonSpec,
+    completer: Callable[[Target, list[dict]], Completion] | None = None,
+    *,
+    max_requests: int = 2000,
+) -> dict:
+    matches, uncovered = validate_comparison(bundle, suite)
+    if type(max_requests) is not int or not 1 <= max_requests <= 5000:
+        raise ValueError("Request ceiling must be between 1 and 5000")
+    if 2 * len(suite.cases) * len(spec.targets) > max_requests:
+        raise ValueError("Comparison exceeds the reviewed request ceiling")
     transport = "fixture" if completer is not None else "http"
     complete = completer if completer is not None else HTTPCompleter(spec)
     targets = {}
@@ -156,10 +294,18 @@ def compare(
                 try:
                     response = complete(target, messages)
                     result.update(
-                        passed=score_answer(response.text, case.expected, case.metric),
+                        passed=(
+                            response.finish_reason not in ("length", "tool_calls", "content_filter")
+                            and score_answer(response.text, case.expected, case.metric)
+                        ),
                         prompt_tokens=response.prompt_tokens,
                         completion_tokens=response.completion_tokens,
                         usage_reported=response.usage_reported,
+                        provider_request_id=response.request_id,
+                        response_model=response.response_model,
+                        cached_prompt_tokens=response.cached_prompt_tokens,
+                        reasoning_tokens=response.reasoning_tokens,
+                        finish_reason=response.finish_reason,
                     )
                 except (
                     urllib.error.URLError,
@@ -181,6 +327,7 @@ def compare(
             if row["baseline"]["passed"] and not row["with_lessons"]["passed"]
         ]
         targets[target.name] = {
+            "provider": target.provider,
             "model": target.model,
             "model_revision": target.model_revision,
             "base_url": target.base_url,
@@ -225,6 +372,7 @@ def compare(
         "evidence_kind": suite.evidence_kind,
         "evaluation_split": suite.evaluation_split,
         "decision_policy_digest": spec.decision_policy_digest,
+        "request_limit": max_requests,
         "transport": transport,
         "source_target": spec.source_target,
         "thresholds": {"min_score": spec.min_score, "max_regression": spec.max_regression},

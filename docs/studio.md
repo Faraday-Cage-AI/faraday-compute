@@ -23,7 +23,8 @@ not a shared SaaS service or an SSO implementation.
   dataset and reuse compute settings; infrastructure fields live under advanced settings.
 - **Evaluations:** create evaluation plans, collect results, inspect saved paired model comparisons
   and check release eligibility. Freeze cost assumptions and create quality/cost scorecards.
-  Simulated reports are identified explicitly.
+  Set up two to five provider targets and download a comparison config without entering provider
+  keys. Simulated reports are identified explicitly.
 - **Models:** create serving plans and inspect the intended model endpoint.
 - **Reviews:** record corrections, compare original/corrected answers, approve or reject the exact
   digest, build lesson-set versions, preview scope, export bundles, activate qualified versions and
@@ -54,7 +55,8 @@ on narrow screens. The logo and favicon use the existing Faraday website's `logo
 | Lesson-set export | Authenticated ZIP download | Includes runtime, license, provenance, SFT/DPO/regressions and checksums |
 | Saved comparison reports | Evaluations and version detail | Lists up to 200; per-case details and JSON export available |
 | Local Git/doc sources, large exports, local validators and offline demos | Exact commands in Developer tools | Remain host-local CLI operations; browser never supplies server paths |
-| Running a multi-endpoint comparison | CLI command from a lesson-set detail | Endpoint and credential configuration remain on the host; refresh to see results |
+| Provider configuration | Evaluations or Developer tools → Set up model providers | Download a validated config; no credential values or provider requests |
+| Running a multi-endpoint comparison | CLI preview and approved command from a lesson-set detail | Execution and credentials remain on the host; refresh to see results |
 
 The UI covers the operator API. Host-local filesystem tools and endpoint execution retain
 CLI entry points. A VPC is optional for getting started: imports, datasets, policies and saved reports
@@ -101,6 +103,8 @@ All operational routes require bearer authentication and return `Cache-Control: 
 | `POST/GET /v1/decisions/scorecards` | Recommendations or exploratory scenarios over saved reports |
 | `POST/GET /v1/cluster/profiles` | Reusable images and storage for an explicit cluster context |
 | `GET /v1/cluster/check` | Read-only pools/storage diagnostics, never a production qualification |
+| `GET /v1/providers` | Documented provider endpoints and credential-variable names |
+| `POST /v1/providers/configuration` | Validated comparison config; no provider requests or credential reads |
 | `GET /v1/plans/{id}/preparation?profile_id=ID` | Private namespace and PVC resources; no cluster write |
 
 Static assets and OpenAPI documentation are public but contain no operator token. Studio's CSP uses

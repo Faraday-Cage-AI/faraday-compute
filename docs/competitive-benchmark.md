@@ -53,6 +53,11 @@ thresholds before invoking `faraday learn compare --decision-policy POLICY_ID`. 
 in [model-decisions.md](model-decisions.md), then assess the saved report. The CLI holds provider
 credentials in environment variables on the operator host; Studio does not receive them.
 
+[Provider setup](provider-comparisons.md) generates documented presets for these four providers
+and custom private endpoints. No-network previews bind data, destinations and request limits to
+an approved digest. Local adapter tests cover request formats and reported usage; live vendor
+qualification is still required. Request ceilings are not currency billing caps.
+
 The workbench reports per-request p50/p95, pass rate, a descriptive Wilson interval and estimated
 cost per success. It blocks a recommendation when required evidence is missing, including a
 policy not bound before the test. These are selection gates, not statistical proof of relative
@@ -61,10 +66,11 @@ separate target for a tuned artifact.
 
 ## Priority engineering work remaining
 
-1. Add validated provider presets, authentication/usage adapters and a bounded run budget for
-   Together, Fireworks, Baseten and Bedrock. Do not assume a vendor endpoint satisfies the generic
-   HTTP contract; preserve usage, provider request IDs, cache/reasoning tokens and errors. Include
-   any proxy overhead and confirm data egress authorization before a customer-data run.
+1. Qualify the provider adapters against approved live models and reconcile observed usage.
+   Add a currency budget with conservative price estimates and provider-side spend enforcement
+   where available. Include any proxy overhead and confirm data egress authorization before a
+   customer-data run. Presets and bounded request previews are implemented; paid qualification
+   and currency enforcement remain open.
 2. Add the reproducible load and whole-workflow harness: controlled concurrency, randomized
    target order, warmup/cold-start separation, repeated trials, end-to-end timing, and saved run
    configuration. The current serial comparison cannot establish production throughput or p95.
