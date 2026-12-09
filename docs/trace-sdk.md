@@ -64,7 +64,10 @@ documents setup, limits, replacement and revocation.
 Studio's **Capture from code or the CLI → Requests and tool calls** provides a
 copyable example. A content-enabled application's setup uses its actual approved
 policy. Start with one workflow, select the fields it needs, and review the
-resulting trace before making training data.
+resulting trace before making training data. Generated examples execute the
+fixture only for a synthetic capture policy. A customer policy requires replacing
+the fixture and invoking the decorated function from the approved application;
+copying setup code does not create customer-labeled synthetic examples.
 
 Pass synchronous selectors to `observe(input=..., output=...)` and `tool(...)`.
 Input and argument selectors receive the wrapped function's original positional

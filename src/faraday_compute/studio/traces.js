@@ -172,12 +172,18 @@ def check_order(order_id):
     order = get_order(order_id)
     return "No, it has a credit hold." if order["credit_hold"] else "Yes."
 
-check_order("SO-1042")  # One workflow trace, including selected tool fields.`
+# Run the fixture only with a synthetic capture policy.
+if policy["evidence_kind"] == "synthetic":
+    check_order("SO-1042")
+# For customer data, replace the fixture and call from your real workflow.`
     : `@orders.observe()
 def check_order():
     return {"ready_to_ship": False, "reason": "credit_hold"}
 
-check_order()  # Timing and outcome only. No content captured.`;
+# Run the fixture only with a synthetic capture policy.
+if policy["evidence_kind"] == "synthetic":
+    check_order()  # Timing and outcome only.
+# For customer data, replace the fixture and call from your real workflow.`;
   return `import json, os
 from faraday_compute.telemetry import TraceClient
 
