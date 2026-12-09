@@ -15,7 +15,7 @@ The package has not been published to a package registry by this change.
 import os
 from faraday_compute.telemetry import TraceClient
 
-traces = TraceClient(os.environ["FARADAY_TRACE_ORIGIN"])
+traces = TraceClient(os.environ["FARADAY_TRACE_ORIGIN"], token_env="FARADAY_TRACE_TOKEN")
 orders = traces.workload(
     project="synthetic",
     workflow="shipment-review",
@@ -42,18 +42,22 @@ return values, stream chunks and exception text are **not inspected** by the
 decorator. The decorator also handles `async def` functions. Exceptions and
 cancellation still reach the application unchanged.
 
-`FARADAY_TRACE_ORIGIN` is an existing private operator HTTPS origin, with no path,
-query, credentials or fragment. `FARADAY_API_TOKEN` is the existing server-side
-operator credential; a different variable name can be selected with `token_env`.
+Create a scoped credential through **Add application** and use its approved capture
+policy. The values above are an example; copy the generated setup for your workload.
+`FARADAY_TRACE_ORIGIN` is an approved private operator HTTPS origin, with no path,
+query, credentials or fragment. Store the scoped secret in `FARADAY_TRACE_TOKEN`.
+The constructor's legacy default remains `FARADAY_API_TOKEN` for trusted host code;
+select `token_env="FARADAY_TRACE_TOKEN"` for application access.
 For an application on the same host, `http://127.0.0.1:8080` (or IPv6 loopback) is
 accepted. Other plain HTTP destinations are rejected. TLS verification is enabled;
 redirects and environment HTTP proxies are not used. Tokens are never put in URLs.
 
-The current Cloudflare browser sign-in link does **not** authenticate an SDK.
-Do not grant an application the broad operator credential across tenants or users.
-Use this only inside the trusted operator boundary over an existing approved
-route. Workload-scoped service authentication and remote Access machine identities
-remain governance work; no grants, tunnel routes or credentials are created here.
+Company browser sign-in does **not** authenticate an SDK. Use a scoped credential,
+not the broad operator credential. Cloudflare-protected origins also require a
+separately approved machine-access policy and service credentials. The SDK supports
+their HTTPS headers through explicit environment-name arguments. No edge grants or
+network routes are created automatically. [Application access](application-access.md)
+documents setup, limits, replacement and revocation.
 
 ## Streams and explicit content
 

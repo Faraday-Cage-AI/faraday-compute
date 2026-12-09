@@ -33,7 +33,14 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class HTTPTraceTransport:
-    def __init__(self, base_url, token_env="FARADAY_API_TOKEN", timeout_seconds=2):
+    def __init__(
+        self,
+        base_url,
+        token_env="FARADAY_API_TOKEN",
+        timeout_seconds=2,
+        access_client_id_env=None,
+        access_client_secret_env=None,
+    ):
         parsed = urllib.parse.urlsplit(base_url)
         try:
             _ = parsed.port
@@ -53,14 +60,31 @@ class HTTPTraceTransport:
             raise ValueError("Use an HTTPS operator origin, or an HTTP loopback IP")
         token = os.getenv(token_env, "")
         if not 32 <= len(token) <= 4096 or not token.isascii() or any(c.isspace() for c in token):
-            raise ValueError(
-                "Configure the operator credential in the selected environment variable"
-            )
+            raise ValueError("Configure the trace credential in the selected environment variable")
         if not 0.1 <= timeout_seconds <= 10:
             raise ValueError("Choose a trace socket timeout between 0.1 and 10 seconds")
         self._url = base_url.rstrip("/") + "/v1/traces"
         self._token = token
         self._timeout = timeout_seconds
+        self._access_headers = {}
+        if access_client_id_env or access_client_secret_env:
+            if not (access_client_id_env and access_client_secret_env) or parsed.scheme != "https":
+                raise ValueError(
+                    "Cloudflare service access requires HTTPS and both environment names"
+                )
+            values = [
+                os.getenv(name, "") for name in (access_client_id_env, access_client_secret_env)
+            ]
+            if any(
+                not 1 <= len(value) <= 4096
+                or not value.isascii()
+                or any(c.isspace() for c in value)
+                for value in values
+            ):
+                raise ValueError("Configure both Cloudflare service credentials in the environment")
+            self._access_headers = dict(
+                zip(("CF-Access-Client-Id", "CF-Access-Client-Secret"), values, strict=True)
+            )
         # Never forward credentials to redirects or an implicitly configured HTTP proxy.
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
@@ -68,7 +92,11 @@ class HTTPTraceTransport:
         request = urllib.request.Request(
             self._url,
             data=payload,
-            headers={"Authorization": f"Bearer {self._token}", "Content-Type": "application/json"},
+            headers={
+                "Authorization": f"Bearer {self._token}",
+                "Content-Type": "application/json",
+                **self._access_headers,
+            },
             method="POST",
         )
         try:
@@ -133,6 +161,8 @@ class TraceClient:
         max_attempts=3,
         max_age_seconds=30,
         timeout_seconds=2,
+        access_client_id_env=None,
+        access_client_secret_env=None,
     ):
         if (base_url is None) == (transport is None):
             raise ValueError("Select an operator origin or an explicit local transport")
@@ -145,7 +175,11 @@ class TraceClient:
             raise ValueError("Choose queue capacity 1–1024 and attempts 1–5")
         if not 0.1 <= max_age_seconds <= 60:
             raise ValueError("Queued traces may live for 0.1–60 seconds")
-        self._send = transport or HTTPTraceTransport(base_url, token_env, timeout_seconds)
+        if transport is not None and (access_client_id_env or access_client_secret_env):
+            raise ValueError("Cloudflare service credentials require the HTTP transport")
+        self._send = transport or HTTPTraceTransport(
+            base_url, token_env, timeout_seconds, access_client_id_env, access_client_secret_env
+        )
         if not callable(self._send):
             raise ValueError("An explicit transport must be callable")
         self._queue = queue.Queue(maxsize=capacity)

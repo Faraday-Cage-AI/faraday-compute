@@ -4,6 +4,7 @@ import re
 
 KEY = re.compile(r"password|passwd|secret|token|authorization|cookie|credential|api.?key", re.I)
 PATTERNS = (
+    re.compile(r"\bfct_[a-f0-9]{32}\.[A-Za-z0-9_-]{43}\b"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"),
     re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"),

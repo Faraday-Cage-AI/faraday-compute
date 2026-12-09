@@ -39,6 +39,9 @@ Use **Trace inbox** to capture an example with explicit permission, correct its 
 and export approved work for environment build. Metadata is the default; inference
 traffic capture is opt-in per workload or endpoint. The [Python SDK](docs/trace-sdk.md)
 adds bounded background delivery for sync, async and streaming code.
+Use **Add application** to issue an expiring, write-only credential for one workload,
+with capture limits, explicit content permissions and revocation.
+[Application access and network setup](docs/application-access.md).
 [Capture API, CLI and retention boundaries](docs/trace-inbox.md).
 
 ## Run the learning demo

@@ -2,13 +2,14 @@
 
 async function refreshTraceData() {
   const epoch = state.epoch;
-  const [traces, traceDelivery] = await Promise.all([
+  const [traces, traceDelivery, traceCredentials] = await Promise.all([
     api("/v1/traces"),
     api("/v1/inference/trace-delivery"),
+    api("/v1/trace-credentials"),
   ]);
   if (epoch !== state.epoch) return;
-  Object.assign(state, { traces, traceDelivery });
-  if (state.page === "traces") {
+  Object.assign(state, { traces, traceDelivery, traceCredentials });
+  if (["traces", "developer"].includes(state.page)) {
     const field = document.querySelector('#main input[type="search"]');
     const focused = field && document.activeElement === field;
     const selection = focused
@@ -71,6 +72,7 @@ function tracesPage() {
       state.traces.items.length,
     ) +
     traceDeliverySummary() +
+    traceCredentialsPanel() +
     `<p class="method-note">Capture is opt-in per workload or endpoint. Metadata is the default; prompts, replies and tool results need explicit permission. Downloaded copies and backups need their own retention controls.</p>` +
     button("Capture from code or the CLI", "trace-help", "", "text-button")
   );
@@ -83,16 +85,17 @@ function traceDeliverySummary() {
 }
 
 function traceSdkExample() {
-  return `import os
+  return `import json, os
 from faraday_compute.telemetry import TraceClient
 
-# Use your existing private operator route and host-side credential.
-with TraceClient(os.environ["FARADAY_TRACE_ORIGIN"]) as traces:
-    orders = traces.workload(
-        project="synthetic", workflow="shipment-review",
-        evidence_kind="synthetic", source_kind="code",
-        source_ref="synthetic:order-service",
-    )
+# Create application access and download its approved capture policy.
+# Replace this filename with the downloaded <application>-capture.json.
+with open("application-capture.json") as policy_file:
+    policy = json.load(policy_file)
+
+with TraceClient(os.environ["FARADAY_TRACE_ORIGIN"],
+                 token_env="FARADAY_TRACE_TOKEN") as traces:
+    orders = traces.workload(**policy)
 
     @orders.observe()
     def check_order():
@@ -471,6 +474,7 @@ function exportTraces() {
 
 async function traceAction(action, b) {
   if (!requireConnection()) return;
+  if (action.startsWith("trace-key-")) return traceCredentialAction(action, b);
   if (action === "trace-open") await showTrace(b.dataset.id);
   if (action === "trace-record") recordTrace();
   if (action === "trace-review") reviewTrace(b.dataset.decision);
@@ -506,7 +510,7 @@ async function traceAction(action, b) {
     showDetail(
       "Capture from your application",
       "DEVELOPER TOOLS",
-      `<p>Wrap a Python function to capture timing and outcome in the background. Async functions use the same decorator. Content stays off until a workload has an explicit field-level policy.</p><pre class="code">${esc(traceSdkExample())}</pre>${button("Copy Python example", "trace-copy-sdk")}<p class="hint">Set FARADAY_TRACE_ORIGIN and FARADAY_API_TOKEN in the application environment. Company browser sign-in does not authenticate an SDK. Use an existing private operator route; never put operator credentials in frontend code.</p><p>For streams use <code>orders.stream(iterator)</code> or <code>orders.astream(async_iterator)</code>. Close interrupted streams. Create one client per application process and close it at shutdown. Delivery is bounded and best-effort; inspect its counters.</p><h3>Local operator CLI</h3><pre class="code">${esc("faraday trace record trace.json\nfaraday trace list\nfaraday trace show TRACE_ID\nfaraday trace review TRACE_ID review.json\nfaraday trace export selection.json examples.zip\nfaraday trace purge")}</pre><p class="hint">CLI commands use the configured local operator store. Expired content is also removed when the inbox is accessed.</p>`,
+      `<p>Wrap a Python function to capture timing and outcome in the background. Async functions use the same decorator. Content stays off until a workload has an explicit field-level policy.</p><pre class="code">${esc(traceSdkExample())}</pre>${button("Copy Python example", "trace-copy-sdk")}<p class="hint">Use Add application to create a scoped credential and download its capture policy. Set FARADAY_TRACE_ORIGIN and FARADAY_TRACE_TOKEN in the service environment. Company-protected URLs also need an approved machine-access route. Never put credentials in frontend code.</p><p>For streams use <code>orders.stream(iterator)</code> or <code>orders.astream(async_iterator)</code>. Close interrupted streams. Create one client per application process and close it at shutdown. Delivery is bounded and best-effort; inspect its counters.</p><h3>Local operator CLI</h3><pre class="code">${esc("faraday trace record trace.json\nfaraday trace list\nfaraday trace show TRACE_ID\nfaraday trace review TRACE_ID review.json\nfaraday trace export selection.json examples.zip\nfaraday trace purge")}</pre><p class="hint">CLI commands use the configured local operator store. Expired content is also removed when the inbox is accessed.</p>`,
     );
   if (action === "trace-copy-sdk") {
     await navigator.clipboard.writeText(traceSdkExample());

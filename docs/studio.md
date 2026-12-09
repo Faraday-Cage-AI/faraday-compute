@@ -191,3 +191,9 @@ Hosted inference metadata capture can be selected during endpoint setup. The tra
 shows process-local delivery counters and a copyable Python SDK example. Content capture
 requires a separate reviewed policy; endpoint conversation privacy text reflects the
 selected fields and retention. [SDK and delivery limits](trace-sdk.md).
+
+**Application access** issues a one-time, write-only trace credential for one workload.
+Studio guides metadata/content selection, expiry and capture limits, then supplies SDK
+code and a downloadable policy without embedding the secret. Operators can inspect use,
+create a replacement with the same policy, and revoke old credentials. Network access
+and company sign-in remain separate. [Setup and limits](application-access.md).

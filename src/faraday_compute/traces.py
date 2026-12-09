@@ -11,6 +11,7 @@ from .environment_data import validate_task
 from .environment_models import EnvironmentSpec
 from .portable_runtime import content_digest
 from .store import Conflict, Store, now
+from .trace_credentials import TraceCredentialError, TraceCredentials
 from .trace_models import TraceCapture, TraceExport, TraceReview, TraceRevocation
 from .trace_redaction import redact
 
@@ -22,6 +23,7 @@ class TraceService:
     def __init__(self, settings: Settings):
         self.tenant = settings.tenant
         self.store = Store(settings.data_dir)
+        self.credentials = TraceCredentials(settings)
         with self.store.connection() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS trace_owner (tenant TEXT PRIMARY KEY);
@@ -119,7 +121,7 @@ class TraceService:
             )
         return record
 
-    def record(self, capture: TraceCapture, actor="local-operator"):
+    def record(self, capture: TraceCapture, actor="local-operator", credential_id=None):
         if capture.consent and capture.consent.policy.tenant != self.tenant:
             raise ValueError("Capture consent belongs to another tenant")
         body = capture.model_dump(mode="json")
@@ -143,12 +145,21 @@ class TraceService:
         identifier = str(uuid.uuid4())
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            if credential_id:
+                self.credentials.authorize(db, credential_id, capture)
             self._expire(db)
             existing = db.execute(
                 "SELECT * FROM traces WHERE project=? AND trace_id=?",
                 (capture.project, str(capture.trace_id)),
             ).fetchone()
             if existing:
+                if credential_id:
+                    original = db.execute(
+                        "SELECT actor FROM trace_events WHERE trace_id=? AND action='captured'",
+                        (existing["id"],),
+                    ).fetchone()
+                    if not original or original["actor"] != f"trace-credential:{credential_id}":
+                        raise TraceCredentialError(403, "Trace ID belongs to a different producer")
                 if existing["digest"] != digest:
                     raise Conflict("This trace ID already names different content")
                 return self._record(existing)
@@ -156,6 +167,8 @@ class TraceService:
                 raise Conflict(
                     "Trace capacity reached; operator maintenance is required before new captures"
                 )
+            if credential_id:
+                self.credentials.consume(db, credential_id)
             db.execute(
                 "INSERT INTO traces VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (
