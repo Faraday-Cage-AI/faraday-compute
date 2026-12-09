@@ -108,7 +108,7 @@ def validate_task(value: dict) -> dict:
 
 
 def training_rows(rows: list[dict]) -> list[dict]:
-    """Only explicit training partitions enter environment GRPO."""
+    """Only explicit training partitions enter workflow SFT or GRPO."""
     if not 1 <= len(rows) <= 1000:
         raise ValueError("Use 1 to 1000 environment training tasks")
     seen, provenance = set(), None
@@ -117,7 +117,7 @@ def training_rows(rows: list[dict]) -> list[dict]:
             set(row) != {"split", "task", "evidence_kind", "environment_spec_sha256"}
             or row["split"] != "train"
         ):
-            raise ValueError("Environment GRPO accepts only the train.grpo.jsonl partition")
+            raise ValueError("Workflow training accepts only the train.grpo.jsonl partition")
         if row["evidence_kind"] not in ("customer", "synthetic"):
             raise ValueError("Environment evidence kind is required")
         if not re.fullmatch(r"[a-f0-9]{64}", row["environment_spec_sha256"]):

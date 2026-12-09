@@ -30,7 +30,9 @@ customer-cluster rollout remain unverified. [Validation details](docs/validation
 
 Open **Environments** in Studio or run `uv run faraday env example`. Reviewed task/tool traces become
 immutable training, development and test packages. Check the reference paths without model calls,
-compare registered models under inference budgets, then draft SFT or workflow RL training plans.
+compare registered models under inference budgets, then teach native tool calls with workflow SFT
+before trying workflow RL. RL runs without within-task reward contrast save diagnostics and export
+no candidate. Successful training still requires held-out evaluation.
 No cloud setup is needed to prepare data. [Workflow environments and limits](docs/workflow-environments.md).
 
 ## Run the learning demo

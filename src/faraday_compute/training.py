@@ -19,11 +19,17 @@ from .environment_runtime import (
     protocol_metadata,
 )
 from .reward_artifact import verify_reward, write_manifest
+from .workflow_training import (
+    NoRewardSignalError,
+    WorkflowRewardSignal,
+    tokenize_supervision,
+    training_messages,
+)
 
 
 def train(config: dict) -> dict:
-    if config.get("method") not in ("sft", "dpo", "reward", "grpo", "grpo_env"):
-        raise ValueError("Training method must be sft, dpo, reward, grpo or grpo_env")
+    if config.get("method") not in ("sft", "sft_env", "dpo", "reward", "grpo", "grpo_env"):
+        raise ValueError("Training method must be sft, sft_env, dpo, reward, grpo or grpo_env")
     for key, value in {
         "HF_HUB_OFFLINE": "1",
         "HF_DATASETS_OFFLINE": "1",
@@ -55,9 +61,9 @@ def train(config: dict) -> dict:
         Path(config["dataset_path"]), config["method"], config["dataset_sha256"]
     )
     method = config["method"]
-    environment_rows = rows if method == "grpo_env" else None
+    environment_rows = rows if method in ("sft_env", "grpo_env") else None
     environment_tasks = [row["task"] for row in rows] if environment_rows else None
-    if environment_rows:
+    if method == "grpo_env":
         rows = [
             {
                 "prompt": [{"role": "user", "content": NATIVE_PROMPT_PREFIX}],
@@ -100,19 +106,6 @@ def train(config: dict) -> dict:
         if tokenizer.eos_token is None:
             raise ValueError("Tokenizer requires a padding or EOS token")
         tokenizer.pad_token = tokenizer.eos_token
-    # Eager attention keeps the initial adapter portable; qualify fused kernels separately.
-    model_class = AutoModelForSequenceClassification if method == "reward" else AutoModelForCausalLM
-    model = model_class.from_pretrained(
-        str(base),
-        local_files_only=True,
-        trust_remote_code=False,
-        attn_implementation="eager",
-        dtype=torch.bfloat16
-        if torch.cuda.is_available() and torch.cuda.is_bf16_supported()
-        else torch.float32,
-        **({"num_labels": 1} if method == "reward" else {}),
-    )
-    model.config.pad_token_id = tokenizer.pad_token_id
     if method == "grpo":
         if any(
             len(tokenizer(row["prompt"])["input_ids"]) + completion_limit > config["max_length"]
@@ -124,6 +117,7 @@ def train(config: dict) -> dict:
     if environment_tasks:
         from transformers.utils import get_json_schema
         from trl.chat_template_utils import (
+            add_response_schema,
             get_training_chat_template,
             is_chat_template_prefix_preserving,
         )
@@ -132,11 +126,14 @@ def train(config: dict) -> dict:
         # template actually used, so serving can use it for both baseline and candidate.
         if not is_chat_template_prefix_preserving(tokenizer):
             tokenizer.chat_template = get_training_chat_template(tokenizer)
+        tokenizer = add_response_schema(tokenizer)
         env = ReplayTrainingEnvironment(environment_tasks)
         tool_schema = [get_json_schema(env.act)]
         if tool_schema != [act_tool()]:
             raise ValueError("Training and benchmark tool schemas differ; update the adapter")
-        for task in environment_tasks:
+        if method == "sft_env":
+            rows = tokenize_supervision(environment_tasks, tokenizer, config["max_length"])
+        for task in environment_tasks if method == "grpo_env" else []:
             reference = NativeReplaySession(task)
             messages = reference.messages
             try:
@@ -157,10 +154,7 @@ def train(config: dict) -> dict:
             for index, value in enumerate(actions):
                 reference.step(native_action(value, f"call-{index}"))
             # HF templates consume parsed arguments; the HTTP API carries their JSON string.
-            messages = json.loads(json.dumps(reference.messages))
-            for message in messages:
-                for call in message.get("tool_calls", []):
-                    call["function"]["arguments"] = json.loads(call["function"]["arguments"])
+            messages = training_messages(reference.messages)
             try:
                 tokens = tokenizer.apply_chat_template(
                     messages,
@@ -179,6 +173,19 @@ def train(config: dict) -> dict:
                 raise ValueError("Recorded workflow exceeds the completion token budget")
             if len(prompt_tokens) + completion_limit > config["max_length"]:
                 raise ValueError("Workflow prompt and completion exceed the sequence limit")
+    # Validate workflow token lengths before loading large weights or allocating GPU memory.
+    model_class = AutoModelForSequenceClassification if method == "reward" else AutoModelForCausalLM
+    model = model_class.from_pretrained(
+        str(base),
+        local_files_only=True,
+        trust_remote_code=False,
+        attn_implementation="eager",
+        dtype=torch.bfloat16
+        if torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+        else torch.float32,
+        **({"num_labels": 1} if method == "reward" else {}),
+    )
+    model.config.pad_token_id = tokenizer.pad_token_id
     common = dict(
         output_dir=str(output),
         max_steps=config["max_steps"],
@@ -201,7 +208,7 @@ def train(config: dict) -> dict:
         target_modules="all-linear",
         task_type="SEQ_CLS" if method == "reward" else "CAUSAL_LM",
     )
-    if method == "sft":
+    if method in ("sft", "sft_env"):
         args = SFTConfig(**common, completion_only_loss=True, packing=False)
         trainer = SFTTrainer(
             model=model,
@@ -230,12 +237,15 @@ def train(config: dict) -> dict:
     elif method == "grpo_env":
         common.pop("max_length")
         tasks_by_id = {task["id"]: task for task in environment_tasks}
+        signal = WorkflowRewardSignal(generations)
 
         def workflow_reward(completions, task_id, **kwargs):
-            return [
+            rewards = [
                 native_rollout_reward(tasks_by_id[identifier], completion)
                 for identifier, completion in zip(task_id, completions, strict=True)
             ]
+            signal.observe(rewards, task_id)
+            return rewards
 
         trainer = GRPOTrainer(
             model=model,
@@ -291,27 +301,16 @@ def train(config: dict) -> dict:
     result = trainer.train()
     if result.global_step < 1 or not math.isfinite(result.training_loss):
         raise ValueError("Training produced no valid optimization result; no model exported")
-    trainer.model.save_pretrained(output / "adapter", safe_serialization=True)
-    merged = trainer.model.merge_and_unload()
-    merged.save_pretrained(output / "merged", safe_serialization=True)
-    if environment_rows and trainer.chat_template is not None:
+    if method == "grpo_env" and trainer.chat_template is not None:
         tokenizer.chat_template = trainer.chat_template
-    tokenizer.save_pretrained(output / "merged")
     report = {
         "method": config["method"],
         "dataset_sha256": digest,
         "rows": len(rows),
         "steps": result.global_step,
         "training_loss": result.training_loss,
-        "adapter_path": str(output / "adapter"),
-        "model_path": str(output / "merged"),
+        "status": "completed_pending_evaluation",
     }
-    if method == "reward":
-        report["reward_model_sha256"] = write_manifest(
-            output / "merged", digest, config["feedback_origin"], config["feedback_ref"]
-        )
-        report["feedback_origin"] = config["feedback_origin"]
-        report["feedback_ref"] = config["feedback_ref"]
     if provenance:
         report.update(
             reward_model_sha256=config["reward_model_sha256"],
@@ -323,11 +322,17 @@ def train(config: dict) -> dict:
         )
     if environment_rows:
         report.update(
-            learning_kind="verifiable_reward_rl",
+            learning_kind="workflow_supervision" if method == "sft_env" else "verifiable_reward_rl",
+            training_tasks=len(environment_tasks),
             environment_spec_sha256=environment_rows[0]["environment_spec_sha256"],
             evidence_kind=environment_rows[0]["evidence_kind"],
             environment_runtime="recorded-path-v1",
             protocol_contract=protocol_metadata(),
+            chat_template_sha256=hashlib.sha256(tokenizer.get_chat_template().encode()).hexdigest(),
+        )
+    if method == "grpo_env":
+        report.update(
+            reward_signal=signal.report(),
             generation={
                 "max_completion_length": completion_limit,
                 "max_length": config["max_length"],
@@ -336,8 +341,34 @@ def train(config: dict) -> dict:
                 "top_p": trainer.args.top_p,
                 "top_k": trainer.args.top_k,
             },
-            chat_template_sha256=hashlib.sha256(tokenizer.get_chat_template().encode()).hexdigest(),
         )
+        if not signal.groups_with_contrast:
+            report.update(
+                status="no_reward_signal",
+                next_action=(
+                    "Check baseline tool calls, use workflow SFT, then rerun a bounded RL pilot."
+                ),
+                exported=False,
+            )
+            output.mkdir(parents=True, exist_ok=True)
+            (output / "training-report.json").write_text(json.dumps(report, indent=2))
+            raise NoRewardSignalError(
+                "Workflow RL produced no within-task reward contrast; no model exported. "
+                "Read training-report.json, check the baseline and try workflow SFT first."
+            )
+    trainer.model.save_pretrained(output / "adapter", safe_serialization=True)
+    merged = trainer.model.merge_and_unload()
+    merged.save_pretrained(output / "merged", safe_serialization=True)
+    tokenizer.save_pretrained(output / "merged")
+    report.update(
+        exported=True, adapter_path=str(output / "adapter"), model_path=str(output / "merged")
+    )
+    if method == "reward":
+        report["reward_model_sha256"] = write_manifest(
+            output / "merged", digest, config["feedback_origin"], config["feedback_ref"]
+        )
+        report["feedback_origin"] = config["feedback_origin"]
+        report["feedback_ref"] = config["feedback_ref"]
     (output / "training-report.json").write_text(json.dumps(report, indent=2))
     return report
 
@@ -346,7 +377,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True, type=Path)
     args = parser.parse_args()
-    print(json.dumps(train(json.loads(args.config.read_text())), sort_keys=True))
+    try:
+        print(json.dumps(train(json.loads(args.config.read_text())), sort_keys=True))
+    except NoRewardSignalError as exc:
+        parser.exit(2, f"{exc}\n")
 
 
 if __name__ == "__main__":

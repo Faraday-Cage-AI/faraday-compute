@@ -3,6 +3,8 @@
 Per Datta, product chat, 8 December 2026: make it easy to build RL environments from traffic,
 enterprise data, systems and tools, benchmark them, set up evals and focus on post-training.
 FC-32 implements the first recorded-path workflow. Live traffic capture and live tools are separate.
+FC-34 adds native workflow SFT and rejects workflow RL runs with no reward contrast, following Datta's
+8 December request to verify that the post-training path actually works.
 
 ## Start without cloud setup
 
@@ -21,6 +23,12 @@ Nothing in these commands provisions infrastructure, sends model requests or acc
 The package lives in the configured tenant's local source store. It includes file hashes,
 data-use declarations, original source IDs, review references, group splits and a portable
 standard-library `environment.py` runtime. Files are immutable and verified before use/download.
+
+After checking a baseline, use **Teach this workflow** to draft native tool-call SFT. It teaches each
+reviewed action and final answer, rather than only answering from prefilled tool results. Compare the
+exported model before trying **Create workflow RL plan**. Both use `train.grpo.jsonl` from the training
+partition. Cloud setup and its approved budget can be added when the plan is ready to run. See
+[training](training.md#workflow-rl) for loss masking, sequence limits and the no-reward-signal gate.
 
 ## Import reviewed work
 
@@ -137,13 +145,14 @@ use `/v1/data/artifacts/environments/{id}/files/{filename}`.
 
 ## Train, then compare again
 
-From an environment choose **Create SFT plan** or **Create workflow RL plan**. The form selects
+From an environment choose **Teach this workflow** or **Create workflow RL plan**. The form selects
 the training partition and verified hash. Compute can be connected later; image, storage, model,
 limits and budget still need operator configuration before submission.
 
 | File / method | Purpose |
 | --- | --- |
 | `train.sft.jsonl` / `sft` | Teach reviewed final answers given recorded tool observations; does not teach native tool-call sequences |
+| `train.grpo.jsonl` / `sft_env` | Teach native calls one reviewed step at a time; only the assistant action receives loss |
 | `train.grpo.jsonl` / `grpo_env` | Training-only task envelopes for the local TRL environment adapter |
 | `dev.tasks.jsonl`, `test.tasks.jsonl` | Held-out workflow action comparisons |
 | `dev.eval.jsonl`, `test.eval.jsonl` | Answer-only evals with recorded observations already supplied |
@@ -179,6 +188,7 @@ learned human-feedback rewards use the separate [RLHF path](training.md).
 See [native-tool qualification](native-tool-qualification.md) for an offline protocol demonstration
 and a pinned Qwen/vLLM recipe. FC-33 adds this path; FC-9 still requires actual model/GPU results.
 
-The local smoke test runs two real optimization steps and exports adapter/merged weights from a
-random tiny CPU model. It checks compatibility, not useful learning. Qualify a real model/GPU, untouched
+The local SFT smoke test runs two optimization steps, verifies changed LoRA weights and reloads the
+merged model. The random tiny-model RL test must instead write a no-reward-signal diagnostic and export
+no candidate. These check compatibility, not useful learning. Qualify a real model/GPU, untouched
 eval set, reward hacking, deployment boundaries and full costs before a customer rollout.
