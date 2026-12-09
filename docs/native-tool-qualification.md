@@ -2,7 +2,7 @@
 
 FC-33, per Datta's product chat on 8 December 2026: make workflow RL environments, evals and
 post-training easy to set up, with explicit cost and data controls. This recipe separates a protocol
-check from evidence that a trained model is useful. No GPU or paid-provider result is claimed here.
+check from evidence that a trained model is useful. No CUDA training or paid-provider result is claimed here.
 
 ## Run the local demonstration
 
