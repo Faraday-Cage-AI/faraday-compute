@@ -146,26 +146,76 @@ function traceDeliverySummary() {
   return `<section class="panel"><div class="panel-body"><h3>Hosted inference capture</h3><p>${configured ? `${configured} endpoint${configured === 1 ? "" : "s"} configured for capture.` : "Enable metadata capture when adding an inference endpoint, or connect your application with the Python SDK."}</p>${d ? `<p class="hint">${d.delivered} delivered · ${d.pending} pending · ${d.failed} failed · ${d.dropped} dropped · ${d.suppressed_content} content captures omitted. Counts cover this operator process since restart. External SDK queues report their own status.</p>${d.failed || d.dropped || d.suppressed_content ? '<p class="alert-box">Some traces or content could not be saved. Application requests continue independently. Check the capture policy, storage and queue before relying on coverage.</p>' : ""}` : ""}</div></section>`;
 }
 
-function traceSdkExample() {
+function traceSdkExample(mode = "metadata", capture = null) {
+  const policySetup = capture
+    ? `policy = json.loads(r'''\n${JSON.stringify(capture, null, 2).replaceAll("'", "\\u0027")}\n''')`
+    : `# Download the approved capture policy from Add application.
+# Replace this filename with <application>-capture.json.
+with open("application-capture.json") as policy_file:
+    policy = json.load(policy_file)`;
+  const workflow = mode === "tools"
+    ? `# Select only the fields this workflow needs.
+@orders.tool(
+    name="erp.get_order",
+    description="Read the order's credit status",
+    arguments=lambda order_id: {"order_id": order_id},
+    result=lambda order: {"credit_hold": order["credit_hold"]},
+)
+def get_order(order_id):
+    return {"credit_hold": True}  # Synthetic fixture; replace with your code.
+
+@orders.observe(
+    input=lambda order_id: f"Can order {order_id} ship?",
+    output=lambda answer: answer,
+)
+def check_order(order_id):
+    order = get_order(order_id)
+    return "No, it has a credit hold." if order["credit_hold"] else "Yes."
+
+# Run the fixture only with a synthetic capture policy.
+if policy["evidence_kind"] == "synthetic":
+    check_order("SO-1042")
+# For customer data, replace the fixture and call from your real workflow.`
+    : `@orders.observe()
+def check_order():
+    return {"ready_to_ship": False, "reason": "credit_hold"}
+
+# Run the fixture only with a synthetic capture policy.
+if policy["evidence_kind"] == "synthetic":
+    check_order()  # Timing and outcome only.
+# For customer data, replace the fixture and call from your real workflow.`;
   return `import json, os
 from faraday_compute.telemetry import TraceClient
 
-# Create application access and download its approved capture policy.
-# Replace this filename with the downloaded <application>-capture.json.
-with open("application-capture.json") as policy_file:
-    policy = json.load(policy_file)
+${policySetup}
 
-with TraceClient(os.environ["FARADAY_TRACE_ORIGIN"],
-                 token_env="FARADAY_TRACE_TOKEN") as traces:
-    orders = traces.workload(**policy)
+traces = TraceClient(
+    os.environ["FARADAY_TRACE_ORIGIN"],
+    token_env="FARADAY_TRACE_TOKEN",
+    # For an approved Cloudflare service-access route, also set:
+    # access_client_id_env="FARADAY_ACCESS_CLIENT_ID",
+    # access_client_secret_env="FARADAY_ACCESS_CLIENT_SECRET",
+)
+orders = traces.workload(**policy)
 
-    @orders.observe()
-    def check_order():
-        return {"ready_to_ship": False, "reason": "credit_hold"}
+${workflow}
 
-    check_order()  # Records timing and outcome. No content captured.
-    traces.flush()
-    print(traces.stats())`;
+traces.close()  # In a service, close once at process shutdown.
+print(traces.stats())`;
+}
+
+function showTraceSdk(mode = "metadata") {
+  const tools = mode === "tools";
+  showDetail(
+    "Connect your application",
+    "PYTHON SDK",
+    `<div class="trace-setup-steps"><div><span>01</span><strong>Choose a workflow</strong><p>Create application access and download its approved policy.</p></div><div><span>02</span><strong>Wrap your code</strong><p>Sync and async functions use the same decorators.</p></div><div><span>03</span><strong>Review the evidence</strong><p>Check delivery, then review examples in the trace inbox.</p></div></div><div class="button-row trace-sdk-modes" role="group" aria-label="Capture example">${button("Timing only", "trace-help", `data-mode="metadata" aria-pressed="${!tools}"`, tools ? "secondary" : "primary")}${button("Requests and tool calls", "trace-help", `data-mode="tools" aria-pressed="${tools}"`, tools ? "primary" : "secondary")}</div><p>${tools ? "Choose the input, answer, tool arguments and result fields you need. Selectors run only for fields allowed by the capture policy. This example uses a synthetic order; it makes no ERP or model request." : "Start with timing and outcome. Arguments, replies and exception messages are not inspected."}</p><pre class="code">${esc(traceSdkExample(mode))}</pre>${button("Copy Python example", "trace-copy-sdk", `data-mode="${mode}"`)}<p class="hint">Install from your Faraday Compute checkout with <code>uv pip install .</code>. Set FARADAY_TRACE_ORIGIN and FARADAY_TRACE_TOKEN in your service. Applications behind company sign-in need a separately approved machine-access route. Keep credentials out of frontend code.</p>${tools ? '<p class="method-note">Tool decorators attach to an active <code>orders.observe()</code> call on the same workload. Keep each tool step sequential and await it before returning. Failed, unfinished, nested or overlapping tool captures omit all content; application calls continue normally. Capturing a result does not approve it for training.</p>' : ""}<details class="trace-sdk-more"><summary>Streams, delivery and local CLI</summary><p>For streams use <code>orders.stream(iterator)</code> or <code>orders.astream(async_iterator)</code>; close interrupted streams. Decorator content selectors do not apply to streams. Use one client per process and close it at shutdown. Delivery is bounded and best-effort; inspect its counters.</p><pre class="code">${esc("faraday trace record trace.json\nfaraday trace list\nfaraday trace show TRACE_ID\nfaraday trace review TRACE_ID review.json\nfaraday trace export selection.json examples.zip\nfaraday trace purge")}</pre><p class="hint">CLI commands use the configured local operator store. The running operator checks expiry automatically.</p></details>`,
+  );
+}
+
+function traceToolSteps(calls) {
+  if (!calls?.length) return '<p class="hint">No tool calls captured.</p>';
+  return `<section class="trace-tool-steps"><h3>Recorded tool steps <span class="muted">· ${calls.length}</span></h3><p class="hint">Selected arguments and returned results, in recorded order.</p>${calls.map((call, index) => `<details class="trace-tool-step" ${calls.length === 1 ? "open" : ""}><summary><span class="trace-tool-number">${index + 1}</span><code>${esc(call.name)}</code><span class="trace-tool-result">Recorded result</span></summary><div class="trace-tool-body"><p>${esc(call.description)}</p><div class="trace-content"><section><h4>Arguments</h4><pre class="code">${esc(json(call.arguments))}</pre></section><section><h4>Result</h4><pre class="code">${esc(json(call.result))}</pre></section></div></div></details>`).join("")}</section>`;
 }
 
 async function showTrace(id) {
@@ -183,10 +233,12 @@ async function showTrace(id) {
         ["Project", esc(r.project)],
         ["Source", esc(r.body.source_kind)],
         ["Reference", esc(r.body.source_ref)],
+        ["Code revision", esc(r.body.code_revision || "Not recorded")],
+        ["Duration", r.body.duration_ms == null ? "Not recorded" : `${r.body.duration_ms} ms`],
         ["Expires", esc(timestamp(r.expires_at))],
       ]) +
       (c
-        ? `<div class="trace-content"><section><h3>Request</h3><pre class="trace-text">${esc(c.input || "Not captured")}</pre></section><section><h3>Recorded answer</h3><pre class="trace-text">${esc(c.output || "Not captured")}</pre></section></div>${c.calls?.length ? rawDetails(c.calls, "Recorded tool calls and results") : '<p class="hint">No tool calls captured.</p>'}`
+        ? `<div class="trace-content"><section><h3>Request</h3><pre class="trace-text">${esc(c.input || "Not captured")}</pre></section><section><h3>Recorded answer</h3><pre class="trace-text">${esc(c.output || "Not captured")}</pre></section></div>${traceToolSteps(c.calls)}`
         : `<p class="method-note">${r.status === "metadata_only" ? "Only metadata was recorded. There is no content to review or train on." : "Content is no longer available. Future exports are blocked."}</p>`) +
       (r.redactions
         ? `<p class="alert-box">${r.redactions} common-secret matches were removed. Review the source and submit a sanitized capture before approving an example.</p>`
@@ -745,14 +797,9 @@ async function traceAction(action, b) {
       b.disabled = false;
     }
   }
-  if (action === "trace-help")
-    showDetail(
-      "Capture from your application",
-      "DEVELOPER TOOLS",
-      `<p>Wrap a Python function to capture timing and outcome in the background. Async functions use the same decorator. Content stays off until a workload has an explicit field-level policy.</p><pre class="code">${esc(traceSdkExample())}</pre>${button("Copy Python example", "trace-copy-sdk")}<p class="hint">Use Add application to create a scoped credential and download its capture policy. Set FARADAY_TRACE_ORIGIN and FARADAY_TRACE_TOKEN in the service environment. Company-protected URLs also need an approved machine-access route. Never put credentials in frontend code.</p><p>For streams use <code>orders.stream(iterator)</code> or <code>orders.astream(async_iterator)</code>. Close interrupted streams. Create one client per application process and close it at shutdown. Delivery is bounded and best-effort; inspect its counters.</p><h3>Local operator CLI</h3><pre class="code">${esc("faraday trace record trace.json\nfaraday trace list\nfaraday trace show TRACE_ID\nfaraday trace review TRACE_ID review.json\nfaraday trace export selection.json examples.zip\nfaraday trace purge")}</pre><p class="hint">CLI commands use the configured local operator store. The running operator checks expiry automatically; use Retention above to inspect its status.</p>`,
-    );
+  if (action === "trace-help") showTraceSdk(b.dataset.mode || "metadata");
   if (action === "trace-copy-sdk") {
-    await navigator.clipboard.writeText(traceSdkExample());
+    await navigator.clipboard.writeText(traceSdkExample(b.dataset.mode || "metadata"));
     notify("Python example copied");
   }
 }

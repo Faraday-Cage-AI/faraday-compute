@@ -269,36 +269,11 @@ function updateTraceCredentialFields() {
 }
 
 function credentialSdkExample(record) {
-  const captureJSON = JSON.stringify(record.capture, null, 2).replaceAll(
-    "'",
-    "\\u0027",
-  );
-  return `import json
-import os
-from faraday_compute.telemetry import TraceClient
-
-traces = TraceClient(
-    os.environ["FARADAY_TRACE_ORIGIN"],
-    token_env="FARADAY_TRACE_TOKEN",
-    # For an approved Cloudflare service-access route, also set:
-    # access_client_id_env="FARADAY_ACCESS_CLIENT_ID",
-    # access_client_secret_env="FARADAY_ACCESS_CLIENT_SECRET",
-)
-work = traces.workload(**json.loads(r'''
-${captureJSON}
-'''))
-
-@work.observe()
-def your_function():
-    return "Replace this with your application code"
-
-your_function()  # The decorator captures timing and outcome only.
-traces.close()   # In a service, close once at process shutdown.
-print(traces.stats())`;
+  return traceSdkExample(record.capture.consent ? "tools" : "metadata", record.capture);
 }
 
 function credentialConnection(record) {
-  return `<h3>Connect your service</h3><ol><li>Store the credential as <code>FARADAY_TRACE_TOKEN</code> in your service's secret manager.</li><li>Set <code>FARADAY_TRACE_ORIGIN</code> to an approved private HTTPS operator origin. Company browser sign-in does not authenticate an application. Cloudflare-protected origins also need an approved service-access policy and its separate client ID and secret.</li><li>Wrap application code with the SDK. Check delivery counters before relying on coverage.</li></ol><pre class="code">${esc(credentialSdkExample(record))}</pre><div class="button-row">${button("Copy setup code", "trace-key-copy-code")}${button("Download capture policy", "trace-key-download")}</div><p class="hint">The decorator records metadata only. Selected content needs explicit <code>work.trace()</code> calls to <code>input</code>, <code>output</code> or <code>tool</code>. Use one client per process. Existing examples remain subject to their retention and review policies.</p>`;
+  return `<h3>Connect your service</h3><ol><li>Install from your Faraday Compute checkout with <code>uv pip install .</code>. Store the credential as <code>FARADAY_TRACE_TOKEN</code> in your service's secret manager.</li><li>Set <code>FARADAY_TRACE_ORIGIN</code> to an approved private HTTPS operator origin. Company browser sign-in does not authenticate an application. Cloudflare-protected origins also need an approved service-access policy and its separate client ID and secret.</li><li>Wrap application code with the SDK. Check delivery counters before relying on coverage.</li></ol><p class="method-note">${record.capture.consent ? `This policy allows ${esc(traceFieldLabels(record.capture.consent.fields))}. Other selectors are skipped. The example uses a synthetic order; replace the fixture with your approved application code.` : "This policy records timing and outcome only. No application content is selected."}</p><pre class="code">${esc(credentialSdkExample(record))}</pre><div class="button-row">${button("Copy setup code", "trace-key-copy-code")}${button("Download capture policy", "trace-key-download")}</div><p class="hint">Tool decorators attach to the same workload's active observed function. Keep calls sequential and await them before returning; incomplete or overlapping tool captures omit content. Use one client per process and close it at shutdown. Examples still require human review before training.</p>`;
 }
 
 function showIssuedTraceCredential(issued) {

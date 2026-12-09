@@ -1,7 +1,5 @@
 """Opt-in, bounded, best-effort trace delivery. Never retries model or tool calls."""
 
-import functools
-import inspect
 import json
 import math
 import os
@@ -11,8 +9,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextvars import ContextVar
 from uuid import uuid4
 
+from .telemetry_instrumentation import observe, select, tool
 from .trace_models import TraceCapture, TraceContent, TracePolicy
 from .trace_redaction import redact
 
@@ -361,31 +361,19 @@ class TraceWorkload:
         if redact(metadata)[1]:
             raise ValueError("Remove secrets from workload metadata and permission references")
         self.client = client
+        self._active = ContextVar("faraday_workflow", default=None)
 
     def trace(self, *, trace_id=None, request_id=None):
         return TraceScope(self, trace_id or uuid4(), request_id)
 
-    def observe(self, function=None):
-        """Metadata-only lifecycle decorator; no argument or return-value introspection."""
-        if function is None:
-            return self.observe
-        if inspect.isgeneratorfunction(function) or inspect.isasyncgenfunction(function):
-            raise TypeError("Wrap streaming iterators with stream() or astream()")
-        if inspect.iscoroutinefunction(function):
+    def observe(self, function=None, *, input=None, output=None):
+        """Observe one invocation; content needs both consent and explicit selectors."""
+        decorator = observe(self, input=input, output=output)
+        return decorator if function is None else decorator(function)
 
-            @functools.wraps(function)
-            async def async_call(*args, **kwargs):
-                with self.trace():
-                    return await function(*args, **kwargs)
-
-            return async_call
-
-        @functools.wraps(function)
-        def call(*args, **kwargs):
-            with self.trace():
-                return function(*args, **kwargs)
-
-        return call
+    def tool(self, *, name, description, arguments, result):
+        """Attach a selected tool call to this workload's active observed invocation."""
+        return tool(self, name=name, description=description, arguments=arguments, result=result)
 
     def stream(self, source):
         return _TracedIterator(iter(source), self.trace())
@@ -404,6 +392,7 @@ class TraceScope:
         self._invalid = False
         self._started = None
         self._finished = False
+        self._tool_in_flight = None
         self._lock = threading.Lock()
 
     def captures(self, field):
@@ -414,27 +403,68 @@ class TraceScope:
         if not self.captures(field):
             return False
         with self._lock:
-            if self._finished or self._invalid:
+            if field == "calls" and self._tool_in_flight is not None:
+                self._invalidate_locked()
                 return False
-            try:
-                copied = _bounded_copy(value)
-                if field == "calls":
-                    calls = self._content.setdefault("calls", [])
-                    if len(calls) >= 8:
-                        raise ValueError("Too many recorded calls")
-                    calls.append(copied)
-                else:
-                    self._content[field] = copied
-                TraceContent.model_validate(self._content)
-                if len(json.dumps(self._content, allow_nan=False).encode()) > MAX_BYTES - 8192:
-                    raise ValueError("Content exceeds bounds")
-                return True
-            except Exception:
-                # Partial/truncated examples must never become training targets.
-                self._content.clear()
-                self._invalid = True
-                self._workload.client._count("suppressed_content")
+            return self._record_locked(field, value)
+
+    def _record_locked(self, field, value):
+        if self._finished or self._invalid:
+            return False
+        try:
+            copied = _bounded_copy(value)
+            if field == "calls":
+                calls = self._content.setdefault("calls", [])
+                if len(calls) >= 8:
+                    raise ValueError("Too many recorded calls")
+                calls.append(copied)
+            else:
+                self._content[field] = copied
+            TraceContent.model_validate(self._content)
+            if len(json.dumps(self._content, allow_nan=False).encode()) > MAX_BYTES - 8192:
+                raise ValueError("Content exceeds bounds")
+            return True
+        except Exception:
+            self._invalidate_locked()
+            return False
+
+    def _invalidate_locked(self):
+        # Never turn a partial or nonsequential tool path into a training target.
+        if not self._invalid and not self._finished:
+            self._content.clear()
+            self._invalid = True
+            self._workload.client._count("suppressed_content")
+
+    def _invalidate(self):
+        with self._lock:
+            self._invalidate_locked()
+
+    def _select(self, field, selector, *args, **kwargs):
+        with self._lock:
+            if not self.captures(field) or self._invalid or self._finished or selector is None:
                 return False
+        try:
+            return self._record(field, select(selector, *args, **kwargs))
+        except Exception:
+            self._invalidate()
+            return False
+
+    def _begin_tool(self):
+        with self._lock:
+            if not self.captures("calls") or self._invalid or self._finished:
+                return None
+            if self._tool_in_flight is not None:
+                self._invalidate_locked()
+                return None
+            self._tool_in_flight = object()
+            return self._tool_in_flight
+
+    def _end_tool(self, token, call):
+        with self._lock:
+            if token is not self._tool_in_flight:
+                return False
+            self._tool_in_flight = None
+            return self._record_locked("calls", call)
 
     def input(self, value):
         return self._record("input", value)
@@ -464,6 +494,8 @@ class TraceScope:
         with self._lock:
             if self._finished:
                 return False
+            if self._tool_in_flight is not None:
+                self._invalidate_locked()
             self._finished = True
             try:
                 capture = TraceCapture(
