@@ -14,10 +14,24 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
+        token = os.getenv("FARADAY_API_TOKEN", "")
+        token_file = os.getenv("FARADAY_API_TOKEN_FILE", "")
+        if token_file:
+            if token:
+                raise ValueError("Set either FARADAY_API_TOKEN or FARADAY_API_TOKEN_FILE, not both")
+            # Read only the explicitly configured secret. Never include its value in errors.
+            try:
+                with Path(token_file).open() as stream:
+                    token = stream.read(4097)
+            except UnicodeError:
+                raise ValueError("Operator token file must contain UTF-8 text") from None
+            if len(token) > 4096:
+                raise ValueError("Operator token file exceeds 4096 characters")
+            token = token.strip()
         return cls(
             data_dir=Path(os.getenv("FARADAY_DATA_DIR", ".faraday")),
             tenant=os.getenv("FARADAY_TENANT", "demo"),
-            token=os.getenv("FARADAY_API_TOKEN", ""),
+            token=token,
             context=os.getenv("FARADAY_KUBE_CONTEXT", ""),
             apply_enabled=os.getenv("FARADAY_APPLY_ENABLED", "false").lower() == "true",
             network_policy_verified=(
