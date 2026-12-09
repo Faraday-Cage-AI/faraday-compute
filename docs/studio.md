@@ -192,6 +192,12 @@ waiting. It warns when cleanup stops or storage fails. **Check now** runs one ba
 without extending retention or changing a capture policy. This clears expired
 inbox content; external copies, trained models and backups need their own controls.
 
+**Build environment** takes approved inbox examples through a group-split and
+permissions preview, then creates a local package after a separate-copy retention
+acknowledgment. It carries the original policy and review hashes into the package.
+Insufficient groups block the build. The resulting environment opens directly to
+recorded-path checks, model comparisons and SFT/RL plan creation.
+
 Hosted inference metadata capture can be selected during endpoint setup. The trace inbox
 shows process-local delivery counters and a copyable Python SDK example. Content capture
 requires a separate reviewed policy; endpoint conversation privacy text reflects the

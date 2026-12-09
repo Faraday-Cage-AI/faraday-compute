@@ -141,6 +141,50 @@ up to 100 approved records from one workflow, evidence kind and identical data-u
 policy. Training and evaluation permissions are both required. Exports are
 idempotent for the same content/name and retain IDs/digests, not another content copy.
 
+## Build an environment in Studio
+
+Choose **Build environment** in the Trace inbox, or **Use reviewed traces** in
+Environments. Choose a workflow and adjust the selected examples. Studio groups
+loaded examples by workflow, evidence kind and identical permissions, and selects
+up to the first 100. Load older records in the Trace inbox before selecting them.
+
+The preview shows task and business-group counts for training, development and
+test, the original data-use approvals, tools and earliest source expiry. It writes
+no package or export record and sends no model requests. Empty partitions block
+the build; bring more independent groups rather than changing the split seed or
+relabeling related work. Populated partitions do not establish representative
+coverage or sufficient sample size.
+
+After acknowledging that the environment is a separate retained copy, build it
+in the same workspace. Approval, expiry, consent, source/review integrity and the
+preview digest are rechecked. The package preserves capture/review hashes,
+reviewer attribution and its export receipt in `trace_source`; existing task
+lineage maps each task back to its trace. The original policy is carried forward.
+From the result, check recorded paths, compare models, or draft native workflow
+SFT/RL training. Building neither calls a model nor provisions compute.
+
+The export receipt is committed before file publication. Publication is serialized
+against trace withdrawal, and the completion audit follows it. Files and SQLite
+are separate stores: a failure can leave a receipt or a complete package without
+the final audit event. Check the previewed environment ID after an interrupted
+response. Retrying the same eligible selection reuses the package and records the
+missing completion event without duplicating export/build audit events.
+
+The new environment has its own lifecycle. Source expiry or withdrawal stops new
+builds and inbox export downloads; it does **not** delete an already-built
+environment, remove its downloads or invalidate existing training/benchmark
+plans. Review and remove affected downstream artifacts separately.
+
+API: `POST /v1/traces/environment-plan` accepts the same `name` and `trace_ids` as
+an export. `POST /v1/traces/environments` also requires `approved_plan` (the preview
+digest) and the literal `acknowledge_copy: true`. Both require operator access;
+application ingestion credentials cannot use them. Local CLI equivalents:
+
+```bash
+faraday trace environment-plan selection.json
+faraday trace environment-build selection.json --approved-plan PREVIEW_DIGEST --acknowledge-copy
+```
+
 ## Retention and withdrawal boundaries
 
 Content retention is 1–30 days, measured from server capture time. Records without

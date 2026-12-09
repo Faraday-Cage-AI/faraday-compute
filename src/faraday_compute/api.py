@@ -32,6 +32,7 @@ from .studio_assets import StudioFiles
 from .trace_api import trace_router
 from .trace_credential_api import trace_credential_router
 from .trace_credentials import TraceCredentialError
+from .trace_environments import TraceEnvironments
 from .trace_retention import TraceRetention
 from .traces import TraceService
 from .validation import ValidationIssues, schema_fields, validation_details
@@ -47,6 +48,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     retention = TraceRetention(traces)
     authentication = OperatorAuthentication(settings, traces.credentials)
     inference = InferenceService(settings)
+    environments = EnvironmentService(settings, inference)
 
     @asynccontextmanager
     async def lifespan(_):
@@ -211,8 +213,10 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
 
     api.include_router(learning_router(LearningService(settings)))
     api.include_router(inference_router(inference))
-    api.include_router(environment_router(EnvironmentService(settings, inference)))
-    api.include_router(trace_router(traces, retention))
+    api.include_router(environment_router(environments))
+    api.include_router(
+        trace_router(traces, retention, TraceEnvironments(traces, environments.artifacts))
+    )
     api.include_router(trace_credential_router(traces.credentials))
     api.include_router(data_router(settings))
     api.include_router(decision_router(DecisionService(settings)))

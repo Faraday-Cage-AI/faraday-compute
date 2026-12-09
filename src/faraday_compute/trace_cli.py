@@ -8,7 +8,15 @@ import typer
 from .cli_support import handled, output
 from .config import Settings
 from .connectors import strict_json
-from .trace_models import TraceCapture, TraceExport, TraceReview, TraceRevocation
+from .environment_data import EnvironmentStore
+from .trace_environments import TraceEnvironments
+from .trace_models import (
+    TraceCapture,
+    TraceEnvironmentBuild,
+    TraceExport,
+    TraceReview,
+    TraceRevocation,
+)
 from .traces import TraceService
 
 traces = typer.Typer(help="Record consented work, review it, and export approved examples.")
@@ -104,3 +112,46 @@ def retention():
         output(service().retention_status())
     except sqlite3.Error:
         raise ValueError("Trace cleanup status could not read operator storage") from None
+
+
+def environment_service():
+    settings = Settings.from_env()
+    return TraceEnvironments(
+        TraceService(settings), EnvironmentStore(settings.data_dir / settings.tenant / "sources")
+    )
+
+
+@traces.command("environment-plan")
+@handled
+def environment_plan(file: Path):
+    """Preview groups and permissions for reviewed inbox examples; creates no package."""
+    selection = read(file, TraceExport)
+    try:
+        output(environment_service().preview(selection))
+    except (sqlite3.Error, OSError):
+        raise ValueError("Could not preview the environment; check operator storage") from None
+
+
+@traces.command("environment-build")
+@handled
+def environment_build(
+    file: Path,
+    approved_plan: str = typer.Option(..., "--approved-plan"),
+    acknowledge_copy: bool = typer.Option(False, "--acknowledge-copy"),
+):
+    """Build the exact preview as a separate local copy. No models or cloud are called."""
+    selection = read(file, TraceExport)
+    request = TraceEnvironmentBuild.model_validate(
+        {
+            **selection.model_dump(),
+            "approved_plan": approved_plan,
+            "acknowledge_copy": acknowledge_copy,
+        }
+    )
+    try:
+        service = environment_service()
+        output(service.artifacts.summary(service.build(request)))
+    except (sqlite3.Error, OSError):
+        raise ValueError(
+            "Could not confirm the build; check the previewed environment ID before retrying"
+        ) from None

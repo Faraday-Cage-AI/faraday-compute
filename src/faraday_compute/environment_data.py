@@ -136,6 +136,14 @@ def training_rows(rows: list[dict]) -> list[dict]:
 
 class EnvironmentStore(SourceStore):
     def build_environment(self, spec: EnvironmentSpec, content: str) -> dict:
+        metadata, files = self.prepare_environment(spec, content)
+        return self._write("environments", metadata, files)
+
+    @staticmethod
+    def prepare_environment(
+        spec: EnvironmentSpec, content: str, *, require_partitions=True
+    ) -> tuple[dict, dict[str, bytes]]:
+        """Validate and assemble a package in memory, without publishing any files."""
         if len(content.encode()) > 8 * 1024 * 1024:
             raise ValueError("Use a workflow export of at most 8 MiB")
         tasks, ids, prompts, lineage = [], set(), set(), []
@@ -195,7 +203,7 @@ class EnvironmentStore(SourceStore):
             selected = sorted(
                 [task for partition, task in tasks if partition == split], key=lambda t: t["id"]
             )
-            if not selected:
+            if not selected and require_partitions:
                 raise ValueError(
                     f"Empty {split} partition; import more independent business groups"
                 )
@@ -233,8 +241,7 @@ class EnvironmentStore(SourceStore):
                 files[f"{split}.eval.jsonl"] = jsonl(examples)
         files["lineage.jsonl"] = jsonl(lineage)
         files["environment.py"] = Path(environment_runtime.__file__).read_bytes()
-        return self._write(
-            "environments",
+        return (
             {
                 "spec": spec_body,
                 "policy": spec.policy.model_dump(mode="json"),

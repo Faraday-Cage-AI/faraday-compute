@@ -25,7 +25,8 @@ function environmentsPage() {
     heading(
       "Workflow environments",
       "Turn reviewed work into tasks your models can learn and be tested on.",
-      button("Import traces", "env-import", "", "primary") +
+      button("Use reviewed traces", "trace-env-plan", "", "primary") +
+        button("Import JSONL", "env-import") +
         button("Try an example", "env-example"),
     ) +
     `<div class="env-intro"><div><span class="eyebrow">POST-TRAINING</span><h2>Start with work you already know how to do.</h2><p>Bring a task, the tools used, their recorded results and a reviewed answer. Faraday prepares training data and independent tests together.</p><div class="button-row">${button("Get example JSONL", "env-template", "", "text-button")}${button("CLI commands", "env-cli", "", "text-button")}</div></div><ol class="env-steps"><li><span>01</span><div><strong>Review the work</strong><small>Approved traces from ERP, code or other tools</small></div></li><li><span>02</span><div><strong>Measure a baseline</strong><small>Held-out tasks, tool coverage and request budgets</small></div></li><li><span>03</span><div><strong>Train and compare</strong><small>SFT or workflow RL; connect compute when ready</small></div></li></ol></div>` +
@@ -91,7 +92,7 @@ async function inspectEnvironment(id) {
         ["Principals", esc(e.policy.principals.join(", "))],
         ["Allowed uses", esc(e.policy.allowed_uses.join(", "))],
       ],
-    )}<p class="hint">These are operator declarations. Redact sensitive fields before import. Per-user enterprise access control is not enabled.</p></details><p class="inline-note">${esc(e.boundary)}</p>${rawDetails(e, "Package manifest and hashes")}`,
+    )}${e.trace_source ? `<p>Built from ${e.trace_source.reviews.length} reviewed inbox examples. Capture and review hashes are preserved in the manifest.</p><p class="mono">Export: ${esc(e.trace_source.export_id)}</p><p class="hint">This is a separate copy. Inbox expiry or withdrawal does not remove this environment or its exports.</p>` : ""}<p class="hint">These are operator declarations. Redact sensitive fields before import. Per-user enterprise access control is not enabled.</p></details><p class="inline-note">${esc(e.boundary)}</p>${rawDetails(e, "Package manifest and hashes")}`,
   );
 }
 

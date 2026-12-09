@@ -32,6 +32,12 @@ partition. Cloud setup and its approved budget can be added when the plan is rea
 
 ## Import reviewed work
 
+For examples already in the Trace inbox, choose **Use reviewed traces**. Select
+one workflow, preview its train/dev/test groups and data approvals, then build
+directly into the workspace. The package is a separate copy with its own retention;
+inbox expiry or withdrawal does not remove it. No ZIP download, manual JSONL
+transfer or cloud setup is needed. [Guided build and recovery behavior](trace-inbox.md#build-an-environment-in-studio).
+
 Use `examples/environment.yaml.template` as the configuration for
 `faraday env build environment.yaml traces.jsonl`, or paste JSONL in Studio. Use enough independent
 groups to populate all three splits. A group should represent the business entity that could leak

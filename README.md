@@ -48,6 +48,10 @@ The running operator automatically clears expired trace content. Studio's Retent
 panel shows cleanup health and its last completed check; external copies and
 backups remain separate lifecycle work.
 
+Choose **Build environment** to turn reviewed inbox examples into a training and
+evaluation package without downloading and re-importing files. Preview the split
+and permissions first, then manage the environment as a separate retained copy.
+
 ## Run the learning demo
 
 ```bash

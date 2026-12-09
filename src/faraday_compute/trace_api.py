@@ -1,5 +1,6 @@
 """Authenticated trace capture and review. Never enables automatic traffic logging."""
 
+import sqlite3
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -7,12 +8,19 @@ from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
 from .connectors import strict_json
-from .trace_models import TraceCapture, TraceExport, TraceReview, TraceRevocation
+from .trace_environments import TraceEnvironments
+from .trace_models import (
+    TraceCapture,
+    TraceEnvironmentBuild,
+    TraceExport,
+    TraceReview,
+    TraceRevocation,
+)
 from .trace_retention import RetentionUnavailable, TraceRetention
 from .traces import TraceService
 
 
-def trace_router(service: TraceService, retention: TraceRetention):
+def trace_router(service: TraceService, retention: TraceRetention, environments: TraceEnvironments):
     router = APIRouter(prefix="/v1/traces", tags=["Trace review"])
 
     def actor(request):
@@ -104,6 +112,25 @@ def trace_router(service: TraceService, retention: TraceRetention):
     @router.post("/exports", status_code=201)
     def export(body: TraceExport, request: Request):
         return service.export(body, actor(request))
+
+    @router.post("/environment-plan")
+    def environment_plan(body: TraceExport):
+        try:
+            return environments.preview(body)
+        except (sqlite3.Error, OSError):
+            raise HTTPException(
+                503, "Could not preview the environment; check operator storage"
+            ) from None
+
+    @router.post("/environments", status_code=201)
+    def build_environment(body: TraceEnvironmentBuild, request: Request):
+        try:
+            return environments.build(body, actor(request))
+        except (sqlite3.Error, OSError):
+            raise HTTPException(
+                503,
+                "Could not confirm the build. Check the previewed environment ID before retrying",
+            ) from None
 
     @router.get("/exports/{identifier}")
     def download(identifier: UUID):
