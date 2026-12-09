@@ -2959,3 +2959,8 @@ label[hidden] {
 @media (max-width: 540px) {
   .trace-live { align-items: flex-start; flex-direction: column; gap: 8px; }
 }
+.inference-mode { display: flex; align-items: center; gap: 7px; font-size: 13px; white-space: nowrap; }
+.inference-mode input { width: auto; margin: 0; }
+.chat-toolbar { flex-wrap: wrap; }
+.interrupted-reply { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--border); }
+.interrupted-reply > .hint { padding: 0 20px; }

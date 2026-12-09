@@ -471,7 +471,7 @@ def test_missing_key_and_disabled_endpoints_do_not_dispatch(connected, wire, mon
 @pytest.mark.parametrize(
     "changes",
     [
-        {"stream": True},
+        {"stream": "true"},
         {"tools": []},
         {"base_url": "http://unapproved.test/v1"},
         {"api_key_env": "OTHER_SECRET"},

@@ -33,7 +33,8 @@ Save the generated `request.json`, replace the example text with approved input,
 then use the copied request command with a fresh UUID in `Idempotency-Key`.
 If `max_tokens` is omitted, the server uses the smaller application/model ceiling.
 Explicit larger values are rejected. Tools remain the existing bounded native
-interface; the API never executes application tools. Streaming remains unsupported.
+interface; the API never executes application tools. Text requests can opt into
+[streaming](inference.md#stream-a-text-reply); streamed tools are rejected before dispatch.
 
 After an interrupted response, use **Check its outcome** with the original UUID.
 Repeated IDs cannot dispatch another call or recover a lost answer; they return

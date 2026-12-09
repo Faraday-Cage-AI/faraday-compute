@@ -1,0 +1,123 @@
+import subprocess
+from pathlib import Path
+
+
+def run(script, *, chat=False):
+    source = Path("src/faraday_compute/studio/inference-stream.js").read_text()
+    if chat:
+        source += Path("src/faraday_compute/studio/inference.js").read_text()
+    prelude = r"""
+const assert=require('node:assert/strict'),crypto=require('node:crypto');
+const document={addEventListener(){}},
+ requestAnimationFrame=cb=>setTimeout(cb,1),cancelAnimationFrame=clearTimeout;
+const encode=value=>`data: ${typeof value==='string'?value:JSON.stringify(value)}\n\n`;
+const chunk=(id,delta={},finish=null,extra={})=>({id,model:'orders',object:'chat.completion.chunk',
+ choices:[{index:0,delta,finish_reason:finish}],...extra});
+const receipt=id=>({id,status:'completed',streaming:true,
+ time_to_first_token_ms:5,elapsed_ms:50,usage:null});
+const response=(id,values,split=10000)=>{
+ const bytes=new TextEncoder().encode(values.map(encode).join(''));
+ return new Response(new ReadableStream({start(c){
+ for(let i=0;i<bytes.length;i+=split)c.enqueue(bytes.slice(i,i+split));
+ c.close();}}),
+ {headers:{'Content-Type':'text/event-stream','X-Faraday-Request-ID':id}});
+};
+"""
+    result = subprocess.run(
+        ["node", "-e", prelude + source + script], capture_output=True, text=True, timeout=15
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_fragmented_utf8_stream_requires_a_completed_receipt_and_terminal_event():
+    run(r"""
+(async()=>{
+ const id=crypto.randomUUID(),seen=[];
+ const values=[chunk(id,{role:'assistant',content:''}),
+ chunk(id,{content:'café ✅ <script>text</script>'}),
+ chunk(id,{},'stop',{faraday:receipt(id)}),{...chunk(id),choices:[],usage:null},'[DONE]'];
+ const result=await readInferenceStream(response(id,values,1),id,'orders',text=>seen.push(text),
+  ()=>true);
+ assert.deepEqual(seen,['café ✅ <script>text</script>']);
+ assert.equal(result.message.content,seen[0]);
+ assert.equal(result.record.status,'completed');
+ const cases=[values.slice(0,-1),[chunk(id,{content:'partial'}),'[DONE]'],
+ [chunk(id,{content:123})],[chunk(id,{tool_calls:[{}]})],
+ [chunk('wrong-id',{content:'x'})],[{error:{message:'secret-parser-canary'}}],
+ [chunk(id,{},'stop',{faraday:{...receipt(id),status:'pending'}}),'[DONE]']];
+ for(const invalid of cases) await assert.rejects(
+  readInferenceStream(response(id,invalid),id,'orders',()=>{},()=>true),
+  error=>!error.message.includes('secret-parser-canary'));
+ await assert.rejects(
+  readInferenceStream(response(id,values),id,'orders',()=>{},()=>false),/connection changed/);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+
+
+def test_partial_text_is_visible_and_stop_requires_review_before_a_new_attempt():
+    run(
+        r"""
+const endpoint={config:{name:'orders',limits:{max_input_chars:1000,
+ max_concurrency:1,timeout_seconds:2}},
+ enabled:true,credential_configured:true,budget:{enabled:true,can_dispatch:true},requests_remaining:20,pending:0};
+const state={epoch:1,page:'inference',inference:newInferenceState(),endpoints:[endpoint],
+ inferenceRequests:[]};
+state.inference.model='orders';state.inference.draft='Approved synthetic prompt';
+const requireConnection=()=>true,notify=()=>{},render=()=>{},refreshTraceData=async()=>{};
+const esc=value=>String(value).replaceAll('&','&amp;')
+ .replaceAll('<','&lt;').replaceAll('>','&gt;');
+const short=String,badge=String,comparisonReturn=()=>'';
+const inferenceChargeDetails=()=>'',rawDetails=()=>'';
+const button=(label,action)=>`<button data-action="${action}">${label}</button>`;
+const inferenceBudgetAction=async()=>{};
+let view,streamController,calls=0,options,output={textContent:''},requestStatus='pending';
+const showDetail=(title,label,html)=>view={title,html};
+const $=selector=>selector==='#inference-stream-text'?output:selector==='.chat-scroll'?null:
+ ({close(){},focus(){},textContent:''});
+const api=async(path,opts)=>{
+ if(path==='/v1/chat/completions'){
+  calls++;options=opts;const id=opts.headers['Idempotency-Key'];
+  const body=new ReadableStream({start(c){streamController=c;
+   opts.signal.addEventListener('abort',()=>c.error(new Error('aborted')));
+    c.enqueue(new TextEncoder().encode(encode(chunk(id,{content:'<img onerror=bad>partial'}))));}});
+  return new Response(body,
+  {headers:{'Content-Type':'text/event-stream','X-Faraday-Request-ID':id}});
+ }
+ if(path==='/v1/inference/endpoints')return [endpoint];
+ if(path==='/v1/inference/requests')return [];
+ return {id:state.inference.requestId,status:requestStatus};
+};
+(async()=>{
+ const pending=sendInference({preventDefault(){}});
+ await new Promise(r=>setTimeout(r,15));
+ assert.equal(calls,1);
+ assert.equal(JSON.parse(options.body).stream,true);
+ assert.equal(state.inference.pending,true);
+ assert.equal(output.textContent,'<img onerror=bad>partial');
+ assert.equal(state.inference.messages.length,0);
+ await inferenceAction('inference-stop',{dataset:{}});
+ await pending;
+ assert.equal(state.inference.pending,false);
+ assert.ok(state.inference.interrupted);
+ assert.equal(state.inference.messages.length,0);
+ assert.match(inferenceBlocked(endpoint),/Check the interrupted/);
+ assert.match(inferenceMessage({role:'assistant',content:state.inference.interrupted.content}),/&lt;img/);
+ await sendInference({preventDefault(){}});
+ assert.equal(calls,1);
+ state.endpoints=[{...endpoint,pending:1}];
+ await inferenceAction('inference-check',{dataset:{}});
+ assert.match(view.html,/data-action="inference-record">Check again/);
+ assert.ok(!view.html.includes('Allow a new request'));
+ requestStatus='interrupted';
+ await inferenceAction('inference-record',{dataset:{id:state.inference.requestId}});
+ assert.match(view.html,/Allow a new request/);
+ assert.equal(state.endpoints[0].pending,0);
+ await inferenceAction('inference-retry-reviewed',{dataset:{}});
+ assert.equal(state.inference.interrupted.reviewed,true);
+ assert.equal(inferenceBlocked(endpoint),'');
+ assert.equal(calls,1);
+ assert.equal(state.inference.draft,'Approved synthetic prompt');
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""",
+        chat=True,
+    )

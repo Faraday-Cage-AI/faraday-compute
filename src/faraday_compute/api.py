@@ -105,7 +105,11 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     async def studio_headers(request, call_next):
         response = await call_next(request)
         if request.url.path.startswith("/v1/"):
-            response.headers["Cache-Control"] = "no-store"
+            response.headers["Cache-Control"] = (
+                "no-store, no-transform"
+                if response.headers.get("Content-Type", "").startswith("text/event-stream")
+                else "no-store"
+            )
         if request.url.path.startswith("/studio"):
             # Assets have stable names; revalidate them when the installed package changes.
             response.headers["Cache-Control"] = "no-cache"

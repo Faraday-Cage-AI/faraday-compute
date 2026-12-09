@@ -111,10 +111,10 @@ administer the workspace or read other applications' requests. Its request/rate,
 concurrency, input/output and USD limits apply in addition to the endpoint and
 shared-budget limits. [Setup, permissions and recovery](inference-access.md).
 
-The authenticated, non-streaming API accepts `model`, `messages`, optional `max_tokens`
-and `stream: false`. Text roles are system, user and assistant; put system instructions first and end
+The authenticated API accepts `model`, `messages`, optional `max_tokens`
+and `stream` (default `false`). Text roles are system, user and assistant; put system instructions first and end
 with a user message. Up to 20 messages and the endpoint's character limit are allowed. Unknown fields,
-images and streaming are rejected before dispatch. Model output is plain text in Studio's chat.
+images and streamed tool calls are rejected before dispatch. Model output is plain text in Studio's chat.
 
 ```bash
 curl --noproxy '*' --retry 0 --max-time 130 http://127.0.0.1:8080/v1/chat/completions \
@@ -128,6 +128,59 @@ Use a fresh UUID for each intended call. Reusing an ID returns 409 without anoth
 not replay a response, because responses are not stored. Omit the header to let Faraday generate an ID.
 The response includes standard text choices and usage plus `faraday` request metadata. A complete usage
 record is required to show tokens or a token-cost estimate; missing usage is `null`, never zero.
+
+### Stream a text reply
+
+Per Datta, Compute build chat, 7 December 2026 and Roma FC-30: make inference feel
+fast and easy, preserve cost/data controls, and make interrupted outcomes clear.
+
+Studio's **Stream reply** option shows text as it arrives. **Stop stream** closes
+the browser connection. Partial text stays in the tab with a visible label and is
+excluded from subsequent model conversation history. Inspect **Check request**
+before allowing another attempt. A new request gets a new ID and can incur another
+charge. The first-text latency and total response latency are recorded separately.
+Reload, disconnect or company-session expiry clears the tab's conversation.
+
+For the API, set `"stream": true` and optionally
+`"stream_options": {"include_usage": true}`. The response is `text/event-stream`:
+bounded `chat.completion.chunk` deltas, a finish chunk with `faraday` request
+metadata, an optional usage chunk, and `[DONE]`. Applications receive only their
+own minimal metadata. Missing final usage remains `null`. A finish reason of
+`length` or `content_filter` is not proof of a complete, useful answer.
+
+Streaming requires support from the selected model. The implementation uses
+[Bedrock's documented Chat Completions streaming interface](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html)
+with the same SigV4 identity/model checks and pinned private-route verification
+as non-streaming calls. No automatic retry, protocol fallback, redirect, alternate
+model or public-route fallback is attempted. Account/region/model/route support
+still needs an approved live qualification. Turn off streaming before an explicit
+new request if the selected endpoint only supports non-streaming.
+
+Admission happens before response headers and uses one durable request ID,
+application allowance and shared-budget reservation. After headers, provider or
+protocol failures produce a sanitized SSE error, never a successful `[DONE]`.
+Premature EOF, invalid events or missing finish markers leave the reply incomplete.
+Use the original request ID to inspect metadata; a lost answer cannot be replayed.
+The API does not stream native tool calls or execute model-supplied code.
+
+Each process accepts at most eight simultaneous streams. A stream buffers at
+most 32 text events of up to 4,096 characters each; provider framing is limited
+to 8 MiB total, 256 KiB per event and 128,000 text characters. Slow readers apply
+backpressure and cannot hold the runner indefinitely. A watchdog closes the
+established socket at the endpoint deadline; AWS preflight checks have an
+additional 65-second allowance. DNS, TLS and credential-provider setup may still
+take time to unwind. The local runner lock and concurrency slot stay held until
+the worker exits. Host shutdown requests cancellation and leaves unresolved
+records for the existing recovery workflow if a process must terminate early.
+
+Disconnects, Stop, timeouts and shutdown retain admitted request counts and money
+holds. A stopped stream is recorded as `interrupted`; malformed/truncated provider
+responses are `failed`. Neither establishes provider cancellation, final charges,
+or a refund. Partial text is not persisted in request metadata or captured as a
+completed output. Already approved input capture still applies. Validated model
+completion can precede a downstream disconnect; inspect the journal rather than
+assuming the UI received every byte. Streaming verification uses deterministic
+local HTTP fixtures; it is not a live provider or throughput qualification.
 
 ### Native function calls
 

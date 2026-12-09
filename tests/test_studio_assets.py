@@ -21,6 +21,7 @@ def test_every_bundled_asset_uses_its_content_version(settings):
             "inference.js",
             "inference-budget.js",
             "inference-access.js",
+            "inference-stream.js",
             "environments.js",
             "traces.js",
             "trace-live.js",
