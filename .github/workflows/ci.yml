@@ -29,6 +29,12 @@ jobs:
       - run: uv sync --locked --dev
       - run: uv run ruff check .
       - run: uv run ruff format --check .
+      - name: Validate the AWS host template and bootstrap syntax
+        if: matrix.python == '3.12'
+        run: |
+          python deploy/aws/template.py > /tmp/aws-operator.json
+          uvx cfn-lint==1.62.0 /tmp/aws-operator.json
+          bash -n deploy/aws/bootstrap.sh
       - run: node --check src/faraday_compute/studio/studio.js
       - run: node --check src/faraday_compute/studio/environments.js
       - run: node --check src/faraday_compute/studio/inference.js
