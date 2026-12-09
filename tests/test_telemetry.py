@@ -481,3 +481,27 @@ def test_direct_submission_rejects_large_tool_results_before_serializing(deliver
     )
     assert not client.submit(capture)
     assert client.stats()["dropped"] == 1 and items == []
+
+
+def test_forked_client_never_acquires_an_inherited_queue_lock():
+    client = TraceClient(transport=lambda _: None)
+    entered, release = threading.Event(), threading.Event()
+
+    def hold():
+        with client._condition:
+            entered.set()
+            release.wait(5)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert entered.wait(1)
+    client._pid = -1  # Simulate the inherited client, without forking the test runner.
+    try:
+        assert client.stats()["forked"]
+        assert not client.flush() and not client.close()
+        with client.workload(**policy(content=True)).trace() as trace:
+            assert not trace.input({"invalid": "text"})
+        assert not client.submit(TraceCapture(**policy(), trace_id=uuid4()))
+    finally:
+        release.set()
+        holder.join(2)

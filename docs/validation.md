@@ -419,7 +419,8 @@ complete erasure or downstream model/dataset revocation. See [trace limits](trac
 
 - The full local suite passed 465 tests, including real tiny-model CPU training.
   Follow-up focused checks passed 97 tests after queue-bound validation was added.
-  A final direct-submission size regression was then added and checked separately.
+  Final direct-submission size and forked-worker regressions were then added;
+  all 36 SDK tests passed.
 - SDK tests exercise actual loopback HTTP delivery, redirects/auth failures, bounded
   retry bytes and idempotent storage, queue saturation, expiry, bounded shutdown,
   redaction before transmission, content omission and sync/async/stream cancellation.

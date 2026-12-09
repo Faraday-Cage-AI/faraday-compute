@@ -163,10 +163,19 @@ class TraceClient:
         return TraceWorkload(self, TracePolicy.model_validate(policy))
 
     def stats(self):
+        if self._pid != os.getpid():
+            return {**self._counts, "pending": self._pending, "closed": True, "forked": True}
         with self._condition:
-            return {**self._counts, "pending": self._pending, "closed": self._closed}
+            return {
+                **self._counts,
+                "pending": self._pending,
+                "closed": self._closed,
+                "forked": False,
+            }
 
     def _count(self, name):
+        if self._pid != os.getpid():
+            return
         with self._condition:
             self._counts[name] += 1
 
@@ -272,6 +281,8 @@ class TraceClient:
             del payload  # Do not retain the last delivered content while the worker is idle.
 
     def flush(self, timeout_seconds=2):
+        if self._pid != os.getpid():
+            return False
         if not 0 <= timeout_seconds <= 10:
             raise ValueError("Choose a flush timeout from 0 to 10 seconds")
         deadline = time.monotonic() + timeout_seconds
@@ -284,6 +295,8 @@ class TraceClient:
             return True
 
     def close(self, timeout_seconds=2):
+        if self._pid != os.getpid():
+            return False
         if not 0 <= timeout_seconds <= 10:
             raise ValueError("Choose a close timeout from 0 to 10 seconds")
         with self._condition:

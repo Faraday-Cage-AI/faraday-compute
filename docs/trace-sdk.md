@@ -116,7 +116,8 @@ is made. Close the client when disabling capture.
 
 `stats()` exposes accepted, delivered, failed, dropped, pending and omitted-content
 counts without payloads or exception strings. Check them in application health
-monitoring. Counters reset with the process and are not a durable audit log.
+monitoring. Counters reset with the process and are not a durable audit log. A client inherited
+after a fork reports `forked: true` and refuses work; construct a new client there.
 An explicit custom `transport` can support a local sink; transient failures must
 raise `DeliveryError(retryable=True)`. Other failures are terminal.
 
@@ -155,6 +156,8 @@ revision come from the registered configuration. The audit actor is
 `host-inference`, not an inferred human identity. Hosted API and environment
 benchmarks share one queue; CLI inference and benchmark commands drain at shutdown.
 The durable inference budget ledger remains independent of this best-effort queue.
+Trace storage shares the operator SQLite database; this isolation does not remove
+CPU or storage contention, which still needs workload-level measurement.
 
 **Trace inbox → Hosted inference capture** shows process-local delivery counters.
 The authenticated API is `GET /v1/inference/trace-delivery`. External SDK queues
