@@ -190,6 +190,48 @@ def _bounded_copy(value):
     return copy(value)
 
 
+def _capture_payload(capture):
+    """Share the same bounded, sanitized wire format with explicitly selected adapters."""
+    body = capture.model_dump(mode="json", exclude={"content"})
+    content = capture.content
+    if content is not None and len(content.calls or []) > 8:
+        raise ValueError("Too many recorded calls")
+    body["content"] = (
+        _bounded_copy(
+            {
+                "input": content.input,
+                "output": content.output,
+                "calls": [
+                    dict(
+                        name=c.name,
+                        description=c.description,
+                        arguments=c.arguments,
+                        result=c.result,
+                    )
+                    for c in content.calls
+                ]
+                if content.calls is not None
+                else None,
+            }
+        )
+        if content is not None
+        else None
+    )
+    if len(json.dumps(body).encode()) > MAX_BYTES:
+        raise ValueError("Trace exceeds bounds")
+    metadata = {
+        k: v for k, v in body.items() if k not in {"content", "input_tokens", "output_tokens"}
+    }
+    if redact(metadata)[1]:
+        raise ValueError("Unsafe trace metadata")
+    body["content"], count = redact(body["content"])
+    body["client_redactions"] += count
+    payload = json.dumps(body, allow_nan=False).encode()
+    if len(payload) > MAX_BYTES:
+        raise ValueError("Trace exceeds bounds")
+    return payload
+
+
 class TraceClient:
     """One daemon worker and a finite queue per application process.
 
@@ -336,45 +378,7 @@ class TraceClient:
         if self._pid != os.getpid():
             return False  # Never acquire a lock inherited from another process.
         try:
-            body = capture.model_dump(mode="json", exclude={"content"})
-            content = capture.content
-            if content is not None and len(content.calls or []) > 8:
-                raise ValueError("Too many recorded calls")
-            body["content"] = (
-                _bounded_copy(
-                    {
-                        "input": content.input,
-                        "output": content.output,
-                        "calls": [
-                            dict(
-                                name=c.name,
-                                description=c.description,
-                                arguments=c.arguments,
-                                result=c.result,
-                            )
-                            for c in content.calls
-                        ]
-                        if content.calls is not None
-                        else None,
-                    }
-                )
-                if content is not None
-                else None
-            )
-            if len(json.dumps(body).encode()) > MAX_BYTES:
-                raise ValueError("Trace exceeds bounds")
-            metadata = {
-                k: v
-                for k, v in body.items()
-                if k not in {"content", "input_tokens", "output_tokens"}
-            }
-            if redact(metadata)[1]:
-                raise ValueError("Unsafe trace metadata")
-            body["content"], count = redact(body["content"])
-            body["client_redactions"] += count
-            payload = json.dumps(body, allow_nan=False).encode()
-            if len(payload) > MAX_BYTES:
-                raise ValueError("Trace exceeds bounds")
+            payload = _capture_payload(capture)
         except Exception:
             self._count("dropped")
             return False

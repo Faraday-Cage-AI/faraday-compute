@@ -129,6 +129,7 @@ def related(service, identifier):
                         span_id=step.span_id,
                         parent_span_id=step.parent_span_id,
                         workflow=body["workflow"],
+                        operation=body.get("operation"),
                         source_kind=body["source_kind"],
                         source_ref=body["source_ref"],
                         model=body.get("model"),

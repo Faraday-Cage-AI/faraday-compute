@@ -239,6 +239,12 @@ parent links across the same project and evidence kind. Missing parents, truncat
 integrity failures remain visible; per-step duration is not total request latency.
 See [linked requests](linked-requests.md) for SDK, inference and upgrade details.
 
+**Use OpenTelemetry** selects an existing Python tracer's scope and operation
+names. The runnable synthetic example updates as you type. Timing is the default;
+approved text requires both named attributes and field-level consent. The inbox
+and related-work view show the selected operation while keeping workflow provenance.
+See [OpenTelemetry setup](opentelemetry.md) for application attachment and delivery limits.
+
 Studio guides metadata/content selection, expiry and capture limits, then supplies SDK
 code and a downloadable policy without embedding the secret. Operators can inspect use,
 create a replacement with the same policy, and revoke old credentials. Network access

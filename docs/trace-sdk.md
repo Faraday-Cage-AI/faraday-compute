@@ -116,7 +116,9 @@ content. Separately observed child tasks create their own capture and retain the
 parent request link even if they start after their parent finishes. Across
 processes or network boundaries, instrument each service and explicitly pass
 context as described in [linked requests](linked-requests.md). There is no
-automatic HTTP instrumentation or OTel exporter.
+automatic HTTP instrumentation. For an already instrumented Python application,
+use the optional [OpenTelemetry exporter](opentelemetry.md) with explicit scope,
+operation and attribute selection.
 
 Tool decorators attach inside an active `orders.observe()` or `orders.trace()` scope on the
 **same workload object**. Calls outside it run normally without capture or selector

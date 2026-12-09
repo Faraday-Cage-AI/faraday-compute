@@ -50,20 +50,20 @@ async function refreshTraceData() {
 function traceTable() {
   const items = filtered(
     state.traces.items,
-    (r) => `${r.body.workflow} ${r.project} ${r.body.source_kind} ${r.body.source_ref} ${r.body.context?.trace_id || ""} ${r.status}`,
+    (r) => `${r.body.workflow} ${r.body.operation || ""} ${r.project} ${r.body.source_kind} ${r.body.source_ref} ${r.body.context?.trace_id || ""} ${r.status}`,
   );
   const rows = items
     .map(
       (r) =>
-        `<tr><td><button class="row-button" data-action="trace-open" data-id="${esc(r.id)}">${esc(r.body.workflow)}</button><small class="subtext">${esc(r.project)} · ${esc(short(r.trace_id))}</small></td><td>${esc(r.body.source_kind)}<small class="subtext">${esc(r.body.model || "No model recorded")}</small></td><td>${badge(r.status)} ${badge(r.body.evidence_kind)}</td><td>${date(r.created_at)}<small class="subtext">Expires ${date(r.expires_at)}</small></td><td>${button(r.status === "pending" ? "Review trace" : "Open trace", "trace-open", `data-id="${esc(r.id)}"`, "text-button")}</td></tr>`,
+        `<tr><td><button class="row-button" data-action="trace-open" data-id="${esc(r.id)}">${esc(r.body.operation || r.body.workflow)}</button><small class="subtext">${r.body.operation ? esc(r.body.workflow) + " · " : ""}${esc(r.project)} · ${esc(short(r.trace_id))}</small></td><td>${esc(r.body.source_kind)}<small class="subtext">${esc(r.body.model || "No model recorded")}</small></td><td>${badge(r.status)} ${badge(r.body.evidence_kind)}</td><td>${date(r.created_at)}<small class="subtext">Expires ${date(r.expires_at)}</small></td><td>${button(r.status === "pending" ? "Review trace" : "Open trace", "trace-open", `data-id="${esc(r.id)}"`, "text-button")}</td></tr>`,
     )
     .join("");
   return rows
-    ? `<div class="table-wrap"><table><thead><tr><th>Workflow</th><th>Source</th><th>Review</th><th>Recorded</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+    ? `<div class="table-wrap"><table><thead><tr><th>Recorded work</th><th>Source</th><th>Review</th><th>Recorded</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
     : empty(
         state.filter ? "No matching traces" : "Bring one useful example",
         state.filter
-          ? "Try another workflow, project or status."
+          ? "Try another operation, workflow or project."
           : "Try a synthetic order with a wrong answer, or record a trace from your application.",
         state.filter
           ? ""
@@ -92,7 +92,7 @@ function tracesPage() {
     `<div class="stats trace-stats">${stat("Needs review", state.traces.items.filter((r) => r.status === "pending").length, "Captured, not approved", "reviews")}${stat("Approved", state.traces.items.filter((r) => r.status === "approved").length, "Reviewed answers", "evals")}${stat("Metadata only", state.traces.items.filter((r) => r.status === "metadata_only").length, "No request or response content", "data")}</div>` +
     panel(
       "Recorded work",
-      `<div class="trace-filter">${filterControl("Filter by workflow, project or status")}</div><div id="filtered-table">${traceTable()}</div>` +
+      `<div class="trace-filter">${filterControl("Filter by operation, workflow or project")}</div><div id="filtered-table">${traceTable()}</div>` +
         (state.traces.next_cursor
           ? button("Load more traces", "trace-more")
           : ""),
@@ -103,7 +103,7 @@ function tracesPage() {
     traceDeliverySummary() +
     traceCredentialsPanel() +
     `<p class="method-note">Capture is opt-in per workload or endpoint. Metadata is the default; prompts, replies and tool results need explicit permission. Downloaded copies and backups need their own retention controls.</p>` +
-    `<div class="button-row">${button("Capture from code or the CLI", "trace-help", "", "text-button")}${button("Connect services", "trace-linked-help", "", "text-button")}</div>`
+    `<div class="button-row">${button("Capture from code or the CLI", "trace-help", "", "text-button")}${button("Connect services", "trace-linked-help", "", "text-button")}${button("Use OpenTelemetry", "trace-otel-help", "", "text-button")}</div>`
   );
 }
 
@@ -289,11 +289,13 @@ async function showTrace(id) {
   const canApprove =
     actionable && r.body.outcome === "completed" && !r.redactions && c?.input;
   showDetail(
-    r.body.workflow,
+    r.body.operation || r.body.workflow,
     "TRACE REVIEW",
     `<div class="detail-badges">${badge(r.status)} ${badge(r.body.evidence_kind)} ${badge(r.body.outcome)}</div>` +
       kv([
         ["Project", esc(r.project)],
+        ["Workflow", esc(r.body.workflow)],
+        ["Operation", esc(r.body.operation || "Not recorded")],
         ["Source", esc(r.body.source_kind)],
         ["Reference", esc(r.body.source_ref)],
         ["Code revision", esc(r.body.code_revision || "Not recorded")],
@@ -863,6 +865,7 @@ async function traceAction(action, b) {
   if (!requireConnection()) return;
   if (action === "trace-related") return showTraceRelated(b.dataset.id);
   if (action === "trace-linked-help") return showTraceLinkedGuide();
+  if (action.startsWith("trace-otel-")) return traceOtelAction(action, b);
   if (action === "trace-copy-linked") {
     await navigator.clipboard.writeText(traceLinkedExample());
     return notify("Linked example copied");

@@ -6,6 +6,9 @@ now attach parent information to its own approved capture. Studio shows the
 recorded steps under **Trace inbox → open a capture → View related work**.
 **Developer tools → Connect services** includes a runnable synthetic HTTP example
 with two independent capture clients and separate credentials.
+For existing Python OpenTelemetry instrumentation, **Use OpenTelemetry** attaches
+an optional [span exporter](opentelemetry.md). It preserves original trace and
+parent IDs and names selected operations without inspecting content by default.
 
 ## One process
 
