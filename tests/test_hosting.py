@@ -84,6 +84,52 @@ def test_restore_rejects_corruption_and_unsafe_paths_before_writing(tmp_path):
         restore_backup(backup, source)
 
 
+def test_restore_accepts_empty_ext4_filesystem_directory(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "record").write_text("synthetic")
+    backup = tmp_path / "backup"
+    create_backup(data, backup)
+    data.rename(tmp_path / "original")
+    data.mkdir()
+    filesystem_directory = data / "lost+found"
+    filesystem_directory.mkdir()
+    filesystem_inode = filesystem_directory.stat().st_ino
+
+    restore_backup(backup, data)
+
+    assert (data / "record").read_text() == "synthetic"
+    assert filesystem_directory.stat().st_ino == filesystem_inode
+    assert not list(filesystem_directory.iterdir())
+    assert not (data / ".restore-in-progress").exists()
+
+
+@pytest.mark.parametrize("existing", ["recovered-file", "directory", "symlink", "file"])
+def test_restore_never_discards_lost_found_data(tmp_path, existing):
+    data = tmp_path / "data"
+    data.mkdir()
+    backup = tmp_path / "backup"
+    create_backup(data, backup)
+    filesystem_directory = data / "lost+found"
+    if existing == "symlink":
+        other = tmp_path / "other"
+        other.mkdir()
+        filesystem_directory.symlink_to(other, target_is_directory=True)
+    elif existing == "file":
+        filesystem_directory.write_text("existing data")
+    else:
+        filesystem_directory.mkdir()
+        if existing == "recovered-file":
+            (filesystem_directory / "record").write_text("recovered data")
+        else:
+            (filesystem_directory / "recovered-directory").mkdir()
+
+    with pytest.raises(ValueError, match="empty data directory"):
+        restore_backup(backup, data)
+    assert filesystem_directory.exists()
+    assert not (data / ".restore-in-progress").exists()
+
+
 def test_backup_rejects_links_and_incomplete_restore(tmp_path):
     data = tmp_path / "data"
     data.mkdir()

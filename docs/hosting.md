@@ -83,6 +83,10 @@ encrypted off-host storage. Automated scheduling and off-host replication must
 be configured and observed on the chosen host; this command does not provide them.
 
 Recovery requires a **fresh empty volume** mounted at the same path (`/data`).
+Fresh ext4 volumes may contain an empty `lost+found` directory. Restore leaves
+that filesystem directory intact. A nonempty directory, symlink, or file by that
+name still counts as existing data and blocks restore.
+
 Mount the snapshot parent read-only at `/backups`, then run the image with
 `host restore /backups/before-upgrade`. It validates file hashes, paths and SQLite
 integrity before copying, refuses existing records, and leaves a startup-blocking

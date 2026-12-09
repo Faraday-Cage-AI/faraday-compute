@@ -117,7 +117,18 @@ def create_backup(directory: Path, output: Path):
 
 
 def restore_backup(source: Path, directory: Path):
-    if any(file.name != ".operator.lock" for file in directory.iterdir()):
+    for file in directory.iterdir():
+        if file.name == ".operator.lock":
+            continue
+        # A freshly formatted ext4 volume contains this filesystem directory.
+        # Leave it intact; recovered filesystem entries are existing data too.
+        if (
+            file.name == "lost+found"
+            and not file.is_symlink()
+            and file.is_dir()
+            and not any(file.iterdir())
+        ):
+            continue
         raise ValueError(
             "Restore requires an empty data directory; existing records are never replaced"
         )
