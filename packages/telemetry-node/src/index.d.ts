@@ -27,6 +27,23 @@ export interface ExporterOptions {
   exportTimeoutMillis?: number; socketTimeoutMillis?: number; maxAttempts?: number;
   accessClientIdEnv?: string; accessClientSecretEnv?: string;
 }
+export interface TraceAccessReceipt {
+  kind: 'faraday_trace_access'; version: 1; credential_id: string; policy_sha256: string;
+  checked_at: string; expires_at: string; records_remaining: number;
+  records_per_minute: number; minute_remaining: number; retry_after_seconds: number;
+}
+export interface TraceConnectionResult {
+  ready: boolean;
+  code: 'ready' | 'invalid_configuration' | 'redirected' | 'not_authorized' | 'not_supported' |
+    'temporarily_unavailable' | 'invalid_response' | 'network_error' | 'policy_mismatch' |
+    'exhausted' | 'rate_limited';
+  message: string; access?: TraceAccessReceipt;
+}
+/** Check once from the service host. Does not capture data or reserve capacity. */
+export function checkTraceConnection(options: {
+  baseUrl: string; capture: CapturePolicy; tokenEnv?: string; timeoutMillis?: number;
+  accessClientIdEnv?: string; accessClientSecretEnv?: string;
+}): Promise<TraceConnectionResult>;
 export interface ExporterStats {
   seen: number; filtered: number; invalid: number; selected: number; content_omitted: number;
   delivered: number; delivery_failed: number; retry_requests: number; timed_out: number;

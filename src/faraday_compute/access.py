@@ -93,8 +93,15 @@ class OperatorAuthentication:
                     request.url.path == "/v1/trace-outcomes"
                     and self.trace_credentials.permits_outcomes(identifier)
                 )
-                if request.method != "POST" or not (request.url.path == "/v1/traces" or outcome):
-                    raise HTTPException(403, "This credential can only submit traces")
+                own_access = (
+                    request.method == "GET" and request.url.path == "/v1/trace-credentials/self"
+                )
+                capture = request.method == "POST" and (request.url.path == "/v1/traces" or outcome)
+                if not (own_access or capture):
+                    raise HTTPException(
+                        403,
+                        "This credential only submits telemetry or checks its own access",
+                    )
                 principal = {"method": "trace_credential", "credential_id": identifier}
         else:
             principal = self.access_identity(request)

@@ -46,6 +46,12 @@ separate prerequisites. Set `accessClientIdEnv` and `accessClientSecretEnv`
 explicitly, using environment variable names only. See
 [application access](application-access.md).
 
+Before installing the exporter into live traffic, use the application's **Check
+connection → Node.js** instructions in Studio. The standalone `checkTraceConnection`
+function checks its origin, scoped credential, exact policy and current allowance.
+It sends one read, creates no spans and never changes the application's provider.
+See [connection checks](application-access.md#check-before-capturing).
+
 ## Data that leaves the application
 
 By default the exporter only reads the selected operation name, instrumentation

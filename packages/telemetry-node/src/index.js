@@ -2,6 +2,8 @@ import { performance } from 'node:perf_hooks';
 import { captureSpan, configuration } from './contract.js';
 import { delay, DeliveryError, httpTransport } from './transport.js';
 
+export { checkTraceConnection } from './connection.js';
+
 const MAX_BATCHES = 8, MAX_SPANS = 128, MAX_BYTES = 1_048_576;
 const failure = () => new Error('Trace delivery was not confirmed');
 

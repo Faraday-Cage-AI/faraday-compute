@@ -18,6 +18,34 @@ and copy the runnable example. Its comments include the fixture's SDK install
 command. Use a scoped `FARADAY_TRACE_TOKEN` and an approved
 `FARADAY_TRACE_ORIGIN`; browser sign-in is separate from application access.
 
+Before capturing, open the application's **Check connection → Node.js** guide in
+Studio. Its copied script uses the exported `checkTraceConnection` function:
+
+```js
+import { readFileSync } from 'node:fs';
+import { checkTraceConnection } from '@faraday-compute/telemetry';
+
+const result = await checkTraceConnection({
+  baseUrl: process.env.FARADAY_TRACE_ORIGIN,
+  tokenEnv: 'FARADAY_TRACE_TOKEN',
+  capture: JSON.parse(readFileSync('application-capture.json', 'utf8')),
+  // For an already approved service route, select both environment names:
+  // accessClientIdEnv: 'CF_ACCESS_CLIENT_ID',
+  // accessClientSecretEnv: 'CF_ACCESS_CLIENT_SECRET',
+});
+console.log(JSON.stringify(result, null, 2));
+if (!result.ready) process.exitCode = 1;
+```
+
+Run this diagnostic from the service host. It makes one authenticated GET, verifies
+the exact capture-policy fingerprint and reports expiry and remaining allowances.
+It sends no trace content, never retries or follows redirects, does not reserve
+capacity, and creates no exporter/provider. Receipts are limited to 8 KiB; upstream
+error bodies are discarded. The default request timeout is 2 seconds, configurable
+with `timeoutMillis` from 100 to 10000. `ready` is a point-in-time result, not proof
+of subsequent delivery, capture coverage or data rights. Upgrade the operator if
+the result is `not_supported`; see [application access](../../docs/application-access.md).
+
 ```js
 import { readFileSync } from 'node:fs';
 import { BatchSpanProcessor } from '@opentelemetry/sdk-trace';

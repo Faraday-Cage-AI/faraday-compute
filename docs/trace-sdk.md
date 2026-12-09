@@ -58,6 +58,10 @@ separately approved machine-access policy and service credentials. The SDK suppo
 their HTTPS headers through explicit environment-name arguments. No edge grants or
 network routes are created automatically. [Application access](application-access.md)
 documents setup, limits, replacement and revocation.
+Before instrumentation, use **Check connection** in that application's details or run
+`faraday trace check-connection application-capture.json` from the service host.
+It checks the exact policy and current allowance without sending a trace. See
+[connection checks](application-access.md#check-before-capturing).
 
 ## Capture a workflow and its tool steps
 

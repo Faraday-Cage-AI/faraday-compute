@@ -15,6 +15,7 @@ from .trace_models import (
     TraceEnvironmentBuild,
     TraceExport,
     TraceOutcome,
+    TracePolicy,
     TraceReview,
     TraceRevocation,
 )
@@ -36,6 +37,32 @@ def read(file: Path, model):
 
 def service():
     return TraceService(Settings.from_env())
+
+
+@traces.command("check-connection")
+@handled
+def check_connection(
+    policy: Path,
+    origin: str = typer.Option(..., envvar="FARADAY_TRACE_ORIGIN"),
+    token_env: str = "FARADAY_TRACE_TOKEN",
+    access_client_id_env: str | None = None,
+    access_client_secret_env: str | None = None,
+    timeout_seconds: float = 2,
+):
+    """Check service access and the exact policy. No records or local operator store created."""
+    from .trace_connection import check_trace_connection
+
+    checked = check_trace_connection(
+        origin,
+        read(policy, TracePolicy),
+        token_env=token_env,
+        timeout_seconds=timeout_seconds,
+        access_client_id_env=access_client_id_env,
+        access_client_secret_env=access_client_secret_env,
+    )
+    output(checked)
+    if not checked["ready"]:
+        raise typer.Exit(1)
 
 
 @traces.command()
