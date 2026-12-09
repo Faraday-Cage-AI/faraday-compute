@@ -2,6 +2,8 @@
 
 import json
 
+from .connectors import strict_json
+from .environment_data import validate_task
 from .environment_models import EnvironmentSpec
 from .portable_runtime import content_digest
 from .source_data import jsonl
@@ -76,6 +78,42 @@ class TraceEnvironments:
             db.execute("BEGIN")
             plan, _, _, _ = self._prepare(db, spec)
         return plan
+
+    def import_export(self, export_id, spec, content, actor="local-operator"):
+        """Reconnect downloaded trace inputs without discarding their original consent link."""
+        if len(content.encode()) > 8 * 1024 * 1024:
+            raise ValueError("Use a workflow export of at most 8 MiB")
+        with self.traces.store.connection() as db:
+            db.execute("BEGIN")
+            receipt = db.execute(
+                "SELECT * FROM trace_exports WHERE id=?", (str(export_id),)
+            ).fetchone()
+            if receipt is None:
+                raise Conflict("Open the original inbox to reconnect this trace export")
+            selected = TraceExport(name=receipt["name"], trace_ids=json.loads(receipt["trace_ids"]))
+            snapshot, _ = self._snapshot(db, selected)
+            if content_digest(snapshot) != receipt["digest"]:
+                raise Conflict("Trace export changed; build again from reviewed traces")
+            try:
+                tasks = [
+                    validate_task(strict_json(line))
+                    for line in content.splitlines()
+                    if line.strip()
+                ]
+            except (ValueError, KeyError, TypeError, RecursionError):
+                raise ValueError("Use the original reviewed trace export files") from None
+            if (
+                spec.model_dump(mode="json") != snapshot["spec"]
+                or sorted(tasks, key=lambda task: task["id"]) != snapshot["tasks"]
+            ):
+                raise Conflict("Imported content differs from the original reviewed trace export")
+        plan = self.preview(selected)
+        return self.build(
+            TraceEnvironmentBuild(
+                **selected.model_dump(), approved_plan=plan["digest"], acknowledge_copy=True
+            ),
+            actor,
+        )
 
     def build(self, request: TraceEnvironmentBuild, actor="local-operator"):
         if request.acknowledge_copy is not True:

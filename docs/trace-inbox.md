@@ -171,10 +171,26 @@ the final audit event. Check the previewed environment ID after an interrupted
 response. Retrying the same eligible selection reuses the package and records the
 missing completion event without duplicating export/build audit events.
 
-The new environment has its own lifecycle. Source expiry or withdrawal stops new
-builds and inbox export downloads; it does **not** delete an already-built
-environment, remove its downloads or invalidate existing training/benchmark
-plans. Review and remove affected downstream artifacts separately.
+Source expiry or withdrawal blocks new builds, linked artifact downloads, local
+verification, learning-draft changes, training-input packages, workload YAML
+exports, job approval/submission and each new benchmark request. Saved files,
+drafts and plans remain readable for audit. Independent imports retain their
+explicit operator-declared policies and have no live inbox consent link.
+
+Checks and operation authorization commit in the same short SQLite transaction
+for downloads, training packages, job approval/claim and benchmark request
+journaling. Network calls happen afterward. Withdrawal cannot cancel a call or
+job that was already authorized, remove downloaded/staged copies, erase files or
+unlearn a trained model. Review running work, external copies and backups
+separately. A previously submitted job retry returns its state without resubmitting.
+Restoring an old backup can restore stale permission: reconcile before reopening
+traffic. [Source checks and affected-work inventory](source-permissions.md).
+
+A trace-export ZIP can be rebuilt on its original operator with
+`faraday env build environment.json tasks.jsonl --trace-export EXPORT_ID`.
+This reconnects the original receipt and checks the exact approved recipe and
+tasks. A trace-export reference without its receipt link is blocked; it must not
+silently become an independent import.
 
 API: `POST /v1/traces/environment-plan` accepts the same `name` and `trace_ids` as
 an export. `POST /v1/traces/environments` also requires `approved_plan` (the preview

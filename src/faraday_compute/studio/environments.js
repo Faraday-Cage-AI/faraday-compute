@@ -1,5 +1,35 @@
 "use strict";
 
+function sourcePermissionNote(status) {
+  if (!status) return "";
+  const blocked = !status.usable;
+  const title = blocked
+    ? "Source permission needs attention"
+    : status.state === "eligible"
+      ? "Source permissions checked"
+      : "Independent import";
+  const affected = (status.traces || []).filter((t) => t.state !== "approved");
+  return `<div class="${blocked ? "alert-box" : "method-note"}" data-source-state="${esc(status.state)}"><strong>${title}</strong><p>${esc(status.reason)}</p>${status.expires_at ? `<p class="hint">Earliest source expiry: ${esc(timestamp(status.expires_at))}. Checked again before new use.</p>` : ""}${affected
+    .slice(0, 3)
+    .map((t) =>
+      button(
+        "Review source trace",
+        "trace-impact",
+        `data-id="${esc(t.id)}"`,
+        "text-button",
+      ),
+    )
+    .join(
+      "",
+    )}${affected.length > 3 ? `<p class="hint">${affected.length} source traces need attention.</p>` : ""}</div>`;
+}
+
+function sourceUseDisabled(status) {
+  return status && !status.usable
+    ? 'disabled title="Review source permissions before using this copy"'
+    : "";
+}
+
 function environmentProtocol(protocol) {
   return protocol === "native_tools" ? "Native tool calls" : "JSON actions";
 }
@@ -40,7 +70,7 @@ function environmentsPage() {
     panel(
       "Your environments",
       items.length
-        ? `<div class="env-grid">${items.map((e) => `<article class="env-card"><div class="button-row">${badge(e.evidence_kind)}<span class="mono muted">${short(e.id)}</span></div><h3>${esc(e.name)}</h3><p>${esc(e.tool_names.length ? e.tool_names.join(" · ") : "Answer-only tasks")}</p><div class="env-splits"><span><strong>${e.counts.train}</strong> train</span><span><strong>${e.counts.dev}</strong> dev</span><span><strong>${e.counts.test}</strong> test</span></div>${button("Open environment", "env-open", `data-id="${e.id}"`)}</article>`).join("")}</div>`
+        ? `<div class="env-grid">${items.map((e) => `<article class="env-card"><div class="button-row">${badge(e.evidence_kind)}${e.source_eligibility?.usable === false ? badge("Source blocked", "warn") : ""}<span class="mono muted">${short(e.id)}</span></div><h3>${esc(e.name)}</h3><p>${esc(e.tool_names.length ? e.tool_names.join(" · ") : "Answer-only tasks")}</p><div class="env-splits"><span><strong>${e.counts.train}</strong> train</span><span><strong>${e.counts.dev}</strong> dev</span><span><strong>${e.counts.test}</strong> test</span></div>${button("Open environment", "env-open", `data-id="${e.id}"`)}</article>`).join("")}</div>`
         : empty(
             "Your first environment",
             "Try the synthetic ERP and code example, or import an approved workflow export.",
@@ -64,6 +94,7 @@ function environmentReportList(reports) {
 async function inspectEnvironment(id) {
   const e = await api(`/v1/environments/${id}`);
   state.selected = { type: "artifact", kind: "environments", id, record: e };
+  const disabled = sourceUseDisabled(e.source_eligibility);
   const info = [
     ["Training", `${e.counts.train} tasks · ${e.group_counts.train} groups`],
     ["Development", `${e.counts.dev} tasks · ${e.group_counts.dev} groups`],
@@ -75,12 +106,12 @@ async function inspectEnvironment(id) {
   showDetail(
     e.spec.name,
     "Workflow environment",
-    `<div class="button-row">${badge(e.evidence_kind)}${badge("Group-separated")}</div>${kv(info)}<div class="detail-actions">${button("Compare models", "env-compare", `data-id="${id}"`, "primary")}${button("Check recorded paths", "env-verify", `data-id="${id}"`)}</div><div id="environment-output" aria-live="polite"></div><div class="detail-section"><h3>Train on this workflow</h3><p class="muted">Start by teaching the recorded tool calls and final answers. Then compare the model before trying workflow RL. Both methods use only the training partition.</p><div class="button-row">${button("Teach this workflow", "new-plan", `data-kind="training" data-method="sft_env" data-dataset="${id}"`)}${button("Start workflow RL draft", "new-plan", `data-kind="training" data-method="grpo_env" data-dataset="${id}"`)}</div><p class="hint">Save your learning choices now. Connect compute and review a budget when ready. If RL produces no reward variation within a task, the run stops without exporting a model. Review the baseline or start with workflow SFT.</p></div><details><summary>Download training and eval files</summary>${Object.entries(
+    `<div class="button-row">${badge(e.evidence_kind)}${badge("Group-separated")}</div>${sourcePermissionNote(e.source_eligibility)}${kv(info)}<div class="detail-actions">${button("Compare models", "env-compare", `data-id="${id}" ${disabled}`, "primary")}${button("Check recorded paths", "env-verify", `data-id="${id}" ${disabled}`)}</div><div id="environment-output" aria-live="polite"></div><div class="detail-section"><h3>Train on this workflow</h3><p class="muted">Start by teaching the recorded tool calls and final answers. Then compare the model before trying workflow RL. Both methods use only the training partition.</p><div class="button-row">${button("Teach this workflow", "new-plan", `data-kind="training" data-method="sft_env" data-dataset="${id}" ${disabled}`)}${button("Start workflow RL draft", "new-plan", `data-kind="training" data-method="grpo_env" data-dataset="${id}" ${disabled}`)}</div><p class="hint">Save your learning choices now. Connect compute and review a budget when ready. If RL produces no reward variation within a task, the run stops without exporting a model. Review the baseline or start with workflow SFT.</p></div><details><summary>Download training and eval files</summary>${Object.entries(
       e.files,
     )
       .map(
         ([file, hash]) =>
-          `<div class="file-row"><div><strong>${esc(file)}</strong><small class="mono">${short(hash)}</small></div>${button("Download", "download", `data-file="${file}"`, "text-button")}</div>`,
+          `<div class="file-row"><div><strong>${esc(file)}</strong><small class="mono">${short(hash)}</small></div>${button("Download", "download", `data-file="${file}" ${disabled}`, "text-button")}</div>`,
       )
       .join(
         "",
@@ -92,7 +123,7 @@ async function inspectEnvironment(id) {
         ["Principals", esc(e.policy.principals.join(", "))],
         ["Allowed uses", esc(e.policy.allowed_uses.join(", "))],
       ],
-    )}${e.trace_source ? `<p>Built from ${e.trace_source.reviews.length} reviewed inbox examples. Capture and review hashes are preserved in the manifest.</p><p class="mono">Export: ${esc(e.trace_source.export_id)}</p><p class="hint">This is a separate copy. Inbox expiry or withdrawal does not remove this environment or its exports.</p>` : ""}<p class="hint">These are operator declarations. Redact sensitive fields before import. Per-user enterprise access control is not enabled.</p></details><p class="inline-note">${esc(e.boundary)}</p>${rawDetails(e, "Package manifest and hashes")}`,
+    )}${e.trace_source ? `<p>Built from ${e.trace_source.reviews.length} reviewed inbox examples. Capture and review hashes are preserved in the manifest.</p><p class="mono">Export: ${esc(e.trace_source.export_id)}</p><p class="hint">Files are retained separately. Source expiry or withdrawal blocks new downloads, benchmarks and managed training from this copy. Already-authorized work and external copies need separate review.</p>` : ""}<p class="hint">These are operator declarations. Redact sensitive fields before import. Per-user enterprise access control is not enabled.</p></details><p class="inline-note">${esc(e.boundary)}</p>${rawDetails(e, "Package manifest and hashes")}`,
   );
 }
 
@@ -305,7 +336,7 @@ async function showEnvironmentReport(id) {
       ["Responses received", r.responses_received],
       ["Pending requests", r.request_accounting.pending],
       ["Unknown outcomes", r.request_accounting.unknown],
-    ])}${environmentContracts(r.plan)}${r.status === "incomplete" ? '<p class="alert-box">This run is unfinished or was interrupted. Refresh this report and inspect request holds before starting another run.</p>' : ""}<div class="table-wrap"><table><thead><tr><th>Endpoint</th><th>Passed</th><th>Coverage gaps</th><th>Attempted / planned</th></tr></thead><tbody>${(r.summary || []).map((s) => `<tr><td>${esc(s.model)}</td><td>${s.passed}</td><td>${s.coverage_gaps}</td><td>${s.completed_cases} / ${s.planned_cases}</td></tr>`).join("")}</tbody></table></div><p class="hint">Coverage gaps mean the action was not in the recorded path. They are not evidence that the action would fail in the live system.</p><div class="table-wrap"><table><thead><tr><th>Endpoint / task</th><th>Outcome</th><th>Tokens</th><th>Token estimate</th></tr></thead><tbody>${r.cases.map((c) => `<tr><td>${esc(c.model)}<small>${short(c.task_id)}</small></td><td>${esc(labelStatus(c.status))}</td><td>${c.usage_complete ? c.tokens : "Unknown"}</td><td>${c.estimated_token_cost_usd === null ? "Unknown" : "$" + esc(c.estimated_token_cost_usd)}</td></tr>`).join("")}</tbody></table></div><p class="inline-note">${esc(r.meaning)}</p><div class="button-row">${button("Refresh report", "env-report", `data-id="${r.id}"`)}${button("Download report", "env-export-report", `data-id="${r.id}"`)}</div>${rawDetails(r, "Results and request IDs")}`,
+    ])}${environmentContracts(r.plan)}${r.cases.some((c) => c.status === "source_permission_blocked") ? '<p class="alert-box">Source permission changed during this run. No further requests were authorized. Earlier calls and their budget holds remain in the report.</p>' : ""}${r.status === "incomplete" ? '<p class="alert-box">This run is unfinished or was interrupted. Refresh this report and inspect request holds before starting another run.</p>' : ""}<div class="table-wrap"><table><thead><tr><th>Endpoint</th><th>Passed</th><th>Coverage gaps</th><th>Attempted / planned</th></tr></thead><tbody>${(r.summary || []).map((s) => `<tr><td>${esc(s.model)}</td><td>${s.passed}</td><td>${s.coverage_gaps}</td><td>${s.completed_cases} / ${s.planned_cases}</td></tr>`).join("")}</tbody></table></div><p class="hint">Coverage gaps mean the action was not in the recorded path. They are not evidence that the action would fail in the live system.</p><div class="table-wrap"><table><thead><tr><th>Endpoint / task</th><th>Outcome</th><th>Tokens</th><th>Token estimate</th></tr></thead><tbody>${r.cases.map((c) => `<tr><td>${esc(c.model)}<small>${short(c.task_id)}</small></td><td>${esc(labelStatus(c.status))}</td><td>${c.usage_complete ? c.tokens : "Unknown"}</td><td>${c.estimated_token_cost_usd === null ? "Unknown" : "$" + esc(c.estimated_token_cost_usd)}</td></tr>`).join("")}</tbody></table></div><p class="inline-note">${esc(r.meaning)}</p><div class="button-row">${button("Refresh report", "env-report", `data-id="${r.id}"`)}${button("Download report", "env-export-report", `data-id="${r.id}"`)}</div>${rawDetails(r, "Results and request IDs")}`,
   );
 }
 

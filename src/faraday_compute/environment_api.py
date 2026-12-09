@@ -45,8 +45,13 @@ def environment_router(service: EnvironmentService):
             raise HTTPException(
                 422, "Check the environment fields and explicit data-use permissions"
             ) from None
-        spec = EnvironmentSpec.model_validate(body.model_dump(exclude={"content"}))
-        return await run_in_threadpool(service.create, spec, body.content)
+        spec = EnvironmentSpec.model_validate(
+            body.model_dump(exclude={"content", "trace_export_id"})
+        )
+        actor = request.state.principal.get("email") or "operator-token"
+        return await run_in_threadpool(
+            service.create, spec, body.content, body.trace_export_id, actor
+        )
 
     @router.post("/example", status_code=201)
     def create_example():
@@ -60,11 +65,11 @@ def environment_router(service: EnvironmentService):
 
     @router.get("/{identifier}")
     def detail(identifier: str):
-        return service.artifacts.load("environments", identifier)
+        return service.detail(identifier)
 
     @router.post("/{identifier}/verify")
     def verify(identifier: str):
-        return service.artifacts.verify_replay(identifier)
+        return service.verify(identifier)
 
     @router.post("/{identifier}/benchmark-plan")
     def plan(identifier: str, body: EnvironmentBenchmark):

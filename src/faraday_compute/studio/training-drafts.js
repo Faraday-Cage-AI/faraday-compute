@@ -22,7 +22,7 @@ function trainingDraftTable() {
     errors +
     limited +
     (records.length
-      ? `<div class="table-wrap"><table><thead><tr><th>Learning draft</th><th>Method & model</th><th>Next step</th><th></th></tr></thead><tbody>${records.map((d) => `<tr><td><button class="row-button" data-action="training-draft-open" data-id="${d.id}">${esc(d.spec.name)}</button><small>Revision ${d.revision} · saved ${esc(date(d.updated_at))}</small></td><td>${esc(trainingOptions[d.spec.method].short)}<small>${esc(d.spec.model_choice || "Model can be chosen later")}</small></td><td>${esc(d.plan_id ? "Review job plan" : d.missing[0] || "Connect compute when ready")}</td><td>${button("Resume", "training-draft-open", `data-id="${d.id}"`, "text-button")}</td></tr>`).join("")}</tbody></table></div>`
+      ? `<div class="table-wrap"><table><thead><tr><th>Learning draft</th><th>Method & model</th><th>Next step</th><th></th></tr></thead><tbody>${records.map((d) => `<tr><td><button class="row-button" data-action="training-draft-open" data-id="${d.id}">${esc(d.spec.name)}</button><small>Revision ${d.revision} · saved ${esc(date(d.updated_at))}</small></td><td>${esc(trainingOptions[d.spec.method].short)}<small>${esc(d.spec.model_choice || "Model can be chosen later")}</small></td><td>${esc(d.missing[0] || (d.plan_id ? "Review job plan" : "Connect compute when ready"))}</td><td>${button("Resume", "training-draft-open", `data-id="${d.id}"`, "text-button")}</td></tr>`).join("")}</tbody></table></div>`
       : empty(
           state.filter ? "No matching drafts" : "Start with a learning draft",
           "Choose what to teach and save your choices. Data, models and compute can be added as you go.",

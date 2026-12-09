@@ -61,7 +61,7 @@ class TrainingInputs:
         self.service = service
         self.drafts = TrainingDrafts(service.settings, service)
 
-    def prepare(self, identifier):
+    def prepare(self, identifier, db=None):
         plan = self.service.get(identifier)
         self.service._verify(plan)
         spec, source = validate_plan(plan, plan["digest"])
@@ -70,7 +70,8 @@ class TrainingInputs:
                 name=spec.name,
                 method=spec.method,
                 source={"kind": source["kind"], "id": source["id"]},
-            )
+            ),
+            db,
         )
         if current != source:
             raise Conflict("The reviewed data version changed; create a new learning draft")
@@ -116,18 +117,9 @@ class TrainingInputs:
         }
 
     def package(self, identifier, actor="local-operator"):
-        manifest, data = self.prepare(identifier)
-        stream = io.BytesIO()
-        with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for name, content in (
-                ("training-inputs.json", encode(manifest)),
-                ("training.jsonl", data),
-            ):
-                info = zipfile.ZipInfo(name)
-                info.external_attr = 0o100600 << 16
-                info.compress_type = zipfile.ZIP_DEFLATED
-                archive.writestr(info, content)
         with self.service.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            manifest, data = self.prepare(identifier, db)
             self.service.store._event(
                 db,
                 identifier,
@@ -139,6 +131,18 @@ class TrainingInputs:
                     "training_bytes": len(data),
                 },
             )
+        # The source check and export authorization commit together. An already-
+        # authorized download may finish after a subsequent withdrawal.
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for name, content in (
+                ("training-inputs.json", encode(manifest)),
+                ("training.jsonl", data),
+            ):
+                info = zipfile.ZipInfo(name)
+                info.external_attr = 0o100600 << 16
+                info.compress_type = zipfile.ZIP_DEFLATED
+                archive.writestr(info, content)
         return stream.getvalue()
 
 

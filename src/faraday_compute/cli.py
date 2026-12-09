@@ -69,7 +69,11 @@ def list_plans():
 @handled
 def render(plan_id: str, foundation_only: bool = False):
     """Print Kubernetes YAML; --foundation-only excludes workloads and Services."""
-    manifests = service().get(plan_id)["manifests"]
+    svc = service()
+    plan = svc.get(plan_id)
+    if not foundation_only:
+        svc.eligibility.require_plan(plan)
+    manifests = plan["manifests"]
     if foundation_only:
         manifests = [m for m in manifests if m["kind"] not in ("Job", "Deployment", "Service")]
     typer.echo(yaml.safe_dump_all(manifests, sort_keys=False))

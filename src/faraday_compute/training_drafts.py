@@ -5,6 +5,7 @@ import json
 from .models import TrainingSpec
 from .service import Service
 from .source_data import SourceStore, encode, sha
+from .source_eligibility import SourceBlocked
 from .source_models import SourcePolicy
 from .store import Conflict, now
 from .training_draft_models import TrainingDraftCreate, TrainingDraftPlan, TrainingDraftUpdate
@@ -26,6 +27,7 @@ class TrainingDrafts:
         self.settings = settings
         self.service = service or Service(settings)
         self.store = self.service.store
+        self.eligibility = self.service.eligibility
         self.artifacts = SourceStore(settings.data_dir / settings.tenant / "sources")
         with self.store.connection() as db:
             db.executescript("""
@@ -45,10 +47,11 @@ class TrainingDrafts:
                 );
             """)
 
-    def _source(self, spec):
+    def _source(self, spec, db=None):
         if spec.source is None:
             return None
         manifest = self.artifacts.load(spec.source.kind, spec.source.id)
+        self.eligibility.require(manifest, db)
         policies = (
             [manifest["policy"]]
             if spec.source.kind == "environments"
@@ -149,7 +152,7 @@ class TrainingDrafts:
                     raise Conflict(
                         "Learning draft capacity reached; operator maintenance is required"
                     )
-                source = self._source(request.spec)
+                source = self._source(request.spec, db)
                 at = now()
                 body = {
                     "id": identifier,
@@ -182,7 +185,7 @@ class TrainingDrafts:
             else:
                 if current["revision"] >= MAX_REVISIONS:
                     raise Conflict("Draft revision limit reached; start a new learning draft")
-                source = self._source(request.spec)
+                source = self._source(request.spec, db)
                 body = {
                     **current,
                     "revision": current["revision"] + 1,
@@ -216,8 +219,14 @@ class TrainingDrafts:
                     source = self._source(TrainingDraftSpec.model_validate(body["spec"]))
                     if source_cache is not None:
                         source_cache[key] = source
+                if isinstance(source, SourceBlocked):
+                    raise source
                 if source != body["source"]:
                     raise ValueError()
+            except SourceBlocked as error:
+                if source_cache is not None:
+                    source_cache[key] = error
+                missing.append(str(error))
             except (OSError, ValueError, KeyError):
                 if source_cache is not None:
                     source_cache[key] = None
@@ -285,7 +294,7 @@ class TrainingDrafts:
                     raise Conflict(
                         "Choose reviewed data and a base model before connecting compute"
                     )
-                source = self._source(spec)
+                source = self._source(spec, db)
                 if source != draft["source"]:
                     raise Conflict("The data version changed; revise the learning draft")
                 if not self.settings.context:

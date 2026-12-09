@@ -265,7 +265,7 @@ def test_approved_export_builds_real_environment_partitions(settings):
 
         spec = EnvironmentSpec.model_validate_json(archive.read("environment.json"))
         environments = EnvironmentService(settings)
-        manifest = environments.create(spec, archive.read("tasks.jsonl").decode())
+        manifest = environments.create(spec, archive.read("tasks.jsonl").decode(), bundle["id"])
         result = environments.artifacts.verify_replay(manifest["id"])
         assert result["checked"] == 60
         assert all(manifest["group_counts"].values())

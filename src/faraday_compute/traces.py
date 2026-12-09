@@ -22,6 +22,7 @@ MAX_EXPORTS = 1000
 
 class TraceService:
     def __init__(self, settings: Settings):
+        self.settings = settings
         self.tenant = settings.tenant
         self.store = Store(settings.data_dir)
         self.credentials = TraceCredentials(settings)
@@ -310,8 +311,9 @@ class TraceService:
             }
         )
 
-    def _export_content(self, db, name, identifiers):
-        records = [self._record(self._row(db, identifier)) for identifier in identifiers]
+    @classmethod
+    def _export_content(cls, db, name, identifiers):
+        records = [cls._record(cls._row(db, identifier)) for identifier in identifiers]
         if any(r["status"] != "approved" for r in records):
             raise Conflict("Every exported trace must be approved, unexpired and not withdrawn")
         boundaries, tasks = [], []
@@ -323,7 +325,7 @@ class TraceService:
             if not {"training", "evaluation"} <= set(policy["allowed_uses"]):
                 raise Conflict("Export requires permission for both training and evaluation")
             boundaries.append([body["workflow"], body["evidence_kind"], policy])
-            tasks.append(self._task(record))
+            tasks.append(cls._task(record))
         if any(b != boundaries[0] for b in boundaries[1:]):
             raise Conflict(
                 "Export one workflow, evidence kind and identical data-use policy at a time"
@@ -407,10 +409,12 @@ class TraceService:
                     "README.txt",
                     (
                         "Reviewed trace snapshot. Contains private source content.\n"
-                        "Build: faraday env build environment.json tasks.jsonl\n"
+                        "Build on the original operator: faraday env build environment.json "
+                        f"tasks.jsonl --trace-export {identifier}\n"
                         "Enough independent business groups are required for every split.\n"
                         "These records are not independent quality evidence by themselves.\n"
-                        "Withdrawal blocks future downloads from this inbox. Downloaded copies, "
+                        "Withdrawal blocks future downloads and linked operator-managed use. "
+                        "Downloaded copies, "
                         "datasets, trained artifacts and backups require separate removal/review.\n"
                         f"Export ID: {identifier}\nDigest: {row['digest']}\n"
                     ),

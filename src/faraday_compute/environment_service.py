@@ -19,14 +19,17 @@ from .environment_runtime import (
 from .inference import InferenceError, InferenceService
 from .inference_models import ChatRequest
 from .source_data import encode, sha
+from .source_eligibility import SourceBlocked, SourceEligibility
 from .store import Conflict, now
 
 
 class EnvironmentService:
     def __init__(self, settings: Settings, inference: InferenceService | None = None):
         self.tenant = settings.tenant
+        self.settings = settings
         self.inference = inference or InferenceService(settings)
         self.store = self.inference.store
+        self.eligibility = SourceEligibility(settings, self.store)
         self.artifacts = EnvironmentStore(settings.data_dir / settings.tenant / "sources")
         with self.store.connection() as db:
             db.execute(
@@ -34,10 +37,30 @@ class EnvironmentService:
                 "(id TEXT PRIMARY KEY, body TEXT NOT NULL)"
             )
 
-    def create(self, spec: EnvironmentSpec, content: str) -> dict:
+    def create(
+        self, spec: EnvironmentSpec, content: str, trace_export_id=None, actor="local-operator"
+    ) -> dict:
         if spec.policy.tenant != self.tenant:
             raise ValueError("Environment data must belong to this tenant")
+        if trace_export_id is not None:
+            from .trace_environments import TraceEnvironments
+            from .traces import TraceService
+
+            return TraceEnvironments(TraceService(self.settings), self.artifacts).import_export(
+                trace_export_id, spec, content, actor
+            )
+        if spec.source_ref.startswith("trace-export:"):
+            raise Conflict("Include the trace export ID or build from reviewed traces in the inbox")
         return self.artifacts.build_environment(spec, content)
+
+    def detail(self, identifier):
+        manifest = self.artifacts.load("environments", identifier)
+        return {**manifest, "source_eligibility": self.eligibility.inspect(manifest)}
+
+    def verify(self, identifier):
+        manifest = self.artifacts.load("environments", identifier)
+        self.eligibility.require(manifest)
+        return self.artifacts.verify_replay(identifier)
 
     def list(self) -> dict:
         items, errors = [], []
@@ -58,10 +81,12 @@ class EnvironmentService:
             "group_counts": manifest["group_counts"],
             "tool_names": manifest["tool_names"],
             "metric": manifest["metric"],
+            "source_eligibility": self.eligibility.inspect(manifest),
         }
 
     def plan(self, identifier: str, spec: EnvironmentBenchmark) -> dict:
         manifest = self.artifacts.load("environments", identifier)
+        self.eligibility.require(manifest)
         tasks = self.artifacts.tasks(identifier, spec.split)[: spec.max_cases]
         per_model = sum(len(task["calls"]) + 1 for task in tasks)
         maximum = per_model * len(spec.models)
@@ -170,13 +195,16 @@ class EnvironmentService:
             tools=[act_tool()] if spec.protocol == "native_tools" else None,
         )
 
-    def _save(self, report: dict):
-        with self.store.connection() as db:
+    def _save(self, report: dict, db=None):
+        if db is not None:
             db.execute(
                 "INSERT INTO environment_benchmarks VALUES (?,?) "
                 "ON CONFLICT(id) DO UPDATE SET body=excluded.body",
                 (report["id"], json.dumps(report)),
             )
+            return
+        with self.store.connection() as db:
+            self._save(report, db)
 
     def reports(self):
         with self.store.connection() as db:
@@ -213,6 +241,7 @@ class EnvironmentService:
         if plan["blockers"]:
             raise ValueError("Resolve the benchmark plan blockers before running")
         tasks = self.artifacts.tasks(identifier, spec.split)[: spec.max_cases]
+        manifest = self.artifacts.load("environments", identifier)
         report = {
             "id": str(uuid.UUID(run_id)) if run_id else str(uuid.uuid4()),
             "created_at": now(),
@@ -261,9 +290,18 @@ class EnvironmentService:
                         row["status"], stop = "run_deadline", True
                         break
                     request_id = str(uuid.uuid4())
-                    # Journal before dispatch; a crash can never become a completed comparison.
-                    report["request_ids"].append(request_id)
-                    self._save(report)
+                    try:
+                        with self.store.connection() as db:
+                            db.execute("BEGIN IMMEDIATE")
+                            # Authorization is the boundary: already-authorized calls
+                            # may finish, but withdrawal blocks the next dispatch.
+                            self.eligibility.require(manifest, db)
+                            report["request_ids"].append(request_id)
+                            self._save(report, db)
+                    except SourceBlocked:
+                        row["status"], stop = "source_permission_blocked", True
+                        self._save(report)
+                        break
                     try:
                         result = self.inference.complete(
                             self.chat_request(name, session, spec), request_id
