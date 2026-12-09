@@ -158,6 +158,14 @@ class EnvironmentService:
             "maximum_model_requests": maximum,
             "budgets": reservations,
             "endpoint_digests": {e["config"]["name"]: e["digest"] for e in endpoints},
+            "budget_contracts": {
+                e["config"]["name"]: (
+                    {"name": e["budget"]["config"]["name"], "digest": e["budget"]["digest"]}
+                    if e["budget"]
+                    else None
+                )
+                for e in endpoints
+            },
             "protocol_contract": protocol_metadata(spec.protocol),
             "model_contracts": {
                 e["config"]["name"]: {
@@ -181,6 +189,26 @@ class EnvironmentService:
             "model_requests_made": 0,
         }
         body["digest"] = sha(encode(body))
+        # Bind approval to the data, model, protocol and allowance contracts.
+        # Current availability can change while queued; it is rechecked at dispatch.
+        body["approval_digest"] = sha(
+            encode(
+                {
+                    key: body[key]
+                    for key in (
+                        "environment_id",
+                        "evidence_kind",
+                        "spec",
+                        "cases_per_model",
+                        "maximum_model_requests",
+                        "endpoint_digests",
+                        "budget_contracts",
+                        "protocol_contract",
+                        "model_contracts",
+                    )
+                }
+            )
+        )
         return body
 
     @staticmethod
@@ -196,6 +224,7 @@ class EnvironmentService:
         )
 
     def _save(self, report: dict, db=None):
+        report["updated_at"] = now()
         if db is not None:
             db.execute(
                 "INSERT INTO environment_benchmarks VALUES (?,?) "
@@ -214,10 +243,14 @@ class EnvironmentService:
         return [self.report(json.loads(r["body"])["id"]) for r in rows]
 
     def report(self, identifier: str):
+        from .environment_runs import execution
+
         with self.store.connection() as db:
+            db.execute("BEGIN")
             row = db.execute(
                 "SELECT body FROM environment_benchmarks WHERE id=?", (identifier,)
             ).fetchone()
+            control = execution(self.store, identifier, db)
         if not row:
             raise KeyError(identifier)
         report = json.loads(row["body"])
@@ -234,15 +267,13 @@ class EnvironmentService:
             if request["status"] in accounting:
                 accounting[request["status"]] += 1
         report["request_accounting"] = accounting
+        report["summary"] = self.summarize(report)
+        report["execution"] = control
         return report
 
-    def run(self, identifier: str, spec: EnvironmentBenchmark, run_id: str | None = None) -> dict:
-        plan = self.plan(identifier, spec)
-        if plan["blockers"]:
-            raise ValueError("Resolve the benchmark plan blockers before running")
-        tasks = self.artifacts.tasks(identifier, spec.split)[: spec.max_cases]
-        manifest = self.artifacts.load("environments", identifier)
-        report = {
+    @staticmethod
+    def new_report(plan, run_id=None):
+        return {
             "id": str(uuid.UUID(run_id)) if run_id else str(uuid.uuid4()),
             "created_at": now(),
             "status": "incomplete",
@@ -255,6 +286,31 @@ class EnvironmentService:
                 "No automatic release or proof of live-system success."
             ),
         }
+
+    def run(
+        self,
+        identifier: str,
+        spec: EnvironmentBenchmark,
+        run_id: str | None = None,
+        *,
+        prepared=None,
+        authorize=None,
+    ) -> dict:
+        plan = self.plan(identifier, spec)
+        if plan["blockers"]:
+            raise ValueError("Resolve the benchmark plan blockers before running")
+        if prepared and plan["approval_digest"] != prepared["plan"]["approval_digest"]:
+            raise Conflict("Comparison choices changed; review a new preview")
+        tasks = self.artifacts.tasks(identifier, spec.split)[: spec.max_cases]
+        manifest = self.artifacts.load("environments", identifier)
+        report = prepared or self.new_report(plan, run_id)
+        if prepared:
+            report["status"] = "incomplete"
+        else:
+            self._insert_report(report)
+        return self._execute(spec, tasks, manifest, report, authorize)
+
+    def _insert_report(self, report):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             if db.execute(
@@ -267,6 +323,8 @@ class EnvironmentService:
                 "INSERT INTO environment_benchmarks VALUES (?,?)",
                 (report["id"], json.dumps(report)),
             )
+
+    def _execute(self, spec, tasks, manifest, report, authorize):
         started = time.monotonic()
         stop = False
         for name in spec.models:
@@ -288,6 +346,7 @@ class EnvironmentService:
                 for _ in range(len(task["calls"]) + 1):
                     if time.monotonic() - started > 600:
                         row["status"], stop = "run_deadline", True
+                        report["stop_reason"] = "run_deadline"
                         break
                     request_id = str(uuid.uuid4())
                     try:
@@ -295,11 +354,17 @@ class EnvironmentService:
                             db.execute("BEGIN IMMEDIATE")
                             # Authorization is the boundary: already-authorized calls
                             # may finish, but withdrawal blocks the next dispatch.
+                            if authorize and not authorize(db, report["id"]):
+                                row["status"], stop = "cancelled", True
+                                report["stop_reason"] = "stop_requested"
+                                self._save(report, db)
+                                break
                             self.eligibility.require(manifest, db)
                             report["request_ids"].append(request_id)
                             self._save(report, db)
                     except SourceBlocked:
                         row["status"], stop = "source_permission_blocked", True
+                        report["stop_reason"] = "source_permission_blocked"
                         self._save(report)
                         break
                     try:
@@ -308,6 +373,7 @@ class EnvironmentService:
                         )
                     except (InferenceError, ValueError, OSError):
                         row["status"], stop = "model_request_failed_or_blocked", True
+                        report["stop_reason"] = "model_request_failed_or_blocked"
                         row["usage_complete"], row["estimated_token_cost_usd"] = False, None
                         self._save(report)
                         break
@@ -347,17 +413,27 @@ class EnvironmentService:
                 break
         report["status"] = "stopped" if stop else "completed"
         report["finished_at"] = now()
-        report["summary"] = [
+        report["summary"] = self.summarize(report)
+        self._save(report)
+        return self.report(report["id"])
+
+    @staticmethod
+    def summarize(report):
+        return [
             {
                 "model": name,
                 "completed_cases": len(
-                    selected := [r for r in report["cases"] if r["model"] == name]
+                    selected := [
+                        r
+                        for r in report["cases"]
+                        if r["model"] == name
+                        and r["status"] not in ("pending", "running", "interrupted")
+                        and (r["status"] != "cancelled" or r["requests"] > 0)
+                    ]
                 ),
-                "planned_cases": len(tasks),
+                "planned_cases": report["plan"]["cases_per_model"],
                 "passed": sum(r["passed"] for r in selected),
                 "coverage_gaps": sum(r["status"] == "out_of_coverage" for r in selected),
             }
-            for name in spec.models
+            for name in report["plan"]["spec"]["models"]
         ]
-        self._save(report)
-        return self.report(report["id"])

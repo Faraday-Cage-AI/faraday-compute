@@ -714,6 +714,7 @@ function navigate(page) {
   window.scrollTo({ top: 0, left: 0, behavior: "instant" });
 }
 function showDetail(title, label, content) {
+  stopEnvironmentPolling();
   $("#detail-title").textContent = title;
   $("#detail-label").textContent = label;
   $("#detail-content").innerHTML = content;
@@ -2705,7 +2706,8 @@ document.addEventListener("click", async (event) => {
   } catch (error) {
     notify(error.message, true);
   } finally {
-    b.disabled = false;
+    b.disabled = action === "env-stop" &&
+      (environmentPoll?.stopping || environmentPoll?.report.execution?.state === "stopping");
   }
 });
 function busy(form, value) {
@@ -2734,6 +2736,7 @@ $("#action-form").addEventListener("submit", async (event) => {
   }
 });
 $("#detail-dialog").addEventListener("close", () => {
+  stopEnvironmentPolling();
   const secret = $("#trace-key-secret");
   if (secret) {
     secret.value = "";
@@ -2741,6 +2744,7 @@ $("#detail-dialog").addEventListener("close", () => {
   }
 });
 function disconnect(announce = true) {
+  stopEnvironmentPolling();
   clearTimeout(sessionTimer);
   state.epoch++;
   Object.assign(state, {
