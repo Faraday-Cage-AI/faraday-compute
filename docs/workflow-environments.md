@@ -83,8 +83,10 @@ Remove credentials, personal information and unauthorized fields before import. 
 data-use approval must be explicit. Tenant, project, permitted principals, rights reference and
 approver are operator declarations, not proof of legal rights or per-user authorization. The operator
 token can read the approved corpus and held-out answers. Storage remains customer/operator managed;
-SSO, retention automation and distinct reviewer roles remain open work. Inference prompts and replies
-are still **not captured automatically**. Only explicitly imported reviewed traces enter the package.
+company sign-in and automatic trace-inbox expiry are available; distinct reviewer roles and
+retention across imported datasets/models remain open. Inference content is captured only when
+its endpoint has an explicit field-level policy. Only explicitly imported reviewed traces enter
+the environment package; capturing a trace does not approve or import it.
 
 ## Benchmark with a request budget
 

@@ -39,8 +39,8 @@ class Store:
         self.path.chmod(0o600)
 
     @contextmanager
-    def connection(self):
-        db = sqlite3.connect(self.path, timeout=10)
+    def connection(self, *, timeout=10):
+        db = sqlite3.connect(self.path, timeout=timeout)
         db.row_factory = sqlite3.Row
         try:
             with db:

@@ -8,10 +8,11 @@ from starlette.concurrency import run_in_threadpool
 
 from .connectors import strict_json
 from .trace_models import TraceCapture, TraceExport, TraceReview, TraceRevocation
+from .trace_retention import RetentionUnavailable, TraceRetention
 from .traces import TraceService
 
 
-def trace_router(service: TraceService):
+def trace_router(service: TraceService, retention: TraceRetention):
     router = APIRouter(prefix="/v1/traces", tags=["Trace review"])
 
     def actor(request):
@@ -88,6 +89,17 @@ def trace_router(service: TraceService):
     @router.get("")
     def listing(after: int = Query(default=0, ge=0, le=2**63 - 1)):
         return service.list(after)
+
+    @router.get("/retention")
+    def retention_status():
+        return retention.status()
+
+    @router.post("/retention/check")
+    def retention_check(request: Request):
+        try:
+            return retention.sweep(actor(request))
+        except RetentionUnavailable as exc:
+            raise HTTPException(503, str(exc), headers={"Retry-After": "60"}) from None
 
     @router.post("/exports", status_code=201)
     def export(body: TraceExport, request: Request):

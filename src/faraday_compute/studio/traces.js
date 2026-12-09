@@ -1,14 +1,37 @@
 "use strict";
 
+function traceRetentionRequest() {
+  return api("/v1/traces/retention").catch(() => ({
+    state: "unavailable",
+    inbox: null,
+    last_cleanup: null,
+  }));
+}
+
 async function refreshTraceData() {
   const epoch = state.epoch;
-  const [traces, traceDelivery, traceCredentials] = await Promise.all([
-    api("/v1/traces"),
-    api("/v1/inference/trace-delivery"),
-    api("/v1/trace-credentials"),
-  ]);
+  const retention = traceRetentionRequest();
+  const [traces, traceDelivery, traceCredentials, traceRetention] =
+    await Promise.all([
+      api("/v1/traces"),
+      api("/v1/inference/trace-delivery"),
+      api("/v1/trace-credentials"),
+      retention,
+    ]).catch(async (error) => {
+      const health = await retention;
+      if (epoch === state.epoch) {
+        state.traceRetention = health;
+        render();
+      }
+      throw error;
+    });
   if (epoch !== state.epoch) return;
-  Object.assign(state, { traces, traceDelivery, traceCredentials });
+  Object.assign(state, {
+    traces,
+    traceDelivery,
+    traceCredentials,
+    traceRetention,
+  });
   if (["traces", "developer"].includes(state.page)) {
     const field = document.querySelector('#main input[type="search"]');
     const focused = field && document.activeElement === field;
@@ -57,6 +80,11 @@ function tracesPage() {
       button("Record a trace", "trace-record", "", "primary") +
         button("Try an example", "trace-example"),
     ) +
+    (["attention", "stopped", "unavailable"].includes(
+      state.traceRetention?.state,
+    )
+      ? '<p class="alert-box" role="status">Automatic trace cleanup needs attention. Check the Retention panel before relying on data expiry.</p>'
+      : "") +
     (state.traces.errors?.length
       ? `<p class="alert-box">${state.traces.errors.length} traces failed integrity checks and were excluded. Ask the operator to inspect the store.</p>`
       : "") +
@@ -71,10 +99,44 @@ function tracesPage() {
       button("Export reviewed examples", "trace-export"),
       state.traces.items.length,
     ) +
+    traceRetentionPanel() +
     traceDeliverySummary() +
     traceCredentialsPanel() +
     `<p class="method-note">Capture is opt-in per workload or endpoint. Metadata is the default; prompts, replies and tool results need explicit permission. Downloaded copies and backups need their own retention controls.</p>` +
     button("Capture from code or the CLI", "trace-help", "", "text-button")
+  );
+}
+
+function traceRetentionPanel() {
+  const r = state.traceRetention;
+  if (!r) return "";
+  const labels = {
+    waiting: "Up to date",
+    starting: "Starting",
+    checking: "Checking",
+    catching_up: "Catching up",
+    attention: "Needs attention",
+    stopped: "Not running",
+    unavailable: "Status unavailable",
+  };
+  const attention = ["attention", "stopped", "unavailable"].includes(r.state);
+  const last = r.last_cleanup;
+  const warning =
+    r.state === "unavailable"
+      ? "Could not verify cleanup status. Check your connection and the operator, then refresh."
+      : !r.storage_available
+        ? "Cleanup could not read storage. Check the operator before relying on retention."
+        : attention
+          ? "Automatic cleanup needs attention. Check operator storage and logs, then refresh. Expired records remain ineligible for review and export."
+          : "";
+  return panel(
+    "Retention",
+    `<div class="panel-body"><div class="detail-badges">${badge(labels[r.state] || r.state, attention ? "bad" : r.state === "waiting" ? "good" : "warn")}</div><p>Expired requests, replies, tool results and reviewed answers are removed automatically while this operator runs.</p>${r.inbox ? `<div class="retention-facts"><div><small>Waiting for cleanup</small><strong>${r.inbox.due}</strong></div><div><small>Last completed check</small><strong>${last ? esc(timestamp(last.checked_at)) : "Not yet checked"}</strong></div><div><small>Records cleaned in that check</small><strong>${last ? last.removed : "—"}</strong></div></div>` : ""}${warning ? `<p class="alert-box">${esc(warning)}</p>` : ""}<p class="hint">Checks every minute and clears a backlog in small batches. Minimal metadata and audit records remain. Downloaded copies, datasets, models and backups need separate retention controls. Status updates when you refresh.</p></div>`,
+    button(
+      "Check now",
+      "trace-retention-check",
+      r.state === "checking" ? "disabled" : "",
+    ),
   );
 }
 
@@ -475,6 +537,20 @@ function exportTraces() {
 async function traceAction(action, b) {
   if (!requireConnection()) return;
   if (action.startsWith("trace-key-")) return traceCredentialAction(action, b);
+  if (action === "trace-retention-check") {
+    b.disabled = true;
+    try {
+      const result = await post("/v1/traces/retention/check");
+      notify(
+        `${result.removed} expired records cleaned up. ${result.remaining ? `${result.remaining} still waiting.` : "No expired content waiting."}`,
+      );
+    } finally {
+      await refreshTraceData().catch(() =>
+        notify("Cleanup status could not refresh.", true),
+      );
+      b.disabled = false;
+    }
+  }
   if (action === "trace-open") await showTrace(b.dataset.id);
   if (action === "trace-record") recordTrace();
   if (action === "trace-review") reviewTrace(b.dataset.decision);
@@ -510,7 +586,7 @@ async function traceAction(action, b) {
     showDetail(
       "Capture from your application",
       "DEVELOPER TOOLS",
-      `<p>Wrap a Python function to capture timing and outcome in the background. Async functions use the same decorator. Content stays off until a workload has an explicit field-level policy.</p><pre class="code">${esc(traceSdkExample())}</pre>${button("Copy Python example", "trace-copy-sdk")}<p class="hint">Use Add application to create a scoped credential and download its capture policy. Set FARADAY_TRACE_ORIGIN and FARADAY_TRACE_TOKEN in the service environment. Company-protected URLs also need an approved machine-access route. Never put credentials in frontend code.</p><p>For streams use <code>orders.stream(iterator)</code> or <code>orders.astream(async_iterator)</code>. Close interrupted streams. Create one client per application process and close it at shutdown. Delivery is bounded and best-effort; inspect its counters.</p><h3>Local operator CLI</h3><pre class="code">${esc("faraday trace record trace.json\nfaraday trace list\nfaraday trace show TRACE_ID\nfaraday trace review TRACE_ID review.json\nfaraday trace export selection.json examples.zip\nfaraday trace purge")}</pre><p class="hint">CLI commands use the configured local operator store. Expired content is also removed when the inbox is accessed.</p>`,
+      `<p>Wrap a Python function to capture timing and outcome in the background. Async functions use the same decorator. Content stays off until a workload has an explicit field-level policy.</p><pre class="code">${esc(traceSdkExample())}</pre>${button("Copy Python example", "trace-copy-sdk")}<p class="hint">Use Add application to create a scoped credential and download its capture policy. Set FARADAY_TRACE_ORIGIN and FARADAY_TRACE_TOKEN in the service environment. Company-protected URLs also need an approved machine-access route. Never put credentials in frontend code.</p><p>For streams use <code>orders.stream(iterator)</code> or <code>orders.astream(async_iterator)</code>. Close interrupted streams. Create one client per application process and close it at shutdown. Delivery is bounded and best-effort; inspect its counters.</p><h3>Local operator CLI</h3><pre class="code">${esc("faraday trace record trace.json\nfaraday trace list\nfaraday trace show TRACE_ID\nfaraday trace review TRACE_ID review.json\nfaraday trace export selection.json examples.zip\nfaraday trace purge")}</pre><p class="hint">CLI commands use the configured local operator store. The running operator checks expiry automatically; use Retention above to inspect its status.</p>`,
     );
   if (action === "trace-copy-sdk") {
     await navigator.clipboard.writeText(traceSdkExample());

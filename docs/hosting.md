@@ -2,8 +2,9 @@
 
 The CPU operator hosts Studio, datasets, evaluations, plans and accounting. GPU
 training and model serving run separately. Start with one operator, one tenant
-and one persistent local block volume. The API uses a shared operator token;
-enterprise SSO, per-person roles and retention enforcement are still separate work.
+and one persistent local block volume. The API supports a host operator token,
+configured company sign-in and scoped trace credentials. Human role separation
+and retention across exported artifacts and backups remain separate work.
 
 `deploy/operator.Dockerfile` installs the locked runtime without training extras.
 `faraday host run` requires a mounted data directory, holds an exclusive process
@@ -52,6 +53,12 @@ and AWS IAM/private-route checks. Mounting host credentials is not required for
 data preparation or synthetic environment verification.
 
 ## Back up and recover
+
+The running API automatically clears expired trace content. Inspect **Trace inbox
+→ Retention** or `GET /v1/traces/retention` for worker health and the last completed
+check. Cleanup resumes at startup and cannot operate while the host is stopped.
+This is logical inbox cleanup; database/WAL remnants, exported files and backups
+have separate lifecycles. See [retention behavior](trace-inbox.md#retention-and-withdrawal-boundaries).
 
 Stop the operator and every CLI writer first. Backup is deliberately offline:
 it is refused while `faraday host run` owns the volume. The lock does not prevent

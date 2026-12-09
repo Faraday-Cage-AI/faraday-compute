@@ -895,6 +895,20 @@ small {
 .panel-body {
   padding: 20px;
 }
+.retention-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 18px;
+  margin: 18px 0;
+}
+.retention-facts small,
+.retention-facts strong {
+  display: block;
+}
+.retention-facts small {
+  color: var(--muted);
+  margin-bottom: 5px;
+}
 .two-col {
   display: grid;
   grid-template-columns: minmax(0, 1.6fr) minmax(270px, 1fr);
