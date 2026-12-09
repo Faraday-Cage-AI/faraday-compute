@@ -5,6 +5,14 @@ on:
 permissions:
   contents: read
 jobs:
+  operator-container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build the CPU operator
+        run: docker build -f deploy/operator.Dockerfile -t faraday-compute:check .
+      - name: Verify authentication, crash recovery and restore
+        run: python3 scripts/operator_smoke.py faraday-compute:check
   test:
     runs-on: ubuntu-latest
     env:

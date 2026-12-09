@@ -114,6 +114,10 @@ The server binds to loopback. Put it behind a private TLS gateway for remote acc
 
 ## Open Studio
 
+For an operator host, use the [persistent container and recovery guide](docs/hosting.md).
+The image runs without GPUs and refuses to start without a mounted data volume.
+The included Compose setup binds only to loopback; remote access needs a private TLS gateway.
+
 With the same operator token configured, run `uv run faraday studio` and open
 [Faraday Studio](http://127.0.0.1:8080/studio/). Connect using your instance's token.
 The console imports ERP data, builds datasets, creates training/evaluation/serving plans, reviews

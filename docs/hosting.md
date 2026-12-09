@@ -1,0 +1,127 @@
+# Host Faraday Compute
+
+The CPU operator hosts Studio, datasets, evaluations, plans and accounting. GPU
+training and model serving run separately. Start with one operator, one tenant
+and one persistent local block volume. The API uses a shared operator token;
+enterprise SSO, per-person roles and retention enforcement are still separate work.
+
+`deploy/operator.Dockerfile` installs the locked runtime without training extras.
+`faraday host run` requires a mounted data directory, holds an exclusive process
+lock and checks that writes can be flushed before serving. The container runs as
+uid/gid 10000, with a read-only root filesystem, no Linux capabilities and bounded
+memory/CPU in Compose. HTTP access logs are off to avoid retaining query strings.
+All operational routes, including `/healthz`, require authentication. Studio's
+static files and the API schema remain public; put the whole service behind a
+private TLS gateway before remote access.
+
+## Start on a host
+
+On an encrypted Linux host with Docker Compose, generate a dedicated token file
+outside the checkout. These commands do not print its value:
+
+```sh
+sudo install -d -m 700 /etc/faraday-compute
+sudo sh -c 'umask 077; openssl rand -hex 32 > /etc/faraday-compute/operator-token'
+sudo chown 10000:10000 /etc/faraday-compute/operator-token
+sudo chmod 400 /etc/faraday-compute/operator-token
+export FARADAY_TOKEN_FILE=/etc/faraday-compute/operator-token
+export FARADAY_TENANT=faraday
+sudo --preserve-env=FARADAY_TOKEN_FILE,FARADAY_TENANT \
+  docker compose -f deploy/compose.yaml up --build -d
+sudo --preserve-env=FARADAY_TOKEN_FILE,FARADAY_TENANT \
+  docker compose -f deploy/compose.yaml exec operator faraday host check
+```
+
+Keep the token in your password manager and enter it in Studio's connection form.
+Do not pass it in a URL or commit it. `FARADAY_API_TOKEN_FILE` reads an explicitly
+mounted secret; setting both it and `FARADAY_API_TOKEN` is an error. To rotate,
+replace the secret file and recreate the container. Existing tabs must reconnect.
+The health probe reads the secret internally; it prints only `ready`.
+
+Compose creates a persistent `operator-data` volume and publishes
+`127.0.0.1:8080` only. A same-host private TLS proxy or an authenticated tunnel can
+reach it. **Do not use `docker compose down -v`**: that deletes the data volume.
+The named volume lives on the host disk; use encrypted EBS for AWS and back it up
+off-host. A container restart does not protect against losing the host volume.
+
+Apply remains disabled. No cloud credentials, model API key, Kubernetes context
+or customer data are included in the image. This image does not install `kubectl`;
+adding cluster execution requires a separately reviewed operator image and role.
+Provider configuration is an explicit later step, with inference budget admission
+and AWS IAM/private-route checks. Mounting host credentials is not required for
+data preparation or synthetic environment verification.
+
+## Back up and recover
+
+Stop the operator and every CLI writer first. Backup is deliberately offline:
+it is refused while `faraday host run` owns the volume. The lock does not prevent
+an independently invoked data CLI from writing, so all writers must be stopped.
+
+`faraday host backup /backups/snapshot` copies all artifacts and uses SQLite's
+backup API to include committed WAL transactions. The snapshot contains standalone
+databases, a SHA-256 inventory and its original absolute data path. It contains
+private data: use encrypted backup storage and restricted access. The manifest
+detects changed files; it is not a digital signature against a malicious backup owner.
+
+For example, with the stopped Compose service and a host backup directory owned
+by uid/gid 10000:
+
+```sh
+sudo install -d -o 10000 -g 10000 -m 700 /var/backups/faraday-compute
+sudo --preserve-env=FARADAY_TOKEN_FILE,FARADAY_TENANT \
+  docker compose -f deploy/compose.yaml stop operator
+sudo --preserve-env=FARADAY_TOKEN_FILE,FARADAY_TENANT \
+  docker compose -f deploy/compose.yaml run --rm \
+  -v /var/backups/faraday-compute:/backups \
+  operator host backup /backups/before-upgrade
+sudo --preserve-env=FARADAY_TOKEN_FILE,FARADAY_TENANT \
+  docker compose -f deploy/compose.yaml start operator
+```
+
+Use a new snapshot directory each time. Copy the verified snapshot to approved,
+encrypted off-host storage. Automated scheduling and off-host replication must
+be configured and observed on the chosen host; this command does not provide them.
+
+Recovery requires a **fresh empty volume** mounted at the same path (`/data`).
+Mount the snapshot parent read-only at `/backups`, then run the image with
+`host restore /backups/before-upgrade`. It validates file hashes, paths and SQLite
+integrity before copying, refuses existing records, and leaves a startup-blocking
+marker if copying is interrupted. Start `host run`, reconnect, verify the retained
+workflow and budget and inspect the audit history before using real data. Keep the
+original volume until the restored host has been accepted. Point-in-time recovery
+does not recreate later budget charges: reconcile provider billing before allowing
+inference after restoring an older snapshot.
+
+## AWS and Cloudflare
+
+For AWS, use a small CPU host with encrypted EBS in the selected Region, no public
+application ingress, and a private TLS gateway. The full cost includes compute,
+storage, backup, networking and any gateway, separately from GPU/model costs.
+Compose's 1 CPU / 1 GiB limits are operator limits, not a cloud billing cap.
+
+For an existing Kubernetes cluster, use one replica, a local block-backed
+ReadWriteOnce volume and a `Recreate` rollout strategy. Mount the whole data root
+at `/data`, set fsGroup 10000, mount the token read-only and use the exec probe
+`faraday host check`. Never run concurrent replicas or place the SQLite volume on
+an object-storage FUSE/NFS mount. Maintain retention on the volume and test its
+restore procedure before customer data is admitted.
+
+Cloudflare can provide private access/TLS, but its Workers runtime cannot directly
+host this Python/filesystem operator. Cloudflare Container disk is ephemeral by
+default; point-in-time snapshots are not a replacement for durable acknowledged
+writes. Moving the operator there needs a durable storage adapter and verified
+budget-transaction semantics first. [Cloudflare's storage documentation](https://developers.cloudflare.com/containers/faq/#is-disk-persistent-what-happens-to-my-disk-when-my-container-sleeps).
+
+## Repeat the deployment checks
+
+```sh
+docker build -f deploy/operator.Dockerfile -t faraday-compute:check .
+python3 scripts/operator_smoke.py faraday-compute:check
+```
+
+The smoke check uses disposable synthetic volumes. It tests authentication, static
+Studio delivery, environment creation/replay, saved budget retention, rejection of
+an ephemeral filesystem and a second operator, SIGKILL/recreation, and restore onto
+a fresh volume. It removes only its own randomly named test containers and volumes.
+CI runs the same checks on Linux. These checks do not certify a cloud deployment,
+customer-data handling, provider quality, GPU training or live inference.
