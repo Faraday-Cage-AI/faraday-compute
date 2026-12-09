@@ -1297,6 +1297,18 @@ td:last-child {
   gap: 12px;
   font-size: 12px;
 }
+#learning-draft-history .file-row > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#learning-draft-history .file-row small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+}
+#learning-draft-history .file-row > span:last-child {
+  flex-shrink: 0;
+}
 .env-contract strong,
 .env-contract small,
 .env-contract code {
