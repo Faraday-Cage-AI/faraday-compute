@@ -30,7 +30,7 @@ class InferenceTraces:
                 raise ValueError("Inference trace consent belongs to another tenant")
             TraceWorkload(self.client, policy)  # Reject secrets in metadata before registration.
 
-    def capture(self, endpoint, request, request_id):
+    def capture(self, endpoint, request, request_id, *, parent=None):
         if endpoint.trace is None:
             return nullcontext(None)
         try:
@@ -42,7 +42,7 @@ class InferenceTraces:
                 }
             )
             scope = TraceWorkload(self.client, policy).trace(
-                trace_id=request_id, request_id=request_id
+                trace_id=request_id, request_id=request_id, parent=parent
             )
             if scope.captures("input"):
                 scope.input(

@@ -3,13 +3,14 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Header, Query, Response
+from fastapi import APIRouter, Header, Query, Request, Response
 from fastapi.responses import JSONResponse
 
 from .aws_inference import access_plan as aws_access_plan
 from .inference import InferenceService
 from .inference_budget import BudgetBinding, BudgetState, InferenceBudget, ReconcileCharge
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceSetup
+from .trace_context import TraceContext
 
 
 class InferenceBodyLimit:
@@ -149,13 +150,35 @@ def inference_router(service: InferenceService) -> APIRouter:
             ],
         }
 
-    @router.post("/chat/completions")
+    @router.post(
+        "/chat/completions",
+        openapi_extra={
+            "parameters": [
+                {
+                    "name": "traceparent",
+                    "in": "header",
+                    "required": False,
+                    "schema": {"type": "string"},
+                    "description": (
+                        "Optional request context for an endpoint with an approved trace "
+                        "policy. Invalid context is ignored. It does not enable capture, grant "
+                        "access, change budget checks or forward context to the model provider."
+                    ),
+                }
+            ],
+        },
+    )
     def complete(
         body: ChatRequest,
+        request: Request,
         response: Response,
         idempotency_key: Annotated[UUID | None, Header()] = None,
     ):
-        result = service.complete(body, str(idempotency_key) if idempotency_key else None)
+        result = service.complete(
+            body,
+            str(idempotency_key) if idempotency_key else None,
+            parent=TraceContext.from_headers(request.headers),
+        )
         response.headers["X-Faraday-Request-ID"] = result["id"]
         return result
 

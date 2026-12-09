@@ -10,17 +10,20 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from uuid import uuid4
 
 from .telemetry_instrumentation import observe, select, tool
 from .telemetry_outbox import OutboxError, TraceOutbox, _digest, _Outbox
+from .trace_context import TraceContext
 from .trace_models import TraceCapture, TraceContent, TraceOutcome, TracePolicy
 from .trace_outcomes import MAX_OUTCOME_BYTES
 from .trace_redaction import redact
 
 MAX_BYTES = 65_536
+_INHERIT = object()
 
 
 class DeliveryError(Exception):
@@ -235,6 +238,7 @@ class TraceClient:
         self._attempts = max_attempts
         self._age = max_age_seconds
         self._pid = os.getpid()
+        self._active_context = ContextVar("faraday_request_context", default=None)
         self._condition = threading.Condition()
         self._stop = threading.Event()
         self._closed = False
@@ -558,12 +562,27 @@ class TraceWorkload:
         self.client = client
         self._active = ContextVar("faraday_workflow", default=None)
 
-    def trace(self, *, trace_id=None, request_id=None):
-        return TraceScope(self, trace_id or uuid4(), request_id)
+    def current_context(self):
+        if self.client._pid != os.getpid():
+            return None
+        active = self.client._active_context.get()
+        if active and active[:2] == (self._policy.project, self._policy.evidence_kind):
+            return active[2]
+        return None
 
-    def observe(self, function=None, *, input=None, output=None, trace_id=None):
+    def propagation_headers(self):
+        """Return IDs only. The caller chooses whether and where to forward them."""
+        context = self.current_context()
+        return context.headers() if context is not None else {}
+
+    def trace(self, *, trace_id=None, request_id=None, parent=_INHERIT):
+        if parent is _INHERIT:
+            parent = self.current_context()
+        return TraceScope(self, trace_id or uuid4(), request_id, parent)
+
+    def observe(self, function=None, *, input=None, output=None, trace_id=None, parent=None):
         """Observe one invocation; content needs both consent and explicit selectors."""
-        decorator = observe(self, input=input, output=output, trace_id=trace_id)
+        decorator = observe(self, input=input, output=output, trace_id=trace_id, parent=parent)
         return decorator if function is None else decorator(function)
 
     def tool(self, *, name, description, arguments, result):
@@ -605,18 +624,27 @@ class TraceWorkload:
             self.client._count("dropped")
             return False
 
-    def stream(self, source):
-        return _TracedIterator(iter(source), self.trace())
+    def stream(self, source, *, parent=_INHERIT):
+        return _TracedIterator(iter(source), self.trace(parent=parent))
 
-    def astream(self, source):
-        return _TracedAsyncIterator(aiter(source), self.trace())
+    def astream(self, source, *, parent=_INHERIT):
+        return _TracedAsyncIterator(aiter(source), self.trace(parent=parent))
 
 
 class TraceScope:
-    def __init__(self, workload, trace_id, request_id):
+    def __init__(self, workload, trace_id, request_id, parent):
         self._workload = workload
         self.trace_id = trace_id
         self.request_id = request_id
+        if parent is not None and not isinstance(parent, TraceContext):
+            raise ValueError("Use a TraceContext parent, or None to start a new request")
+        self.context = (
+            TraceContext.model_validate(parent.model_dump()).child()
+            if parent is not None
+            else TraceContext.new()
+        )
+        self._pid = os.getpid()
+        self._activation = None
         self._content = {}
         self._usage = {}
         self._invalid = False
@@ -626,6 +654,8 @@ class TraceScope:
         self._lock = threading.Lock()
 
     def captures(self, field):
+        if self._pid != os.getpid() or self._workload.client._pid != os.getpid():
+            return False
         consent = self._workload._policy.consent
         return consent is not None and field in consent.fields
 
@@ -708,19 +738,50 @@ class TraceScope:
         )
 
     def usage(self, *, input_tokens=None, output_tokens=None):
+        if self._pid != os.getpid():
+            return
         with self._lock:
             self._usage = dict(input_tokens=input_tokens, output_tokens=output_tokens)
 
-    def __enter__(self):
+    def _start(self):
+        if self._pid != os.getpid():
+            return
         with self._lock:
             if self._started is None:
                 self._started = time.monotonic()
+
+    @contextmanager
+    def _activate(self, *, tools=True):
+        work = self._workload
+        if self._pid != os.getpid() or work.client._pid != os.getpid():
+            yield
+            return
+        context_token = work.client._active_context.set(
+            (work._policy.project, work._policy.evidence_kind, self.context)
+        )
+        scope_token = work._active.set(self if tools else None)
+        try:
+            yield
+        finally:
+            work._active.reset(scope_token)
+            work.client._active_context.reset(context_token)
+
+    def __enter__(self):
+        if self._pid != os.getpid():
+            return self
+        if self._activation is not None or self._finished:
+            raise ValueError("Use a new trace scope for each invocation")
+        self._start()
+        self._activation = self._activate()
+        self._activation.__enter__()
         return self
 
     async def __aenter__(self):
         return self.__enter__()
 
     def finish(self, outcome="completed"):
+        if self._pid != os.getpid():
+            return False
         with self._lock:
             if self._finished:
                 return False
@@ -732,6 +793,7 @@ class TraceScope:
                     **self._workload._policy.model_dump(),
                     trace_id=self.trace_id,
                     request_id=self.request_id,
+                    context=self.context,
                     outcome=outcome,
                     duration_ms=min(
                         86_400_000,
@@ -748,13 +810,20 @@ class TraceScope:
                 self._content.clear()
 
     def __exit__(self, kind, exc, _):
-        self.finish(
-            "completed"
-            if kind is None
-            else "error"
-            if isinstance(exc, Exception)
-            else "interrupted"
-        )
+        if self._pid != os.getpid():
+            return
+        try:
+            self.finish(
+                "completed"
+                if kind is None
+                else "error"
+                if isinstance(exc, Exception)
+                else "interrupted"
+            )
+        finally:
+            activation, self._activation = self._activation, None
+            if activation is not None:
+                activation.__exit__(None, None, None)
 
     async def __aexit__(self, *args):
         self.__exit__(*args)
@@ -768,15 +837,16 @@ class _TracedIterator:
         return self
 
     def _step(self, method, *args):
-        self._scope.__enter__()
-        try:
-            return getattr(self._source, method)(*args)
-        except StopIteration:
-            self._scope.finish()
-            raise
-        except BaseException as exc:
-            self._scope.__exit__(type(exc), exc, None)
-            raise
+        self._scope._start()
+        with self._scope._activate(tools=False):
+            try:
+                return getattr(self._source, method)(*args)
+            except StopIteration:
+                self._scope.finish()
+                raise
+            except BaseException as exc:
+                self._scope.__exit__(type(exc), exc, None)
+                raise
 
     def __next__(self):
         return self._step("__next__")
@@ -791,7 +861,8 @@ class _TracedIterator:
         try:
             close = getattr(self._source, "close", None)
             if close:
-                return close()
+                with self._scope._activate(tools=False):
+                    return close()
         finally:
             if self._scope._started is not None:
                 self._scope.finish("interrupted")
@@ -805,15 +876,16 @@ class _TracedAsyncIterator:
         return self
 
     async def _step(self, method, *args):
-        self._scope.__enter__()
-        try:
-            return await getattr(self._source, method)(*args)
-        except StopAsyncIteration:
-            self._scope.finish()
-            raise
-        except BaseException as exc:
-            self._scope.__exit__(type(exc), exc, None)
-            raise
+        self._scope._start()
+        with self._scope._activate(tools=False):
+            try:
+                return await getattr(self._source, method)(*args)
+            except StopAsyncIteration:
+                self._scope.finish()
+                raise
+            except BaseException as exc:
+                self._scope.__exit__(type(exc), exc, None)
+                raise
 
     async def __anext__(self):
         return await self._step("__anext__")
@@ -828,7 +900,8 @@ class _TracedAsyncIterator:
         try:
             close = getattr(self._source, "aclose", None)
             if close:
-                return await close()
+                with self._scope._activate(tools=False):
+                    return await close()
         finally:
             if self._scope._started is not None:
                 self._scope.finish("interrupted")

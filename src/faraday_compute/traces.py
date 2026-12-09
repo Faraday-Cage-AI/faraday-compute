@@ -6,6 +6,7 @@ import uuid
 import zipfile
 from datetime import datetime, timedelta
 
+from . import trace_relationships
 from .config import Settings
 from .environment_data import validate_task
 from .environment_models import EnvironmentSpec
@@ -50,6 +51,7 @@ class TraceService:
                     removed INTEGER NOT NULL, actor TEXT NOT NULL
                 );
             """)
+            trace_relationships.create_index(db)
             db.execute("BEGIN IMMEDIATE")
             owner = db.execute("SELECT tenant FROM trace_owner").fetchone()
             if owner and owner["tenant"] != self.tenant:
@@ -180,6 +182,7 @@ class TraceService:
                 raise Conflict(
                     "Trace capacity reached; operator maintenance is required before new captures"
                 )
+            trace_relationships.check_unique(db, capture)
             if credential_id:
                 self.credentials.consume(db, credential_id)
             db.execute(
@@ -200,6 +203,7 @@ class TraceService:
             self._event(
                 db, identifier, "captured", actor, {"digest": digest, "redactions": redactions}
             )
+            trace_relationships.add(db, identifier, capture)
             return self._record(self._row(db, identifier))
 
     def list(self, after=0):

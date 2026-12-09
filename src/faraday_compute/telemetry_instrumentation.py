@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from uuid import UUID
 
 from .environment_models import RecordedCall
+from .trace_context import TraceContext
 from .trace_redaction import redact
 
 
@@ -53,21 +54,28 @@ def _async(function):
     return any(inspect.iscoroutinefunction(target) for target in _targets(function))
 
 
-def observe(workload, *, input, output, trace_id):
+def observe(workload, *, input, output, trace_id, parent):
     _selector(input)
     _selector(output)
     _selector(trace_id)
+    _selector(parent)
 
     def scope_for(args, kwargs):
-        if trace_id is None:
-            return workload.trace()
         try:
-            value = select(trace_id, *args, **kwargs)
-            if type(value) is str and len(value) <= 36:
-                value = UUID(value)
-            if not isinstance(value, UUID):
-                raise ValueError("Select a request UUID")
-            return workload.trace(trace_id=value)
+            options = {}
+            if trace_id is not None:
+                value = select(trace_id, *args, **kwargs)
+                if type(value) is str and len(value) <= 36:
+                    value = UUID(value)
+                if not isinstance(value, UUID):
+                    raise ValueError("Select a request UUID")
+                options["trace_id"] = value
+            if parent is not None:
+                value = select(parent, *args, **kwargs)
+                if value is not None and not isinstance(value, TraceContext):
+                    raise ValueError("Select a TraceContext or None")
+                options["parent"] = value
+            return workload.trace(**options)
         except Exception:
             workload.client._count("dropped")
             return None

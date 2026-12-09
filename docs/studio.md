@@ -233,6 +233,12 @@ requires a separate reviewed policy; endpoint conversation privacy text reflects
 selected fields and retention. [SDK and delivery limits](trace-sdk.md).
 
 **Application access** issues a one-time, write-only trace credential for one workload.
+**Connect services** shows explicit context propagation and a runnable synthetic HTTP
+handoff with separate credentials. In a capture, **View related work** follows received
+parent links across the same project and evidence kind. Missing parents, truncation and
+integrity failures remain visible; per-step duration is not total request latency.
+See [linked requests](linked-requests.md) for SDK, inference and upgrade details.
+
 Studio guides metadata/content selection, expiry and capture limits, then supplies SDK
 code and a downloadable policy without embedding the secret. Operators can inspect use,
 create a replacement with the same policy, and revoke old credentials. Network access

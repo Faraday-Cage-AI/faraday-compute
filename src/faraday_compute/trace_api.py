@@ -20,6 +20,7 @@ from .trace_models import (
     TraceReview,
     TraceRevocation,
 )
+from .trace_relationships import related
 from .trace_retention import RetentionUnavailable, TraceRetention
 from .traces import TraceService
 
@@ -169,6 +170,21 @@ def trace_router(service: TraceService, retention: TraceRetention, environments:
         except (sqlite3.Error, OSError):
             raise HTTPException(
                 503, "Could not inspect affected work; check operator storage"
+            ) from None
+
+    @router.get(
+        "/{identifier}/related",
+        summary="Inspect related request steps",
+        description="Operator-only metadata, limited to 100 steps in the same tenant, project "
+        "and evidence kind. Links are producer-reported, not proof of causality or permission. "
+        "Missing parents, partial results and integrity failures remain explicit.",
+    )
+    def related_steps(identifier: UUID):
+        try:
+            return related(service, identifier)
+        except sqlite3.Error:
+            raise HTTPException(
+                503, "Could not load related work; check operator storage"
             ) from None
 
     @router.get("/{identifier}")
