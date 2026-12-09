@@ -1,0 +1,243 @@
+{
+  "faraday-compute-access-proxy": {
+    "strategy": "Recreate",
+    "replicaCount": 0,
+    "podSecurityContext": {
+      "runAsNonRoot": true,
+      "runAsUser": 65532,
+      "runAsGroup": 65532,
+      "fsGroup": 65532,
+      "seccompProfile": {
+        "type": "RuntimeDefault"
+      }
+    },
+    "securityContext": {
+      "allowPrivilegeEscalation": false,
+      "readOnlyRootFilesystem": true,
+      "capabilities": {
+        "drop": [
+          "ALL"
+        ]
+      }
+    },
+    "initContainerSecurityContext": {
+      "allowPrivilegeEscalation": false,
+      "readOnlyRootFilesystem": true,
+      "capabilities": {
+        "drop": [
+          "ALL"
+        ]
+      }
+    },
+    "ingress": {
+      "enabled": false
+    },
+    "privateIngress": {
+      "enabled": false
+    },
+    "albIngress": {
+      "enabled": false
+    },
+    "customNodePort": {
+      "enabled": false
+    },
+    "networkPolicy": {
+      "blockIMDS": {
+        "enabled": true
+      },
+      "isolation": {
+        "enabled": true,
+        "ingress": [],
+        "egress": [
+          {
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "kube-system"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "k8s-app": "kube-dns"
+                  }
+                }
+              }
+            ],
+            "ports": [
+              {
+                "protocol": "UDP",
+                "port": 53
+              },
+              {
+                "protocol": "TCP",
+                "port": 53
+              }
+            ]
+          },
+          {
+            "to": [
+              {
+                "podSelector": {
+                  "matchLabels": {
+                    "app.kubernetes.io/instance": "faraday-compute",
+                    "app.kubernetes.io/name": "faraday-compute-web"
+                  }
+                }
+              }
+            ],
+            "ports": [
+              {
+                "protocol": "TCP",
+                "port": 8080
+              }
+            ]
+          },
+          {
+            "to": [
+              {
+                "ipBlock": {
+                  "cidr": "198.41.192.0/24"
+                }
+              },
+              {
+                "ipBlock": {
+                  "cidr": "198.41.200.0/24"
+                }
+              }
+            ],
+            "ports": [
+              {
+                "protocol": "TCP",
+                "port": 7844
+              }
+            ]
+          },
+          {
+            "to": [
+              {
+                "ipBlock": {
+                  "cidr": "173.245.48.0/20"
+                }
+              },
+              {
+                "ipBlock": {
+                  "cidr": "103.21.244.0/22"
+                }
+              },
+              {
+                "ipBlock": {
+                  "cidr": "103.22.200.0/22"
+                }
+              },
+              {
+                "ipBlock": {
+                  "cidr": "103.31.4.0/22"
+                }
+              },
+              {
+                "ipBlock": {
+                  "cidr": "141.101.64.0/18"
+                }
+              },
+              {
+                "ipBlock": {
+                  "cidr": "108.162.192.0/18"
+                }
+              },
+              {
+                "ipBlock": {
+                  "cidr": "190.93.240.0/20"
+                }
+              },
+              {
+                "ipBlock": {
+                  "cidr": "188.114.96.0/20"
+                }
+              },
+              {
+                "ipBlock": {
+                  "cidr": "197.234.240.0/22"
+                }
+              },
+              {
+                "ipBlock": {
+                  "cidr": "198.41.128.0/17"
+                }
+              },
+              {
+                "ipBlock": {
+                  "cidr": "162.158.0.0/15"
+                }
+              },
+              {
+                "ipBlock": {
+                  "cidr": "104.16.0.0/13"
+                }
+              },
+              {
+                "ipBlock": {
+                  "cidr": "104.24.0.0/14"
+                }
+              },
+              {
+                "ipBlock": {
+                  "cidr": "172.64.0.0/13"
+                }
+              },
+              {
+                "ipBlock": {
+                  "cidr": "131.0.72.0/22"
+                }
+              }
+            ],
+            "ports": [
+              {
+                "protocol": "TCP",
+                "port": 443
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "health": {
+      "livenessProbe": {
+        "enabled": false
+      },
+      "livenessCommand": {
+        "enabled": false
+      },
+      "readinessProbe": {
+        "enabled": false
+      },
+      "startupProbe": {
+        "enabled": false
+      },
+      "overrides": {
+        "probes": {
+          "readinessProbe": {
+            "httpGet": {
+              "path": "/ready",
+              "port": 2000
+            },
+            "initialDelaySeconds": 5,
+            "periodSeconds": 10,
+            "timeoutSeconds": 3,
+            "failureThreshold": 3
+          },
+          "livenessProbe": {
+            "httpGet": {
+              "path": "/ready",
+              "port": 2000
+            },
+            "initialDelaySeconds": 30,
+            "periodSeconds": 30,
+            "timeoutSeconds": 3,
+            "failureThreshold": 5
+          }
+        }
+      }
+    }
+  }
+}
