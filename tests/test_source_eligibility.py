@@ -19,6 +19,7 @@ from faraday_compute.api import create_app
 from faraday_compute.cli import app
 from faraday_compute.environment_demo import example
 from faraday_compute.environment_models import EnvironmentBenchmark, EnvironmentSpec
+from faraday_compute.environment_runs import ComparisonRuns
 from faraday_compute.environment_service import EnvironmentService
 from faraday_compute.source_eligibility import SourceBlocked, SourceEligibility
 from faraday_compute.source_impact import trace_impact
@@ -47,6 +48,41 @@ def pipeline(environment, service, training):
 def revoke(inbox):
     traces, _, records, _ = inbox
     return traces.revoke(records[0]["id"], withdraw(records[0]))
+
+
+def test_queued_comparison_rechecks_withdrawal_and_running_stops_before_next_call(
+    benchmark, inbox, monkeypatch
+):
+    from threading import Event
+
+    from test_environment_runs import finished, submit
+
+    service, manifest, calls, _ = benchmark
+    entered, release = Event(), Event()
+    complete = service.inference.complete
+
+    def paused(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return complete(*args, **kwargs)
+
+    monkeypatch.setattr(service.inference, "complete", paused)
+    worker = ComparisonRuns(service)
+    worker.start()
+    try:
+        first = submit(worker, manifest)
+        assert entered.wait(3)
+        second = submit(worker, manifest)
+        revoke(inbox)
+        release.set()
+        first = finished(service, first["id"])
+        second = finished(service, second["id"])
+        assert first["execution"]["reason"] == "source_permission_blocked"
+        assert len(calls) == 1 and first["request_accounting"]["completed"] == 1
+        assert second["status"] == "blocked" and not second["request_ids"]
+    finally:
+        release.set()
+        worker.close()
 
 
 def test_withdrawal_blocks_existing_copies_drafts_packages_and_job_authorization(

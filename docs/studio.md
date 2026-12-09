@@ -225,7 +225,12 @@ inbox content; external copies, trained models and backups need their own contro
 permissions preview, then creates a local package after a separate-copy retention
 acknowledgment. It carries the original policy and review hashes into the package.
 Insufficient groups block the build. The resulting environment opens directly to
-recorded-path checks, model comparisons and SFT/RL plan creation.
+recorded-path checks, model comparisons and SFT/RL plan creation. Model comparisons save an
+approved background run and display live per-model progress, request outcomes and token estimates.
+You can close the panel and return through **Recent comparisons**, or use **Stop after current
+request**. Stopping preserves budget holds. Operator restarts interrupt saved runs without replaying
+them; review their request IDs before approving a new comparison. See
+[workflow comparison execution](workflow-environments.md) for the API and single-host limits.
 
 Hosted inference metadata capture can be selected during endpoint setup. The trace inbox
 shows process-local delivery counters and a copyable Python SDK example. Content capture

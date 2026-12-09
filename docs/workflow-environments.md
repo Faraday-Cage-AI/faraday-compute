@@ -142,14 +142,40 @@ Full token costs are unknown when usage or prices are missing. Ledger holds rema
 reconciled, including failed/unknown calls. These local allowances do not cap provider invoices or
 represent total operating costs. No result automatically promotes a model or changes a release gate.
 
-Runs are synchronous but journaled before each dispatch. A crash leaves an incomplete report and
-any reserved request holds for inspection. Reloading Studio does not cancel the server run. Supply
-an `Idempotency-Key` UUID in the API, or `--run-id` in the CLI, to reject duplicate submissions;
-inspect that report before retrying. Background workers, cancellation and crash recovery are future work.
+Studio comparisons run in the background. The report updates once a second while open; closing
+the panel or reloading does not stop the run. One worker executes one comparison at a time, with
+at most four active or queued runs. Each run keeps the ten-minute execution limit checked between
+requests. The queue does not reserve funds in advance. Source permissions, endpoint availability,
+credentials and budget are checked again when work starts, and before each request as applicable.
+
+**Stop after current request** saves a stop request. Queued work is cancelled without dispatch.
+For running work, stop and request authorization serialize through the same database transaction:
+an already-authorized call may finish, but no next call is authorized. Stopping is idempotent and
+does not release budget holds or retry requests. A stop arriving after the final authorization can
+leave a completed run. Request IDs and the inference ledger are the evidence for possible charges.
+
+The worker holds a lifetime filesystem lock on this single operator's local block volume. On
+shutdown it cancels queued work, requests running work to stop, and waits up to five seconds. It
+keeps the lock until the worker thread exits. After a process restart, unfinished managed runs
+become **interrupted**; even queued runs are never dispatched automatically. Inspect requests and
+holds, then preview and approve a new run. This is not a distributed queue or automatic recovery.
+
+Preview with `POST /v1/environments/{id}/benchmark-plan`. Submit to `/{id}/runs` with the same
+choices, `approved: true`, `approved_plan` set to the preview's `approval_digest`, and a unique
+`Idempotency-Key` UUID. A `202` response records admission, not model success. The approval binds
+the environment, model and budget contracts, protocol and request allowance; changing any of
+these requires a new preview. Dynamic availability is checked separately. Reusing a run ID is
+rejected; after an uncertain response, GET its report rather than submitting a new ID blindly.
+`GET /v1/environments/worker` reports worker availability and queue counts.
+
+`POST /v1/environments/reports/{run_id}/stop` saves a stop request. On the same operator host,
+`faraday env stop RUN_ID` does the same without starting another worker. `faraday env report RUN_ID`
+reads results and execution events. The existing `/{id}/benchmarks` API and `faraday env benchmark
+--run --run-id UUID` remain synchronous for compatibility; they have no managed Stop control.
 
 API: `/v1/environments` for listing, `/imports` for imports, `/{id}/verify` for reference checks,
-`/{id}/benchmark-plan` for previews and `/{id}/benchmarks` with `approved: true` for execution.
-Reports live at `/v1/environments/reports/{run_id}`. All require the operator token. Artifact downloads
+`/{id}/benchmark-plan` for previews and `/{id}/runs` for approved background execution.
+Reports live at `/v1/environments/reports/{run_id}`. All require operator authentication. Artifact downloads
 use `/v1/data/artifacts/environments/{id}/files/{filename}`.
 
 ## Train, then compare again

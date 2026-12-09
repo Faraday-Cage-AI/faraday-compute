@@ -18,6 +18,7 @@ from .decision_api import decision_router
 from .decisions import DecisionService
 from .environment_api import environment_router
 from .environment_models import EnvironmentImport
+from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
 from .inference import InferenceError, InferenceService
 from .inference_api import InferenceBodyLimit, inference_router
@@ -56,17 +57,22 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     authentication = OperatorAuthentication(settings, traces.credentials)
     inference = InferenceService(settings)
     environments = EnvironmentService(settings, inference)
+    comparisons = ComparisonRuns(environments)
 
     @asynccontextmanager
     async def lifespan(_):
-        retention.start()
+        await run_in_threadpool(comparisons.start)
         try:
+            retention.start()
             yield
         finally:
             try:
-                await run_in_threadpool(inference.close)
+                await run_in_threadpool(comparisons.close)
             finally:
-                await run_in_threadpool(retention.close)
+                try:
+                    await run_in_threadpool(inference.close)
+                finally:
+                    await run_in_threadpool(retention.close)
 
     def authenticate(
         request: Request,
@@ -224,7 +230,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
 
     api.include_router(learning_router(LearningService(settings)))
     api.include_router(inference_router(inference))
-    api.include_router(environment_router(environments))
+    api.include_router(environment_router(environments, comparisons))
     api.include_router(
         trace_router(traces, retention, TraceEnvironments(traces, environments.artifacts))
     )

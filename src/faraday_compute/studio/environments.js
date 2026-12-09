@@ -87,7 +87,7 @@ function environmentsPage() {
 
 function environmentReportList(reports) {
   return reports.length
-    ? `<div class="table-wrap"><table><thead><tr><th>Run</th><th>State</th><th>Partition</th><th>Responses</th><th></th></tr></thead><tbody>${reports.map((r) => `<tr><td>${esc(timestamp(r.created_at))}<small>${esc(r.plan.spec.models.join(" · "))}</small></td><td>${badge(r.status)}</td><td>${esc(r.plan.spec.split)}</td><td>${r.responses_received} / up to ${r.plan.maximum_model_requests}</td><td>${button("View report", "env-report", `data-id="${r.id}"`, "text-button")}</td></tr>`).join("")}</tbody></table></div>`
+    ? `<div class="table-wrap"><table><thead><tr><th>Run</th><th>State</th><th>Partition</th><th>Responses</th><th></th></tr></thead><tbody>${reports.map((r) => `<tr><td>${esc(timestamp(r.created_at))}<small>${esc(r.plan.spec.models.join(" · "))}</small></td><td>${badge(r.execution?.state || r.status)}</td><td>${esc(r.plan.spec.split)}</td><td>${r.responses_received} / up to ${r.plan.maximum_model_requests}</td><td>${button("View report", "env-report", `data-id="${r.id}"`, "text-button")}</td></tr>`).join("")}</tbody></table></div>`
     : '<p class="panel-body muted">No model comparison yet. Open an environment to preview a bounded run.</p>';
 }
 
@@ -323,21 +323,117 @@ function compareEnvironment(id, previous = {}) {
   );
 }
 
+let environmentPoll = null;
+
+function stopEnvironmentPolling() {
+  if (environmentPoll) clearTimeout(environmentPoll.timer);
+  environmentPoll = null;
+}
+
+function environmentRunActive(r) {
+  return ["queued", "running", "stopping"].includes(r.execution?.state);
+}
+
+function environmentRunMessage(r) {
+  const status = r.execution?.state || r.status;
+  const messages = {
+    queued: "Waiting for the current comparison. You can close this panel; the run stays queued.",
+    running: "Results update as requests finish. You can leave this page and return to the report.",
+    stopping: "Stop requested. An already-authorized request may finish. No next request will be authorized.",
+    cancelled: "Stopped. Finished responses and budget holds are preserved below.",
+    interrupted: "The operator restarted before this run finished. Nothing was retried. Review request holds before starting a new comparison.",
+    blocked: "The approved run could not start. Check source permissions, endpoint availability and budget, then preview a new comparison.",
+    failed: "The runner stopped unexpectedly. Inspect saved request IDs and budget holds before starting again.",
+    incomplete: "This older run has no background worker record. Inspect its original runner and request holds before retrying.",
+    completed: "Comparison finished. Review quality and coverage before choosing a model.",
+    stopped: "The comparison stopped before finishing. Review the request outcomes below.",
+  };
+  if (r.execution?.reason === "source_permission_blocked")
+    return "Source permission changed. No further requests were authorized. Earlier calls and their budget holds are preserved.";
+  if (r.execution?.reason === "run_deadline")
+    return "The ten-minute execution limit was reached between requests. Finished responses and budget holds are preserved.";
+  return messages[status] || "Inspect the saved report for this run.";
+}
+
+function environmentReportContent(r) {
+  const status = r.execution?.state || r.status;
+  const finished = r.summary.reduce((n, s) => n + s.completed_cases, 0);
+  const planned = r.plan.cases_per_model * r.plan.spec.models.length;
+  const current = r.cases.find((c) => ["pending", "running"].includes(c.status));
+  return `<div class="comparison-progress" data-run-state="${esc(status)}"><div class="button-row">${badge(status)}${badge(r.plan.evidence_kind)}</div><h3>${esc(environmentRunMessage(r))}</h3><div class="comparison-counts"><div><strong>${finished} <span>/ ${planned}</span></strong><small>Tasks finished</small></div><div><strong>${r.responses_received} <span>/ up to ${r.plan.maximum_model_requests}</span></strong><small>Responses received</small></div><div><strong>${r.request_accounting.pending}</strong><small>Requests pending</small></div></div><progress aria-label="Tasks finished" max="${Math.max(planned, 1)}" value="${finished}"></progress>${current && environmentRunActive(r) ? `<p class="hint">Current task: <strong>${esc(current.model)}</strong> · <span class="mono">${short(current.task_id)}</span></p>` : ""}<p class="hint">${r.execution?.started_at ? `Started ${esc(timestamp(r.execution.started_at))}. ` : ""}${r.execution?.finished_at ? `Finished ${esc(timestamp(r.execution.finished_at))}.` : ""}</p></div>
+    <div class="table-wrap"><table><thead><tr><th>Endpoint</th><th>Passed</th><th>Coverage gaps</th><th>Finished / planned</th></tr></thead><tbody>${r.summary.map((s) => `<tr><td>${esc(s.model)}</td><td>${s.passed}</td><td>${s.coverage_gaps}</td><td>${s.completed_cases} / ${s.planned_cases}</td></tr>`).join("")}</tbody></table></div><p class="hint">Coverage gaps mean an action was outside the recorded path. They do not show whether it would succeed in the live system.</p>
+    <h3>Requests and cost</h3>${kv([
+      ["Reserved requests", r.request_accounting.reserved_attempts],
+      ["Unknown outcomes", r.request_accounting.unknown],
+      ["Failed requests", r.request_accounting.failed],
+      ["Not reserved", r.request_accounting.not_reserved],
+    ])}<p class="hint">Stopping does not release budget holds. Usage estimates are not final provider charges. Review holds in Inference.</p>
+    ${r.cases.length ? `<div class="table-wrap"><table><thead><tr><th>Endpoint / task</th><th>Outcome</th><th>Tokens</th><th>Token estimate</th></tr></thead><tbody>${r.cases.map((c) => `<tr><td>${esc(c.model)}<small>${short(c.task_id)}</small></td><td>${esc(labelStatus(c.status))}</td><td>${c.usage_complete ? c.tokens : "Unknown"}</td><td>${c.estimated_token_cost_usd === null ? "Unknown" : "$" + esc(c.estimated_token_cost_usd)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="method-note">No model response yet. Results appear here as the run progresses.</p>'}
+    ${!environmentRunActive(r) ? rawDetails(r, "Results, approval and request IDs") : ""}`;
+}
+
+function environmentViewCurrent(view) {
+  return environmentPoll === view && view.epoch === state.epoch &&
+    connected() && $("#detail-dialog").open &&
+    $("#environment-results")?.dataset.id === view.id;
+}
+
+function updateEnvironmentReport(view, r) {
+  if (!environmentViewCurrent(view)) return;
+  view.report = r;
+  $("#environment-results").innerHTML = environmentReportContent(r);
+  const stop = $("#environment-stop");
+  stop.hidden = !environmentRunActive(r);
+  stop.disabled = r.execution?.state === "stopping" || view.stopping;
+  stop.textContent = r.execution?.state === "stopping" ? "Stop requested" : "Stop after current request";
+  $("#environment-live-status").textContent = `${labelStatus(r.execution?.state || r.status)} · ${r.responses_received} ${r.responses_received === 1 ? "response" : "responses"} received${environmentRunActive(r) ? " · Updating automatically" : ""}`;
+  const previous = state.environmentReports.findIndex((item) => item.id === r.id);
+  if (previous < 0) state.environmentReports.unshift(r);
+  else state.environmentReports[previous] = r;
+  if (!environmentRunActive(r)) render();
+}
+
+async function pollEnvironmentReport(view) {
+  if (!environmentViewCurrent(view) || view.polling) return;
+  view.timer = null;
+  view.polling = true;
+  const version = view.version;
+  try {
+    const report = await api(`/v1/environments/reports/${view.id}`);
+    if (!environmentViewCurrent(view)) return;
+    // A stop response takes precedence over an older in-flight GET.
+    if (version === view.version) updateEnvironmentReport(view, report);
+    if (environmentRunActive(view.report))
+      view.timer = setTimeout(() => pollEnvironmentReport(view), 1000);
+  } catch (error) {
+    if (environmentViewCurrent(view))
+      $("#environment-live-status").textContent = `Updates paused. ${error.message} Use Refresh report to reconnect. No run was retried.`;
+  } finally {
+    view.polling = false;
+  }
+}
+
 async function showEnvironmentReport(id) {
+  stopEnvironmentPolling();
+  const view = {id, epoch: state.epoch, version: 0, stopping: false};
+  environmentPoll = view;
   const r = await api(`/v1/environments/reports/${id}`);
+  if (environmentPoll !== view || view.epoch !== state.epoch) return;
   showDetail(
     "Workflow comparison",
     "Recorded-path benchmark",
-    `${badge(r.status)} ${badge(r.plan.evidence_kind)}${kv([
+    `<div id="environment-live-status" class="hint" role="status" aria-live="polite"></div><div class="button-row comparison-controls">${button("Stop after current request", "env-stop", `id="environment-stop" data-id="${esc(id)}"`)}${button("Refresh report", "env-report", `data-id="${esc(id)}"`)}${button("Download report", "env-export-report", `data-id="${esc(id)}"`)}</div><div id="environment-results" data-id="${esc(id)}"></div>${kv([
       ["Run ID", `<span class="mono">${esc(r.id)}</span>`],
       ["Partition", esc(r.plan.spec.split)],
       ["Tool protocol", environmentProtocol(r.plan.spec.protocol)],
-      ["Reserved request attempts", r.request_accounting.reserved_attempts],
-      ["Responses received", r.responses_received],
-      ["Pending requests", r.request_accounting.pending],
-      ["Unknown outcomes", r.request_accounting.unknown],
-    ])}${environmentContracts(r.plan)}${r.cases.some((c) => c.status === "source_permission_blocked") ? '<p class="alert-box">Source permission changed during this run. No further requests were authorized. Earlier calls and their budget holds remain in the report.</p>' : ""}${r.status === "incomplete" ? '<p class="alert-box">This run is unfinished or was interrupted. Refresh this report and inspect request holds before starting another run.</p>' : ""}<div class="table-wrap"><table><thead><tr><th>Endpoint</th><th>Passed</th><th>Coverage gaps</th><th>Attempted / planned</th></tr></thead><tbody>${(r.summary || []).map((s) => `<tr><td>${esc(s.model)}</td><td>${s.passed}</td><td>${s.coverage_gaps}</td><td>${s.completed_cases} / ${s.planned_cases}</td></tr>`).join("")}</tbody></table></div><p class="hint">Coverage gaps mean the action was not in the recorded path. They are not evidence that the action would fail in the live system.</p><div class="table-wrap"><table><thead><tr><th>Endpoint / task</th><th>Outcome</th><th>Tokens</th><th>Token estimate</th></tr></thead><tbody>${r.cases.map((c) => `<tr><td>${esc(c.model)}<small>${short(c.task_id)}</small></td><td>${esc(labelStatus(c.status))}</td><td>${c.usage_complete ? c.tokens : "Unknown"}</td><td>${c.estimated_token_cost_usd === null ? "Unknown" : "$" + esc(c.estimated_token_cost_usd)}</td></tr>`).join("")}</tbody></table></div><p class="inline-note">${esc(r.meaning)}</p><div class="button-row">${button("Refresh report", "env-report", `data-id="${r.id}"`)}${button("Download report", "env-export-report", `data-id="${r.id}"`)}</div>${rawDetails(r, "Results and request IDs")}`,
+    ])}${environmentContracts(r.plan)}<p class="inline-note">${esc(r.meaning)}</p>`,
   );
+  environmentPoll = view;
+  state.selected = {type: "environment-report", id, record: r};
+  updateEnvironmentReport(view, r);
+  $("#detail-dialog").scrollTop = 0;
+  if (environmentRunActive(r))
+    view.timer = setTimeout(() => pollEnvironmentReport(view), 1000);
 }
 
 async function environmentAction(action, b) {
@@ -374,6 +470,25 @@ async function environmentAction(action, b) {
       compareEnvironment(preview.id, preview.plan.spec);
   }
   if (action === "env-report") await showEnvironmentReport(b.dataset.id);
+  if (action === "env-stop") {
+    const view = environmentPoll;
+    if (!view || !environmentViewCurrent(view) || view.stopping || view.report.execution?.state === "stopping" || !environmentRunActive(view.report)) return;
+    view.stopping = true;
+    view.version++;
+    try {
+      const r = await post(`/v1/environments/reports/${view.id}/stop`);
+      view.stopping = false;
+      updateEnvironmentReport(view, r);
+      if (environmentViewCurrent(view) && environmentRunActive(r) && !view.polling && !view.timer)
+        view.timer = setTimeout(() => pollEnvironmentReport(view), 1000);
+    } catch (error) {
+      if (environmentViewCurrent(view)) {
+        view.stopping = false;
+        $("#environment-live-status").textContent = "Stop outcome unknown. Refresh this report to check whether it was saved.";
+      }
+      throw error;
+    }
+  }
   if (action === "env-export-report")
     saveBlob(
       new Blob([json(await api(`/v1/environments/reports/${b.dataset.id}`))], {
@@ -393,19 +508,19 @@ async function environmentAction(action, b) {
       );
     preview.started = true;
     $('[data-action="env-edit"]').disabled = true;
-    $("#detail-label").textContent = "Comparison in progress";
+    $("#detail-label").textContent = "Submitting comparison";
     $("#environment-approval").disabled = true;
     $("#environment-run-status").innerHTML =
-      `<p>Running the bounded comparison. You can close this panel and refresh the workspace to find its report.</p><p class="mono">${preview.runId}</p>`;
+      `<p>Saving the approved run. You can close this panel and find it in Recent comparisons.</p><p class="mono">${preview.runId}</p>`;
     try {
-      await api(`/v1/environments/${preview.id}/benchmarks`, {
+      await api(`/v1/environments/${preview.id}/runs`, {
         method: "POST",
         headers: { "Idempotency-Key": preview.runId },
-        body: json({ ...preview.plan.spec, approved: true }),
-        timeoutMs: 730000,
+        body: json({ ...preview.plan.spec, approved: true, approved_plan: preview.plan.approval_digest }),
       });
       await refresh();
-      await showEnvironmentReport(preview.runId);
+      if (state.environmentPreview === preview && $("#environment-run-status") && $("#detail-dialog").open)
+        await showEnvironmentReport(preview.runId);
     } catch (error) {
       if (
         state.environmentPreview === preview &&

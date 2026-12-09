@@ -15,11 +15,13 @@ from .environment_models import (
     EnvironmentImport,
     EnvironmentRun,
     EnvironmentSpec,
+    EnvironmentSubmission,
 )
+from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
 
 
-def environment_router(service: EnvironmentService):
+def environment_router(service: EnvironmentService, comparisons: ComparisonRuns):
     router = APIRouter(prefix="/v1/environments", tags=["Workflow environments"])
 
     @router.get("")
@@ -33,6 +35,15 @@ def environment_router(service: EnvironmentService):
     @router.get("/reports/{run_id}")
     def report(run_id: UUID):
         return service.report(str(run_id))
+
+    @router.get("/worker")
+    def worker():
+        return comparisons.status()
+
+    @router.post("/reports/{run_id}/stop")
+    def stop(run_id: UUID, request: Request):
+        actor = request.state.principal.get("email") or "operator-token"
+        return comparisons.stop(str(run_id), actor)
 
     @router.post(
         "/imports",
@@ -92,6 +103,27 @@ def environment_router(service: EnvironmentService):
     @router.post("/{identifier}/benchmark-plan")
     def plan(identifier: str, body: EnvironmentBenchmark):
         return service.plan(identifier, body)
+
+    @router.post(
+        "/{identifier}/runs",
+        status_code=202,
+        summary="Submit an approved background comparison",
+        description="Requires the preview's approval_digest and a unique Idempotency-Key UUID. "
+        "One active worker, up to four active or queued runs. Reloading the page keeps the run "
+        "going. A process restart interrupts saved runs without replaying them. "
+        "Stop prevents the next request authorization; already-authorized requests may finish.",
+    )
+    def submit(
+        identifier: str,
+        body: EnvironmentSubmission,
+        request: Request,
+        idempotency_key: Annotated[UUID, Header()],
+    ):
+        spec = EnvironmentBenchmark.model_validate(
+            body.model_dump(exclude={"approved", "approved_plan"})
+        )
+        actor = request.state.principal.get("email") or "operator-token"
+        return comparisons.submit(identifier, spec, body.approved_plan, str(idempotency_key), actor)
 
     @router.post("/{identifier}/benchmarks", status_code=201)
     def run(

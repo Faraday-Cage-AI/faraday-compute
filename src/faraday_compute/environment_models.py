@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import Field, JsonValue, field_validator, model_validator
 
-from .learning_models import Contract, Name
+from .learning_models import Contract, Digest, Name
 from .source_models import SourcePolicy
 
 Text = Annotated[str, Field(min_length=1, max_length=16000)]
@@ -84,3 +84,7 @@ class EnvironmentRun(EnvironmentBenchmark):
         if value is not True:
             raise ValueError("Approve the benchmark request allowance before running")
         return value
+
+
+class EnvironmentSubmission(EnvironmentRun):
+    approved_plan: Digest

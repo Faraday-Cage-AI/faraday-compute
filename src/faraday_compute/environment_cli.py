@@ -12,6 +12,7 @@ from .cli_support import handled, output
 from .config import Settings
 from .environment_demo import example
 from .environment_models import EnvironmentBenchmark, EnvironmentSpec
+from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
 
 environments = typer.Typer(
@@ -113,3 +114,14 @@ def benchmark(
 @handled
 def report(identifier: str):
     output(service().report(identifier))
+
+
+@environments.command("stop")
+@handled
+def stop(identifier: UUID):
+    """Stop a managed comparison after its current request, on the same operator host."""
+    svc = service()
+    try:
+        output(ComparisonRuns(svc).stop(str(identifier)))
+    finally:
+        svc.inference.close()
