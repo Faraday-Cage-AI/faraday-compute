@@ -173,6 +173,14 @@ the Access setup above or an approved VPN before giving people a Studio URL; the
 domain Porter displays is not proof of a working route. Provider connectivity is
 separate. The default deployment has no model credentials or GPU workers.
 
+The operator uses one replica, local SQLite/runner locks and a single writable block
+volume. A pod replacement can interrupt Studio until the volume attaches and the
+replacement passes readiness checks. Inspect eviction, volume-attachment and readiness
+events when a gateway returns 502. Zero container restarts on the replacement pod does
+not establish continuous availability. Studio's bounded session/report read recovery
+helps an already-loaded page; it cannot replace a gateway error page. Do not increase
+replicas without a storage and worker-coordination design that supports multiple hosts.
+
 The chart-created PVC does not establish encryption, a `Retain` reclaim policy,
 independent ownership, backups, or recovery from volume loss. A cluster administrator
 must verify those properties. For customer use, prefer an independently managed,

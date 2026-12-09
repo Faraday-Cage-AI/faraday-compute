@@ -49,6 +49,8 @@ function environmentContracts(plan) {
 }
 
 function comparisonWorkerCard(worker, compact = false) {
+  if (!state.workspace && (state.checkingSession || state.connectionIssue))
+    return '<p class="method-note">Comparison status will load when the workspace reconnects.</p>';
   if (!connected()) return '<p class="method-note">Connect to see comparison availability.</p>';
   const available = worker?.running && !worker.last_error;
   const accepting = available && worker.accepting;
@@ -474,6 +476,7 @@ function updateEnvironmentReport(view, r) {
   stop.disabled = r.execution?.state === "stopping" || view.stopping;
   stop.textContent = r.execution?.state === "stopping" ? "Stop requested" : "Stop after current request";
   $("#environment-live-status").textContent = `${labelStatus(r.execution?.state || r.status)} · ${r.responses_received} ${r.responses_received === 1 ? "response" : "responses"} received${environmentRunActive(r) ? " · Updating automatically" : ""}`;
+  $("#environment-live-status").className = "hint";
   const previous = state.environmentReports.findIndex((item) => item.id === r.id);
   if (previous < 0) state.environmentReports.unshift(r);
   else state.environmentReports[previous] = r;
@@ -491,13 +494,23 @@ async function pollEnvironmentReport(view) {
   try {
     const report = await api(`/v1/environments/reports/${view.id}`);
     if (!environmentViewCurrent(view)) return;
+    view.readFailures = 0;
     // A stop response takes precedence over an older in-flight GET.
     if (version === view.version) updateEnvironmentReport(view, report);
     if (environmentRunActive(view.report))
       view.timer = setTimeout(() => pollEnvironmentReport(view), 1000);
   } catch (error) {
-    if (environmentViewCurrent(view))
-      $("#environment-live-status").textContent = `Updates paused. ${error.message} Use Refresh report to reconnect. No run was retried.`;
+    if (environmentViewCurrent(view)) {
+      $("#environment-live-status").className = "hint connection-warning";
+      const delay = [2000, 5000, 15000, 30000][view.readFailures || 0];
+      view.readFailures = (view.readFailures || 0) + 1;
+      if (error.retryableRead && delay !== undefined) {
+        $("#environment-live-status").textContent = `Connection interrupted. Showing the last saved result. Checking again in ${delay / 1000} seconds. No run was retried.`;
+        view.timer = setTimeout(() => pollEnvironmentReport(view), delay);
+      } else {
+        $("#environment-live-status").textContent = "Updates paused. Use Refresh report to check the saved result. No run was retried.";
+      }
+    }
   } finally {
     view.polling = false;
   }

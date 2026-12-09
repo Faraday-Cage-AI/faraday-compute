@@ -44,8 +44,24 @@ API returns only the verified identity, expiry, tenant and operator role. Browse
 the configured origin and a custom request header, and cross-site requests are rejected. CORS
 remains disabled. Explicit invalid bearer credentials never fall back to cookie authentication.
 
-The header shows the signed-in email. Expiry clears loaded records and offers **Sign in again**;
-requests are never automatically retried. **Sign out** explains that it ends Cloudflare Access
+The header shows the signed-in email. Expiry clears loaded records and offers **Sign in again**.
+Temporary network or server failures while opening Studio retry only the session and saved
+workspace reads, after 2, 5, 15 and 30 seconds. A verified session keeps its expiry timer while
+the workspace is unavailable. Repeated failure offers **Retry connection** and **Reload page**;
+it does not require pasting an operator token. Invalid/expired identity stops retries and clears
+loaded data. If recovery returns a changed account or tenant, Studio requires reopening.
+Disconnect and sign-out cancel
+pending recovery, and responses from an older connection cannot reopen the workspace.
+
+An open comparison also retries interrupted report reads on that bounded schedule, retaining the
+last saved result with a visible connection message. It stops after the final attempt or a
+non-transient error; **Refresh report** starts a fresh read. A successful read resumes normal
+updates. It does not replay a comparison, submit a model request, repeat a stop, or release funds.
+Writes are never automatically retried, including when the response body is lost or malformed.
+These controls work after Studio has loaded; they cannot replace a gateway error page or provide
+continuous availability during single-instance maintenance.
+
+**Sign out** explains that it ends Cloudflare Access
 sessions across the company's protected apps before redirecting to the official logout endpoint.
 See [Cloudflare session behavior](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/).
 

@@ -17,6 +17,7 @@ def test_every_bundled_asset_uses_its_content_version(settings):
         assert {name for name, _ in references} == {
             "studio.css",
             "studio.js",
+            "studio-session.js",
             "inference.js",
             "inference-budget.js",
             "environments.js",
