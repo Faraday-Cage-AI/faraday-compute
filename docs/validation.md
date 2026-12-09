@@ -356,3 +356,27 @@ fresh-cloud-volume recovery, backup scheduling/alerts and marginal operating cos
 remain open. An off-host bucket exists, but upload and recovery have not been
 qualified. Access and runtime readiness must not be reported as data-recovery
 readiness.
+
+## Application company sign-in (8 December 2026, Pacific)
+
+Local verification: **399 tests passed**, including the optional CPU training
+integrations. Authentication tests use locally generated RSA keys and mocked public
+key responses, with real JWT verification and API requests. They cover exact
+identity admission, invalid signatures/algorithms/claims, expired and future tokens,
+wrong issuer/audience, service-token rejection, explicit bearer precedence,
+cross-origin reads/writes, partial configuration, key-fetch failure, cache use and
+unknown-key refresh throttling. Follow-up targeted checks also cover a short
+cooldown after failed key fetches. No real identity credentials are in tests.
+
+A localhost synthetic-identity fixture opened Studio without a token prompt,
+created an example environment, and reopened it after reload. The sign-out dialog
+explained the company-wide Access session effect. Expiring the fixture's signed
+token caused the next request to clear loaded records and offer sign-in again,
+without retrying submitted work. The 390px mobile expired-session layout had no
+horizontal overflow. This fixture verifies UI behavior, not a live identity-provider
+integration. Live deployment evidence should be recorded separately after rollout.
+
+Lint/format, JavaScript syntax, wheel/source builds and diff checks passed.
+Fine-grained authorization roles, full actor attribution and data retention remain
+open; all explicitly configured company identities receive the existing trusted
+operator role for one tenant.

@@ -11,6 +11,10 @@ class Settings:
     context: str = ""
     apply_enabled: bool = False
     network_policy_verified: bool = False
+    access_team: str = ""
+    access_audience: str = ""
+    access_emails: tuple[str, ...] = ()
+    studio_origin: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -37,4 +41,12 @@ class Settings:
             network_policy_verified=(
                 os.getenv("FARADAY_NETWORK_POLICY_VERIFIED", "false").lower() == "true"
             ),
+            access_team=os.getenv("FARADAY_ACCESS_TEAM", "").strip(),
+            access_audience=os.getenv("FARADAY_ACCESS_AUDIENCE", "").strip(),
+            access_emails=tuple(
+                value.strip().lower()
+                for value in os.getenv("FARADAY_ACCESS_EMAILS", "").split(",")
+                if value.strip()
+            ),
+            studio_origin=os.getenv("FARADAY_STUDIO_ORIGIN", "").strip(),
         )

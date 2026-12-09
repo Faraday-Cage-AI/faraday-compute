@@ -140,15 +140,23 @@ and [self-hosted Access setup](https://developers.cloudflare.com/cloudflare-one/
 8. Verify that an unauthenticated request to `/studio/`, `/healthz` and
    `/openapi.json` redirects to company sign-in. Then verify an approved identity
    can load Studio, connect with the operator token and read a retained record.
-   Company sign-in currently protects the gateway; Studio still uses its in-memory
-   operator token. It is not per-user application authorization.
+   Initially this uses the in-memory operator token. To enter Studio directly with
+   company sign-in, also configure the four variables in the
+   [Studio sign-in guide](studio.md#company-sign-in). Approve only the same explicit
+   operator identities at both layers. This does not add fine-grained roles.
 
 The gateway allows DNS, the operator on TCP 8080, Cloudflare tunnel destinations
 on TCP 7844 and published Cloudflare addresses on TCP 443 for Access validation.
 The connector is forced to HTTP/2 and IPv4 to match those rules. Review the
 [tunnel firewall requirements](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/tunnel-with-firewall/)
 and [Cloudflare IPv4 list](https://www.cloudflare.com/ips-v4/) when upgrading.
-No operator internet egress is enabled by this setup.
+The base operator keeps internet egress disabled. Optional application-level
+company sign-in needs DNS and HTTPS to the team's Cloudflare signing-key endpoint.
+Copy only the DNS and TCP-443 Cloudflare rules from the gateway override into the
+operator's `networkPolicy.isolation.egress`; keep all other destinations denied.
+These are IP-range rules, not hostname filtering. The application fixes its key
+URL from server configuration and never uses a URL supplied by an incoming JWT.
+Keep the whole existing operator override object when updating these rules.
 
 **AWS networking detail:** the egress rule uses `app.kubernetes.io/instance` and
 `app.kubernetes.io/name`, matching the operator Service's actual selector. AWS

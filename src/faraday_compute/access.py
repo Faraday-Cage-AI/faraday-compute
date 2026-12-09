@@ -1,0 +1,147 @@
+"""Opt-in company identity for the existing trusted-operator workspace."""
+
+import re
+import secrets
+from threading import Lock
+from time import monotonic
+from urllib.parse import urlsplit
+
+import jwt
+from fastapi import HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials
+
+from .config import Settings
+
+
+class OperatorAuthentication:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.keys = None
+        self.key_lock = Lock()
+        self.keys_retry_after = 0.0
+        configured = (
+            settings.access_team,
+            settings.access_audience,
+            settings.access_emails,
+            settings.studio_origin,
+        )
+        if not any(configured):
+            return
+        if not all(configured):
+            raise ValueError(
+                "Company sign-in requires team, audience, allowed emails and Studio origin"
+            )
+        if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", settings.access_team):
+            raise ValueError("Access team must be a Cloudflare team name, not a URL")
+        if not re.fullmatch(r"[a-f0-9]{64}", settings.access_audience):
+            raise ValueError("Access audience must be the application's 64-character AUD tag")
+        if any(
+            not re.fullmatch(r"[^@\s*]+@[^@\s*]+\.[^@\s*]+", email) or len(email) > 254
+            for email in settings.access_emails
+        ):
+            raise ValueError("Access identities must be exact email addresses, without wildcards")
+        origin = urlsplit(settings.studio_origin)
+        if (
+            origin.scheme != "https"
+            or not origin.hostname
+            or origin.username is not None
+            or origin.password is not None
+            or origin.path
+            or origin.query
+            or origin.fragment
+            or settings.studio_origin != f"https://{origin.netloc}"
+        ):
+            raise ValueError(
+                "Studio origin must be an HTTPS origin without a path, query or fragment"
+            )
+        self.emails = {email.lower() for email in settings.access_emails}
+        self.issuer = f"https://{settings.access_team}.cloudflareaccess.com"
+        # Only server configuration determines this URL. Never trust JWT jku/x5u headers.
+        # Retain the bounded JWKS cache, not an indefinitely cached individual key.
+        self.keys = jwt.PyJWKClient(
+            f"{self.issuer}/cdn-cgi/access/certs",
+            cache_keys=False,
+            lifespan=300,
+            timeout=5,
+            cooldown_duration=30,
+        )
+
+    def authenticate(
+        self, request: Request, credentials: HTTPAuthorizationCredentials | None
+    ) -> dict:
+        if "authorization" in request.headers:
+            if credentials is None or not secrets.compare_digest(
+                credentials.credentials.encode(), self.settings.token.encode()
+            ):
+                raise HTTPException(
+                    401, "Bearer token required", headers={"WWW-Authenticate": "Bearer"}
+                )
+            principal = {"method": "operator_token", "email": None, "expires_at": None}
+        else:
+            principal = self.access_identity(request)
+        request.state.principal = principal
+        return principal
+
+    def access_identity(self, request: Request) -> dict:
+        assertion = request.headers.get("cf-access-jwt-assertion", "")
+        if self.keys is None or not assertion:
+            raise HTTPException(
+                401, "Bearer token required", headers={"WWW-Authenticate": "Bearer"}
+            )
+        if len(assertion) > 16384:
+            raise HTTPException(401, "Company sign-in is not valid. Sign in again.")
+        try:
+            header = jwt.get_unverified_header(assertion)
+            if (
+                header.get("alg") != "RS256"
+                or not isinstance(header.get("kid"), str)
+                or not 1 <= len(header["kid"]) <= 256
+            ):
+                raise jwt.InvalidTokenError()
+            # Serialize cache refreshes, including attacker-controlled unknown key IDs.
+            with self.key_lock:
+                if monotonic() < self.keys_retry_after:
+                    raise jwt.PyJWKClientConnectionError("Temporarily unavailable")
+                try:
+                    key = self.keys.get_signing_key_from_jwt(assertion)
+                except jwt.PyJWKClientConnectionError:
+                    self.keys_retry_after = monotonic() + 5
+                    raise
+            claims = jwt.decode(
+                assertion,
+                key.key,
+                algorithms=["RS256"],
+                issuer=self.issuer,
+                audience=self.settings.access_audience,
+                options={"require": ["iss", "aud", "exp", "iat", "nbf", "sub", "email", "type"]},
+            )
+            if (
+                claims["type"] != "app"
+                or not isinstance(claims["email"], str)
+                or not isinstance(claims["sub"], str)
+                or not claims["sub"]
+                or any(type(claims[field]) is not int for field in ("exp", "iat", "nbf"))
+            ):
+                raise jwt.InvalidTokenError()
+        except jwt.PyJWKClientConnectionError:
+            raise HTTPException(
+                503, "Company sign-in verification is unavailable. Try again shortly."
+            ) from None
+        except (jwt.PyJWTError, ValueError, TypeError):
+            # Never return token contents, upstream responses or key-fetch URLs in errors.
+            raise HTTPException(401, "Company sign-in is not valid. Sign in again.") from None
+        email = claims["email"].lower()
+        if email not in self.emails:
+            raise HTTPException(403, "This company identity is not allowed to use this workspace.")
+        # Access cookies travel automatically. Prevent cross-site reads and require both
+        # an exact trusted Origin and a custom header for writes. CORS stays disabled.
+        origin = request.headers.get("origin")
+        if origin is not None and origin != self.settings.studio_origin:
+            raise HTTPException(403, "Use Studio from its configured address.")
+        if request.headers.get("sec-fetch-site") not in (None, "same-origin", "none"):
+            raise HTTPException(403, "Use Studio from its configured address.")
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and (
+            origin != self.settings.studio_origin or request.headers.get("x-faraday-csrf") != "1"
+        ):
+            raise HTTPException(403, "Reload Studio before changing this workspace.")
+        return {"method": "cloudflare_access", "email": email, "expires_at": claims["exp"]}
