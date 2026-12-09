@@ -6,6 +6,7 @@ Developer tools. It can submit `POST /v1/traces` for its approved workload, plus
 It cannot read the inbox, export data, approve answers, call models, train, deploy,
 or issue other credentials. Operators retain their existing company sign-in or
 host credential; application credentials do not replace operator authentication.
+An application can also read its own bounded access receipt, without reading captured work.
 
 ## Connect a service
 
@@ -49,6 +50,57 @@ check_order()
 traces.close()  # Do this at shutdown, not after each service request.
 print(traces.stats())
 ```
+
+## Check before capturing
+
+Per Datta, Compute build chat, 9 December 2026: make application trace setup easy
+and keep cost and data governance explicit. In an application's details, select
+**Check connection**, download its policy and choose Python CLI or Node.js.
+Run the copied check **from the service host**, with the same origin, network and
+scoped credential the application will use. This is a separate diagnostic, not
+an automatic startup check or a browser-cookie test.
+
+```sh
+faraday trace check-connection order-service-capture.json
+# For an already approved Cloudflare service route, also pass:
+# --access-client-id-env CF_ACCESS_CLIENT_ID
+# --access-client-secret-env CF_ACCESS_CLIENT_SECRET
+```
+
+The CLI uses `FARADAY_TRACE_ORIGIN` and `FARADAY_TRACE_TOKEN` by default. It creates
+no local operator store. Python code can call
+`faraday_compute.trace_connection.check_trace_connection(origin, capture, ...)`;
+the Node package exports `checkTraceConnection({baseUrl, capture, ...})`.
+Both make one GET to `/v1/trace-credentials/self`, compare the downloaded policy's
+canonical fingerprint, and return fixed, payload-free diagnostics. They never
+follow redirects, use environment HTTP proxies, retry the check, or read upstream
+error bodies. Successful receipts are bounded to 8 KiB and validated before use.
+TLS verification remains enabled. Optional service headers require HTTPS and
+both explicitly selected environment variables.
+
+`ready: true` means the application was authenticated, its exact policy matched,
+and capture allowance was available at the reported time. The receipt contains
+only a credential ID, policy fingerprint, expiry, checked-at time and remaining
+allowances. It contains no policy text, operator identities, secrets or trace
+content. Missing/invalid credentials and expired/revoked credentials share the
+same denial; inspect that credential in Studio to distinguish those cases.
+
+| Result | Next step |
+| --- | --- |
+| `redirected` / `not_authorized` | Verify the scoped credential and approved machine access. Browser sign-in is separate. |
+| `policy_mismatch` | Download the exact policy for this credential. The check does not broaden it. |
+| `rate_limited` | Wait for `retry_after_seconds`, then check again. |
+| `exhausted` | Ask the operator to review or replace the credential. |
+| `not_supported` / `invalid_response` | Check the operator origin and upgrade to a release with this route. |
+| `network_error` / `temporarily_unavailable` | Check the private route, DNS, TLS and operator health. |
+
+The CLI and copied Node script exit 1 on an unsuccessful check. No trace is
+submitted, capacity reserved, audit event added, or capture counter advanced.
+Expiry/revocation and limits can change immediately afterward; a receipt is not
+a delivery guarantee or a permission grant. Check exporter counters and the inbox
+after enabling capture. Python uses a 2-second socket timeout by default (configurable
+up to 10 seconds); DNS resolution is not a hard wall-clock deadline. Node enforces
+a total request timeout with the same default and upper bound.
 
 The decorator captures metadata only, even when the credential permits content.
 Use explicit scopes and `input`, `output` and `tool` calls to select content.
@@ -123,6 +175,9 @@ UUID `request_id`, `name`, a `capture` policy and the three limits.
 also includes issuance/revocation actors. `POST /v1/trace-credentials/{id}/revoke`
 revokes idempotently. All management routes require operator authentication;
 company-session writes retain the existing Origin and CSRF checks.
+The separate `GET /v1/trace-credentials/self` route requires the calling application's
+scoped bearer credential, rechecks its active policy and returns only its own receipt.
+An operator token or human company session cannot stand in for that application.
 
 The secret has 256 random bits and a recognizable `fct_` prefix. Only its SHA-256
 hash is persisted, and the common-secret filter recognizes this format. Raw

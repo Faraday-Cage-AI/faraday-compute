@@ -1,5 +1,6 @@
 """Opt-in, bounded, best-effort trace delivery. Never retries model or tool calls."""
 
+import http.client
 import json
 import math
 import os
@@ -80,6 +81,7 @@ class HTTPTraceTransport:
             raise ValueError("Choose a trace socket timeout between 0.1 and 10 seconds")
         self._url = base_url.rstrip("/") + "/v1/traces"
         self._outcome_url = base_url.rstrip("/") + "/v1/trace-outcomes"
+        self._access_url = base_url.rstrip("/") + "/v1/trace-credentials/self"
         self._token = token
         self._timeout = timeout_seconds
         self._access_headers = {}
@@ -124,6 +126,35 @@ class HTTPTraceTransport:
 
     def outcome(self, payload):
         return self._post(payload, self._outcome_url)
+
+    def access_status(self):
+        """One read, no retry, no payload. Error bodies and redirects are never read."""
+        request = urllib.request.Request(
+            self._access_url,
+            headers={
+                "Authorization": f"Bearer {self._token}",
+                "Accept": "application/json",
+                "Cache-Control": "no-store",
+                **self._access_headers,
+            },
+            method="GET",
+        )
+        try:
+            with self._opener.open(request, timeout=self._timeout) as response:
+                if (
+                    response.status != 200
+                    or response.headers.get_content_type() != "application/json"
+                ):
+                    raise DeliveryError(status=response.status)
+                body = response.read(8193)
+                if len(body) > 8192:
+                    raise DeliveryError(status=200)
+                return body
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise DeliveryError(status=exc.code) from None
+        except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException):
+            raise DeliveryError() from None
 
     def _post(self, payload, url):
         request = urllib.request.Request(

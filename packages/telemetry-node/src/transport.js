@@ -17,7 +17,7 @@ function credential(name, minimum = 1) {
   return value;
 }
 
-export function httpTransport(baseUrl, tokenEnv, accessClientIdEnv, accessClientSecretEnv) {
+export function requestConfiguration(baseUrl, tokenEnv, accessClientIdEnv, accessClientSecretEnv) {
   if (typeof baseUrl !== 'string') throw new TypeError('Choose an approved operator origin');
   let origin;
   try { origin = new URL(baseUrl); } catch { throw new TypeError('Choose an approved operator origin'); }
@@ -33,6 +33,11 @@ export function httpTransport(baseUrl, tokenEnv, accessClientIdEnv, accessClient
     headers['CF-Access-Client-Id'] = credential(accessClientIdEnv);
     headers['CF-Access-Client-Secret'] = credential(accessClientSecretEnv);
   }
+  return { origin, headers };
+}
+
+export function httpTransport(baseUrl, tokenEnv, accessClientIdEnv, accessClientSecretEnv) {
+  const { origin, headers } = requestConfiguration(baseUrl, tokenEnv, accessClientIdEnv, accessClientSecretEnv);
   const target = new URL('/v1/traces', origin);
   const send = origin.protocol === 'https:' ? https.request : http.request;
   return (payload, signal, timeoutMillis) => new Promise((resolve, reject) => {

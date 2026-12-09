@@ -105,7 +105,10 @@ def test_api_ingestion_is_write_only_and_duplicate_receipt_never_exposes_reviews
             if not path.startswith("/v1/"):
                 continue
             for method in methods:
-                if (path, method) == ("/v1/traces", "post"):
+                if (path, method) in {
+                    ("/v1/traces", "post"),
+                    ("/v1/trace-credentials/self", "get"),
+                }:
                     continue
                 response = client.request(method, path, headers=headers)
                 assert response.status_code == 403, (path, method, response.text)

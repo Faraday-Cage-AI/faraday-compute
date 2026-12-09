@@ -113,6 +113,10 @@ def test_company_identity_opens_operator_workspace_without_shared_secret(access)
         assert session.headers["cache-control"] == "no-store"
         assert assertion not in session.text and settings.token not in session.text
         assert client.get("/v1/data/workspace", headers=headers).status_code == 200
+        check = client.get("/v1/trace-credentials/self", headers=headers)
+        assert check.status_code == 403
+        assert "X-Faraday-Authentication" not in check.headers
+        assert client.get("/v1/session", headers=headers).status_code == 200
         assert requests == [("https://test-company.cloudflareaccess.com/cdn-cgi/access/certs", 5)]
 
 

@@ -296,6 +296,11 @@ def test_scoped_api_outcomes_are_write_only_and_replacements_keep_workload_scope
             for method in methods:
                 if method == "post" and path in {"/v1/traces", "/v1/trace-outcomes"}:
                     continue
+                if method == "get" and path == "/v1/trace-credentials/self":
+                    response = api.get(path, headers=auth(key["token"]))
+                    assert response.status_code == 200
+                    assert response.json()["credential_id"] == key["id"]
+                    continue
                 assert api.request(method, path, headers=auth(key["token"])).status_code == 403
         wrong = {**event, "outcome_id": str(uuid4()), "project": "another-project"}
         assert (

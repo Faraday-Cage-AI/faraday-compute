@@ -1,7 +1,8 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 
+from .trace_access_models import TraceAccessStatus
 from .trace_credentials import TraceCredentialSpec
 
 
@@ -10,6 +11,13 @@ def trace_credential_router(service):
 
     def actor(request):
         return request.state.principal.get("email") or "operator-token"
+
+    @router.get("/self", response_model=TraceAccessStatus)
+    def own_access(request: Request):
+        principal = request.state.principal
+        if principal["method"] != "trace_credential":
+            raise HTTPException(403, "Use the service's scoped application credential")
+        return service.access_status(principal["credential_id"])
 
     @router.get("")
     def listing():

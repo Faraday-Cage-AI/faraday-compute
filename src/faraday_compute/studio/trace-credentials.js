@@ -287,7 +287,39 @@ function credentialSdkExample(record, recover = false) {
 }
 
 function credentialConnection(record) {
-  return `<h3>Connect your service</h3><ol><li>Install from your Faraday Compute checkout with <code>uv pip install .</code>. Store the credential as <code>FARADAY_TRACE_TOKEN</code> in your service's secret manager.</li><li>Set <code>FARADAY_TRACE_ORIGIN</code> to an approved private HTTPS operator origin. Company browser sign-in does not authenticate an application. Cloudflare-protected origins also need an approved service-access policy and its separate client ID and secret.</li><li>Wrap application code with the SDK. Check delivery counters before relying on coverage.</li></ol><p class="method-note">${record.capture.consent ? `This policy allows ${esc(traceFieldLabels(record.capture.consent.fields))}. Other selectors are skipped. The example uses a synthetic order; replace the fixture with your approved application code.` : "This policy records timing and outcome only. No application content is selected."}</p>${traceDeliveryChoice("metadata", false, true)}<pre class="code" id="trace-sdk-code">${esc(credentialSdkExample(record))}</pre><div class="button-row">${button("Copy setup code", "trace-key-copy-code")}${button("Download capture policy", "trace-key-download")}</div><p class="hint">Tool decorators attach to the same workload's active observed function. Keep calls sequential and await them before returning; incomplete or overlapping tool captures omit content. Use one client per process and close it at shutdown. Examples still require human review before training.</p>`;
+  return `<h3>Connect your service</h3><ol><li>Install from your Faraday Compute checkout with <code>uv pip install .</code>. Store the credential as <code>FARADAY_TRACE_TOKEN</code> in your service's secret manager.</li><li>Set <code>FARADAY_TRACE_ORIGIN</code> to an approved private HTTPS operator origin. Company browser sign-in does not authenticate an application. Cloudflare-protected origins also need an approved service-access policy and its separate client ID and secret.</li><li>Check the connection from your service before capturing work. The check sends no trace content.</li><li>Wrap application code with the SDK. Check delivery counters before relying on coverage.</li></ol>${button("Check connection", "trace-key-check", "", "primary")}<p class="method-note">${record.capture.consent ? `This policy allows ${esc(traceFieldLabels(record.capture.consent.fields))}. Other selectors are skipped. The example uses a synthetic order; replace the fixture with your approved application code.` : "This policy records timing and outcome only. No application content is selected."}</p>${traceDeliveryChoice("metadata", false, true)}<pre class="code" id="trace-sdk-code">${esc(credentialSdkExample(record))}</pre><div class="button-row">${button("Copy setup code", "trace-key-copy-code")}${button("Download capture policy", "trace-key-download")}</div><p class="hint">Tool decorators attach to the same workload's active observed function. Keep calls sequential and await them before returning; incomplete or overlapping tool captures omit content. Use one client per process and close it at shutdown. Examples still require human review before training.</p>`;
+}
+
+function traceConnectionExample(record, fields) {
+  const filename = `${record.name}-capture.json`;
+  if (fields.language !== "node") {
+    const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+    return `faraday trace check-connection ${quote(filename)}${fields.access
+      ? " \\\n  --access-client-id-env CF_ACCESS_CLIENT_ID \\\n  --access-client-secret-env CF_ACCESS_CLIENT_SECRET" : ""}`;
+  }
+  return `import { readFile } from 'node:fs/promises';
+import { checkTraceConnection } from '@faraday-compute/telemetry';
+
+let capture;
+try { capture = JSON.parse(await readFile(${JSON.stringify(filename)}, 'utf8')); }
+catch { console.error('Could not read the downloaded capture policy.'); process.exit(1); }
+const result = await checkTraceConnection({
+  baseUrl: process.env.FARADAY_TRACE_ORIGIN,
+  tokenEnv: 'FARADAY_TRACE_TOKEN', capture,
+${fields.access ? `  accessClientIdEnv: 'CF_ACCESS_CLIENT_ID',
+  accessClientSecretEnv: 'CF_ACCESS_CLIENT_SECRET',
+` : ""}});
+console.log(JSON.stringify(result, null, 2));
+if (!result.ready) process.exitCode = 1;
+`;
+}
+
+function showTraceConnection(record, fields = {}) {
+  fields = {language: "python", access: !!state.session, ...fields};
+  state.selected = {type: "trace-connection", record, fields};
+  const node = fields.language === "node";
+  showDetail("Check from your service", "APPLICATION CONNECTION",
+    `<p>Check the network route, application credential, capture policy and available allowance before sending traces.</p><div class="trace-setup-steps"><div><span>01</span><strong>Save the policy</strong><p>Download this application's approved capture policy.</p></div><div><span>02</span><strong>Set the environment</strong><p>Use the service's origin and scoped credential.</p></div><div><span>03</span><strong>Run the check</strong><p>Run beside your application, using its network and secrets.</p></div></div><div class="button-row" role="group" aria-label="Connection check language">${button("Python CLI", "trace-key-check-language", 'data-language="python" aria-pressed="' + !node + '"', node ? "secondary" : "primary")}${button("Node.js", "trace-key-check-language", 'data-language="node" aria-pressed="' + node + '"', node ? "primary" : "secondary")}${button("Company access headers: " + (fields.access ? "on" : "off"), "trace-key-check-access", `aria-pressed="${fields.access}"`)}</div><p class="hint">Set <code>FARADAY_TRACE_ORIGIN</code> and <code>FARADAY_TRACE_TOKEN</code> in the service environment. ${fields.access ? 'Also set <code>CF_ACCESS_CLIENT_ID</code> and <code>CF_ACCESS_CLIENT_SECRET</code> for an already approved machine-access policy.' : 'Turn on company access headers if the operator requires separate service credentials.'} Keep secrets out of browser code.</p><p class="hint">${node ? 'Install <code>npm install /path/to/faraday-compute/packages/telemetry-node</code>. Save the code as <code>check-connection.mjs</code>, then run <code>node check-connection.mjs</code>.' : 'Install from the checkout with <code>uv pip install .</code>, then run the command below.'} Upgrade the operator first if it lacks the check route.</p><pre class="code" id="trace-connection-code">${esc(traceConnectionExample(record, fields))}</pre><div class="button-row">${button("Download capture policy", "trace-key-download")}${button(node ? "Copy Node check" : "Copy check command", "trace-key-check-copy", "", "primary")}${button("Back to application", "trace-key-check-back", "", "text-button")}</div><h3>Read the result</h3><p><code>ready: true</code> means the connection and exact policy matched, with capacity at the check time. The receipt includes expiry and remaining captures. Other results explain what to fix. An unsuccessful check exits with code 1.</p><p class="method-note">One read only. No trace, model call, permission grant or capacity reservation. This does not prove future delivery, source permissions or full instrumentation coverage. Check delivery counters and the inbox after enabling capture.</p>`);
 }
 
 function showIssuedTraceCredential(issued) {
@@ -336,6 +368,16 @@ async function showTraceCredential(id) {
 }
 
 async function traceCredentialAction(action, b) {
+  if (action === "trace-key-check") showTraceConnection(state.selected.record);
+  if (action === "trace-key-check-language")
+    showTraceConnection(state.selected.record, {...state.selected.fields, language: b.dataset.language});
+  if (action === "trace-key-check-access")
+    showTraceConnection(state.selected.record, {...state.selected.fields, access: !state.selected.fields.access});
+  if (action === "trace-key-check-copy") {
+    await navigator.clipboard.writeText(traceConnectionExample(state.selected.record, state.selected.fields));
+    notify("Connection check copied. Run it from your service environment.");
+  }
+  if (action === "trace-key-check-back") await showTraceCredential(state.selected.record.id);
   if (action === "trace-key-create") newTraceCredential();
   if (action === "trace-key-open") await showTraceCredential(b.dataset.id);
   if (action === "trace-key-replace")

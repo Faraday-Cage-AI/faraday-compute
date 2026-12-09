@@ -225,8 +225,8 @@ class TraceCredentials:
         raise TraceCredentialError(401, "Trace credential is invalid, expired or revoked")
 
     @staticmethod
-    def _active(row):
-        if row["revoked_at"] or row["expires_at"] <= now():
+    def _active(row, at=None):
+        if row["revoked_at"] or row["expires_at"] <= (at or now()):
             raise TraceCredentialError(401, "Trace credential is invalid, expired or revoked")
 
     def authorize(self, db, identifier, capture: TraceCapture):
@@ -250,6 +250,31 @@ class TraceCredentials:
             self._active(row)
             consent = self._spec(row).capture.consent
             return consent is not None and "outcomes" in consent.fields
+
+    def access_status(self, identifier):
+        """Inspect this credential only; do not consume capacity or record a capture."""
+        with self.store.connection() as db:
+            row = self._row(db, identifier)
+            checked_at = now()
+            self._active(row, checked_at)
+            spec = self._spec(row)
+            current = datetime.fromisoformat(checked_at).astimezone(UTC)
+            window_used = (
+                row["window_used"] if row["window"] == current.strftime("%Y-%m-%dT%H:%M") else 0
+            )
+            remaining = max(0, spec.records_per_minute - window_used)
+            return {
+                "kind": "faraday_trace_access",
+                "version": 1,
+                "credential_id": row["id"],
+                "policy_sha256": content_digest(spec.capture.model_dump(mode="json")),
+                "checked_at": checked_at,
+                "expires_at": row["expires_at"],
+                "records_remaining": max(0, spec.max_records - row["used"]),
+                "records_per_minute": spec.records_per_minute,
+                "minute_remaining": remaining,
+                "retry_after_seconds": 60 - current.second if not remaining else 0,
+            }
 
     def consume(self, db, identifier):
         row = self._row(db, identifier)

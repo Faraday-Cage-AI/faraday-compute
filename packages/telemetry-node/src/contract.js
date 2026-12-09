@@ -65,17 +65,26 @@ function reference(value) {
   return value;
 }
 
+function unicodeOrder(a, b) {
+  const left = [...a], right = [...b];
+  for (let i = 0; i < Math.min(left.length, right.length); i++) {
+    const difference = left[i].codePointAt(0) - right[i].codePointAt(0);
+    if (difference) return difference;
+  }
+  return left.length - right.length;
+}
+
 function sourcePolicy(raw) {
   object(raw, ['tenant', 'project', 'principals', 'allowed_uses', 'rights_ref', 'approved_by']);
   return {
     tenant: name(raw.tenant), project: name(raw.project),
-    principals: list(raw.principals, 100, value => { value = text(value, 160); if (value === '*') invalid(); return value; }).sort(),
+    principals: list(raw.principals, 100, value => { value = text(value, 160); if (value === '*') invalid(); return value; }).sort(unicodeOrder),
     allowed_uses: list(raw.allowed_uses, 3, value => choice(value, ['reference', 'training', 'evaluation'])).sort(),
     rights_ref: text(raw.rights_ref, 1000), approved_by: text(raw.approved_by, 160),
   };
 }
 
-export function configuration(capture, selection) {
+export function capturePolicy(capture) {
   object(capture, ['project', 'workflow', 'evidence_kind', 'source_kind', 'source_ref', 'code_revision', 'model', 'release', 'consent']);
   const policy = {
     project: name(capture.project), workflow: name(capture.workflow),
@@ -98,6 +107,18 @@ export function configuration(capture, selection) {
   // Only the known, bounded policy tree can reach serialization. No raw application objects.
   const policyText = JSON.stringify(policy);
   if (Buffer.byteLength(policyText) > MAX_BYTES || hasSecret(policy)) invalid();
+  return policy;
+}
+
+export function policyDigest(policy) {
+  const ordered = value => Array.isArray(value) ? value.map(ordered) :
+    value && typeof value === 'object' ? Object.fromEntries(
+      Object.keys(value).sort(unicodeOrder).map(key => [key, ordered(value[key])])) : value;
+  return createHash('sha256').update(JSON.stringify(ordered(policy))).digest('hex');
+}
+
+export function configuration(capture, selection) {
+  const policy = capturePolicy(capture);
   object(selection, ['instrumentation_scope', 'span_names', 'input_attribute', 'output_attribute']);
   const select = {
     instrumentation_scope: reference(selection.instrumentation_scope),
