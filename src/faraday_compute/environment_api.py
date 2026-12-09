@@ -4,11 +4,13 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from .api_examples import ENVIRONMENT_EXAMPLES
 from .api_schema import json_request
 from .connectors import strict_json
+from .environment_checks import ComparisonAdmission
 from .environment_demo import example
 from .environment_models import (
     EnvironmentBenchmark,
@@ -102,7 +104,7 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns)
 
     @router.post("/{identifier}/benchmark-plan")
     def plan(identifier: str, body: EnvironmentBenchmark):
-        return service.plan(identifier, body)
+        return {**service.plan(identifier, body), "worker": comparisons.status()}
 
     @router.post(
         "/{identifier}/runs",
@@ -123,7 +125,22 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns)
             body.model_dump(exclude={"approved", "approved_plan"})
         )
         actor = request.state.principal.get("email") or "operator-token"
-        return comparisons.submit(identifier, spec, body.approved_plan, str(idempotency_key), actor)
+        try:
+            return comparisons.submit(
+                identifier, spec, body.approved_plan, str(idempotency_key), actor
+            )
+        except ComparisonAdmission as error:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": str(error),
+                    "comparison_admission": {
+                        "state": "existing" if error.existing else "rejected",
+                        "run_id": error.run_id,
+                        "issues": error.issues,
+                    },
+                },
+            )
 
     @router.post("/{identifier}/benchmarks", status_code=201)
     def run(

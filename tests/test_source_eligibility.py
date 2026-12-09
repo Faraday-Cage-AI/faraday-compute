@@ -78,8 +78,10 @@ def test_queued_comparison_rechecks_withdrawal_and_running_stops_before_next_cal
         first = finished(service, first["id"])
         second = finished(service, second["id"])
         assert first["execution"]["reason"] == "source_permission_blocked"
+        assert first["execution"]["issues"][0]["code"] == "source_permission_changed"
         assert len(calls) == 1 and first["request_accounting"]["completed"] == 1
         assert second["status"] == "blocked" and not second["request_ids"]
+        assert second["execution"]["issues"][0]["code"] == "source_permission_changed"
     finally:
         release.set()
         worker.close()

@@ -17,6 +17,7 @@ from .config import Settings
 from .decision_api import decision_router
 from .decisions import DecisionService
 from .environment_api import environment_router
+from .environment_checks import ComparisonBlocked
 from .environment_models import EnvironmentImport
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
@@ -118,6 +119,13 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     @api.exception_handler(Conflict)
     def conflict(_, exc):
         return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    @api.exception_handler(ComparisonBlocked)
+    def comparison_blocked(_, exc):
+        return JSONResponse(
+            status_code=409,
+            content={"detail": str(exc), "comparison_issues": exc.issues},
+        )
 
     @api.exception_handler(TraceCredentialError)
     def credential_error(_, exc):

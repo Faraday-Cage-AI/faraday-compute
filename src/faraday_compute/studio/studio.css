@@ -2910,3 +2910,21 @@ label[hidden] {
   .comparison-counts strong { font-size: 24px; }
   .comparison-controls > button { flex: 1 1 100%; }
 }
+
+.comparison-readiness {
+  display: flex; align-items: center; justify-content: space-between; gap: 20px;
+  padding: 18px 22px; margin-bottom: 24px; background: #fff;
+  border: 1px solid var(--border); border-radius: var(--radius);
+}
+.comparison-readiness strong { font-size: 15px; }
+.comparison-readiness p { margin: 6px 0; }
+.comparison-readiness small { color: var(--muted); line-height: 1.6; }
+.comparison-issues { border-left: 3px solid #c58a32; padding: 3px 18px; margin: 22px 0; }
+.comparison-issues h3 { margin-top: 0; }
+.comparison-issues p { color: var(--muted); line-height: 1.65; margin-top: 5px; }
+@media (max-width: 540px) {
+  .comparison-readiness { align-items: flex-start; flex-direction: column; gap: 12px; padding: 16px; }
+}
+
+.comparison-destination small { display: block; margin-top: 6px; color: var(--muted); overflow-wrap: anywhere; }
+.comparison-preview-actions { padding-top: 12px; }

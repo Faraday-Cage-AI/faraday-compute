@@ -168,6 +168,22 @@ these requires a new preview. Dynamic availability is checked separately. Reusin
 rejected; after an uncertain response, GET its report rather than submitting a new ID blindly.
 `GET /v1/environments/worker` reports worker availability and queue counts.
 
+Studio shows this checked-at snapshot before submission, including available slots; it is not a
+reservation or a model/network connectivity test. Refresh the preview to recheck availability and
+budget without making model calls. Previews keep machine-readable `issues` alongside legacy
+`blockers` text. Saved execution issues distinguish paused endpoints/budgets, missing credentials,
+insufficient funds/request allowance, incompatible tool support, unavailable artifacts and withdrawn
+source permission. Diagnostics contain fixed messages and validated configuration names, never
+exception text, credentials, task inputs or provider response bodies. Older reports may have no issues.
+
+Admission failures use HTTP 409 with `comparison_admission`: `state` is `rejected` when this attempt
+created no run, or `existing` when its ID already has a report; `run_id` identifies the submission and
+`issues` explains rejection. Duplicate identity is checked before capacity or changing setup gates.
+A network error or generic server failure may occur after admission and has no rejection guarantee.
+Studio keeps such attempts locked for saved-report inspection. It never retries automatically.
+Confirmed rejection clears the checkbox and requires a fresh preview; terminal reports offer
+**Review a new comparison**, which restores choices but requires a new approval before any call.
+
 `POST /v1/environments/reports/{run_id}/stop` saves a stop request. On the same operator host,
 `faraday env stop RUN_ID` does the same without starting another worker. `faraday env report RUN_ID`
 reads results and execution events. The existing `/{id}/benchmarks` API and `faraday env benchmark

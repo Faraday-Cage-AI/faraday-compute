@@ -6,6 +6,7 @@ import uuid
 from decimal import Decimal
 
 from .config import Settings
+from .environment_checks import ComparisonBlocked, issue
 from .environment_data import EnvironmentStore
 from .environment_models import EnvironmentBenchmark, EnvironmentSpec
 from .environment_runtime import (
@@ -91,22 +92,27 @@ class EnvironmentService:
         per_model = sum(len(task["calls"]) + 1 for task in tasks)
         maximum = per_model * len(spec.models)
         if maximum > spec.max_requests:
-            raise ValueError("Reduce cases or models, or increase the reviewed request allowance")
-        endpoints = [self.inference.endpoint(name) for name in spec.models]
-        reservations, blockers = {}, []
+            raise ComparisonBlocked([issue("comparison_allowance")])
+        endpoints = []
+        for name in spec.models:
+            try:
+                endpoints.append(self.inference.endpoint(name))
+            except (KeyError, ValueError):
+                raise ComparisonBlocked([issue("endpoint_unavailable", endpoint=name)]) from None
+        reservations, issues = {}, []
         for endpoint in endpoints:
             name, budget = endpoint["config"]["name"], endpoint["budget"]
             if (
                 spec.protocol == "native_tools"
                 and endpoint["config"].get("tool_calling") != "native"
             ):
-                blockers.append(f"{name}: register native tool support and a template reference")
-            if not endpoint["enabled"] or endpoint["requests_remaining"] < per_model:
-                blockers.append(
-                    f"{name}: endpoint is disabled or has insufficient request allowance"
-                )
+                issues.append(issue("native_tools", endpoint=name))
+            if not endpoint["enabled"]:
+                issues.append(issue("endpoint_paused", endpoint=name))
+            if endpoint["requests_remaining"] < per_model:
+                issues.append(issue("request_allowance", endpoint=name))
             if not budget:
-                blockers.append(f"{name}: attach an inference budget")
+                issues.append(issue("missing_budget", endpoint=name))
             else:
                 budget_name = budget["config"]["name"]
                 item = reservations.setdefault(
@@ -121,7 +127,7 @@ class EnvironmentService:
                     budget["config"]["reserve_per_request_usd"]
                 )
             if endpoint["credential_configured"] is False:
-                blockers.append(f"{name}: configure the host credential")
+                issues.append(issue("credential_missing", endpoint=name))
             for task in tasks:
                 reference = self.session(task, spec)
                 for index, call in enumerate(task["calls"]):
@@ -140,15 +146,13 @@ class EnvironmentService:
                 except ValueError:
                     fits = False
                 if not fits:
-                    blockers.append(
-                        f"{name}: recorded context exceeds the endpoint conversation limit"
-                    )
+                    issues.append(issue("context_limit", endpoint=name))
                     break
         for name, item in reservations.items():
-            if not item["enabled"] or item["reserved_usd"] > Decimal(item["available_usd"]):
-                blockers.append(
-                    f"{name}: paused or insufficient available funds for the full benchmark"
-                )
+            if not item["enabled"]:
+                issues.append(issue("budget_paused", budget=name))
+            if item["reserved_usd"] > Decimal(item["available_usd"]):
+                issues.append(issue("budget_allowance", budget=name))
             item["reserved_usd"] = str(item["reserved_usd"])
         body = {
             "environment_id": identifier,
@@ -185,7 +189,11 @@ class EnvironmentService:
             "template_evidence": (
                 "Operator declarations; remote templates are not verified by Faraday."
             ),
-            "blockers": blockers,
+            "issues": issues,
+            "blockers": [
+                f"{item.get('endpoint') or item.get('budget')}: {item['message']}"
+                for item in issues
+            ],
             "model_requests_made": 0,
         }
         body["digest"] = sha(encode(body))
@@ -298,9 +306,9 @@ class EnvironmentService:
     ) -> dict:
         plan = self.plan(identifier, spec)
         if plan["blockers"]:
-            raise ValueError("Resolve the benchmark plan blockers before running")
+            raise ComparisonBlocked(plan["issues"])
         if prepared and plan["approval_digest"] != prepared["plan"]["approval_digest"]:
-            raise Conflict("Comparison choices changed; review a new preview")
+            raise ComparisonBlocked([issue("choices_changed")])
         tasks = self.artifacts.tasks(identifier, spec.split)[: spec.max_cases]
         manifest = self.artifacts.load("environments", identifier)
         report = prepared or self.new_report(plan, run_id)
