@@ -97,12 +97,17 @@ The live Studio's browser sign-in alone does not prove a machine-access path.
   Identical retries from the same credential count once. They receive only a
   receipt; they never reveal saved content or a later human review.
 - Total capture exhaustion returns 409; minute limits return 429 with a 60-second
-  retry hint. The SDK's short bounded retry window may drop a rate-limited trace.
-  It does not queue until the next minute or retry the model/tool operation.
+  retry hint. The default memory queue's short retry window may drop this trace.
+  The optional [local outbox](trace-sdk.md#optional-recover-after-restart) can wait
+  for the retry hint within its original age and attempt limits. It needs approved
+  local storage. Neither mode retries model or tool operations.
 - Use **Create replacement** to copy the exact policy into a new credential with
   a fresh capture allowance and expiry. Test the new secret, restart or reload the
   service workers so their clients pick up the new environment,
   then revoke the old one. Old and new credentials can overlap during this step.
+  An outbox is pinned to its original credentials: drain it with those credentials
+  or stop/discard it under its storage policy and use a fresh directory. Changing
+  a credential cannot silently redirect queued content or extend capture rights.
 - Revocation and expiry are checked again inside the capture transaction. A
   capture committed before revocation remains stored. Revocation stops later
   submissions and retries; it does not withdraw already-captured data.

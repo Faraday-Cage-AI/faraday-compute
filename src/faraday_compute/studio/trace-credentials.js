@@ -274,7 +274,7 @@ function updateTraceCredentialFields() {
   }
 }
 
-function credentialSdkExample(record) {
+function credentialSdkExample(record, recover = false) {
   return traceSdkExample(
     record.capture.consent?.fields.includes("outcomes")
       ? "outcomes"
@@ -282,11 +282,12 @@ function credentialSdkExample(record) {
         ? "tools"
         : "metadata",
     record.capture,
+    recover,
   );
 }
 
 function credentialConnection(record) {
-  return `<h3>Connect your service</h3><ol><li>Install from your Faraday Compute checkout with <code>uv pip install .</code>. Store the credential as <code>FARADAY_TRACE_TOKEN</code> in your service's secret manager.</li><li>Set <code>FARADAY_TRACE_ORIGIN</code> to an approved private HTTPS operator origin. Company browser sign-in does not authenticate an application. Cloudflare-protected origins also need an approved service-access policy and its separate client ID and secret.</li><li>Wrap application code with the SDK. Check delivery counters before relying on coverage.</li></ol><p class="method-note">${record.capture.consent ? `This policy allows ${esc(traceFieldLabels(record.capture.consent.fields))}. Other selectors are skipped. The example uses a synthetic order; replace the fixture with your approved application code.` : "This policy records timing and outcome only. No application content is selected."}</p><pre class="code">${esc(credentialSdkExample(record))}</pre><div class="button-row">${button("Copy setup code", "trace-key-copy-code")}${button("Download capture policy", "trace-key-download")}</div><p class="hint">Tool decorators attach to the same workload's active observed function. Keep calls sequential and await them before returning; incomplete or overlapping tool captures omit content. Use one client per process and close it at shutdown. Examples still require human review before training.</p>`;
+  return `<h3>Connect your service</h3><ol><li>Install from your Faraday Compute checkout with <code>uv pip install .</code>. Store the credential as <code>FARADAY_TRACE_TOKEN</code> in your service's secret manager.</li><li>Set <code>FARADAY_TRACE_ORIGIN</code> to an approved private HTTPS operator origin. Company browser sign-in does not authenticate an application. Cloudflare-protected origins also need an approved service-access policy and its separate client ID and secret.</li><li>Wrap application code with the SDK. Check delivery counters before relying on coverage.</li></ol><p class="method-note">${record.capture.consent ? `This policy allows ${esc(traceFieldLabels(record.capture.consent.fields))}. Other selectors are skipped. The example uses a synthetic order; replace the fixture with your approved application code.` : "This policy records timing and outcome only. No application content is selected."}</p>${traceDeliveryChoice("metadata", false, true)}<pre class="code" id="trace-sdk-code">${esc(credentialSdkExample(record))}</pre><div class="button-row">${button("Copy setup code", "trace-key-copy-code")}${button("Download capture policy", "trace-key-download")}</div><p class="hint">Tool decorators attach to the same workload's active observed function. Keep calls sequential and await them before returning; incomplete or overlapping tool captures omit content. Use one client per process and close it at shutdown. Examples still require human review before training.</p>`;
 }
 
 function showIssuedTraceCredential(issued) {
@@ -350,7 +351,7 @@ async function traceCredentialAction(action, b) {
   }
   if (action === "trace-key-copy-code") {
     await navigator.clipboard.writeText(
-      credentialSdkExample(state.selected.record),
+      credentialSdkExample(state.selected.record, traceSdkRecover()),
     );
     notify("Setup code copied. It contains no credential secret.");
   }

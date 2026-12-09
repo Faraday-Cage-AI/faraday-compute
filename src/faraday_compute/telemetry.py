@@ -4,6 +4,7 @@ import json
 import math
 import os
 import queue
+import sqlite3
 import threading
 import time
 import urllib.error
@@ -14,6 +15,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from .telemetry_instrumentation import observe, select, tool
+from .telemetry_outbox import OutboxError, TraceOutbox, _digest, _Outbox
 from .trace_models import TraceCapture, TraceContent, TraceOutcome, TracePolicy
 from .trace_outcomes import MAX_OUTCOME_BYTES
 from .trace_redaction import redact
@@ -24,8 +26,16 @@ MAX_BYTES = 65_536
 class DeliveryError(Exception):
     """A payload-free transport failure; only transient failures may be retried."""
 
-    def __init__(self, retryable=False):
+    def __init__(self, retryable=False, *, status=None, retry_after=None):
         self.retryable = retryable
+        self.status = status
+        self.retry_after = (
+            retry_after
+            if type(retry_after) in {int, float}
+            and math.isfinite(retry_after)
+            and 0 <= retry_after <= 3600
+            else None
+        )
         super().__init__("Trace delivery failed")
 
 
@@ -91,6 +101,21 @@ class HTTPTraceTransport:
         # Never forward credentials to redirects or an implicitly configured HTTP proxy.
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
+    def outbox_binding(self):
+        parsed = urllib.parse.urlsplit(self._url)
+        return _digest(
+            json.dumps(
+                [
+                    parsed.scheme,
+                    parsed.hostname,
+                    parsed.port or (443 if parsed.scheme == "https" else 80),
+                    self._token,
+                    self._access_headers,
+                ],
+                sort_keys=True,
+            ).encode()
+        )
+
     def __call__(self, payload):
         return self._post(payload, self._url)
 
@@ -114,8 +139,17 @@ class HTTPTraceTransport:
                     raise DeliveryError()
                 # Do not read or retain a response containing captured content.
         except urllib.error.HTTPError as exc:
+            # Read only the bounded delay header; never store response bodies.
+            retry_after = None
+            raw_delay = exc.headers.get("Retry-After", "")
+            if len(raw_delay) <= 10 and raw_delay.isascii() and raw_delay.isdigit():
+                retry_after = min(int(raw_delay), 3600)
             exc.close()
-            raise DeliveryError(exc.code == 429 or 500 <= exc.code <= 599) from None
+            raise DeliveryError(
+                exc.code == 429 or 500 <= exc.code <= 599,
+                status=exc.code,
+                retry_after=retry_after,
+            ) from None
         except (urllib.error.URLError, OSError, TimeoutError):
             raise DeliveryError(True) from None
 
@@ -154,7 +188,7 @@ def _bounded_copy(value):
 
 
 class TraceClient:
-    """One daemon worker and a finite in-memory queue per application process.
+    """One daemon worker and a finite queue per application process.
 
     Construct after forking. Call close at shutdown, not after every request.
     A queue outage drops telemetry; it does not rerun application work.
@@ -173,6 +207,8 @@ class TraceClient:
         timeout_seconds=2,
         access_client_id_env=None,
         access_client_secret_env=None,
+        outbox: TraceOutbox | None = None,
+        destination_id=None,
     ):
         if (base_url is None) == (transport is None):
             raise ValueError("Select an operator origin or an explicit local transport")
@@ -205,6 +241,25 @@ class TraceClient:
         self._worker = None
         self._counts = dict(accepted=0, delivered=0, failed=0, dropped=0, suppressed_content=0)
         self._pending = 0
+        self._outbox = None
+        if outbox is not None:
+            if not isinstance(outbox, TraceOutbox):
+                raise ValueError("Use TraceOutbox to explicitly approve local payload storage")
+            if transport is not None:
+                if (
+                    not isinstance(destination_id, str)
+                    or not 1 <= len(destination_id) <= 256
+                    or redact(destination_id)[1]
+                ):
+                    raise ValueError(
+                        "A local outbox transport needs a stable non-secret destination_id"
+                    )
+                binding = ["local", destination_id, outcome_transport is not None]
+            else:
+                binding = ["http", self._send.outbox_binding()]
+            self._outbox = _Outbox(outbox, binding)
+            with self._condition:
+                self._start_worker()
 
     def workload(self, **policy):
         return TraceWorkload(self, TracePolicy.model_validate(policy))
@@ -213,12 +268,38 @@ class TraceClient:
         if self._pid != os.getpid():
             return {**self._counts, "pending": self._pending, "closed": True, "forked": True}
         with self._condition:
-            return {
+            result = {
                 **self._counts,
                 "pending": self._pending,
                 "closed": self._closed,
                 "forked": False,
             }
+            if self._outbox is not None:
+                status = self._outbox_status()
+                result.update(
+                    pending=status.get("pending"),
+                    outbox={
+                        **status,
+                        "recovered": self._outbox.recovered,
+                        "worker_running": self._worker is not None and self._worker.is_alive(),
+                    },
+                )
+            return result
+
+    def _outbox_status(self):
+        try:
+            return self._outbox.stats()
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            self._outbox.available = False
+            return self._outbox.stats()
+
+    def _start_worker(self):
+        if self._worker is None and not self._stop.is_set():
+            self._worker = threading.Thread(target=self._run, name="faraday-traces", daemon=True)
+            try:
+                self._worker.start()
+            except RuntimeError:
+                self._worker = None
 
     def submit_outcome(self, outcome):
         if self._pid != os.getpid():
@@ -300,6 +381,22 @@ class TraceClient:
             if self._closed:
                 self._counts["dropped"] += 1
                 return False
+            if self._outbox is not None:
+                try:
+                    if not self._outbox.available:
+                        raise OutboxError("Outbox unavailable")
+                    result = self._outbox.put(payload, kind)
+                    if result == "rejected":
+                        self._counts["dropped"] += 1
+                        return False
+                except (sqlite3.Error, OSError, ValueError, TypeError):
+                    self._outbox.available = False
+                    self._counts["dropped"] += 1
+                    return False
+                self._counts["accepted"] += 1
+                self._start_worker()
+                self._condition.notify_all()
+                return True
             try:
                 if self._worker is None:
                     self._worker = threading.Thread(
@@ -325,6 +422,9 @@ class TraceClient:
             self._condition.notify_all()
 
     def _run(self):
+        if self._outbox is not None:
+            self._run_outbox()
+            return
         while not self._stop.is_set():
             try:
                 kind, payload, deadline = self._queue.get(timeout=0.1)
@@ -350,6 +450,42 @@ class TraceClient:
             self._queue.task_done()
             del payload  # Do not retain the last delivered content while the worker is idle.
 
+    def _run_outbox(self):
+        try:
+            while not self._stop.is_set():
+                with self._condition:
+                    if not self._outbox.available:
+                        break
+                    row = self._outbox.claim()
+                    self._condition.notify_all()
+                    if row is None:
+                        self._condition.wait(0.1)
+                        continue
+                result, delay = "failed", None
+                try:
+                    (self._send_outcome if row["kind"] == "outcome" else self._send)(row["payload"])
+                    result = "delivered"
+                except DeliveryError as exc:
+                    # Another process may deliver the parent later. No other 4xx
+                    # besides 429 is retried; rejection never renews permission.
+                    if exc.retryable or (row["kind"] == "outcome" and exc.status == 404):
+                        result, delay = "retry", exc.retry_after
+                except BaseException:
+                    pass  # No transport exception text in persistent diagnostics.
+                with self._condition:
+                    self._outbox.finish(row, result, delay)
+                    if result != "retry":
+                        self._counts[result] += 1
+                    self._condition.notify_all()
+                del row
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            self._outbox.available = False
+        finally:
+            with self._condition:
+                self._outbox_status()  # Snapshot counts for stats after shutdown.
+                self._outbox.close()
+                self._condition.notify_all()
+
     def flush(self, timeout_seconds=2):
         if self._pid != os.getpid():
             return False
@@ -357,6 +493,18 @@ class TraceClient:
             raise ValueError("Choose a flush timeout from 0 to 10 seconds")
         deadline = time.monotonic() + timeout_seconds
         with self._condition:
+            if self._outbox is not None:
+                self._start_worker()
+                while True:
+                    status = self._outbox_status()
+                    if not status.get("storage_available"):
+                        return False
+                    if not status["pending"]:
+                        return True
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or self._stop.is_set():
+                        return False
+                    self._condition.wait(min(remaining, 0.1))
             while self._pending:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -369,10 +517,21 @@ class TraceClient:
             return False
         if not 0 <= timeout_seconds <= 10:
             raise ValueError("Choose a close timeout from 0 to 10 seconds")
+        deadline = time.monotonic() + timeout_seconds
         with self._condition:
             self._closed = True
         drained = self.flush(timeout_seconds)
         self._stop.set()
+        if self._outbox is not None:
+            with self._condition:
+                self._condition.notify_all()
+                if self._worker is None:
+                    self._outbox_status()
+                    self._outbox.close()
+            if self._worker is not None and self._worker is not threading.current_thread():
+                self._worker.join(max(0, deadline - time.monotonic()))
+            # A still-running transport retains exclusive ownership until it exits.
+            return drained
         while True:
             try:
                 self._queue.get_nowait()
