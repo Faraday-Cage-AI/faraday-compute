@@ -35,6 +35,16 @@ function inferenceMetrics(record) {
 function inferenceMessage(message) {
   return `<article class="chat-message ${message.role}"><div class="chat-author">${message.role === "user" ? "You" : "Model"}</div><div class="chat-text">${esc(message.content)}</div>${message.record ? inferenceMetrics(message.record) : ""}${message.record?.finish_reason === "length" ? '<p class="hint">Output reached the token limit and may be incomplete.</p>' : ""}</article>`;
 }
+function inferenceCaptureDetails(config) {
+  const capture = config.trace;
+  const consent = capture?.consent;
+  const description = consent
+    ? `Selected content: ${esc(consent.fields.join(", "))}. Kept for ${consent.retention_days} ${consent.retention_days === 1 ? "day" : "days"}.`
+    : capture
+      ? "Metadata only, kept for seven days."
+      : "Off. Request accounting still records metadata.";
+  return `<div class="endpoint-details"><span class="eyebrow">Trace capture</span><p>${description}</p>${consent ? `<small>Permission: ${esc(consent.policy.rights_ref)} · ${esc(consent.policy.approved_by)}</small>` : ""}</div>`;
+}
 function inferenceBlocked(endpoint) {
   if (!endpoint) return "Add an endpoint to send your first request.";
   if (!endpoint.enabled)
@@ -94,7 +104,7 @@ function inferencePage() {
     ? `<div class="inference-error" role="alert"><strong>Request needs attention</strong><p>${esc(chat.error)}</p>${chat.requestId ? `<span class="mono">${esc(chat.requestId)}</span><div>${button("Check request", "inference-check", "", "text-button")}</div>` : ""}</div>`
     : "";
   const controls = config
-    ? `<div class="endpoint-status">${badge(endpoint.enabled ? "Enabled" : "Disabled", endpoint.enabled ? "good" : "")}${badge(config.aws ? "AWS IAM" : endpoint.credential_configured ? "Key configured" : "Key missing", config.aws || endpoint.credential_configured ? "" : "warn")}</div><p class="hint">${config.aws ? "Identity is checked again on every request." : "Configuration only. Availability is checked when you send."}</p><div class="endpoint-details"><span class="eyebrow">Destination</span><strong>${esc(config.model)}</strong><code>${esc(config.base_url)}</code><small>Revision: ${esc(config.model_revision)}</small></div><div class="request-allowance"><strong>${endpoint.requests_remaining}</strong><span>requests left <small>of ${config.limits.max_requests} total</small></span></div><dl class="inference-limits"><dt>Output ceiling</dt><dd>${config.limits.max_output_tokens.toLocaleString()} tokens</dd><dt>Conversation limit</dt><dd>${config.limits.max_input_chars.toLocaleString()} characters</dd><dt>In flight</dt><dd>${endpoint.pending} / ${config.limits.max_concurrency}</dd></dl><div class="endpoint-details"><span class="eyebrow">Data permission</span><p>${esc(config.data_policy_ref)}</p></div><p class="hint">${config.pricing ? `Token estimate uses operator rates reviewed ${esc(config.pricing.reviewed_on)}. Source: ${esc(config.pricing.source)}. Other charges may apply.` : "No token prices configured. Cost stays unknown."}</p><p class="hint">Failed requests count and keep their budget hold. The local allowance does not cap your provider bill.</p>`
+    ? `<div class="endpoint-status">${badge(endpoint.enabled ? "Enabled" : "Disabled", endpoint.enabled ? "good" : "")}${badge(config.aws ? "AWS IAM" : endpoint.credential_configured ? "Key configured" : "Key missing", config.aws || endpoint.credential_configured ? "" : "warn")}</div><p class="hint">${config.aws ? "Identity is checked again on every request." : "Configuration only. Availability is checked when you send."}</p><div class="endpoint-details"><span class="eyebrow">Destination</span><strong>${esc(config.model)}</strong><code>${esc(config.base_url)}</code><small>Revision: ${esc(config.model_revision)}</small></div><div class="request-allowance"><strong>${endpoint.requests_remaining}</strong><span>requests left <small>of ${config.limits.max_requests} total</small></span></div><dl class="inference-limits"><dt>Output ceiling</dt><dd>${config.limits.max_output_tokens.toLocaleString()} tokens</dd><dt>Conversation limit</dt><dd>${config.limits.max_input_chars.toLocaleString()} characters</dd><dt>In flight</dt><dd>${endpoint.pending} / ${config.limits.max_concurrency}</dd></dl><div class="endpoint-details"><span class="eyebrow">Data permission</span><p>${esc(config.data_policy_ref)}</p></div>${inferenceCaptureDetails(config)}<p class="hint">${config.pricing ? `Token estimate uses operator rates reviewed ${esc(config.pricing.reviewed_on)}. Source: ${esc(config.pricing.source)}. Other charges may apply.` : "No token prices configured. Cost stays unknown."}</p><p class="hint">Failed requests count and keep their budget hold. The local allowance does not cap your provider bill.</p>`
     : `<ol class="inference-steps"><li><strong>Choose your endpoint</strong><span>Amazon Bedrock first. Your private AWS endpoint when ready.</span></li><li><strong>Set a shared budget</strong><span>Start small. Review holds and charges as you go.</span></li><li><strong>Register once, use anywhere</strong><span>Studio, CLI and API share the same limits.</span></li></ol>`;
   const rows = state.inferenceRequests
     .filter((r) => !config || r.endpoint === config.name)
@@ -109,12 +119,12 @@ function inferencePage() {
     ) +
     inferenceBudgetCard(endpoint) +
     awsReadinessCard(endpoint) +
-    `<div class="inference-layout"><section class="panel chat-panel" aria-label="Conversation"><div class="chat-toolbar">${selector}${button("New chat", "inference-new", chat.pending ? "disabled" : "", "text-button")}</div><div class="chat-scroll" aria-live="polite" aria-busy="${chat.pending}">${chat.sample ? sample : chat.messages.length ? chat.messages.map(inferenceMessage).join("") : welcome}${chat.pending ? `<article class="chat-message user"><div class="chat-author">You</div><div class="chat-text">${esc(chat.draft)}</div></article><p class="chat-wait" role="status">Waiting for the model. This request will not be retried automatically.</p>` : ""}</div>${error}${chat.sample ? "" : composer}<p class="chat-privacy">Conversation stays in this tab and is sent to the selected endpoint. Reload or disconnect to clear it. Faraday saves request metadata; the provider’s retention rules still apply.</p></section><aside class="panel endpoint-panel"><div class="panel-head"><h3>${config ? "Endpoint details" : "Start with a model"}</h3></div><div class="panel-body">${controls}</div></aside></div>` +
+    `<div class="inference-layout"><section class="panel chat-panel" aria-label="Conversation"><div class="chat-toolbar">${selector}${button("New chat", "inference-new", chat.pending ? "disabled" : "", "text-button")}</div><div class="chat-scroll" aria-live="polite" aria-busy="${chat.pending}">${chat.sample ? sample : chat.messages.length ? chat.messages.map(inferenceMessage).join("") : welcome}${chat.pending ? `<article class="chat-message user"><div class="chat-author">You</div><div class="chat-text">${esc(chat.draft)}</div></article><p class="chat-wait" role="status">Waiting for the model. This request will not be retried automatically.</p>` : ""}</div>${error}${chat.sample ? "" : composer}<p class="chat-privacy">Conversation is sent to the selected endpoint. ${config?.trace?.consent ? `The operator also captures ${esc(config.trace.consent.fields.join(", "))} for ${config.trace.consent.retention_days} ${config.trace.consent.retention_days === 1 ? "day" : "days"} under its configured permission policy.` : "Faraday keeps request metadata; prompts and replies stay in this tab."} Reload or disconnect to clear the tab. The provider’s retention rules still apply.</p></section><aside class="panel endpoint-panel"><div class="panel-head"><h3>${config ? "Endpoint details" : "Start with a model"}</h3></div><div class="panel-body">${controls}</div></aside></div>` +
     panel(
       "Recent requests",
       rows.length
         ? `<div class="table-wrap"><table><thead><tr><th>Request</th><th>Status</th><th>Time</th><th>Tokens</th><th>Est. token cost</th></tr></thead><tbody>${rows.map((r) => `<tr><td><button class="row-button mono" data-action="inference-record" data-id="${r.id}">${short(r.id)}</button><small>${esc(r.endpoint)}</small></td><td>${badge(r.status)}</td><td>${r.elapsed_ms == null ? "Unknown" : `${(r.elapsed_ms / 1000).toFixed(2)} s`}</td><td>${r.usage?.total_tokens ?? "Unknown"}</td><td>${inferenceCost(r.estimated_token_cost_usd)}</td></tr>`).join("")}</tbody></table></div>`
-        : '<div class="panel-body"><p class="muted">No requests yet. Only metadata appears here. Prompt and answer text are not saved.</p></div>',
+        : '<div class="panel-body"><p class="muted">No requests yet. This history contains metadata. Opt-in content appears in the trace inbox.</p></div>',
       button("Refresh", "inference-refresh", "", "text-button"),
     ) +
     '<p class="inline-note">Latest 10 matching records from the last 50 requests. This chat is text-only. Native tool calls are available in workflow comparisons and the API. Streaming is not enabled.</p>'
@@ -128,6 +138,8 @@ async function refreshInference() {
   ]);
   if (epoch === state.epoch)
     Object.assign(state, { endpoints, inferenceRequests });
+  // Telemetry refresh must not delay or turn a successful model response into an error.
+  refreshTraceData().catch(() => {});
 }
 function resetInferenceConversation(model = state.inference.model) {
   if (state.inference.pending) return;
@@ -473,6 +485,25 @@ async function inferenceSetup() {
       hint: "Confirm what data may be sent to this destination.",
     },
     {
+      name: "capture_metadata",
+      label: "Capture request metadata in the trace inbox",
+      type: "checkbox",
+      hint: "Save IDs, timing, token counts and outcomes for seven days. Prompts, replies and tool results stay off.",
+    },
+    slugField("trace.project", "Trace project", "workflow-review"),
+    slugField("trace.workflow", "Trace workflow", "shipment-review"),
+    {
+      name: "trace.evidence_kind",
+      label: "Trace data origin",
+      value: "",
+      required: true,
+      options: [
+        { value: "", label: "Choose data origin" },
+        { value: "synthetic", label: "Synthetic test data" },
+        { value: "customer", label: "Approved customer data" },
+      ],
+    },
+    {
       name: "limits.max_requests",
       label: "Total request allowance",
       type: "number",
@@ -596,8 +627,21 @@ async function inferenceSetup() {
           (setup.aws ||= {})[key.slice(4)] = value;
         else if (key.startsWith("pricing."))
           (setup.pricing ||= {})[key.slice(8)] = value;
-        else if (!["sampling", "auth_mode", "network_mode"].includes(key))
+        else if (key.startsWith("trace."))
+          (setup.trace ||= {})[key.slice(6)] = value;
+        else if (
+          ![
+            "sampling",
+            "auth_mode",
+            "network_mode",
+            "capture_metadata",
+          ].includes(key)
+        )
           setup[key] = value;
+      }
+      if (v.capture_metadata) {
+        setup.trace.source_kind = "inference";
+        setup.trace.source_ref = `inference:${v.name}`;
       }
       if (v.provider === "bedrock" && v.auth_mode === "iam")
         (setup.aws ||= {}).region = v.region;
@@ -627,6 +671,7 @@ async function inferenceSetup() {
             ["Request allowance", config.limits.max_requests],
             ["Output ceiling", `${config.limits.max_output_tokens} tokens`],
             ["Data permission", esc(config.data_policy_ref)],
+            ["Trace capture", config.trace ? "Metadata only · 7 days" : "Off"],
           ],
         )}${config.aws ? `<p>Use ${config.aws.profile ? `the <code>${esc(config.aws.profile)}</code> AWS profile` : "the host’s AWS credential chain or EKS workload role"}. Review the access plan before granting permissions. Then refresh Inference and choose <strong>Check AWS connection</strong>.</p><pre class="code">uv run faraday inference check-aws ${esc(config.name)}</pre>${button("Download access plan", "inference-plan-download")}` : `<p>Set <code>${esc(config.api_key_env)}</code> in the server environment through your secret manager, then restart Studio. Refresh Inference to load the endpoint.</p>`}<div class="button-row">${button("Download endpoint.json", "inference-download", "", "primary")}${button("Edit choices", "inference-setup")}</div><p class="inline-note">Registration does not call the model. Names and destinations cannot be overwritten. Review prices and provider retention before sending data.</p>${rawDetails(config, "Endpoint JSON")}`,
       );
@@ -641,6 +686,15 @@ function updateInferenceFields() {
   const provider = form.elements.provider.value;
   const iam = provider === "bedrock" && form.elements.auth_mode.value === "iam";
   const privateRoute = iam && form.elements.network_mode.value === "private";
+  for (const name of [
+    "trace.project",
+    "trace.workflow",
+    "trace.evidence_kind",
+  ]) {
+    const field = form.elements.namedItem(name);
+    field.disabled = !form.elements.capture_metadata.checked;
+    field.closest("label").hidden = field.disabled;
+  }
   for (const name of ["chat_template_ref", "chat_template_sha256"]) {
     const field = form.elements.namedItem(name);
     field.disabled = form.elements.tool_calling.value !== "native";
@@ -683,7 +737,10 @@ document.addEventListener("input", (event) => {
   if (event.target.closest("#action-form")?.dataset.inferenceSetup === "true")
     state.inference.setupDraft = Object.fromEntries(
       [...$("#action-form").querySelectorAll("input[name],select[name]")].map(
-        (input) => [input.name, input.value],
+        (input) => [
+          input.name,
+          input.type === "checkbox" ? input.checked : input.value,
+        ],
       ),
     );
 });

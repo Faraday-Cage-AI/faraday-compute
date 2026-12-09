@@ -23,9 +23,9 @@ from .store import Conflict, now
 
 
 class EnvironmentService:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, inference: InferenceService | None = None):
         self.tenant = settings.tenant
-        self.inference = InferenceService(settings)
+        self.inference = inference or InferenceService(settings)
         self.store = self.inference.store
         self.artifacts = EnvironmentStore(settings.data_dir / settings.tenant / "sources")
         with self.store.connection() as db:

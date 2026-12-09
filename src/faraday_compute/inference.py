@@ -11,6 +11,7 @@ from .aws_inference import AwsCompleter, AwsFailure, access_plan, readiness
 from .config import Settings
 from .inference_budget import BudgetLedger
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceError
+from .inference_traces import InferenceTraces
 from .learning import LearningService
 from .portability import CompletionSettings, HTTPCompleter
 from .portable_runtime import content_digest
@@ -34,9 +35,14 @@ class InferenceService:
                     ON inference_requests(endpoint, status);
             """)
         self.budgets = BudgetLedger(self.store)
+        self.traces = InferenceTraces(settings)
+
+    def close(self):
+        return self.traces.client.close()
 
     def register(self, endpoint: InferenceEndpoint) -> dict:
         # Local CLI only. No API write route can add or alter a dispatch destination.
+        self.traces.validate(endpoint)
         config = endpoint.model_dump(mode="json")
         body = {"config": config, "digest": content_digest(config), "created_at": now()}
         with self.store.connection() as db:
@@ -248,6 +254,10 @@ class InferenceService:
                 503, "The endpoint credential is missing or invalid on the operator host."
             ) from None
         self._reserve(endpoint, request_id, preview["max_output_tokens"])
+        with self.traces.capture(endpoint, request, request_id) as trace:
+            return self._dispatch(endpoint, request, request_id, complete, trace)
+
+    def _dispatch(self, endpoint, request, request_id, complete, trace):
         started = time.perf_counter()
         try:
             options = {"tools": [t.model_dump() for t in request.tools]} if request.tools else {}
@@ -279,6 +289,7 @@ class InferenceService:
                 ),
                 request_id,
             ) from None
+        self.traces.response(trace, response)
         usage = (
             {
                 "prompt_tokens": response.prompt_tokens,

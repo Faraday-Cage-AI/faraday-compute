@@ -32,8 +32,9 @@ class CaptureConsent(Contract):
         return self
 
 
-class TraceCapture(Contract):
-    trace_id: UUID
+class TracePolicy(Contract):
+    """An explicitly selected workload; no content fields are enabled by default."""
+
     project: Name
     workflow: Name
     evidence_kind: Literal["synthetic", "customer"]
@@ -42,12 +43,23 @@ class TraceCapture(Contract):
     code_revision: Annotated[str | None, Field(min_length=1, max_length=160)] = None
     model: Annotated[str | None, Field(min_length=1, max_length=200)] = None
     release: Name | None = None
+    consent: CaptureConsent | None = None
+
+    @model_validator(mode="after")
+    def matching_project(self):
+        if self.consent and self.consent.policy.project != self.project:
+            raise ValueError("Capture consent must belong to this project")
+        return self
+
+
+class TraceCapture(TracePolicy):
+    trace_id: UUID
     request_id: UUID | None = None
     outcome: Literal["completed", "error", "interrupted"] = "completed"
     duration_ms: int | None = Field(default=None, ge=0, le=86_400_000)
     input_tokens: int | None = Field(default=None, ge=0, le=10_000_000)
     output_tokens: int | None = Field(default=None, ge=0, le=10_000_000)
-    consent: CaptureConsent | None = None
+    client_redactions: int = Field(default=0, ge=0, le=100_000)
     content: TraceContent | None = None
 
     @model_validator(mode="after")
@@ -58,8 +70,6 @@ class TraceCapture(Contract):
                 raise ValueError("Content capture requires explicit field-level consent")
             if not set(selected) <= set(self.consent.fields):
                 raise ValueError("Content includes fields outside the capture consent")
-        if self.consent and self.consent.policy.project != self.project:
-            raise ValueError("Capture consent must belong to this project")
         return self
 
 

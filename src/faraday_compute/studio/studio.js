@@ -71,6 +71,7 @@ const state = {
   environmentReports: [],
   environmentPreview: null,
   traces: { items: [], next_cursor: null },
+  traceDelivery: null,
   inference: newInferenceState(),
   providerConfiguration: null,
   providerDraft: null,
@@ -611,6 +612,7 @@ async function refresh() {
     environments,
     environmentReports,
     traces,
+    traceDelivery,
     schema,
   ] = await Promise.all([
     api("/v1/data/workspace"),
@@ -627,6 +629,7 @@ async function refresh() {
     api("/v1/environments"),
     api("/v1/environments/reports"),
     api("/v1/traces"),
+    api("/v1/inference/trace-delivery"),
     Object.keys(state.schemas).length
       ? Promise.resolve(null)
       : api("/openapi.json"),
@@ -647,6 +650,7 @@ async function refresh() {
     environments,
     environmentReports,
     traces,
+    traceDelivery,
     updated: Date.now(),
   });
   if (schema) state.schemas = schema.components.schemas;
@@ -660,6 +664,10 @@ function navigate(page) {
   $("#sidebar").classList.remove("open");
   $("#menu-toggle").setAttribute("aria-expanded", "false");
   render();
+  if (page === "traces" && connected())
+    refreshTraceData().catch(() =>
+      notify("Trace refresh failed. Try refreshing again.", true),
+    );
   $("#main").focus({ preventScroll: true });
   window.scrollTo({ top: 0, left: 0, behavior: "instant" });
 }
@@ -2621,6 +2629,7 @@ function disconnect(announce = true) {
     environmentReports: [],
     environmentPreview: null,
     traces: { items: [], next_cursor: null },
+    traceDelivery: null,
     inference: newInferenceState(),
     providerConfiguration: null,
     providerDraft: null,

@@ -59,6 +59,10 @@ class InferenceBodyLimit:
 def inference_router(service: InferenceService) -> APIRouter:
     router = APIRouter(prefix="/v1", tags=["Inference"])
 
+    @router.get("/inference/trace-delivery")
+    def trace_delivery():
+        return service.traces.status()
+
     @router.post("/inference/budgets", status_code=201)
     def create_budget(body: InferenceBudget):
         return service.budgets.create(body)

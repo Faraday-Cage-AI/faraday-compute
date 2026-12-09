@@ -99,7 +99,10 @@ def benchmark(
             "Check model aliases, protocol, dev/test split and benchmark limits"
         ) from None
     svc = service()
-    output(svc.run(identifier, spec, run_id) if run else svc.plan(identifier, spec))
+    try:
+        output(svc.run(identifier, spec, run_id) if run else svc.plan(identifier, spec))
+    finally:
+        svc.inference.close()
 
 
 @environments.command("report")
