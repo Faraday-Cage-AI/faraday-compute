@@ -327,3 +327,32 @@ restore passed; a cloud fresh-volume restore has not yet been demonstrated.
 Private browser access, EBS encryption and retention verification, automated
 off-host backups and restore drills, and backup failure alerts remain open.
 See [Porter setup and its current limits](porter-hosting.md).
+
+## Protected Studio access (8 December 2026, Pacific)
+
+The operator was upgraded to `6d464be7bfdf884e52e88e397f46af6798d1fa06`,
+including the fresh-ext4 `lost+found` restore fix. The image index digest is
+`sha256:9ef2c22e4dd41e1c7b5f94c667d929bf198e2676761a2942641b5abd1fec1842`.
+Authenticated exec health passed. This upgrade does not itself prove cloud restore.
+
+An adjacent pinned `cloudflared` connector now supplies the Studio route through
+Cloudflare Access. The policy allows the approved operator's exact company email,
+uses the existing company identity provider and a six-hour session, and validates
+Access at the connector. The operator still has no Kubernetes Ingress and no
+internet egress. The connector has only the destination/port rules documented in
+the [setup guide](porter-hosting.md#add-company-sign-in-with-cloudflare-access).
+
+Normal TLS requests without an Access session to `/studio/`, `/healthz` and
+`/openapi.json` all returned 302 to company sign-in. After company authentication,
+the browser loaded Studio, connected with the operator token and displayed the
+retained synthetic environment: 32 training, 10 development and 18 test tasks.
+The initial signed-in 502 was fixed by matching the gateway's egress pod labels
+to the Service selector, as required by the Amazon VPC CNI. No broad network
+exception was added. No customer data or paid inference was used.
+
+The browser path is now verified; application authorization still uses the shared
+operator token. Volume encryption/retention qualification, off-host backup,
+fresh-cloud-volume recovery, backup scheduling/alerts and marginal operating cost
+remain open. An off-host bucket exists, but upload and recovery have not been
+qualified. Access and runtime readiness must not be reported as data-recovery
+readiness.

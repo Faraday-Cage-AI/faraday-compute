@@ -90,13 +90,80 @@ deployment needed another small application node even though CPU was available:
 the existing nodes had reached their pod limit. An existing cluster's autoscaler
 can therefore add billable instances. Resource limits are not a billing cap.
 
-## Access and recovery still need qualification
+## Add company sign-in with Cloudflare Access
 
-No public ingress is installed. Use an approved private gateway or VPN before
-giving people a Studio URL; the domain Porter displays is not proof of a working
-route. Configure only the necessary NetworkPolicy ingress and egress when that
-path and approved provider destinations are ready. Do not enable internet access
-as a shortcut. The default deployment has no model credentials and no GPU workers.
+Run a separate `cloudflared` connector beside the operator. The operator remains a
+ClusterIP service; no public Kubernetes ingress is required. Follow Cloudflare's
+[Kubernetes tunnel guide](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/deployment-guides/kubernetes/)
+and [self-hosted Access setup](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/).
+
+1. Create an Access application for the entire Studio hostname, including API and
+   documentation paths. Allow only approved identities through the company identity
+   provider. Do not use an Everyone or Bypass policy. Use a bounded session lifetime,
+   HTTP-only cookies, a binding cookie and SameSite=Lax.
+2. Create a remotely managed tunnel. Store its connector token in Porter's
+   `TUNNEL_TOKEN` secret for a separate `faraday-compute-access` app. Keep the token
+   outside source control, logs and screenshots. Set
+   `TUNNEL_MANAGEMENT_DIAGNOSTICS=false`.
+3. Build [`access.Dockerfile`](../deploy/porter/access.Dockerfile) for the cluster's
+   architecture and push the image through the existing registry connection. It
+   pins the upstream connector by digest. Stage one web service named `proxy` on
+   port 2000 with zero instances, 0.05/0.5 CPU request/limit and 64/256 MB memory.
+   Use [`access-helm-overrides.json`](../deploy/porter/access-helm-overrides.json).
+   The web service type supplies Kubernetes health probes; all ingress remains off.
+4. Inspect rendered manifests. Keep the connector non-root, read-only, without
+   added capabilities, storage or public routes. Its `/ready` endpoint on port 2000
+   must appear in both actual Kubernetes probes. The operator continues to use
+   authenticated exec probes.
+5. In the operator's existing full override object, replace the empty ingress list
+   under `networkPolicy.isolation` with this rule, preserving its other settings:
+
+   ```json
+   [{
+     "from": [{"podSelector": {"matchLabels": {
+       "porter.run/app-name": "faraday-compute-access",
+       "porter.run/service-name": "proxy"
+     }}}],
+     "ports": [{"protocol": "TCP", "port": 8080}]
+   }]
+   ```
+
+6. Set the connector's instances and `replicaCount` to one. Validate full override
+   updates with a dry run before applying. `Recreate` avoids a second connector pod
+   during upgrades on small clusters with limited pod slots; updates briefly
+   interrupt access. Check node capacity and autoscaler activity after each rollout.
+7. Add the tunnel's published route to
+   `http://faraday-compute-web.default.svc.cluster.local:8080`. Enable **Protect with
+   Access** on the route and configure the exact Access team name and application
+   audience. This validates the Access JWT at the connector as well as the edge.
+   See [origin parameters](https://developers.cloudflare.com/tunnel/reference/origin-parameters/).
+8. Verify that an unauthenticated request to `/studio/`, `/healthz` and
+   `/openapi.json` redirects to company sign-in. Then verify an approved identity
+   can load Studio, connect with the operator token and read a retained record.
+   Company sign-in currently protects the gateway; Studio still uses its in-memory
+   operator token. It is not per-user application authorization.
+
+The gateway allows DNS, the operator on TCP 8080, Cloudflare tunnel destinations
+on TCP 7844 and published Cloudflare addresses on TCP 443 for Access validation.
+The connector is forced to HTTP/2 and IPv4 to match those rules. Review the
+[tunnel firewall requirements](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/tunnel-with-firewall/)
+and [Cloudflare IPv4 list](https://www.cloudflare.com/ips-v4/) when upgrading.
+No operator internet egress is enabled by this setup.
+
+**AWS networking detail:** the egress rule uses `app.kubernetes.io/instance` and
+`app.kubernetes.io/name`, matching the operator Service's actual selector. AWS
+requires every egress `to.podSelector` label to exist in the Service selector for
+ClusterIP traffic. Matching only the pod's other labels produced a signed-in 502
+with an origin connection timeout. See the
+[Amazon VPC CNI considerations](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html#network-policy-considerations).
+Inspect the Service selector if app names or chart templates change.
+
+## Recovery still needs qualification
+
+The default operator template installs no public ingress or browser gateway. Use
+the Access setup above or an approved VPN before giving people a Studio URL; the
+domain Porter displays is not proof of a working route. Provider connectivity is
+separate. The default deployment has no model credentials or GPU workers.
 
 The chart-created PVC does not establish encryption, a `Retain` reclaim policy,
 independent ownership, backups, or recovery from volume loss. A cluster administrator
