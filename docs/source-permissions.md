@@ -20,7 +20,9 @@ the cleanup worker has not run. Missing or inconsistent lineage fails closed.
 | Cancel running jobs or erase artifacts/models | Not automatic |
 
 Direct training/evaluation plans using a recognized managed `/datasets/ID/file`
-path receive the same checks, even without learning-draft provenance. Manually
+path receive the same checks, even without learning-draft provenance. A missing
+package at that managed path blocks authorization; it cannot turn into unlinked
+data merely because local files disappeared. Manually
 imported files, external paths, copied datasets and model deployments without a
 preserved source link are outside this inventory. This does not prevent a host
 administrator from copying files or deploying directly with other tools.
