@@ -11,8 +11,45 @@ uv run faraday studio
 
 Open `http://127.0.0.1:8080/studio/` and connect with the instance token. The token stays in tab memory,
 never in a URL or browser storage. Disconnect clears the token and loaded records. Reload requires
-reconnection. Use a private TLS gateway for remote access. This remains a trusted-operator interface,
-not a shared SaaS service or an SSO implementation.
+reconnection. Use a private TLS gateway for remote access. With the optional company sign-in below,
+Studio opens the workspace automatically after authentication and survives a page reload without
+copying a token. This remains a trusted-operator workspace, not a shared SaaS authorization system.
+
+## Company sign-in
+
+Put the entire hostname behind Cloudflare Access and enable Access verification on the tunnel
+connector. Set all four variables on the operator:
+
+| Variable | Value |
+| --- | --- |
+| `FARADAY_ACCESS_TEAM` | Cloudflare team name only, such as `example-company` |
+| `FARADAY_ACCESS_AUDIENCE` | The application's 64-character AUD tag |
+| `FARADAY_ACCESS_EMAILS` | Comma-separated exact approved operator email addresses; no wildcards |
+| `FARADAY_STUDIO_ORIGIN` | Exact HTTPS origin, such as `https://studio.example.com`; no trailing slash |
+
+Keep `FARADAY_API_TOKEN` for CLI access, health probes and recovery. Company sign-in is disabled
+unless configured, and partial configuration stops startup. The server verifies the Access JWT's
+RS256 signature, issuer, application audience, expiry, not-before time, subject and allowed email.
+Unsigned identity headers and service tokens do not grant workspace access. The operator fetches
+only the configured team's public signing keys over HTTPS, with a five-second timeout and a
+five-minute cache; it fails closed if fresh keys cannot be verified. Signing-key rotation is
+handled by the bounded cache. An unknown key can trigger a refresh after a 30-second cooldown.
+See Cloudflare's [JWT validation guide](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/).
+
+Studio uses the existing secure Access cookie; it does not read or persist the JWT. The session
+API returns only the verified identity, expiry, tenant and operator role. Browser writes require
+the configured origin and a custom request header, and cross-site requests are rejected. CORS
+remains disabled. Explicit invalid bearer credentials never fall back to cookie authentication.
+
+The header shows the signed-in email. Expiry clears loaded records and offers **Sign in again**;
+requests are never automatically retried. **Sign out** explains that it ends Cloudflare Access
+sessions across the company's protected apps before redirecting to the official logout endpoint.
+See [Cloudflare session behavior](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/).
+
+Every configured identity has trusted-operator access to this one tenant. Fine-grained roles,
+separation of approval duties, complete actor-attributed audit and retention/revocation of data
+remain separate rollout requirements. Do not treat company login as complete enterprise governance.
+See [Porter networking and deployment](porter-hosting.md#add-company-sign-in-with-cloudflare-access).
 
 ## Interface
 

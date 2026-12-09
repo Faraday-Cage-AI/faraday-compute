@@ -50,6 +50,9 @@ document
   .forEach((el) => (el.innerHTML = icon(el.dataset.icon)));
 const state = {
   token: "",
+  session: null,
+  checkingSession: true,
+  sessionIssue: "",
   epoch: 0,
   page: "overview",
   workspace: null,
@@ -76,7 +79,8 @@ const state = {
   filter: "",
   updated: null,
 };
-let noticeTimer, submitAction;
+let noticeTimer, submitAction, sessionTimer;
+const connected = () => Boolean(state.token || state.session);
 function notify(message, error = false) {
   clearTimeout(noticeTimer);
   const n = $("#notice");
@@ -86,7 +90,7 @@ function notify(message, error = false) {
   noticeTimer = setTimeout(() => (n.hidden = true), error ? 12000 : 6500);
 }
 async function api(path, options = {}) {
-  if (!state.token) throw new Error("Connect to this instance first.");
+  if (!connected()) throw new Error("Connect to this instance first.");
   const epoch = state.epoch;
   let response;
   const { timeoutMs = 30000, ...fetchOptions } = options;
@@ -94,11 +98,15 @@ async function api(path, options = {}) {
     response = await fetch(path, {
       ...fetchOptions,
       headers: {
-        Authorization: `Bearer ${state.token}`,
+        ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}),
         "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        ...(state.session ? { "X-Faraday-CSRF": "1" } : {}),
         ...options.headers,
       },
       cache: "no-store",
+      credentials: "same-origin",
+      redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
@@ -111,6 +119,12 @@ async function api(path, options = {}) {
   if (epoch !== state.epoch)
     throw new Error("The connection changed. Reconnect to load this record.");
   if (!response.ok) {
+    if (response.status === 401 && state.session) {
+      expireSession();
+      throw new Error(
+        "Your company session ended. Sign in again. No request was retried.",
+      );
+    }
     let body = {};
     try {
       body = await response.json();
@@ -185,7 +199,15 @@ const post = (path, body) =>
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 function requireConnection() {
-  if (state.token) return true;
+  if (connected()) return true;
+  if (state.checkingSession) {
+    notify("Checking your company sign-in…");
+    return false;
+  }
+  if (state.sessionIssue) {
+    location.reload();
+    return false;
+  }
   $("#connect-dialog").showModal();
   return false;
 }
@@ -498,7 +520,7 @@ function developerPage() {
         button("Set up model providers", "provider-setup") +
         '<a class="secondary" href="/docs" target="_blank" rel="noreferrer">API reference ↗</a>',
     ) +
-    `<div class="two-col equal"><div>${codeCard("Start Studio", "quickstart", "Set FARADAY_API_TOKEN before starting the server.")}${codeCard("Import local sources", "sources", "Use a source config for committed Git content, document folders or larger ERP exports.")}${codeCard("Check local datasets", "checks", "Validate records, detect prompt overlap and prepare approved feedback.")}</div><div>${codeCard("Run inference", "inference", "Register a reviewed endpoint, then preview or send a prompt. The same limits apply in Studio and the API.")}${codeCard("Compare model endpoints", "compare", "Set credentials on the CLI host. Preview destinations and request limits before approving the comparison.")}${codeCard("Export a lesson set", "export", "The export includes a standalone runtime, reviewed examples and file hashes.")}${codeCard("Use the API", "api", "The CLI and Studio share the same plan store. API requests require the instance token.")}</div></div><p class="inline-note">Local file access, batch evaluations and offline demos use the CLI. Studio and the operator API also support bounded text inference.</p>`
+    `<div class="two-col equal"><div>${codeCard("Start Studio", "quickstart", "Set FARADAY_API_TOKEN before starting the server.")}${codeCard("Import local sources", "sources", "Use a source config for committed Git content, document folders or larger ERP exports.")}${codeCard("Check local datasets", "checks", "Validate records, detect prompt overlap and prepare approved feedback.")}</div><div>${codeCard("Run inference", "inference", "Register a reviewed endpoint, then preview or send a prompt. The same limits apply in Studio and the API.")}${codeCard("Compare model endpoints", "compare", "Set credentials on the CLI host. Preview destinations and request limits before approving the comparison.")}${codeCard("Export a lesson set", "export", "The export includes a standalone runtime, reviewed examples and file hashes.")}${codeCard("Use the API", "api", "The CLI and Studio share the same plan store. CLI requests use the instance token; Studio can use configured company sign-in.")}</div></div><p class="inline-note">Local file access, batch evaluations and offline demos use the CLI. Studio and the operator API also support bounded text inference.</p>`
   );
 }
 function render() {
@@ -515,11 +537,26 @@ function render() {
       : "Cluster writes disabled"
     : "Not connected";
   $("#connection").textContent = state.workspace
-    ? "Connected"
-    : "Not connected";
+    ? state.session?.email || "Connected"
+    : state.checkingSession
+      ? "Connecting…"
+      : "Not connected";
+  $("#connection").title = state.session?.email
+    ? `Signed in as ${state.session.email} · Operator`
+    : "";
+  $("#signout-identity").textContent = state.session?.email
+    ? `Signed in as ${state.session.email}`
+    : "";
   $("#connection").className =
     "connection" + (state.workspace ? " connected" : "");
-  $("#connect").textContent = state.token ? "Disconnect" : "Connect";
+  $("#connect").textContent = state.session
+    ? "Sign out"
+    : state.token
+      ? "Disconnect"
+      : state.sessionIssue
+        ? "Sign in again"
+        : "Connect";
+  $("#connect").disabled = state.checkingSession;
   $("#updated").textContent = state.updated
     ? `Updated ${new Date(state.updated).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`
     : "No data loaded";
@@ -529,7 +566,7 @@ function render() {
     else b.removeAttribute("aria-current");
   });
   const banner = !state.workspace
-    ? `<div class="connection-banner"><span>Connect to load your workspace and manage plans.</span>${button("Connect", "connect")}</div>`
+    ? `<div class="connection-banner" role="status"><span>${esc(state.checkingSession ? "Opening your workspace…" : state.sessionIssue || "Connect to load your workspace and manage plans.")}</span>${state.checkingSession ? '<span class="session-loader" aria-hidden="true"></span>' : button(state.sessionIssue ? "Sign in again" : "Connect", "connect")}</div>`
     : "";
   const errors = state.workspace?.errors.length
     ? `<div class="alert-box">${state.workspace.errors.length} artifacts failed integrity checks. Inspect the local store before using them.</div>`
@@ -648,7 +685,7 @@ function dataPermissions(manifest) {
   return `<details><summary>Data permissions & sources</summary>${kv([
     ["Tenant", esc(policy.tenant)],
     ["Permitted principals", esc(policy.principals.join(", "))],
-  ])}${sources.map((source) => `<div class="file-row"><div><strong>${esc(source.name)}</strong><small>Approved by ${esc(source.policy.approved_by)} · ${esc(source.policy.allowed_uses.join(", "))}</small><p class="hint">${esc(source.policy.rights_ref)}</p></div></div>`).join("")}<p class="hint">These are recorded data-use approvals. This instance uses an operator token; per-user enterprise access control is not enabled.</p></details>`;
+  ])}${sources.map((source) => `<div class="file-row"><div><strong>${esc(source.name)}</strong><small>Approved by ${esc(source.policy.approved_by)} · ${esc(source.policy.allowed_uses.join(", "))}</small><p class="hint">${esc(source.policy.rights_ref)}</p></div></div>`).join("")}<p class="hint">These are recorded data-use approvals. This is a trusted-operator workspace; fine-grained enterprise roles are not enabled.</p></details>`;
 }
 function trainingBudget(plan) {
   if (plan.spec.kind !== "training") return "";
@@ -2551,10 +2588,13 @@ $("#action-form").addEventListener("submit", async (event) => {
     busy(form, false);
   }
 });
-function disconnect() {
+function disconnect(announce = true) {
+  clearTimeout(sessionTimer);
   state.epoch++;
   Object.assign(state, {
     token: "",
+    session: null,
+    sessionIssue: "",
     workspace: null,
     plans: [],
     corrections: [],
@@ -2585,17 +2625,73 @@ function disconnect() {
   $("#snapshot-options").textContent = "";
   $("#file-label").textContent = "Choose a file or paste records below.";
   render();
-  notify("Disconnected. Token and loaded records cleared.");
+  if (announce) notify("Disconnected. Token and loaded records cleared.");
 }
-$("#connect").addEventListener("click", () =>
-  state.token ? disconnect() : $("#connect-dialog").showModal(),
-);
+function expireSession() {
+  disconnect(false);
+  state.sessionIssue =
+    "Your company session ended. Sign in again to reopen your workspace.";
+  render();
+}
+async function connectCompanySession() {
+  const epoch = state.epoch;
+  try {
+    const response = await fetch("/v1/session", {
+      headers: { "X-Requested-With": "XMLHttpRequest" },
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(15000),
+    });
+    if (epoch !== state.epoch) return;
+    if (response.status === 401) {
+      if (response.headers.get("X-Faraday-Authentication") === "company") {
+        state.sessionIssue =
+          "Company sign-in was not accepted. Sign in again to reopen your workspace.";
+      }
+      return;
+    }
+    if (!response.ok)
+      throw new Error(
+        "Company sign-in could not be verified. Try signing in again.",
+      );
+    const session = await response.json();
+    if (epoch !== state.epoch) return;
+    if (session.method !== "cloudflare_access") return;
+    state.session = session;
+    const remaining = session.expires_at * 1000 - Date.now();
+    if (remaining <= 0) {
+      expireSession();
+      return;
+    }
+    sessionTimer = setTimeout(expireSession, Math.min(remaining, 2147483647));
+    await refresh();
+  } catch (error) {
+    if (epoch !== state.epoch) return;
+    disconnect(false);
+    state.sessionIssue =
+      "Could not open your workspace. Sign in again to retry; no work was submitted.";
+  } finally {
+    state.checkingSession = false;
+    render();
+  }
+}
+$("#connect").addEventListener("click", () => {
+  if (state.session) $("#signout-dialog").showModal();
+  else if (state.token) disconnect();
+  else requireConnection();
+});
+$("#confirm-signout").addEventListener("click", () => {
+  disconnect(false);
+  location.assign("/cdn-cgi/access/logout");
+});
 $("#connect-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.target;
   busy(form, true);
   form.querySelector(".form-error").textContent = "";
   state.epoch++;
+  state.session = null;
   state.token = form.elements.token.value;
   form.elements.token.value = "";
   try {
@@ -2849,3 +2945,4 @@ window.addEventListener("hashchange", () => {
 });
 state.page = location.hash.slice(1) || "overview";
 render();
+connectCompanySession();

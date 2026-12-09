@@ -116,6 +116,27 @@
       </footer>
     </div>
     <div id="notice" class="notice" role="status" hidden></div>
+    <dialog id="signout-dialog" aria-labelledby="signout-title">
+      <div class="modal-head">
+        <h2 id="signout-title">Sign out of company access?</h2>
+        <button type="button" data-close class="icon-button" aria-label="Close">
+          ×
+        </button>
+      </div>
+      <p id="signout-identity" class="muted"></p>
+      <p class="muted">
+        This clears the workspace from this tab and ends your Cloudflare Access
+        sessions, including other apps protected by the same company.
+      </p>
+      <div class="modal-actions">
+        <button type="button" data-close class="secondary">
+          Stay signed in
+        </button>
+        <button type="button" id="confirm-signout" class="primary">
+          Sign out
+        </button>
+      </div>
+    </dialog>
     <dialog id="connect-dialog" aria-labelledby="connect-title">
       <form id="connect-form">
         <div class="modal-head">

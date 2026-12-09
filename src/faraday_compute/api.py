@@ -1,15 +1,15 @@
-import secrets
 from pathlib import Path
 from typing import Annotated
 
 import yaml
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
+from .access import OperatorAuthentication
 from .cluster import ClusterProfile, ClusterSetup, check_cluster
 from .config import Settings
 from .decision_api import decision_router
@@ -36,16 +36,18 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         raise RuntimeError("Set FARADAY_API_TOKEN to a random token of at least 32 characters")
     service = service or Service(settings)
     bearer = HTTPBearer(auto_error=False)
+    authentication = OperatorAuthentication(settings)
 
     def authenticate(
+        request: Request,
         credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     ):
-        if credentials is None or not secrets.compare_digest(
-            credentials.credentials.encode(), settings.token.encode()
-        ):
-            raise HTTPException(
-                401, "Bearer token required", headers={"WWW-Authenticate": "Bearer"}
-            )
+        try:
+            return authentication.authenticate(request, credentials)
+        except HTTPException as exc:
+            if authentication.keys is not None:
+                exc.headers = {**(exc.headers or {}), "X-Faraday-Authentication": "company"}
+            raise
 
     api = FastAPI(
         title="Faraday Compute",
@@ -54,6 +56,10 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         dependencies=[Depends(authenticate)],
     )
     api.add_middleware(InferenceBodyLimit)
+
+    @api.get("/v1/session")
+    def session(request: Request):
+        return {**request.state.principal, "tenant": settings.tenant, "role": "operator"}
 
     @api.middleware("http")
     async def studio_headers(request, call_next):
