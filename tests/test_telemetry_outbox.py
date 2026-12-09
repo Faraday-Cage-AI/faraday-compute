@@ -339,11 +339,12 @@ def test_storage_error_and_thread_failure_never_repeat_business_work(config, mon
     stop(c)
 
 
-def test_corrupt_payload_fails_closed_without_sending(config, monkeypatch):
+@pytest.mark.parametrize("payload", [b"private-corrupted-canary", "private-corrupted-canary"])
+def test_corrupt_payload_fails_closed_without_sending(config, monkeypatch, payload):
     c = parked(config, monkeypatch)
     assert c.submit(sample())
     with c._outbox._db:
-        c._outbox._db.execute("UPDATE pending SET payload=?", (b"private-corrupted-canary",))
+        c._outbox._db.execute("UPDATE pending SET payload=?", (payload,))
     stop(c)
     sent = []
     with client(config, sent.append) as resumed:

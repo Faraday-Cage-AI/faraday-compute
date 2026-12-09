@@ -289,7 +289,7 @@ class TraceClient:
     def _outbox_status(self):
         try:
             return self._outbox.stats()
-        except (sqlite3.Error, OSError, ValueError):
+        except (sqlite3.Error, OSError, ValueError, TypeError):
             self._outbox.available = False
             return self._outbox.stats()
 
@@ -389,7 +389,7 @@ class TraceClient:
                     if result == "rejected":
                         self._counts["dropped"] += 1
                         return False
-                except (sqlite3.Error, OSError, ValueError):
+                except (sqlite3.Error, OSError, ValueError, TypeError):
                     self._outbox.available = False
                     self._counts["dropped"] += 1
                     return False
@@ -478,7 +478,7 @@ class TraceClient:
                         self._counts[result] += 1
                     self._condition.notify_all()
                 del row
-        except (sqlite3.Error, OSError, ValueError):
+        except (sqlite3.Error, OSError, ValueError, TypeError):
             self._outbox.available = False
         finally:
             with self._condition:
