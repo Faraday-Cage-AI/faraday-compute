@@ -1,0 +1,65 @@
+{
+  "faraday-compute-web": {
+    "strategy": "Recreate",
+    "replicaCount": 0,
+    "pvc": {
+      "enabled": true,
+      "storage": "5Gi",
+      "mountPath": "/data",
+      "existingVolume": ""
+    },
+    "podSecurityContext": {
+      "runAsNonRoot": true,
+      "runAsUser": 10000,
+      "runAsGroup": 10000,
+      "fsGroup": 10000,
+      "seccompProfile": {"type": "RuntimeDefault"}
+    },
+    "securityContext": {
+      "allowPrivilegeEscalation": false,
+      "readOnlyRootFilesystem": true,
+      "capabilities": {"drop": ["ALL"]}
+    },
+    "initContainerSecurityContext": {
+      "allowPrivilegeEscalation": false,
+      "readOnlyRootFilesystem": true,
+      "capabilities": {"drop": ["ALL"]}
+    },
+    "emptyDir": {
+      "enabled": true,
+      "mountPath": "/tmp",
+      "volumeOptions": {"medium": "Memory", "sizeLimit": "64Mi"}
+    },
+    "ingress": {"enabled": false},
+    "privateIngress": {"enabled": false},
+    "albIngress": {"enabled": false},
+    "customNodePort": {"enabled": false},
+    "networkPolicy": {
+      "isolation": {"enabled": true, "ingress": [], "egress": []}
+    },
+    "health": {
+      "livenessProbe": {"enabled": false},
+      "livenessCommand": {"enabled": false},
+      "readinessProbe": {"enabled": false},
+      "startupProbe": {"enabled": false},
+      "overrides": {
+        "probes": {
+          "readinessProbe": {
+            "exec": {"command": ["faraday", "host", "check"]},
+            "initialDelaySeconds": 5,
+            "periodSeconds": 10,
+            "timeoutSeconds": 5,
+            "failureThreshold": 3
+          },
+          "livenessProbe": {
+            "exec": {"command": ["faraday", "host", "check"]},
+            "initialDelaySeconds": 30,
+            "periodSeconds": 30,
+            "timeoutSeconds": 5,
+            "failureThreshold": 3
+          }
+        }
+      }
+    }
+  }
+}

@@ -110,6 +110,9 @@ at `/data`, set fsGroup 10000, mount the token read-only and use the exec probe
 an object-storage FUSE/NFS mount. Maintain retention on the volume and test its
 restore procedure before customer data is admitted.
 
+The [Porter deployment guide](porter-hosting.md) reuses an existing cluster and
+registry, with staged rollout, explicit exec probes and no public ingress.
+
 Cloudflare can provide private access/TLS, but its Workers runtime cannot directly
 host this Python/filesystem operator. Cloudflare Container disk is ephemeral by
 default; point-in-time snapshots are not a replacement for durable acknowledged

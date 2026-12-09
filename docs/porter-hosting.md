@@ -1,0 +1,114 @@
+# Use an existing Porter cluster
+
+Build the CPU operator and push it to the project's existing registry. This uses
+Porter authentication and its linked AWS account. It does not require installing
+Porter's GitHub app or creating another cluster. See Porter's
+[container deployment guide](https://docs.porter.run/applications/deploy/deploy-from-docker-registry).
+
+The configuration here starts with **zero replicas and no ingress**. It is an
+internal operator deployment, not a customer-ready service. GPU workers, training
+jobs, inference credentials and private browser access are separate setup steps.
+
+## Build and push
+
+Use a clean checkout of the reviewed revision. Authenticate with the existing
+Porter account, select its project and cluster, and list its linked registries:
+
+```sh
+porter auth login
+porter registry list --project "$PORTER_PROJECT_ID"
+docker buildx build --platform linux/amd64 --load \
+  -f deploy/operator.Dockerfile -t "faraday-compute:$COMPUTE_REVISION" .
+python3 scripts/operator_smoke.py "faraday-compute:$COMPUTE_REVISION"
+porter registry push "faraday-compute:$COMPUTE_REVISION" \
+  --project "$PORTER_PROJECT_ID" --registry "$PORTER_REGISTRY_ID" \
+  --dest "faraday-compute:$COMPUTE_REVISION" --json
+```
+
+Set `COMPUTE_REVISION` to the checked-out commit, not a mutable tag. Verify the
+target nodes' architecture first; the example targets x86 AWS nodes. Explicit
+Buildx platform selection avoids a legacy Docker builder platform mismatch on
+Apple Silicon. Record the pushed image digest and verify it with
+`porter registry image list faraday-compute` before deployment.
+
+## Stage and inspect
+
+Use Porter's `create_app` tool with the existing project, cluster and deployment
+target, the pushed `image.repository` and `image.tag`, and no source/build fields.
+The app name is `faraday-compute`, with one web service named `web`:
+
+| Setting | Value |
+| --- | --- |
+| Start command | Empty, preserving the image's `faraday host run` default |
+| Port | 8080 |
+| Instances while staging | 0 |
+| CPU request / limit | 0.25 / 1 core |
+| Memory request / limit | 512 / 1024 MB |
+| Automatic rollback | Disabled; review recovery before upgrades |
+| Porter health-check source | `none`; the overrides define exec probes |
+
+Supply [`deploy/porter/helm-overrides.json`](../deploy/porter/helm-overrides.json)
+as base64-encoded JSON in `helm_overrides`. The top-level key must match
+`<app-name>-<service-name>`. Set `FARADAY_TENANT=faraday`,
+`FARADAY_APPLY_ENABLED=false`, and `AWS_EC2_METADATA_DISABLED=true` as variables.
+Generate a dedicated random token of at least 32 characters and supply
+`FARADAY_API_TOKEN` through Porter's secret field. Keep a protected copy outside
+the repository. Never put it in overrides, command arguments, URLs or receipts.
+
+Inspect the rendered manifests before starting the service. `porter app manifests`
+can include secret values: capture it privately and redact Secret data before
+displaying or sharing it. Confirm:
+
+- No Ingress, NodePort or public load balancer service; the service is ClusterIP.
+- Zero replicas while staging, `Recreate` updates, uid/gid and fsGroup 10000.
+- Read-only root filesystem, dropped capabilities, no privilege escalation,
+  and the only writable mounts are the persistent `/data` and bounded `/tmp`.
+- `/data` is a ReadWriteOnce block-backed claim. The template uses the cluster's
+  default StorageClass; verify that class before admitting any customer data.
+- Readiness and liveness execute `faraday host check`. HTTP `/healthz` requires
+  authentication and is not an anonymous Kubernetes probe.
+- NetworkPolicy denies ingress and egress. Verify that the cluster enforces it.
+
+On the initial Porter deployment, specifying an advanced health-check `command`
+through the tool still rendered HTTP probes with a null path. Explicit Helm exec
+probes fixed this; check the actual Deployment, not just the Porter service summary.
+Porter also defaulted an empty load-balancer list to `public_lb`; the explicit
+ingress overrides prevented creation of a public route. Retain these overrides.
+
+Once the manifests are correct, change `replicaCount` to 1 in a reviewed copy and
+set the service's `instances` to 1. Validate with `update_application(dry_run=true)`
+before applying it. Verify the actual pod image, exec probes, filesystem, security
+context and bound claim after rollout. Keep the whole override object on updates.
+
+```sh
+porter app run faraday-compute --existing_pod \
+  --container faraday-compute-web --wait -- faraday host check
+```
+
+Inspect available pod slots as well as CPU and RAM before rollout. The first live
+deployment needed another small application node even though CPU was available:
+the existing nodes had reached their pod limit. An existing cluster's autoscaler
+can therefore add billable instances. Resource limits are not a billing cap.
+
+## Access and recovery still need qualification
+
+No public ingress is installed. Use an approved private gateway or VPN before
+giving people a Studio URL; the domain Porter displays is not proof of a working
+route. Configure only the necessary NetworkPolicy ingress and egress when that
+path and approved provider destinations are ready. Do not enable internet access
+as a shortcut. The default deployment has no model credentials and no GPU workers.
+
+The chart-created PVC does not establish encryption, a `Retain` reclaim policy,
+independent ownership, backups, or recovery from volume loss. A cluster administrator
+must verify those properties. For customer use, prefer an independently managed,
+encrypted EBS claim with retention and set `pvc.existingVolume` to its name. Do not
+delete the app or its data claim while relying on a chart-created volume.
+Do not substitute the EFS add-on for the operator's block filesystem.
+
+Follow the [offline backup and restore procedure](hosting.md#back-up-and-recover).
+Stop every writer, copy the verified snapshot to encrypted off-host storage, and
+restore onto a fresh cloud volume. Observe the schedule and failure alerts before
+claiming automated recovery. A healthy replacement pod proves restart persistence,
+not recovery from losing the disk. Porter's CLI may provide read-only Kubernetes
+access even to a project admin; app deployment permissions do not establish direct
+StorageClass/PV administration rights.
