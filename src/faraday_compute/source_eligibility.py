@@ -5,6 +5,7 @@ import re
 import sqlite3
 from uuid import UUID
 
+from . import comparison_traces
 from .portable_runtime import content_digest
 from .source_data import SourceStore, jsonl, sha
 from .store import Conflict, Store, now
@@ -19,6 +20,7 @@ class SourceEligibility:
     def __init__(self, settings, store=None):
         self.tenant = settings.tenant
         self.store = store or Store(settings.data_dir)
+        comparison_traces.initialize(self.store)
         self.artifacts = SourceStore(settings.data_dir / settings.tenant / "sources")
 
     @staticmethod
@@ -80,7 +82,7 @@ class SourceEligibility:
         states, expiry = [], []
         for identifier in identifiers:
             row = db.execute(
-                "SELECT status,expires_at FROM traces WHERE id=?", (identifier,)
+                "SELECT status,expires_at,body FROM traces WHERE id=?", (identifier,)
             ).fetchone()
             state = (
                 "missing"
@@ -93,13 +95,17 @@ class SourceEligibility:
                 if row["status"] == "approved"
                 else "not_approved"
             )
+            if state == "approved" and comparison_traces.inspect(db, json.loads(row["body"])):
+                state = "evaluation_evidence"
             states.append({"id": identifier, "state": state})
             if row is not None:
                 expiry.append(row["expires_at"])
         if any(item["state"] != "approved" for item in states):
             return self._result(
                 "blocked",
-                "Source traces were withdrawn, expired or are no longer approved. "
+                comparison_traces.BOUNDARY
+                if any(item["state"] == "evaluation_evidence" for item in states)
+                else "Source traces were withdrawn, expired or are no longer approved. "
                 "Choose new reviewed data before using this copy.",
                 traces=states,
                 expires_at=min(expiry) if expiry else None,

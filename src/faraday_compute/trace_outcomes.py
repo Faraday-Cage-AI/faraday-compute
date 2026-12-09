@@ -78,7 +78,7 @@ class TraceOutcomes:
             ).fetchone()
             if row is None:
                 raise KeyError(outcome.trace_id)
-            parent = self.traces._record(row)
+            parent = self.traces._record(row, db=db)
             if parent["status"] in {"expired", "revoked"}:
                 raise Conflict("This trace no longer accepts outcomes")
             capture = TraceCapture.model_validate(parent["body"])

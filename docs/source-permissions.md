@@ -29,6 +29,13 @@ administrator from copying files or deploying directly with other tools.
 
 ## What happens after withdrawal
 
+Comparison provenance is another managed-use gate. A trace request recorded in a
+workflow dev/test comparison is evaluation evidence, including historical captures
+approved before this gate existed. New trace exports and new uses of environments
+linked to those captures are blocked. The trace detail and source check explain the
+reason. Capture hashes, approval history and already-created files remain intact;
+external copies and already-trained models still need separate review.
+
 Studio disables new-use controls and explains the source issue. Drafts show what
 needs attention. A benchmark records `source_permission_blocked` and stops before
 the next request authorization, keeping prior responses and budget accounting.

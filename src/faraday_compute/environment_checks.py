@@ -5,6 +5,11 @@ from .source_eligibility import SourceBlocked
 from .store import Conflict
 
 MESSAGES = {
+    "capture_policy_mismatch": (
+        "The endpoint's trace policy does not match this environment's data approval.",
+        "Use an endpoint with capture disabled or an explicitly reviewed matching project, "
+        "data origin and source-use policy. Preview again before running.",
+    ),
     "native_tools": (
         "Register native tool support and a template reference.",
         "Use a reviewed endpoint that supports native tools, or preview JSON actions.",

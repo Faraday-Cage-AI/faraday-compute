@@ -50,12 +50,12 @@ async function refreshTraceData() {
 function traceTable() {
   const items = filtered(
     state.traces.items,
-    (r) => `${r.body.workflow} ${r.body.operation || ""} ${r.project} ${r.body.source_kind} ${r.body.source_ref} ${r.body.context?.trace_id || ""} ${r.status}`,
+    (r) => `${r.body.workflow} ${r.body.operation || ""} ${r.project} ${r.body.source_kind} ${r.body.source_ref} ${r.body.context?.trace_id || ""} ${r.status} ${r.comparison ? "comparison evaluation " + (r.comparison.split || "") : ""}`,
   );
   const rows = items
     .map(
       (r) =>
-        `<tr><td><button class="row-button" data-action="trace-open" data-id="${esc(r.id)}">${esc(r.body.operation || r.body.workflow)}</button><small class="subtext">${r.body.operation ? esc(r.body.workflow) + " · " : ""}${esc(r.project)} · ${esc(short(r.trace_id))}</small></td><td>${esc(r.body.source_kind)}<small class="subtext">${esc(r.body.model || "No model recorded")}</small></td><td>${badge(r.status)} ${badge(r.body.evidence_kind)}</td><td>${date(r.created_at)}<small class="subtext">Expires ${date(r.expires_at)}</small></td><td>${button(r.status === "pending" ? "Review trace" : "Open trace", "trace-open", `data-id="${esc(r.id)}"`, "text-button")}</td></tr>`,
+        `<tr><td><button class="row-button" data-action="trace-open" data-id="${esc(r.id)}">${esc(r.body.operation || r.body.workflow)}</button><small class="subtext">${r.body.operation ? esc(r.body.workflow) + " · " : ""}${esc(r.project)} · ${esc(short(r.trace_id))}</small></td><td>${esc(r.body.source_kind)}<small class="subtext">${esc(r.body.model || "No model recorded")}</small></td><td>${badge(r.status)} ${badge(r.body.evidence_kind)} ${r.comparison ? badge(r.comparison.split === "test" ? "Test comparison" : r.comparison.split === "dev" ? "Development comparison" : "Provenance unavailable", "warn") : ""}</td><td>${date(r.created_at)}<small class="subtext">Expires ${date(r.expires_at)}</small></td><td>${button(r.status === "pending" && !r.comparison ? "Review trace" : "Open trace", "trace-open", `data-id="${esc(r.id)}"`, "text-button")}</td></tr>`,
     )
     .join("");
   return rows
@@ -89,7 +89,7 @@ function tracesPage() {
       ? `<p class="alert-box">${state.traces.errors.length} traces failed integrity checks and were excluded. Ask the operator to inspect the store.</p>`
       : "") +
     `<section class="trace-intro"><div><span class="eyebrow">FROM WORK TO TRAINING DATA</span><h2>A recorded answer is a starting point.</h2><p>Review the request and tool results, write the right answer, then build a training and evaluation environment.</p></div><ol><li><strong>Capture</strong><span>Metadata first. Content needs permission.</span></li><li><strong>Review</strong><span>Approve a specific answer and business group.</span></li><li><strong>Build</strong><span>Prepare separate training and test sets.</span></li></ol></section>` +
-    `<div class="stats trace-stats">${stat("Needs review", state.traces.items.filter((r) => r.status === "pending").length, "Captured, not approved", "reviews")}${stat("Approved", state.traces.items.filter((r) => r.status === "approved").length, "Reviewed answers", "evals")}${stat("Metadata only", state.traces.items.filter((r) => r.status === "metadata_only").length, "No request or response content", "data")}</div>` +
+    `<div class="stats trace-stats">${stat("Needs review", state.traces.items.filter((r) => r.status === "pending" && !r.comparison).length, "Captured, not approved", "reviews")}${stat("Approved", state.traces.items.filter((r) => r.status === "approved" && !r.comparison).length, "Reviewed answers", "evals")}${stat("Metadata only", state.traces.items.filter((r) => r.status === "metadata_only").length, "No request or response content", "data")}</div>` +
     panel(
       "Recorded work",
       `<div class="trace-filter">${filterControl("Filter by operation, workflow or project")}</div><div id="filtered-table">${traceTable()}</div>` +
@@ -281,13 +281,21 @@ function traceToolSteps(calls) {
   return `<section class="trace-tool-steps"><h3>Recorded tool steps <span class="muted">· ${calls.length}</span></h3><p class="hint">Selected arguments and returned results, in recorded order.</p>${calls.map((call, index) => `<details class="trace-tool-step" ${calls.length === 1 ? "open" : ""}><summary><span class="trace-tool-number">${index + 1}</span><code>${esc(call.name)}</code><span class="trace-tool-result">Recorded result</span></summary><div class="trace-tool-body"><p>${esc(call.description)}</p><div class="trace-content"><section><h4>Arguments</h4><pre class="code">${esc(json(call.arguments))}</pre></section><section><h4>Result</h4><pre class="code">${esc(json(call.result))}</pre></section></div></div></details>`).join("")}</section>`;
 }
 
+function traceComparisonSource(record) {
+  const source = record.comparison;
+  if (!source) return "";
+  const verified = source.state === "evaluation";
+  const title = !verified ? "Comparison provenance needs attention" : source.split === "test" ? "Kept out of training: test comparison" : "Kept out of training: development comparison";
+  return `<section class="method-note comparison-trace-source"><strong>${esc(title)}</strong><p>${esc(source.reason)}</p>${verified ? button("Open comparison report", "env-report", `data-id="${esc(source.run_id)}"`, "text-button") : ""}<p class="hint">You can inspect or withdraw this capture. Training approval and managed exports are blocked. Existing downloaded copies need separate review.</p></section>`;
+}
+
 async function showTrace(id) {
   const r = await api(`/v1/traces/${id}`),
     c = r.body.content;
   state.selected = { type: "trace", record: r };
   const actionable = r.status === "pending";
   const canApprove =
-    actionable && r.body.outcome === "completed" && !r.redactions && c?.input;
+    actionable && !r.comparison && r.body.outcome === "completed" && !r.redactions && c?.input;
   showDetail(
     r.body.operation || r.body.workflow,
     "TRACE REVIEW",
@@ -307,6 +315,7 @@ async function showTrace(id) {
         ],
         ["Expires", esc(timestamp(r.expires_at))],
       ]) +
+      traceComparisonSource(r) +
       traceLinkCard(r) +
       (c
         ? `<div class="trace-content"><section><h3>Request</h3><pre class="trace-text">${esc(c.input || "Not captured")}</pre></section><section><h3>Recorded answer</h3><pre class="trace-text">${esc(c.output || "Not captured")}</pre></section></div>${traceToolSteps(c.calls)}`
@@ -318,7 +327,7 @@ async function showTrace(id) {
         ? `<h3>${r.status === "approved" ? "Reviewed answer" : "Review"}</h3>${r.review.expected ? `<pre class="trace-text">${esc(r.review.expected)}</pre>` : ""}<p class="hint">${esc(r.review.actor)} · ${esc(r.review.review_ref)}</p>`
         : "") +
       traceOutcomes(r) +
-      (actionable && !canApprove
+      (actionable && !canApprove && !r.comparison
         ? '<p class="hint">Approval requires a complete, sanitized capture with request content. You can reject this example or submit a new capture.</p>'
         : "") +
       `<div class="button-row">${canApprove ? button("Write reviewed answer", "trace-review", 'data-decision="approve"', "primary") : ""}${actionable ? button("Reject example", "trace-review", 'data-decision="reject"') : ""}${!["revoked", "expired"].includes(r.status) ? button("Withdraw trace", "trace-impact", `data-id="${r.id}"`, "text-button") : ""}</div>` +
@@ -649,7 +658,7 @@ function revokeTrace() {
 function approvedTraceExamples() {
   return state.traces.items.filter(
     (r) =>
-      r.status === "approved" &&
+      r.status === "approved" && !r.comparison &&
       ["training", "evaluation"].every((use) =>
         r.body.consent?.policy.allowed_uses.includes(use),
       ),
