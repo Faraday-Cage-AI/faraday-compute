@@ -22,7 +22,8 @@ def javascript(expression, fields):
     generator = r"""
 const fs = require('fs'), vm = require('vm');
 const params = JSON.parse(fs.readFileSync(0, 'utf8'));
-const source = fs.readFileSync('src/faraday_compute/studio/trace-otel.js', 'utf8');
+const source = fs.readFileSync('src/faraday_compute/studio/trace-otel.js', 'utf8') + '\n' +
+    fs.readFileSync('src/faraday_compute/studio/trace-otel-node.js', 'utf8');
 process.stdout.write(vm.runInNewContext(source + '\n' + params.expression, {
   fields:params.fields, document:{addEventListener:()=>{}},
 }));

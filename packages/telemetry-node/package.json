@@ -1,0 +1,21 @@
+{
+  "name": "@faraday-compute/telemetry",
+  "version": "0.1.0",
+  "description": "Explicit, governed OpenTelemetry capture for Faraday Compute",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": { "node": ">=22.15.0" },
+  "exports": { ".": { "types": "./src/index.d.ts", "default": "./src/index.js" } },
+  "files": ["src", "README.md", "LICENSE"],
+  "repository": { "type": "git", "url": "https://github.com/Faraday-Cage-AI/faraday-compute.git", "directory": "packages/telemetry-node" },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "typecheck": "tsc --noEmit --strict --module nodenext --target es2022 test/types.ts"
+  },
+  "devDependencies": {
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/core": "3.1.2",
+    "@opentelemetry/sdk-trace": "3.1.2",
+    "typescript": "7.0.2"
+  }
+}

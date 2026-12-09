@@ -76,17 +76,33 @@ jobs:
           print(f"Verified {len(cases)} training integration cases with no skips")
           PY
   test:
+    name: test (${{ matrix.python }})
     runs-on: ubuntu-latest
     env:
       UV_PYTHON: ${{ matrix.python }}
     strategy:
       matrix:
         python: ["3.11", "3.12", "3.13"]
+        include:
+          - python: "3.11"
+            node: "22"
+          - python: "3.12"
+            node: "24"
+          - python: "3.13"
+            node: "24"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: packages/telemetry-node/package-lock.json
+      - run: npm ci --prefix packages/telemetry-node --ignore-scripts
+      - run: npm test --prefix packages/telemetry-node
+      - run: npm run typecheck --prefix packages/telemetry-node
       - run: python -m pip install uv==0.9.18
       - run: uv sync --locked --dev
       - run: uv run ruff check .
@@ -101,6 +117,7 @@ jobs:
       - run: node --check src/faraday_compute/studio/traces.js
       - run: node --check src/faraday_compute/studio/trace-links.js
       - run: node --check src/faraday_compute/studio/trace-otel.js
+      - run: node --check src/faraday_compute/studio/trace-otel-node.js
       - run: node --check src/faraday_compute/studio/trace-outcomes.js
       - run: node --check src/faraday_compute/studio/trace-credentials.js
       - run: node --check src/faraday_compute/studio/training-drafts.js

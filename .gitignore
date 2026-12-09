@@ -17,3 +17,5 @@ dist/
 kubeconfig*
 *.tfstate*
 .terraform/
+node_modules/
+*.tgz

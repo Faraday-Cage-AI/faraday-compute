@@ -42,8 +42,9 @@ adds bounded background delivery for sync, async and streaming code.
 Use **Add application** to issue an expiring, write-only credential for one workload,
 with capture limits, explicit content permissions and revocation.
 [Application access and network setup](docs/application-access.md).
-Already use OpenTelemetry? The optional [Python span exporter](docs/opentelemetry.md)
-selects existing operations and preserves parent links. Studio provides editable
+Already use OpenTelemetry? The [Python](docs/opentelemetry.md) and
+[Node.js](docs/opentelemetry-node.md) exporters select existing operations and
+preserve parent links across services. Studio provides editable
 setup with timing-only capture by default and explicit consent for selected text.
 [Capture API, CLI and retention boundaries](docs/trace-inbox.md).
 
@@ -263,6 +264,7 @@ A deletion request and observed deletion are recorded separately.
 ## Development
 
 ```bash
+npm ci --prefix packages/telemetry-node --ignore-scripts
 make check
 uv build
 # Optional: install the training stack and run real tiny-model CPU smoke tests.
