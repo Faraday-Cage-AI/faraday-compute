@@ -37,6 +37,7 @@ def test_real_trl_training_on_tiny_local_model(tmp_path, method):
     from tokenizers.pre_tokenizers import Whitespace
     from transformers import GPT2Config, GPT2LMHeadModel, PreTrainedTokenizerFast
 
+    from faraday_compute.model_snapshot import inspect_model
     from faraday_compute.training import train
 
     base = tmp_path / "base"
@@ -73,6 +74,7 @@ def test_real_trl_training_on_tiny_local_model(tmp_path, method):
     config = {
         "method": method,
         "base_model_path": str(base),
+        "base_model_sha256": inspect_model(base)["sha256"],
         "dataset_path": str(path),
         "dataset_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         "output_path": str(tmp_path / "output"),
@@ -87,6 +89,7 @@ def test_real_trl_training_on_tiny_local_model(tmp_path, method):
         config.update(feedback_origin="synthetic", feedback_ref="local randomized CPU smoke test")
     report = train(config)
     assert report["steps"] == 2 and math.isfinite(report["training_loss"])
+    assert report["base_model_sha256"] == config["base_model_sha256"]
     assert (tmp_path / "output/merged/config.json").exists()
     assert (tmp_path / "output/adapter/adapter_model.safetensors").exists()
     with pytest.raises(ValueError, match="empty"):

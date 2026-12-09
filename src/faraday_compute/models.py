@@ -71,6 +71,7 @@ class TrainingSpec(Workload):
     method: TrainingMethod = "sft"
     base_model_pvc: KubeName
     base_model_path: str = Field(pattern=r"^/models(?:/[a-zA-Z0-9_-][a-zA-Z0-9._-]*)+$")
+    base_model_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     dataset_pvc: KubeName
     dataset_path: str = Field(pattern=r"^/datasets(?:/[a-zA-Z0-9_-][a-zA-Z0-9._-]*)+$")
     dataset_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")

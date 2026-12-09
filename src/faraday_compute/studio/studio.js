@@ -785,8 +785,36 @@ async function inspectPlan(id) {
   showDetail(
     p.spec.name,
     `${p.spec.kind} plan`,
-    `${badge(p.status)}${learningDraftPlanProvenance(p)}${trainingBudget(p)}${kv([["Plan ID", `<span class="mono">${p.id}</span>`], ["Cluster context", esc(p.target_context || "Not configured")], ["Namespace", `<span class="mono">${esc(p.namespace)}</span>`], ["Digest", `<span class="mono">${p.digest}</span>`], ["Created", esc(timestamp(p.created_at))], ...(p.endpoint ? [["Planned endpoint", `<span class="mono">${esc(p.endpoint)}</span>`]] : [])])}<div class="button-row">${button("Check live status", "observe-plan")}${p.spec.kind === "evaluation" ? button("Collect results", "results-plan") : ""}${button("Audit trail", "events-plan")}${button("Download YAML", "yaml-plan")}${button("Foundation YAML", "foundation-plan")}${button("Prepare storage", "prepare-plan")}</div><div id="plan-output" class="detail-section" aria-live="polite"></div><details><summary>Configuration</summary><pre class="code">${esc(json(p.spec))}</pre></details><details><summary>Kubernetes manifest (${p.manifests.length} resources)</summary><pre class="code">${esc(json(p.manifests))}</pre></details><div class="detail-actions">${p.status === "draft" ? button("Review and approve", "approve-plan", "", "primary") : ""}${p.status === "approved" ? button("Submit to cluster", "apply-plan", writable ? "" : 'disabled title="Cluster writes are disabled"', "primary") : ""}${button("Delete namespace", "delete-plan", writable ? "" : 'disabled title="Cluster writes are disabled"', "danger")}</div>${!writable ? '<p class="inline-note">Cluster writes are disabled on this instance. Approval saves a decision; it does not start the workload.</p>' : ""}`,
+    `${badge(p.status)}${learningDraftPlanProvenance(p)}${trainingBudget(p)}${kv([["Plan ID", `<span class="mono">${p.id}</span>`], ["Cluster context", esc(p.target_context || "Not configured")], ["Namespace", `<span class="mono">${esc(p.namespace)}</span>`], ["Digest", `<span class="mono">${p.digest}</span>`], ["Created", esc(timestamp(p.created_at))], ...(p.endpoint ? [["Planned endpoint", `<span class="mono">${esc(p.endpoint)}</span>`]] : [])])}<div class="button-row">${button("Check live status", "observe-plan")}${p.spec.kind === "evaluation" ? button("Collect results", "results-plan") : ""}${button("Audit trail", "events-plan")}${button("Download YAML", "yaml-plan")}${button("Foundation YAML", "foundation-plan")}${button("Prepare storage", "prepare-plan")}${p.spec.kind === "training" && p.provenance?.source ? button("Stage inputs", "training-inputs", "", "primary") : ""}</div><div id="plan-output" class="detail-section" aria-live="polite"></div><details><summary>Configuration</summary><pre class="code">${esc(json(p.spec))}</pre></details><details><summary>Kubernetes manifest (${p.manifests.length} resources)</summary><pre class="code">${esc(json(p.manifests))}</pre></details><div class="detail-actions">${p.status === "draft" ? button("Review and approve", "approve-plan", "", "primary") : ""}${p.status === "approved" ? button("Submit to cluster", "apply-plan", writable ? "" : 'disabled title="Cluster writes are disabled"', "primary") : ""}${button("Delete namespace", "delete-plan", writable ? "" : 'disabled title="Cluster writes are disabled"', "danger")}</div>${!writable ? '<p class="inline-note">Cluster writes are disabled on this instance. Approval saves a decision; it does not start the workload.</p>' : ""}`,
   );
+}
+async function showTrainingInputs() {
+  const id = state.selected.id, epoch = state.epoch;
+  const r = await api(`/v1/plans/${id}/training-inputs`);
+  if (state.epoch !== epoch || state.selected?.id !== id || !$("#plan-output")) return;
+  const reward = r.volumes.some((v) => v.role === "reward");
+  const args = [r.filename, `--expected-plan-digest ${r.plan_digest}`, "--model-volume /mnt/model", "--data-volume /mnt/data"];
+  if (reward) args.push("--reward-volume /mnt/reward");
+  if (!r.model_sha256) args.push("--model-digest MODEL_SHA256");
+  const common = args.join(" \\\n  ");
+  const stage = `faraday train stage ${common} \\\n  --model-source /approved/model${reward ? " \\\n  --reward-source /approved/reward" : ""}`;
+  const verify = `faraday train verify-inputs ${common}`;
+  showDetail("Prepare training inputs", state.selected.record.spec.name, `
+    <div class="section-title">${badge("local staging")}${button("Back to job plan", "plan", `data-id="${esc(id)}"`, "text-button")}</div>
+    <p class="muted">Use mounted volumes on your private staging host. Faraday copies the selected model and training partition into the paths this job expects.</p>
+    <div class="learning-progress input-progress">
+      <div><span class="eyebrow">01 · Download</span><h3>Training data only</h3><p>${r.source.counts.train.toLocaleString()} examples · ${esc(r.source.evidence_kind)}</p><small>Development and test examples stay out of this package.</small></div>
+      <div><span class="eyebrow">02 · Copy</span><h3>${r.model_sha256 ? "Model hash pinned" : "Pin your model first"}</h3><p>${r.model_sha256 ? "Every file must match the snapshot in this plan." : "Inspect the model locally, then add its hash to a new job plan."}</p><small>Existing matching files are reused. Different files are never overwritten.</small></div>
+      <div><span class="eyebrow">03 · Verify</span><h3>Check mounted inputs</h3><p>Recheck the files before submitting.</p><small>Local verification does not establish cluster readiness.</small></div>
+    </div>
+    <div class="button-row">${button("Download training inputs", "download-training-inputs", "", "primary")}</div>
+    ${!r.model_sha256 ? '<div class="method-note"><strong>This plan does not pin a model snapshot.</strong><p>Run <code>faraday train inspect-model /approved/model</code>. Add the returned hash as <code>base_model_sha256</code> in a new job plan for runtime verification. For local staging with this plan, replace <code>MODEL_SHA256</code> below.</p></div>' : ""}
+    <div class="section-title"><h3>Mount these volumes</h3></div><div class="table-wrap"><table class="input-volumes"><thead><tr><th>Input</th><th>Volume</th><th>Path inside the job</th></tr></thead><tbody>${r.volumes.map((v) => `<tr><td>${esc(labelStatus(v.role))}</td><td><code>${esc(v.pvc)}</code></td><td><code>${esc(v.path)}</code></td></tr>`).join("")}</tbody></table></div>
+    <p class="hint">Replace /mnt/model and /mnt/data with the volume roots on your staging host${reward ? ", and /mnt/reward with the reward volume" : ""}. Run as the workload user or grant UID/GID 10000 read access. Keep the separate output volume writable.</p>
+    <div class="section-title"><h3>Copy and verify</h3></div><pre class="code">${esc(stage)}</pre>
+    <details><summary>Recheck without copying</summary><pre class="code">${esc(verify)}</pre></details>
+    <p class="inline-note">The package contains private training data. Apply its source retention policy to downloaded and staged copies. No volume is created and no job is started by downloading it.</p>`);
+  $("#detail-dialog").scrollTop = 0;
 }
 async function inspectCorrection(id) {
   const c = await api(`/v1/learning/corrections/${id}`);
@@ -1523,6 +1551,7 @@ const planLabels = {
   method: "Training method",
   base_model_pvc: "Base model volume (PVC)",
   base_model_path: "Base model path",
+  base_model_sha256: "Base model snapshot SHA-256",
   output_pvc: "Output volume (PVC)",
   max_steps: "Maximum training steps",
   max_length: "Sequence length",
@@ -1691,6 +1720,8 @@ function newPlan(kind, method = "sft", datasetId = "", learningDraft = null) {
       hint:
         key === "image"
           ? "Use a real image pinned by its SHA-256 digest."
+          : key === "base_model_sha256"
+            ? "Run faraday train inspect-model on your local model. Pin its hash to verify every file before training."
           : key === "dataset_sha256"
             ? "Hash of the exact dataset file mounted in the cluster."
             : key === "api_key_secret"
@@ -2537,6 +2568,13 @@ document.addEventListener("click", async (event) => {
     if (action === "scorecard") await inspectScorecard(b.dataset.id);
     if (action === "new-profile") newProfile();
     if (action === "prepare-plan") preparePlan();
+    if (action === "training-inputs") await showTrainingInputs();
+    if (action === "download-training-inputs") {
+      const id = state.selected.id, epoch = state.epoch;
+      const blob = await api(`/v1/plans/${id}/training-inputs/download`, { blob: true });
+      if (state.epoch === epoch && state.selected?.id === id)
+        saveBlob(blob, `${id}-inputs.zip`);
+    }
     if (action === "cluster-check") {
       const r = await api("/v1/cluster/check");
       if ($("#cluster-output"))

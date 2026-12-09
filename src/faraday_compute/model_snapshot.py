@@ -1,0 +1,67 @@
+"""Streaming identity for a local, offline Transformers safetensors snapshot."""
+
+import hashlib
+import os
+import re
+import stat
+from pathlib import Path
+
+from .source_data import encode, sha
+
+MAX_FILES = 4096
+MAX_BYTES = 4 * 1024**4
+
+
+def regular_digest(path: Path) -> tuple[str, int]:
+    # O_NOFOLLOW also closes the final-component link race during a scan or copy.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
+        before = os.fstat(handle.fileno())
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError("Model inputs must be regular files")
+        digest = hashlib.file_digest(handle, "sha256").hexdigest()
+        after = os.fstat(handle.fileno())
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise ValueError("Model changed while it was being read; retry with a stable snapshot")
+    return digest, after.st_size
+
+
+def plain_path(path: Path) -> Path:
+    """Require an explicit path without links, including existing ancestor components."""
+    path = Path(os.path.abspath(path.expanduser()))
+    if any(p.is_symlink() for p in (path, *path.parents)):
+        raise ValueError("Use real directories and files, not symbolic links")
+    return path
+
+
+def inspect_model(directory: Path, expected: str | None = None) -> dict:
+    directory = plain_path(directory)
+    if not directory.is_dir():
+        raise ValueError("Choose a complete local model directory")
+    files, total = {}, 0
+    for root, dirs, names in os.walk(directory, followlinks=False):
+        for name in [*dirs, *names]:
+            if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9._-]*", name):
+                raise ValueError("Model snapshot contains an unsupported filename")
+            if (Path(root) / name).is_symlink():
+                raise ValueError("Model snapshots cannot contain symbolic links")
+        for name in sorted(names):
+            if len(files) >= MAX_FILES:
+                raise ValueError("Model snapshot exceeds 4096 files")
+            path = Path(root) / name
+            digest, size = regular_digest(path)
+            total += size
+            if total > MAX_BYTES:
+                raise ValueError("Model snapshot exceeds 4 TiB")
+            files[path.relative_to(directory).as_posix()] = {"sha256": digest, "bytes": size}
+    names = set(files)
+    if (
+        not {"config.json", "tokenizer_config.json"} <= names
+        or not names & {"tokenizer.json", "tokenizer.model", "spiece.model", "vocab.json"}
+        or not any("/" not in name and name.endswith(".safetensors") for name in names)
+    ):
+        raise ValueError("Use a complete model with config, tokenizer and safetensors weights")
+    body = {"schema_version": 1, "format": "transformers-safetensors", "files": files}
+    digest = sha(encode(body))
+    if expected is not None and digest != expected:
+        raise ValueError("Base model SHA-256 mismatch; use the exact reviewed snapshot")
+    return {**body, "sha256": digest, "file_count": len(files), "bytes": total}

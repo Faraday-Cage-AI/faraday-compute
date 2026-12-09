@@ -10,8 +10,11 @@ import yaml
 
 from .cli_support import handled, output
 from .config import Settings
+from .model_snapshot import inspect_model
+from .service import Service
 from .training_draft_models import TrainingDraftCreate, TrainingDraftPlan, TrainingDraftUpdate
 from .training_drafts import TrainingDrafts
+from .training_inputs import TrainingInputs, stage_inputs
 
 train = typer.Typer(help="Save learning drafts, then prepare unapproved training job plans.")
 
@@ -81,3 +84,87 @@ def plan(identifier: UUID, file: Path, expected_digest: str = typer.Option(...))
 def events(identifier: UUID):
     """Read revision history and job-plan handoffs."""
     output(call("events", identifier))
+
+
+@train.command("inspect-model")
+@handled
+def model_snapshot(directory: Path):
+    """Hash a complete local safetensors model; no download or model execution."""
+    snapshot = inspect_model(directory)
+    output(
+        {
+            "base_model_sha256": snapshot["sha256"],
+            "files": snapshot["file_count"],
+            "bytes": snapshot["bytes"],
+            "verification": "Local files only; review publisher, license and model compatibility.",
+        }
+    )
+
+
+@train.command("inputs")
+@handled
+def inputs(plan_id: str, destination: Path):
+    """Export the reviewed training partition and job plan as a private ZIP package."""
+    service = Service(Settings.from_env())
+    package = TrainingInputs(service).package(plan_id)
+    with destination.open("xb") as handle:
+        destination.chmod(0o600)
+        handle.write(package)
+    output(
+        {
+            "path": str(destination),
+            "plan_digest": service.get(plan_id)["digest"],
+            "cluster_changed": False,
+        }
+    )
+
+
+@train.command("stage")
+@handled
+def stage(
+    package: Path,
+    expected_plan_digest: Annotated[str, typer.Option()],
+    model_volume: Annotated[Path, typer.Option()],
+    data_volume: Annotated[Path, typer.Option()],
+    model_source: Annotated[Path, typer.Option()],
+    model_digest: str | None = None,
+    reward_volume: Path | None = None,
+    reward_source: Path | None = None,
+):
+    """Copy and verify inputs on mounted volumes without overwriting files or starting jobs."""
+    output(
+        stage_inputs(
+            package,
+            expected_plan_digest,
+            model_volume,
+            data_volume,
+            model_source=model_source,
+            model_digest=model_digest,
+            reward_volume=reward_volume,
+            reward_source=reward_source,
+        )
+    )
+
+
+@train.command("verify-inputs")
+@handled
+def verify_inputs(
+    package: Path,
+    expected_plan_digest: Annotated[str, typer.Option()],
+    model_volume: Annotated[Path, typer.Option()],
+    data_volume: Annotated[Path, typer.Option()],
+    model_digest: str | None = None,
+    reward_volume: Path | None = None,
+):
+    """Recheck staged files against the reviewed package without writing anything."""
+    output(
+        stage_inputs(
+            package,
+            expected_plan_digest,
+            model_volume,
+            data_volume,
+            model_digest=model_digest,
+            reward_volume=reward_volume,
+            verify_only=True,
+        )
+    )

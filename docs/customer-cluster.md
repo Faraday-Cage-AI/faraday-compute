@@ -69,9 +69,11 @@ kubectl --context "$FARADAY_KUBE_CONTEXT" apply --server-side --field-manager=fa
 Dry-run validation of namespaced resources requires the namespace to exist first; on a new plan,
 prepare its namespace using the foundation instructions below before validating the rest.
 Applying PVCs can provision billable storage. Review sizes, encryption and reclaim policy first.
-Input claims start empty. Populate/restore them using the customer's approved artifact path; the
-starter does not upload from the operator machine, open an egress route or pretend empty storage
-contains a model. `WaitForFirstConsumer` storage still needs a population/binding step before
+Input claims start empty. Use the [training input staging workflow](training-inputs.md) on an
+approved host with the exact PVCs already mounted, or restore them using an approved artifact path.
+The staging command copies and verifies a local model and only the selected training partition;
+it does not mount storage, open an egress route or establish live readiness.
+`WaitForFirstConsumer` storage still needs a population/binding step before
 the current Bound-PVC preflight can pass. [Persistent-volume behavior](https://kubernetes.io/docs/concepts/storage/persistent-volumes/).
 
 This is the Kubernetes layer inside an existing approved VPC. Cloud-account bootstrap, VPC/subnet
