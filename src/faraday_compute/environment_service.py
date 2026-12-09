@@ -6,6 +6,7 @@ import uuid
 from decimal import Decimal
 
 from .config import Settings
+from .environment_accounting import failure_code, project_requests
 from .environment_checks import ComparisonBlocked, issue
 from .environment_data import EnvironmentStore
 from .environment_models import EnvironmentBenchmark, EnvironmentSpec
@@ -259,22 +260,10 @@ class EnvironmentService:
                 "SELECT body FROM environment_benchmarks WHERE id=?", (identifier,)
             ).fetchone()
             control = execution(self.store, identifier, db)
-        if not row:
-            raise KeyError(identifier)
-        report = json.loads(row["body"])
-        accounting = dict(
-            reserved_attempts=0, pending=0, failed=0, completed=0, unknown=0, not_reserved=0
-        )
-        for request_id in report["request_ids"]:
-            try:
-                request = self.inference.request(request_id)
-            except KeyError:
-                accounting["not_reserved"] += 1
-                continue
-            accounting["reserved_attempts"] += 1
-            if request["status"] in accounting:
-                accounting[request["status"]] += 1
-        report["request_accounting"] = accounting
+            if not row:
+                raise KeyError(identifier)
+            report = json.loads(row["body"])
+            report.update(project_requests(self.inference, report, db))
         report["summary"] = self.summarize(report)
         report["execution"] = control
         return report
@@ -288,6 +277,7 @@ class EnvironmentService:
             "plan": plan,
             "cases": [],
             "request_ids": [],
+            "request_attempts": [],
             "responses_received": 0,
             "meaning": (
                 "Recorded-path benchmark; unrecorded actions are coverage gaps. "
@@ -351,7 +341,7 @@ class EnvironmentService:
                 report["cases"].append(row)
                 case_start = time.monotonic()
                 self._save(report)
-                for _ in range(len(task["calls"]) + 1):
+                for step in range(len(task["calls"]) + 1):
                     if time.monotonic() - started > 600:
                         row["status"], stop = "run_deadline", True
                         report["stop_reason"] = "run_deadline"
@@ -369,6 +359,14 @@ class EnvironmentService:
                                 break
                             self.eligibility.require(manifest, db)
                             report["request_ids"].append(request_id)
+                            attempt = {
+                                "id": request_id,
+                                "endpoint": name,
+                                "task_id": task["id"],
+                                "step": step + 1,
+                                "at": now(),
+                            }
+                            report.setdefault("request_attempts", []).append(attempt)
                             self._save(report, db)
                     except SourceBlocked:
                         row["status"], stop = "source_permission_blocked", True
@@ -379,7 +377,11 @@ class EnvironmentService:
                         result = self.inference.complete(
                             self.chat_request(name, session, spec), request_id
                         )
-                    except (InferenceError, ValueError, OSError):
+                    except (InferenceError, ValueError, OSError) as error:
+                        attempt["failure_code"] = failure_code(getattr(error, "code", None))
+                        attempt["before_reservation"] = (
+                            isinstance(error, InferenceError) and error.before_reservation
+                        )
                         row["status"], stop = "model_request_failed_or_blocked", True
                         report["stop_reason"] = "model_request_failed_or_blocked"
                         row["usage_complete"], row["estimated_token_cost_usd"] = False, None

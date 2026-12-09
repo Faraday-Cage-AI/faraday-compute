@@ -304,7 +304,7 @@ async function inferenceAction(action, element) {
     showDetail(
       `Request ${short(id)}`,
       "Metadata only",
-      `${badge(record.status)}${inferenceMetrics(record)}<p>Conversation text is not stored. A completed record cannot replay a lost answer. Pending calls need operator review if the runner has stopped.</p>${inferenceChargeDetails(record)}${rawDetails(record, "Request metadata")}`,
+      `${comparisonReturn(element.dataset.runId)}${badge(record.status)}${inferenceMetrics(record)}<p>Conversation text is not stored. A completed record cannot replay a lost answer. Pending calls need operator review if the runner has stopped.</p>${inferenceChargeDetails(record, element.dataset.runId)}${rawDetails(record, "Request metadata")}`,
     );
   }
   if (action === "inference-download" && state.inference.configuration)

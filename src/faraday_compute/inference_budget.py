@@ -204,18 +204,28 @@ class BudgetLedger:
     def reserve(self, db, endpoint: str, request_id: str) -> dict:
         budget = self.for_endpoint(db, endpoint)
         if budget is None:
-            raise InferenceError(403, "Attach a reviewed inference budget first.")
+            raise InferenceError(
+                403, "Attach a reviewed inference budget first.", code="missing_budget"
+            )
         if not budget["enabled"]:
             raise InferenceError(
-                403, "This inference budget is paused. Review charges before resuming."
-            )
-        if not budget["can_dispatch"]:
-            raise InferenceError(
-                429,
-                "This budget has insufficient available funds or is at its "
-                "shared concurrency limit.",
+                403,
+                "This inference budget is paused. Review charges before resuming.",
+                code="budget_paused",
             )
         config = InferenceBudget.model_validate(budget["config"])
+        if Decimal(budget["available_usd"]) < Decimal(config.reserve_per_request_usd):
+            raise InferenceError(
+                429,
+                "This budget has insufficient available funds for the next request hold.",
+                code="budget_request_allowance",
+            )
+        if budget["pending"] >= config.max_concurrency:
+            raise InferenceError(
+                429,
+                "This budget is at its shared concurrency limit.",
+                code="budget_busy",
+            )
         held = micro(config.reserve_per_request_usd)
         db.execute(
             "INSERT INTO inference_budget_reservations "

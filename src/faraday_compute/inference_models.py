@@ -15,9 +15,13 @@ from .trace_models import TracePolicy
 
 
 class InferenceError(ValueError):
-    def __init__(self, status: int, message: str, request_id: str | None = None):
+    def __init__(
+        self, status: int, message: str, request_id: str | None = None, *, code: str | None = None
+    ):
         self.status = status
         self.request_id = request_id
+        self.code = code
+        self.before_reservation = False
         super().__init__(message)
 
 

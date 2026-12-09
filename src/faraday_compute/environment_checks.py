@@ -1,5 +1,6 @@
 """Safe comparison diagnostics. Never persist exception or provider response text."""
 
+from .aws_inference import MESSAGES as AWS_MESSAGES
 from .source_eligibility import SourceBlocked
 from .store import Conflict
 
@@ -63,7 +64,41 @@ MESSAGES = {
         "The comparison checks could not be completed.",
         "Inspect the environment and endpoints, then request a new preview.",
     ),
+    "endpoint_busy": (
+        "The endpoint reached its in-flight request limit.",
+        "Review pending requests before approving another comparison.",
+    ),
+    "budget_busy": (
+        "The shared budget reached its in-flight request limit.",
+        "Review requests using this budget before approving another comparison.",
+    ),
+    "budget_request_allowance": (
+        "Available funds did not cover the next request hold.",
+        "Review held funds and recorded charges. Reconcile only with billing evidence.",
+    ),
+    "output_limit": (
+        "The output token limit exceeded the endpoint allowance.",
+        "Review the endpoint and comparison limits before a new preview.",
+    ),
+    "response_failed": (
+        "The model request did not return a valid response.",
+        "Inspect its request record and provider billing evidence. Its hold remains; "
+        "nothing was retried automatically.",
+    ),
+    "request_failed": (
+        "The request could not be completed.",
+        "Inspect its saved ledger evidence and the original runner before starting again.",
+    ),
 }
+MESSAGES.update(
+    {
+        "aws_" + code: (
+            "The AWS request stopped at an identity, access or connection check.",
+            message + " Inspect the request hold before approving another run.",
+        )
+        for code, message in AWS_MESSAGES.items()
+    }
+)
 
 
 def issue(code, *, endpoint=None, budget=None):

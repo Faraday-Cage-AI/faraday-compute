@@ -243,3 +243,24 @@ The local SFT smoke test runs two optimization steps, verifies changed LoRA weig
 merged model. The random tiny-model RL test must instead write a no-reward-signal diagnostic and export
 no candidate. These check compatibility, not useful learning. Qualify a real model/GPU, untouched
 eval set, reward hacking, deployment boundaries and full costs before a customer rollout.
+
+Comparison reports include a metadata-only request log: endpoint, task ID, step, attempt ID,
+current inference-ledger status, safe failure reason and money holds. Attempt IDs are journaled
+before inference admission. An ID alone does not prove reservation, dispatch or a charge.
+Only an explicitly recorded rejection before reservation is shown as blocked before reservation.
+A missing historical ledger record stays unconfirmed. An existing reservation always takes
+precedence over a repeated attempt's rejection.
+
+The report reads execution, request and charge evidence in one database snapshot. Recorded holds,
+operator-entered charges and unreconciled requests update when the report is reopened or refreshed.
+Pending, failed and unknown requests retain their holds; a provider failure is not evidence of no
+charge. Reconciliation remains explicit and requires billing evidence, the current charge revision
+and a stopped/settled request. Acknowledging an unknown outcome does not retry it or release funds.
+Studio links each attempt to request inspection, budget review and the original comparison. The
+full download includes every recorded attempt; the visible log shows the latest ten.
+
+Diagnostics use fixed codes and text. Source content, tool arguments, prompts, responses,
+credentials and exception text are not added to the comparison report. AWS identity/access/network
+checks have safe explanations, but these records do not qualify a private route or a model deployment.
+The compatibility field `request_accounting.not_reserved` counts absent inference ledger records;
+use `request_evidence` to distinguish a confirmed rejection from incomplete historical evidence.
