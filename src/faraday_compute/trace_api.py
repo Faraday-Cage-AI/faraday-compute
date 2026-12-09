@@ -40,7 +40,7 @@ def trace_router(service: TraceService, retention: TraceRetention, environments:
                     "source_ref": "faraday:synthetic-trace-example",
                     "model": "recorded-example",
                     "consent": {
-                        "fields": ["input", "output", "calls"],
+                        "fields": ["input", "output", "calls", "outcomes"],
                         "retention_days": 7,
                         "redaction_ref": "Synthetic example; no customer or personal data",
                         "policy": {

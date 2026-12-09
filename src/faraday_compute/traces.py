@@ -13,6 +13,7 @@ from .portable_runtime import content_digest
 from .store import Conflict, Store, now
 from .trace_credentials import TraceCredentialError, TraceCredentials
 from .trace_models import TraceCapture, TraceExport, TraceReview, TraceRevocation
+from .trace_outcomes import TraceOutcomes
 from .trace_redaction import redact
 
 MAX_RECORDS = 10_000
@@ -53,6 +54,7 @@ class TraceService:
             if owner and owner["tenant"] != self.tenant:
                 raise Conflict("Trace state belongs to another tenant; use a separate directory")
             db.execute("INSERT OR IGNORE INTO trace_owner VALUES (?)", (self.tenant,))
+        self.outcomes = TraceOutcomes(self)
 
     @staticmethod
     def _event(db, identifier, action, actor, detail=None):
@@ -90,6 +92,7 @@ class TraceService:
             "UPDATE traces SET status=?,body=?,review=NULL WHERE id=?",
             (status, json.dumps(body), row["id"]),
         )
+        db.execute("UPDATE trace_outcomes SET body=NULL WHERE trace_record_id=?", (row["id"],))
 
     @staticmethod
     def _row(db, identifier):
@@ -224,6 +227,7 @@ class TraceService:
             db.execute("BEGIN IMMEDIATE")
             self._expire(db)
             record = self._record(self._row(db, identifier))
+            record["outcomes"] = self.outcomes.snapshot(db, record)
             events = db.execute(
                 "SELECT at,action,actor,detail FROM trace_events WHERE trace_id=? ORDER BY seq",
                 (str(identifier),),
@@ -249,7 +253,14 @@ class TraceService:
                 raise Conflict("Trace integrity check failed")
             if redact(review.model_dump(mode="json"))[1]:
                 raise ValueError("Remove secrets from the reviewed answer and references")
+            outcomes = self.outcomes.snapshot(db, record)
+            if (outcomes["items"] or review.outcomes_digest is not None) and (
+                review.outcomes_digest != outcomes["digest"]
+            ):
+                raise Conflict("New outcomes are available; refresh and check them before review")
             reviewed = {**review.model_dump(mode="json"), "actor": actor, "at": now()}
+            if outcomes["items"]:
+                reviewed["outcome_references"] = outcomes["references"]
             reviewed["review_digest"] = content_digest(reviewed)
             if review.decision == "approve":
                 if record["body"]["outcome"] != "completed" or record["redactions"]:

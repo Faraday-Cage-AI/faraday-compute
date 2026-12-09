@@ -14,6 +14,7 @@ from .trace_models import (
     TraceCapture,
     TraceEnvironmentBuild,
     TraceExport,
+    TraceOutcome,
     TraceReview,
     TraceRevocation,
 )
@@ -67,6 +68,16 @@ def review(identifier: str, file: Path):
     """Approve or reject the exact captured digest using an explicit review JSON."""
     result = service().review(identifier, read(file, TraceReview))
     output({key: result[key] for key in ("id", "status", "digest")})
+
+
+@traces.command("outcome")
+@handled
+def record_outcome(file: Path):
+    """Attach reported evidence by project/trace UUID. Does not approve a training answer."""
+    try:
+        output(service().outcomes.record(read(file, TraceOutcome)))
+    except sqlite3.Error:
+        raise ValueError("Outcome storage is unavailable; retry with the same outcome ID") from None
 
 
 @traces.command()

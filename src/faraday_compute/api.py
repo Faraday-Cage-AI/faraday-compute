@@ -33,6 +33,7 @@ from .trace_api import trace_router
 from .trace_credential_api import trace_credential_router
 from .trace_credentials import TraceCredentialError
 from .trace_environments import TraceEnvironments
+from .trace_outcome_api import trace_outcome_router
 from .trace_retention import TraceRetention
 from .traces import TraceService
 from .training_draft_api import training_draft_router
@@ -221,6 +222,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         trace_router(traces, retention, TraceEnvironments(traces, environments.artifacts))
     )
     api.include_router(trace_credential_router(traces.credentials))
+    api.include_router(trace_outcome_router(traces.outcomes))
     api.include_router(training_draft_router(TrainingDrafts(settings, service)))
     api.include_router(training_input_router(service))
     api.include_router(data_router(settings))
