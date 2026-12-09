@@ -6,6 +6,8 @@ from uuid import UUID
 from fastapi import APIRouter, Header, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
+from .api_examples import ENVIRONMENT_EXAMPLES
+from .api_schema import json_request
 from .connectors import strict_json
 from .environment_demo import example
 from .environment_models import (
@@ -32,7 +34,23 @@ def environment_router(service: EnvironmentService):
     def report(run_id: UUID):
         return service.report(str(run_id))
 
-    @router.post("/imports", status_code=201)
+    @router.post(
+        "/imports",
+        status_code=201,
+        summary="Import reviewed workflow tasks",
+        description="Operator-only import. Use the current workspace tenant and approved "
+        "training/evaluation rights. Tool calls replay recorded results; no live system or "
+        "model is invoked. Importing creates a separate retained package, not a training job.",
+        openapi_extra=json_request(
+            EnvironmentImport,
+            examples=ENVIRONMENT_EXAMPLES,
+            limit=2_097_152,
+            description="Maximum 2 MiB request. JSONL content is at most 1,048,576 characters. "
+            "Provide reviewed independent business groups for nonempty train/dev/test partitions. "
+            "Trace-export imports must carry their original trace_export_id; independently "
+            "imported files have no live inbox consent link.",
+        ),
+    )
     async def import_environment(request: Request):
         raw = bytearray()
         async for part in request.stream():

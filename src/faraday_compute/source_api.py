@@ -1,6 +1,5 @@
 """Authenticated data workspace. Browser imports accept content, never server paths."""
 
-import json
 import re
 import sqlite3
 import tempfile
@@ -12,7 +11,10 @@ from fastapi.responses import FileResponse
 from pydantic import Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
+from .api_examples import SOURCE_EXAMPLES
+from .api_schema import json_request
 from .config import Settings
+from .connectors import strict_json
 from .learning_models import Actor, Contract, Name
 from .source_data import SourceStore
 from .source_demo import run_data_demo
@@ -149,18 +151,34 @@ def data_router(settings: Settings) -> APIRouter:
             )
             return describe(store.snapshot(spec))
 
-    @router.post("/imports", status_code=201)
+    @router.post(
+        "/imports",
+        status_code=201,
+        summary="Import an approved source export",
+        description="Operator-only import of CSV or JSONL text. Explicit training and "
+        "evaluation approval is required. No server filesystem path, ERP credential or live "
+        "system connection is accepted. Map fields and split a dataset after importing.",
+        openapi_extra=json_request(
+            UploadSource,
+            examples=SOURCE_EXAMPLES,
+            limit=2_097_152,
+            description="Maximum 2 MiB request. Content is at most 1,048,576 characters. "
+            "JSONL/CSV is a string in the content field. Use evidence_kind=synthetic only "
+            "for synthetic records. Permission references declare reviewed rights; "
+            "they do not grant access.",
+        ),
+    )
     async def import_source(request: Request):
-        """Import up to 1 MiB of approved JSONL/CSV content; entire request capped at 2 MiB."""
+        """Import bounded approved JSONL/CSV text; entire encoded request capped at 2 MiB."""
         raw = bytearray()
         async for chunk in request.stream():
             raw.extend(chunk)
             if len(raw) > 2 * 1024 * 1024:
                 raise HTTPException(413, "Import request exceeds 2 MiB")
         try:
-            body = UploadSource.model_validate(json.loads(raw))
-        except (ValueError, TypeError) as exc:
-            raise HTTPException(422, "Invalid import fields or missing data-use approval") from exc
+            body = UploadSource.model_validate(strict_json(raw.decode()))
+        except (ValueError, TypeError, RecursionError):
+            raise HTTPException(422, "Invalid import fields or missing data-use approval") from None
         return await run_in_threadpool(import_content, body)
 
     @router.post("/datasets", status_code=201)

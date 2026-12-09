@@ -16,6 +16,201 @@
   --danger: #b33443;
   --radius: 9px;
 }
+.api-examples {
+  margin-bottom: 24px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.api-examples-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 16px;
+  padding: 26px 28px 22px;
+}
+.api-examples-heading h2 {
+  margin: 8px 0;
+  font-size: 23px;
+  font-weight: 600;
+  letter-spacing: -0.65px;
+}
+.api-examples-heading p {
+  margin: 0;
+  color: var(--muted);
+}
+.api-example-tag {
+  padding: 6px 10px;
+  color: #44634f;
+  background: #f0f5f1;
+  border: 1px solid #dfe9e2;
+  border-radius: 5px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.api-example-routes {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0 28px 24px;
+}
+.api-example-route {
+  padding: 13px 12px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #fff;
+  text-align: left;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  color: inherit;
+}
+.api-example-route span {
+  font:
+    11px ui-monospace,
+    monospace;
+  color: var(--muted);
+}
+.api-example-route strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+.api-example-route[aria-pressed="true"],
+.api-example-variants [aria-pressed="true"],
+#api-example-access[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: #bbccef;
+  color: var(--accent);
+}
+.api-example-body {
+  display: grid;
+  grid-template-columns: minmax(230px, 0.8fr) minmax(0, 1.2fr);
+  border-top: 1px solid var(--border);
+}
+.api-example-guide,
+.api-example-request {
+  padding: 24px 28px;
+  min-width: 0;
+}
+.api-example-guide {
+  border-right: 1px solid var(--border);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.api-example-endpoint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+.api-example-endpoint span {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: #2a6844;
+  background: #edf6ef;
+  border-radius: 4px;
+  padding: 3px 6px;
+}
+.api-example-endpoint code {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.api-example-variants,
+.api-example-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.api-example-facts {
+  margin: 20px 0;
+  display: grid;
+  gap: 7px;
+}
+.api-example-facts > div {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.api-example-facts dt {
+  color: var(--muted);
+}
+.api-example-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.api-example-next {
+  padding: 16px;
+  margin: 20px 0;
+  border-radius: 7px;
+  background: #f6f8fb;
+}
+.api-example-next p {
+  margin: 5px 0 0;
+  color: #586172;
+}
+.api-example-request .code-header {
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.api-example-request .code {
+  margin: 0 0 22px;
+  max-height: 330px;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.api-example-request .api-example-curl {
+  margin-bottom: 0;
+}
+.api-example-footer {
+  margin: 0;
+  padding: 14px 28px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  background: #fcfcfd;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.api-examples > .method-note {
+  margin: 0 28px 24px;
+}
+.api-examples > .secondary {
+  margin: 0 28px 24px;
+}
+@media (max-width: 1100px) {
+  .api-example-routes {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .api-example-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .api-example-guide {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+}
+@media (max-width: 680px) {
+  .api-examples-heading {
+    flex-direction: column;
+  }
+  .api-examples-heading,
+  .api-example-guide,
+  .api-example-request,
+  .api-example-footer {
+    padding: 20px;
+  }
+  .api-example-routes {
+    padding: 0 20px 20px;
+  }
+  .api-example-route {
+    padding: 11px 8px;
+    gap: 6px;
+  }
+}
 .inference-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 302px;
@@ -2453,7 +2648,9 @@ label[hidden] {
   display: block;
   margin-bottom: 12px;
   color: #71816b;
-  font: 13px ui-monospace, monospace;
+  font:
+    13px ui-monospace,
+    monospace;
 }
 .trace-setup-steps p {
   font-size: 13px;
@@ -2486,7 +2683,9 @@ label[hidden] {
 .trace-tool-number {
   margin: 0 10px 0 4px;
   color: var(--muted);
-  font: 13px ui-monospace, monospace;
+  font:
+    13px ui-monospace,
+    monospace;
 }
 .trace-tool-result {
   float: right;

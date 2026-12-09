@@ -7,6 +7,8 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
+from .api_examples import TRACE_EXAMPLES
+from .api_schema import json_request
 from .connectors import strict_json
 from .source_eligibility import SourceEligibility
 from .source_impact import trace_impact
@@ -75,7 +77,24 @@ def trace_router(service: TraceService, retention: TraceRetention, environments:
             identity,
         )
 
-    @router.post("", status_code=201)
+    @router.post(
+        "",
+        status_code=201,
+        summary="Capture a workflow trace",
+        description="Submit with a scoped application credential matching the approved workload. "
+        "Content needs explicit field-level consent; capture does not approve training. "
+        "Identical retries must keep the trace ID and payload. Application credentials receive "
+        "only id, trace_id, status and digest; operator identities can receive the full record.",
+        openapi_extra=json_request(
+            TraceCapture,
+            examples=TRACE_EXAMPLES,
+            limit=65_536,
+            credential="application",
+            description="Maximum 64 KiB. Metadata is the default. The content fields must be "
+            "selected in consent and match the credential's approved policy. Synthetic "
+            "examples show the format; they do not authorize customer data.",
+        ),
+    )
     async def capture(request: Request):
         try:
             body = TraceCapture.model_validate(strict_json((await request.body()).decode()))

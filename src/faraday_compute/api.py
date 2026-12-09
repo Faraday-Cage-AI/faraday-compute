@@ -11,11 +11,13 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .access import OperatorAuthentication
+from .api_schema import register_json_models
 from .cluster import ClusterProfile, ClusterSetup, check_cluster
 from .config import Settings
 from .decision_api import decision_router
 from .decisions import DecisionService
 from .environment_api import environment_router
+from .environment_models import EnvironmentImport
 from .environment_service import EnvironmentService
 from .inference import InferenceError, InferenceService
 from .inference_api import InferenceBodyLimit, inference_router
@@ -26,13 +28,14 @@ from .models import Approval, EvaluationSpec, ModelSpec, TrainingSpec
 from .provider_config import provider_catalog
 from .providers import ProviderComparison
 from .service import Service
-from .source_api import data_router
+from .source_api import UploadSource, data_router
 from .store import Conflict
 from .studio_assets import StudioFiles
 from .trace_api import trace_router
 from .trace_credential_api import trace_credential_router
 from .trace_credentials import TraceCredentialError
 from .trace_environments import TraceEnvironments
+from .trace_models import TraceCapture, TraceOutcome
 from .trace_outcome_api import trace_outcome_router
 from .trace_retention import TraceRetention
 from .traces import TraceService
@@ -253,4 +256,5 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
 
     # Static UI is public, like /docs. Every operational API route still authenticates.
     api.mount("/studio", StudioFiles(directory=Path(__file__).parent / "studio"), name="studio")
+    register_json_models(api, [TraceCapture, TraceOutcome, EnvironmentImport, UploadSource])
     return api
