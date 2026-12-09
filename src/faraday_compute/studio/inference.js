@@ -1,5 +1,5 @@
 "use strict";
-// Loaded before studio.js. Conversations and setup drafts stay in this tab's memory.
+// Loaded before studio.js. Conversation text and unsaved choices stay in this tab.
 function newInferenceState() {
   return {
     model: "",
@@ -16,6 +16,9 @@ function newInferenceState() {
     sample: false,
     configuration: null,
     setupDraft: null,
+    setupEditing: null,
+    setupSave: null,
+    setupRecord: null,
     readiness: {},
     checkingAws: "",
     accessPlan: null,
@@ -127,6 +130,7 @@ function inferencePage() {
       button("Budgets", "inference-budgets") +
         button("Applications", "inference-access-list") +
         button("API & CLI", "inference-code") +
+        button("Saved setups", "inference-saved-list") +
         button("Add endpoint", "inference-setup", "", "primary"),
     ) +
     inferenceBudgetCard(endpoint) +
@@ -288,6 +292,7 @@ async function inferenceAction(action, element) {
     render();
     $("#inference-prompt")?.focus();
   }
+  if (action.startsWith("inference-saved-")) return inferenceSavedAction(action, element);
   if (action.startsWith("inference-access-")) return inferenceAccessAction(action, element);
   await inferenceBudgetAction(action, element);
   if (action === "inference-aws-check") {
@@ -335,7 +340,10 @@ async function inferenceAction(action, element) {
     render();
   }
   if (action === "inference-code") inferenceCode();
-  if (action === "inference-setup") await inferenceSetup();
+  if (action === "inference-setup") {
+    Object.assign(state.inference, {setupDraft: null, setupEditing: null, setupSave: null});
+    await inferenceSetup();
+  }
   if (action === "inference-prompt") {
     state.inference.draft =
       element.dataset.prompt === "work"
@@ -377,10 +385,12 @@ async function inferenceAction(action, element) {
     );
 }
 async function inferenceSetup() {
+  const epoch = state.epoch;
   const [catalog, budgets] = await Promise.all([
     api("/v1/providers"),
     api("/v1/inference/budgets"),
   ]);
+  if (epoch !== state.epoch) return;
   $("#detail-dialog").close();
   state.inference.configuration = null;
   state.inference.accessPlan = null;
@@ -671,8 +681,8 @@ async function inferenceSetup() {
     if (Object.hasOwn(state.inference.setupDraft || {}, f.name))
       f.value = state.inference.setupDraft[f.name];
   openForm(
-    "Add an inference endpoint",
-    "Choose a destination and limits. Review the file, then register it on the operator host. This step makes no model requests.",
+    state.inference.setupEditing ? "Edit model setup" : "Add an inference endpoint",
+    "Choose a destination and limits. Save your choices, then approve them on the host when ready. No model request is sent.",
     fields,
     "Review endpoint",
     async (v) => {
@@ -707,35 +717,8 @@ async function inferenceSetup() {
       if (v.provider === "bedrock" && v.auth_mode === "iam")
         (setup.aws ||= {}).region = v.region;
       const config = await post("/v1/inference/configuration", setup);
-      if (config.aws)
-        state.inference.accessPlan = await post(
-          "/v1/inference/access-plan",
-          config,
-        );
-      state.inference.configuration = config;
-      showDetail(
-        "Register your endpoint",
-        "One-time host setup",
-        `<p>Download the reviewed file and run this command on the same host and data directory as Studio.</p><pre class="code">uv run faraday inference register endpoint.json</pre>${kv(
-          [
-            ["Endpoint", esc(config.name)],
-            ["Destination", esc(config.base_url)],
-            ["Model", esc(config.model)],
-            [
-              "Tool support",
-              config.tool_calling === "native"
-                ? "Native function calls"
-                : "Text only",
-            ],
-            ["Template", esc(config.chat_template_ref || "Not recorded")],
-            ["Budget", esc(config.budget || "Attach before sending")],
-            ["Request allowance", config.limits.max_requests],
-            ["Output ceiling", `${config.limits.max_output_tokens} tokens`],
-            ["Data permission", esc(config.data_policy_ref)],
-            ["Trace capture", config.trace ? "Metadata only · 7 days" : "Off"],
-          ],
-        )}${config.aws ? `<p>Use ${config.aws.profile ? `the <code>${esc(config.aws.profile)}</code> AWS profile` : "the host’s AWS credential chain or EKS workload role"}. Review the access plan before granting permissions. Then refresh Inference and choose <strong>Check AWS connection</strong>.</p><pre class="code">uv run faraday inference check-aws ${esc(config.name)}</pre>${button("Download access plan", "inference-plan-download")}` : `<p>Set <code>${esc(config.api_key_env)}</code> in the server environment through your secret manager, then restart Studio. Refresh Inference to load the endpoint.</p>`}<div class="button-row">${button("Download endpoint.json", "inference-download", "", "primary")}${button("Edit choices", "inference-setup")}</div><p class="inline-note">Registration does not call the model. Names and destinations cannot be overwritten. Review prices and provider retention before sending data.</p>${rawDetails(config, "Endpoint JSON")}`,
-      );
+      if (epoch !== state.epoch) return;
+      reviewInferenceSetup(config);
     },
   );
   $("#action-form").dataset.inferenceSetup = "true";

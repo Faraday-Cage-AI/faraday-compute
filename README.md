@@ -76,8 +76,9 @@ It leaves the capability in draft; fixture results cannot activate it.
 
 ## Use a model
 
-Open **Inference** in Studio, add an Amazon Bedrock or private AWS endpoint, then register the
-downloaded configuration once on the operator host. Create and attach a shared inference budget
+Open **Inference** in Studio, add an Amazon Bedrock or private AWS endpoint, then **Save setup**.
+Return through **Saved setups** and copy the host preview and approval commands for that exact
+version. No configuration file needs to move between machines. Create and attach a shared inference budget
 in Studio's **Budgets** view. Choose the model and chat, or call
 `POST /v1/chat/completions` from your application. CLI users can start with
 `uv run faraday inference ask MODEL_NAME --input-file prompt.txt --dry-run`.

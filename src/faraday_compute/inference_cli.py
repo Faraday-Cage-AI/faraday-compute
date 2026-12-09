@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from typing import Annotated
+from uuid import UUID, uuid4
 
 import typer
 import yaml
@@ -13,6 +14,7 @@ from .inference import InferenceService
 from .inference_budget import BudgetState, InferenceBudget, ReconcileCharge
 from .inference_models import ChatRequest, InferenceEndpoint
 from .inference_recovery import UnknownOutcomeReview
+from .inference_setups import SetupCreate, SetupReview, SetupUpdate
 from .validation import schema_fields, validation_details
 
 inference = typer.Typer(
@@ -20,6 +22,8 @@ inference = typer.Typer(
 )
 budget = typer.Typer(help="Shared lifetime USD allowances. Holds require explicit reconciliation.")
 inference.add_typer(budget, name="budget")
+setup = typer.Typer(help="Save model setup and approve an exact version on this host.")
+inference.add_typer(setup, name="setup")
 
 
 def service():
@@ -34,6 +38,92 @@ def validated(model, value):
             {"detail": validation_details(exc.errors(), schema_fields(model.model_json_schema()))}
         )
         raise typer.Exit(1) from None
+
+
+def setup_config(file):
+    if file.stat().st_size > 60000:
+        raise ValueError("Endpoint setup must fit within 60 KiB")
+    try:
+        return yaml.safe_load(file.read_text())
+    except yaml.YAMLError:
+        raise ValueError("Use a valid JSON or YAML endpoint configuration") from None
+
+
+@setup.command("save")
+@handled
+def save_setup(
+    file: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    id: Annotated[UUID | None, typer.Option()] = None,
+):
+    """Save choices only. No registration, network request or credential changes."""
+    output(
+        service().setups.create(
+            validated(SetupCreate, {"id": id or uuid4(), "config": setup_config(file)})
+        )
+    )
+
+
+@setup.command("list")
+@handled
+def list_setups():
+    output(service().setups.list())
+
+
+@setup.command("show")
+@handled
+def show_setup(identifier: UUID):
+    output(service().setups.get(identifier))
+
+
+@setup.command("edit")
+@handled
+def edit_setup(
+    identifier: UUID,
+    file: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    expected_digest: Annotated[str, typer.Option()],
+):
+    output(
+        service().setups.update(
+            identifier,
+            validated(
+                SetupUpdate, {"expected_digest": expected_digest, "config": setup_config(file)}
+            ),
+        )
+    )
+
+
+@setup.command("withdraw")
+@handled
+def withdraw_setup(identifier: UUID, expected_digest: Annotated[str, typer.Option()]):
+    """Prevent host approval of this setup; registered endpoints cannot be withdrawn here."""
+    output(
+        service().setups.update(
+            identifier, validated(SetupReview, {"expected_digest": expected_digest}), withdraw=True
+        )
+    )
+
+
+@setup.command("events")
+@handled
+def setup_events(identifier: UUID):
+    output(service().setups.events(identifier))
+
+
+@setup.command("apply")
+@handled
+def apply_setup(
+    identifier: UUID,
+    expected_digest: Annotated[str, typer.Option()],
+    approve: Annotated[bool, typer.Option()] = False,
+):
+    """Preview an exact saved version. --approve registers it without invoking a model."""
+    output(
+        service().setups.apply(
+            identifier,
+            validated(SetupReview, {"expected_digest": expected_digest}),
+            approve=approve,
+        )
+    )
 
 
 @budget.command("create")

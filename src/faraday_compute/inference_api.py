@@ -1,9 +1,10 @@
 """Authenticated operator inference. Registration and credentials stay on the host."""
 
+import sqlite3
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Header, Query, Request, Response
+from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 
 from .aws_inference import access_plan as aws_access_plan
@@ -11,6 +12,7 @@ from .inference import InferenceService
 from .inference_budget import BudgetBinding, BudgetState, InferenceBudget, ReconcileCharge
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceSetup
 from .inference_recovery import UnknownOutcomeReview
+from .inference_setups import SetupCreate, SetupReview, SetupUpdate
 from .inference_stream import InferenceStreamResponse
 from .trace_context import TraceContext
 
@@ -38,7 +40,12 @@ class InferenceBodyLimit:
         limit = (
             65_536
             if scope.get("path", "").startswith(
-                ("/v1/trace", "/v1/training-drafts", "/v1/inference/credentials")
+                (
+                    "/v1/trace",
+                    "/v1/training-drafts",
+                    "/v1/inference/credentials",
+                    "/v1/inference/setups",
+                )
             )
             else 2_097_152
         )
@@ -72,6 +79,41 @@ class InferenceBodyLimit:
 
 def inference_router(service: InferenceService) -> APIRouter:
     router = APIRouter(prefix="/v1", tags=["Inference"])
+
+    def setup_call(fn, *args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except (sqlite3.Error, OSError):
+            raise HTTPException(
+                503, "Could not confirm the save. Reopen the setup before retrying"
+            ) from None
+
+    def actor(request):
+        return request.state.principal.get("email") or "operator-token"
+
+    @router.get("/inference/setups")
+    def setups():
+        return setup_call(service.setups.list)
+
+    @router.post("/inference/setups", status_code=201)
+    def save_setup(body: SetupCreate, request: Request):
+        return setup_call(service.setups.create, body, actor(request))
+
+    @router.get("/inference/setups/{identifier}")
+    def setup(identifier: UUID):
+        return setup_call(service.setups.get, identifier)
+
+    @router.patch("/inference/setups/{identifier}")
+    def edit_setup(identifier: UUID, body: SetupUpdate, request: Request):
+        return setup_call(service.setups.update, identifier, body, actor(request))
+
+    @router.post("/inference/setups/{identifier}/withdraw")
+    def withdraw_setup(identifier: UUID, body: SetupReview, request: Request):
+        return setup_call(service.setups.update, identifier, body, actor(request), withdraw=True)
+
+    @router.get("/inference/setups/{identifier}/events")
+    def setup_events(identifier: UUID):
+        return setup_call(service.setups.events, identifier)
 
     @router.get("/inference/trace-delivery")
     def trace_delivery():
