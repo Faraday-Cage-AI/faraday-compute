@@ -2434,17 +2434,88 @@ label[hidden] {
 .trace-stats {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
+.trace-setup-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 24px;
+}
+.trace-setup-steps > div {
+  padding: 16px;
+  background: #f5f6f2;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.trace-setup-steps span {
+  display: block;
+  margin-bottom: 12px;
+  color: #71816b;
+  font: 13px ui-monospace, monospace;
+}
+.trace-setup-steps p {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted);
+  margin: 8px 0 0;
+}
+.trace-sdk-modes {
+  margin: 18px 0;
+}
+.trace-sdk-more,
+.trace-tool-steps {
+  margin-top: 24px;
+}
+.trace-sdk-more summary,
+.trace-tool-step summary {
+  cursor: pointer;
+}
+.trace-tool-step {
+  margin: 10px 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.trace-tool-step summary {
+  padding: 14px 16px;
+  background: #f5f6f2;
+  overflow-wrap: anywhere;
+}
+.trace-tool-number {
+  margin: 0 10px 0 4px;
+  color: var(--muted);
+  font: 13px ui-monospace, monospace;
+}
+.trace-tool-result {
+  float: right;
+  font-size: 12px;
+  color: var(--muted);
+  margin-left: 12px;
+}
+.trace-tool-body {
+  padding: 0 18px 10px;
+}
+.trace-tool-body p {
+  color: var(--muted);
+  line-height: 1.6;
+}
+.trace-tool-body h4 {
+  margin: 4px 0 8px;
+}
 @media (max-width: 760px) {
   .trace-stats {
     grid-template-columns: 1fr;
   }
   .trace-intro,
-  .trace-content {
+  .trace-content,
+  .trace-setup-steps {
     grid-template-columns: 1fr;
   }
   .trace-intro {
     padding: 22px;
     gap: 20px;
+  }
+  .trace-tool-result {
+    display: none;
   }
 }
 

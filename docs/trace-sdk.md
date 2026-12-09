@@ -2,8 +2,8 @@
 
 Per Datta's Compute build chat, 8 December 2026: collect traces across systems and
 code without making setup difficult, and keep cost and governance central. The
-SDK observes explicitly selected work. It does not connect to an ERP, execute
-tools, retry business actions or approve training examples.
+SDK observes explicitly selected work. It does not connect to an ERP, initiate
+business actions, retry tools or approve training examples.
 
 Install this repository's package (`uv pip install .` from the checkout). Create
 one client after worker processes fork, reuse it, and close it during shutdown.
@@ -39,7 +39,7 @@ traces.close()  # Application shutdown; default wait is at most two seconds.
 
 This records a trace ID, code reference, timing and outcome. Function arguments,
 return values, stream chunks and exception text are **not inspected** by the
-decorator. The decorator also handles `async def` functions. Exceptions and
+default decorator. The decorator also handles `async def` functions. Exceptions and
 cancellation still reach the application unchanged.
 
 Create a scoped credential through **Add application** and use its approved capture
@@ -58,6 +58,79 @@ separately approved machine-access policy and service credentials. The SDK suppo
 their HTTPS headers through explicit environment-name arguments. No edge grants or
 network routes are created automatically. [Application access](application-access.md)
 documents setup, limits, replacement and revocation.
+
+## Capture a workflow and its tool steps
+
+Studio's **Capture from code or the CLI → Requests and tool calls** provides a
+copyable example. A content-enabled application's setup uses its actual approved
+policy. Start with one workflow, select the fields it needs, and review the
+resulting trace before making training data.
+
+Pass synchronous selectors to `observe(input=..., output=...)` and `tool(...)`.
+Input and argument selectors receive the wrapped function's original positional
+and keyword arguments; output and result selectors receive its returned value.
+They run **only** when the workload policy allows the corresponding field.
+
+```python
+# orders is a workload created from the application's approved capture policy.
+@orders.tool(
+    name="erp.get_order",
+    description="Read the order's credit status",
+    arguments=lambda order_id: {"order_id": order_id},
+    result=lambda order: {"credit_hold": order["credit_hold"]},
+)
+def get_order(order_id):
+    return {"credit_hold": True}  # Synthetic fixture; replace with your code.
+
+
+@orders.observe(
+    input=lambda order_id: f"Can order {order_id} ship?",
+    output=lambda answer: answer,
+)
+def check_order(order_id):
+    order = get_order(order_id)
+    return "No, it has a credit hold." if order["credit_hold"] else "Yes."
+
+
+check_order("SO-1042")
+```
+
+This captures one workflow trace with the selected request, answer and tool step.
+The tool's argument snapshot is taken before the application can mutate it;
+selected results are copied when the call returns. Other object fields, headers,
+credentials and exception messages are not inspected. Redaction still runs before
+delivery. Selectors must be small, pure functions: their own execution time and
+side effects cannot be bounded by the SDK. Selector errors or invalid/oversized
+values omit **all** content for that invocation while preserving the application
+return value. Inspect `suppressed_content` in delivery counters.
+
+The same decorators work with `async def` and preserve cancellation and raised
+application exceptions. Each observed invocation has an isolated context across
+async tasks and threads. `asyncio.to_thread` carries the calling context; bare
+threads and executors do not automatically inherit it. Child tasks must finish
+before the observed function returns. A child that starts only after its parent
+returns is not captured; the SDK cannot establish that the application awaited
+all its work. Context does not cross process or network
+boundaries; instrument each service separately. There is no automatic distributed
+trace join or OTel bridge in this release.
+
+Tool decorators attach only inside an active `orders.observe()` invocation on the
+**same workload object**. Calls outside it run normally without capture or selector
+evaluation. Nested observed functions produce separate traces; the innermost
+invocation receives its own tool steps. Explicit `with orders.trace()` scopes
+continue to use `trace.tool(...)`; they do not activate tool decorators.
+
+Current training environments represent up to eight **sequential** tool steps.
+Nested/overlapping decorated tools, failed or cancelled tools (even if application
+code catches the error), calls still running at workflow exit, or excess calls omit the entire trace's
+content. This avoids presenting an incomplete path as a complete training example.
+The application still executes its own calls once, in its original order; capture
+does not serialize, await, retry or execute extra tools. A captured result is
+evidence of what selected code returned, not independent verification of an ERP
+state or business outcome. Manual review and existing data rights still apply.
+
+Decorators reject generator functions. Use the metadata stream wrappers below;
+content selectors and tool-context propagation are not provided for streams.
 
 ## Streams and explicit content
 
