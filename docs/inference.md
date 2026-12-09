@@ -165,15 +165,38 @@ explicitly secured private transport. The request body is capped at 2 MiB and re
 The socket timeout is not a guaranteed end-to-end deadline; the UI can time out while a request runs.
 
 If a process stops mid-request, its reservation remains pending and blocks the corresponding slot.
-Check the runner has stopped and inspect the provider before acknowledging it:
+In Studio, open the request and choose **Review unresolved request**. An active local runner blocks
+recovery. Otherwise check that the original process stopped, reference what you checked and explicitly
+mark the outcome unknown. A request with missing or older tracking requires a manual process check;
+a missing lock is not proof the request stopped. Inspect the provider separately. The CLI also supports:
 
 ```bash
-uv run faraday inference acknowledge-unknown REQUEST_ID --runner-stopped
+uv run faraday inference acknowledge-unknown REQUEST_ID --runner-stopped \
+  --evidence-ref "Incident 123: original runner exited"
 ```
 
 This marks the result unknown and releases a local concurrency slot. It does not refund the request,
 cancel provider work, retrieve a lost answer or settle billing. Inspect unknown outcomes before
 manually sending another request. Completed or failed records cannot be acknowledged again.
+The review records actor, time, evidence reference and the exact request digest. The request transition
+and budget audit commit together, leaving holds, estimates, recorded charges and charge revisions
+unchanged. A late response or a changed review returns 409. Repeating the exact API review after a lost
+response returns the saved result without a second audit event. Studio offers **Check saved request**
+when an update is unconfirmed instead of automatically submitting it again.
+
+`GET /v1/inference/requests/{id}/recovery` returns the current metadata, runner check and
+`expected_digest`. `POST /v1/inference/requests/{id}/acknowledge-unknown` requires that digest,
+`runner_stopped: true` and an `evidence_ref` of 1–500 characters. Both routes require operator access;
+company sessions retain same-origin write checks and application trace credentials cannot use them.
+References reject common secret patterns; this is not a general data-loss prevention system.
+
+New inference calls hold a private per-request advisory file lock from before reservation through
+dispatch and settlement. Recovery takes the same lock, including across processes. Lock files live
+alongside the operator database, contain no prompts or keys, and are retained with its backup inventory.
+Use the existing single-host local block filesystem boundary. Do not remove or replace lock files while
+a runner may still be active, and do not share a restored store with an older running process. Lock
+availability never establishes a provider outcome or charge. Older untracked callers still require
+the operator's independent process check.
 
 Optional `pricing` contains `input_usd_per_million`, `output_usd_per_million`, `reviewed_on` and `source`.
 All four are operator declarations. Token estimates exclude provider-specific discounts, caching,

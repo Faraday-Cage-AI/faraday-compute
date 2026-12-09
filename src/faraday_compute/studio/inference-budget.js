@@ -148,13 +148,78 @@ function changeInferenceBudget(name, enabled, runId = "") {
 
 function inferenceChargeDetails(record, runId = "") {
   const b = record.budget;
-  if (!b) return '<p class="hint">This request predates budget accounting.</p>';
-  return `<h3>Charge review</h3>${kv([
+  const attrs = `data-id="${esc(record.id)}" data-run-id="${esc(runId)}"`;
+  const review = record.unknown_review;
+  const history = review ? `<h3>Outcome review</h3>${kv([
+    ["Marked unknown by", esc(review.actor)],
+    ["Recorded", esc(timestamp(review.at))],
+    ["Evidence reference", esc(review.evidence_ref)],
+  ])}<p class="hint">The operator confirmed the original runner stopped. Provider outcome and charges remain unverified.</p>` : "";
+  const funds = b ? `<h3>Charge review</h3>${kv([
     ["Budget", esc(b.name)],
     ["Held", budgetMoney(b.held_usd)],
     ["Recorded charge", budgetMoney(b.recorded_charge_usd)],
     ["Token estimate", budgetMoney(b.estimated_usd)],
-  ])}${record.status === "pending" ? "<p>Pending requests cannot be reconciled. If the runner stopped, use the CLI to acknowledge the unknown outcome first. The money hold will remain.</p>" : button(b.recorded_charge_usd == null ? "Reconcile charge" : "Correct recorded charge", "inference-charge", `data-id="${record.id}"${runId ? ` data-run-id="${esc(runId)}"` : ""}`)}<p class="hint">Use provider billing evidence or an internal reconciliation record. Estimates alone do not establish a charge.</p>`;
+  ])}` : '<p class="hint">This request predates budget accounting.</p>';
+  if (record.status === "pending")
+    return `${funds}<p>Pending requests cannot be reconciled. Review whether the original runner has stopped first. The money hold will remain.</p>${button("Review unresolved request", "inference-unknown-review", attrs)}`;
+  return `${history}${funds}${b ? button(b.recorded_charge_usd == null ? "Reconcile charge" : "Correct recorded charge", "inference-charge", attrs) + '<p class="hint">Use provider billing evidence or an internal reconciliation record. Estimates alone do not establish a charge.</p>' : ""}`;
+}
+
+let inferenceRecoveryView = null;
+function stopInferenceRecovery() { inferenceRecoveryView = null; }
+
+async function reviewUnknownInference(id, runId = "") {
+  const view = {id, runId, epoch: state.epoch};
+  inferenceRecoveryView = view;
+  const preview = await api(`/v1/inference/requests/${id}/recovery`);
+  if (inferenceRecoveryView !== view || state.epoch !== view.epoch || !connected()) return;
+  const record = preview.request;
+  const explanation = {
+    active: "The local runner is still active. Wait for it to finish, then refresh. Recovery is disabled while it owns this request.",
+    inactive: "No local runner holds this request. Confirm that the original process has stopped before marking its outcome unknown. The provider may still have processed or billed it.",
+    untracked: "This request has no usable runner tracking. Check the original process yourself before continuing. A missing lock is not proof that the request stopped.",
+    unavailable: "Runner tracking could not be checked. Ask the operator to restore access, then refresh. No outcome or funds have changed.",
+    not_pending: "This request already has a recorded outcome. Review its current evidence below.",
+  }[preview.runner_state] || "Runner status is unavailable. Refresh before continuing.";
+  showDetail("Review unresolved request", "Request recovery", `${comparisonReturn(runId)}<div class="button-row">${badge(record.status)}${button("Refresh check", "inference-unknown-review", `data-id="${esc(id)}" data-run-id="${esc(runId)}"`, "text-button")}</div><p class="method-note">${esc(explanation)}</p>${kv([
+    ["Endpoint", esc(record.endpoint)],
+    ["Request", `<span class="mono">${esc(record.id)}</span>`],
+    ["Started", esc(timestamp(record.started_at))],
+    ["Held", record.budget ? budgetMoney(record.budget.held_usd) : "No accounting record"],
+    ["Checked", esc(timestamp(preview.checked_at))],
+  ])}${preview.can_acknowledge ? `<h3>Keep the outcome honest</h3><p>Marking this request unknown releases its local concurrency slot. Its request allowance stays used and its money stays held. This does not cancel provider work, recover an answer or send another request.</p>${button("Mark outcome unknown", "inference-unknown-confirm", `data-id="${esc(id)}"`, "primary")}` : ""}${record.status !== "pending" ? inferenceChargeDetails(record, runId) : ""}`);
+  inferenceRecoveryView = {...view, preview};
+  $("#detail-dialog").scrollTop = 0;
+}
+
+function confirmUnknownInference(id) {
+  const view = inferenceRecoveryView;
+  if (!view || view.id !== id || !view.preview.can_acknowledge || view.epoch !== state.epoch) return;
+  $("#detail-dialog").close();
+  let submitted = false;
+  openForm("Mark outcome unknown", "Confirm the original runner has stopped. Funds remain held; billing review is a separate step.", [
+    {name: "evidence_ref", label: "How did you check?", required: true, maxLength: 500,
+      hint: "Reference the process, restart or incident you checked. Do not paste keys, prompts or customer data."},
+    {name: "runner_stopped", label: "I checked that the original runner has stopped. I understand the provider outcome and charges may still be unknown.", type: "checkbox", required: true},
+  ], "Mark unknown · keep funds held", async (values) => {
+    if (state.epoch !== view.epoch || !connected()) throw new Error("Reconnect and review the request again.");
+    if (submitted) throw new Error("Check the saved request before reviewing again.");
+    submitted = true;
+    let result;
+    try {
+      result = await post(`/v1/inference/requests/${id}/acknowledge-unknown`, {
+        ...values, expected_digest: view.preview.expected_digest,
+      });
+    } catch (error) {
+      if (state.epoch !== view.epoch || !connected()) return;
+      showDetail("Check the saved request", "Recovery update unconfirmed", `<p class="method-note">The update was not confirmed. It may already be saved. Check the current request before taking another action. No model call was retried.</p><p>${esc(error.message)}</p>${comparisonReturn(view.runId)}${button("Check saved request", "inference-unknown-review", `data-id="${esc(id)}" data-run-id="${esc(view.runId)}"`, "primary")}`);
+      return;
+    }
+    if (state.epoch !== view.epoch || !connected()) return;
+    showDetail("Outcome marked unknown", "Request recovery", `${comparisonReturn(view.runId)}<p class="method-note">The local concurrency slot is available again. The request allowance stays used and funds remain held. Review provider billing evidence before recording a charge.</p>${inferenceChargeDetails(result, view.runId)}${rawDetails(result, "Request metadata")}`);
+    refreshInference().then(() => { if (state.epoch === view.epoch) render(); }).catch(() => {});
+  });
 }
 
 async function reconcileInferenceCharge(id, runId = "") {
@@ -205,6 +270,9 @@ async function reconcileInferenceCharge(id, runId = "") {
 }
 
 async function inferenceBudgetAction(action, element) {
+  if (action === "inference-unknown-review")
+    await reviewUnknownInference(element.dataset.id, element.dataset.runId || "");
+  if (action === "inference-unknown-confirm") confirmUnknownInference(element.dataset.id);
   if (action === "inference-budgets") await showInferenceBudgets();
   if (action === "inference-budget-create") createInferenceBudget();
   if (action === "inference-budget-detail")

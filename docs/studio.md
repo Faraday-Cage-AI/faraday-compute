@@ -279,3 +279,11 @@ comparison after reviewing or explicitly reconciling a charge. Missing historica
 is shown as unconfirmed, not as a free request. Reading or navigating these views never retries a
 model call or changes funds. Reports display current ledger holds and operator-recorded charges;
 those charges are not verified against provider invoices.
+
+For a pending request, **Review unresolved request** checks the local runner before offering
+**Mark outcome unknown**. Active runners block recovery. Record how you checked the original process
+and confirm it stopped; older or missing tracking requires an independent check. The outcome review
+releases only the local concurrency slot. Its money hold and used request allowance remain. Billing
+reconciliation is a separate explicit action. A lost update response offers **Check saved request**;
+it never retries inference or automatically repeats the review. Comparison return navigation survives
+both outcome and charge review. Reviewer identity and the reference appear in the saved request.

@@ -10,6 +10,7 @@ from .aws_inference import access_plan as aws_access_plan
 from .inference import InferenceService
 from .inference_budget import BudgetBinding, BudgetState, InferenceBudget, ReconcileCharge
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceSetup
+from .inference_recovery import UnknownOutcomeReview
 from .trace_context import TraceContext
 
 
@@ -133,6 +134,15 @@ def inference_router(service: InferenceService) -> APIRouter:
     @router.get("/inference/requests/{request_id}")
     def request(request_id: UUID):
         return service.request(str(request_id))
+
+    @router.get("/inference/requests/{request_id}/recovery")
+    def recovery_preview(request_id: UUID):
+        return service.recovery.preview(str(request_id))
+
+    @router.post("/inference/requests/{request_id}/acknowledge-unknown")
+    def acknowledge_unknown(request_id: UUID, body: UnknownOutcomeReview, request: Request):
+        actor = request.state.principal.get("email") or "operator-token"
+        return service.acknowledge_unknown(str(request_id), body, actor)
 
     @router.get("/models")
     def models():

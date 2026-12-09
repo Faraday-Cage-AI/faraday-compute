@@ -378,7 +378,7 @@ function environmentRunMessage(r) {
     interrupted: "The operator restarted before this run finished. Nothing was retried. Review request holds before starting a new comparison.",
     blocked: "The approved run could not start. Check source permissions, endpoint availability and budget, then preview a new comparison.",
     failed: "The runner stopped unexpectedly. Inspect saved request IDs and budget holds before starting again.",
-    incomplete: "This older run has no background worker record. Inspect its original runner and request holds before retrying.",
+    incomplete: "This run has no background worker record. Inspect its original runner and request holds before retrying.",
     completed: "Comparison finished. Review quality and coverage before choosing a model.",
     stopped: "The comparison stopped before finishing. Review the request outcomes below.",
   };
@@ -452,7 +452,7 @@ function environmentReportContent(r) {
       ["No reservation record", r.request_accounting.not_reserved],
     ])}<p class="hint">Stopping does not release budget holds. Usage estimates are not final provider charges. Review holds in Inference.</p>
     ${comparisonRequestLog(r)}
-    ${r.cases.length ? `<div class="table-wrap"><table><thead><tr><th>Endpoint / task</th><th>Outcome</th><th>Tokens</th><th>Token estimate</th></tr></thead><tbody>${r.cases.map((c) => `<tr><td>${esc(c.model)}<small>${short(c.task_id)}</small></td><td>${esc(labelStatus(c.status))}</td><td>${c.usage_complete ? c.tokens : "Unknown"}</td><td>${c.estimated_token_cost_usd === null ? "Unknown" : "$" + esc(c.estimated_token_cost_usd)}</td></tr>`).join("")}</tbody></table></div>` : `<p class="method-note">${environmentRunActive(r) ? "No model response yet. Results appear here as the run progresses." : "No model responses were recorded for this run."}</p>`}
+    ${r.cases.length ? `<div class="table-wrap"><table><thead><tr><th>Endpoint / task</th><th>Outcome</th><th>Tokens</th><th>Token estimate</th></tr></thead><tbody>${r.cases.map((c) => `<tr><td>${esc(c.model)}<small>${short(c.task_id)}</small></td><td>${esc(labelStatus(c.status))}</td><td>${c.usage_complete && !["pending", "running"].includes(c.status) ? c.tokens : "Unknown"}</td><td>${c.estimated_token_cost_usd === null || ["pending", "running"].includes(c.status) ? "Unknown" : "$" + esc(c.estimated_token_cost_usd)}</td></tr>`).join("")}</tbody></table></div>` : `<p class="method-note">${environmentRunActive(r) ? "No model response yet. Results appear here as the run progresses." : "No model responses were recorded for this run."}</p>`}
     ${!environmentRunActive(r) ? rawDetails(r, "Results, approval and request IDs") : ""}`;
 }
 

@@ -48,6 +48,7 @@ def project_requests(inference, report, db):
                 finished_at=request.get("finished_at"),
                 usage=request.get("usage"),
                 estimated_token_cost_usd=request.get("estimated_token_cost_usd"),
+                unknown_review=request.get("unknown_review"),
             )
             accounting["reserved_attempts"] += 1
             if request["status"] in accounting:
