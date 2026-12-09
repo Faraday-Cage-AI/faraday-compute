@@ -1,0 +1,99 @@
+# Use models from an application
+
+Per Datta, Compute build chat, 9 December 2026: make inference and cross-system
+setup easy while keeping cost and data governance central.
+
+Open **Inference → Applications → Connect an application**. Give each backend
+service its own credential. Select one to eight registered models in the same
+project, set a USD allowance and expiry, and record the data/spending approval.
+Advanced limits cover total requests, requests per minute, concurrent requests,
+input characters and output tokens.
+
+**Review access** shows the model destinations and revisions, data-permission
+references, recording fields/retention and shared-budget reservations. Only
+**Create credential** issues access. Neither action sends a model request.
+Model and budget digests are pinned; a changed configuration is rejected. An
+endpoint with recording in another project cannot be granted to the application.
+
+Save the one-time secret as `FARADAY_INFERENCE_TOKEN` in the service's secret
+manager. The server stores its hash, not the secret. Studio keeps the secret only
+in the temporary password field and clears it when the dialog closes. A copied
+secret remains on your clipboard. If the issue response is lost, inspect the
+application list and revoke that grant before issuing a replacement; retrying
+the same creation ID does not reveal or create another secret.
+
+## Check, call, inspect
+
+Run the copied **access check** from the application's host and network. It reads
+the approved model/recording contract, expiry and application allowance; it makes
+no model request or reservation. A receipt is a snapshot, not a guarantee that
+the provider or future requests will be available.
+
+Save the generated `request.json`, replace the example text with approved input,
+then use the copied request command with a fresh UUID in `Idempotency-Key`.
+If `max_tokens` is omitted, the server uses the smaller application/model ceiling.
+Explicit larger values are rejected. Tools remain the existing bounded native
+interface; the API never executes application tools. Streaming remains unsupported.
+
+After an interrupted response, use **Check its outcome** with the original UUID.
+Repeated IDs cannot dispatch another call or recover a lost answer; they return
+409. A new ID can incur another charge. A pending or unknown result needs operator
+review. Application credentials cannot release holds, acknowledge unknown
+requests, change budgets or start comparisons/training.
+
+The setup commands disable retries and implicit proxies, preserve TLS checking
+and do not follow redirects. Provider credentials stay on the operator host.
+Application credentials must not be placed in frontend code. Browser sign-in
+does not authenticate a service. For an already approved Cloudflare machine
+route, enable **Company access headers** and supply both named service secrets;
+the example refuses those headers for a non-HTTPS origin. No network route,
+Cloudflare grant, IAM permission or provider account is created by this workflow.
+See [network access](application-access.md#network-access-is-separate).
+
+## Permissions and accounting
+
+Inference credentials use the `fci_` prefix. Existing `fct_` trace credentials
+retain their capture-only permissions and cannot call models. Inference access
+does not grant new trace submission, inbox/data reads, workspace administration,
+deployment, model registration, credential issuance or budget management.
+An endpoint's already approved recording policy still applies to its inference
+calls; granting application access does not enable or change capture.
+
+| Route available to an inference application | Result |
+| --- | --- |
+| `GET /v1/models` | Only that application's approved aliases, without operator configuration |
+| `GET /v1/inference/credentials/self` | Its contract, expiry, limits and allowance; no other applications or global-budget usage |
+| `POST /v1/chat/completions` | Only approved models, under both application and existing endpoint/budget limits |
+| `GET /v1/inference/requests/{id}` | Only its own minimal request metadata; another application's or operator's request returns 404 |
+
+Admission rechecks scope, integrity, expiry and revocation in the same SQLite
+write transaction as the shared-budget hold, request ID and application usage.
+Concurrent requests cannot independently spend the same allowance. Total-request
+and rate limits advance only for admitted requests; rejected attempts create no
+request record or hold. The request journal retains the credential ID for operator
+review, without storing the prompt or response by default.
+
+An application's USD allowance counts its unreconciled holds plus recorded
+charges. Failed and unknown requests keep their holds. Token estimates do not
+release money; estimates above a hold can increase it and pause the shared
+budget. Operator charge reconciliation is reflected in both the application and
+shared budget. Limits enforce local admission, not a provider billing cap or a
+verified invoice. Provider charges, idle compute and other operating costs can
+differ from the declared reserve. A completed request is not proof of task quality.
+
+## Replace or revoke
+
+Open the application to inspect usage and access history. Create and test a
+replacement, switch the service, then revoke the old credential. Revocation is
+serialized with admission: requests admitted before it may finish and retain
+their charges; new admissions stop. Expiry behaves similarly. Credentials last
+1–720 hours and allow at most 10,000 admitted requests. Up to 500 grants are retained
+per installation; history and accounting are not purged automatically.
+
+Operators manage grants through `GET/POST /v1/inference/credentials`,
+`GET /v1/inference/credentials/{id}` and
+`POST /v1/inference/credentials/{id}/revoke`. Corrupt grants fail closed and remain
+revocable. Restoring an older database can restore older grants or usage: reconcile
+revocations, expiry and accounting before accepting traffic after a restore.
+This is a service credential boundary inside one installation, not human reviewer
+roles, a multi-tenant SaaS boundary, or a qualified customer-network deployment.

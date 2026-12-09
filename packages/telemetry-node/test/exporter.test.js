@@ -100,7 +100,7 @@ test('selected strings redact before HTTP; missing attributes omit all content w
 
 test('common secret formats are removed and metadata secrets are rejected before delivery', async t => {
   const r = await receiver(t), target = r.target({ capture: capture(['input', 'output']), selection: textSelection });
-  const secrets = ['fct_' + 'a'.repeat(32) + '.' + 'b'.repeat(43), '-----BEGIN PRIVATE KEY-----\nsensitive\n-----END PRIVATE KEY-----',
+  const secrets = ['fct_' + 'a'.repeat(32) + '.' + 'b'.repeat(43), 'fci_' + 'c'.repeat(32) + '.' + 'd'.repeat(43), '-----BEGIN PRIVATE KEY-----\nsensitive\n-----END PRIVATE KEY-----',
     'Bearer token-canary', 'eyJcanary.signature.secret', 'sk-' + 'x'.repeat(20), 'ghp_' + 'z'.repeat(20), 'AKIA' + 'A'.repeat(16), 'password=canary'];
   for (const secret of secrets) {
     assert.throws(() => r.target({ capture: { ...capture(), source_ref: secret } }), /Invalid capture/);

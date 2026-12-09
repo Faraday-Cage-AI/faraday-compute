@@ -11,13 +11,15 @@ from fastapi import HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
 
 from .config import Settings
+from .inference_credentials import InferenceCredentialError
 from .trace_credentials import TraceCredentialError
 
 
 class OperatorAuthentication:
-    def __init__(self, settings: Settings, trace_credentials=None):
+    def __init__(self, settings: Settings, trace_credentials=None, inference_credentials=None):
         self.settings = settings
         self.trace_credentials = trace_credentials
+        self.inference_credentials = inference_credentials
         self.keys = None
         self.key_lock = Lock()
         self.keys_retry_after = 0.0
@@ -82,31 +84,47 @@ class OperatorAuthentication:
                 principal = {"method": "operator_token", "email": None, "expires_at": None}
             else:
                 try:
-                    if self.trace_credentials is None:
-                        raise TraceCredentialError(401, "Bearer token required")
-                    identifier = self.trace_credentials.identify(credentials.credentials)
-                except TraceCredentialError as exc:
+                    principal = self.application_identity(request, credentials.credentials)
+                except (TraceCredentialError, InferenceCredentialError) as exc:
                     raise HTTPException(
                         401, str(exc), headers={"WWW-Authenticate": "Bearer"}
                     ) from None
-                outcome = (
-                    request.url.path == "/v1/trace-outcomes"
-                    and self.trace_credentials.permits_outcomes(identifier)
-                )
-                own_access = (
-                    request.method == "GET" and request.url.path == "/v1/trace-credentials/self"
-                )
-                capture = request.method == "POST" and (request.url.path == "/v1/traces" or outcome)
-                if not (own_access or capture):
-                    raise HTTPException(
-                        403,
-                        "This credential only submits telemetry or checks its own access",
-                    )
-                principal = {"method": "trace_credential", "credential_id": identifier}
         else:
             principal = self.access_identity(request)
         request.state.principal = principal
         return principal
+
+    def application_identity(self, request, token):
+        if token.startswith("fci_") and self.inference_credentials is not None:
+            identifier = self.inference_credentials.identify(token)
+            allowed = (request.method == "POST" and request.url.path == "/v1/chat/completions") or (
+                request.method == "GET"
+                and (
+                    request.url.path in {"/v1/models", "/v1/inference/credentials/self"}
+                    or re.fullmatch(r"/v1/inference/requests/[0-9a-fA-F-]{36}", request.url.path)
+                )
+            )
+            if not allowed:
+                raise HTTPException(
+                    403,
+                    "This credential only calls approved models "
+                    "or reads its own access and requests",
+                )
+            return {"method": "inference_credential", "credential_id": identifier}
+        if self.trace_credentials is None:
+            raise TraceCredentialError(401, "Bearer token required")
+        identifier = self.trace_credentials.identify(token)
+        outcome = (
+            request.url.path == "/v1/trace-outcomes"
+            and self.trace_credentials.permits_outcomes(identifier)
+        )
+        own_access = request.method == "GET" and request.url.path == "/v1/trace-credentials/self"
+        capture = request.method == "POST" and (request.url.path == "/v1/traces" or outcome)
+        if not (own_access or capture):
+            raise HTTPException(
+                403, "This credential only submits telemetry or checks its own access"
+            )
+        return {"method": "trace_credential", "credential_id": identifier}
 
     def access_identity(self, request: Request) -> dict:
         assertion = request.headers.get("cf-access-jwt-assertion", "")

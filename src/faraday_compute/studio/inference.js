@@ -114,6 +114,7 @@ function inferencePage() {
       "Inference",
       "Talk to your model. See what each request uses.",
       button("Budgets", "inference-budgets") +
+        button("Applications", "inference-access-list") +
         button("API & CLI", "inference-code") +
         button("Add endpoint", "inference-setup", "", "primary"),
     ) +
@@ -229,17 +230,11 @@ async function sendInference(event) {
 }
 function inferenceCode() {
   const model = inferenceEndpoint()?.config.name || "my-model";
-  const body = json({
-    model,
-    messages: [{ role: "user", content: "Summarize this work order." }],
-  });
-  showDetail(
-    "Use it in your application",
-    "Text inference",
-    `<p>Use the same registered model name and instance token from your application. No provider key is needed in the browser or client.</p><h3>HTTP</h3><pre class="code">${esc(`curl ${location.origin}/v1/chat/completions \\\n  -H "Authorization: Bearer $FARADAY_API_TOKEN" \\\n  -H "Content-Type: application/json" \\\n  --data '${body}'`)}</pre><h3>CLI</h3><pre class="code">${esc(`uv run faraday inference ask ${model} --input-file prompt.txt --dry-run\nuv run faraday inference ask ${model} --input-file prompt.txt\nuv run faraday inference requests`)}</pre><p class="inline-note">Each call can consume provider credits. This trusted-operator API supports text messages and optional max_tokens. Use a fresh UUID in Idempotency-Key to prevent duplicate dispatches; repeated IDs return 409. No automatic retries. Use TLS and an access boundary before remote use.</p>`,
-  );
+  showDetail("Use a model from code", "API AND CLI",
+    `<h3>From an application</h3><p>Create a scoped inference credential for the service. Choose its models, expiry and allowance, then copy the access check and request example.</p><div class="button-row">${button("Application access", "inference-access-list", "", "primary")}</div><p class="hint">The application can read its own request status; it cannot manage the workspace. Existing trace credentials cannot call models. Company browser sign-in and machine network access are separate.</p><h3>On the operator host</h3><pre class="code">${esc(`uv run faraday inference ask ${model} --input-file prompt.txt --dry-run\nuv run faraday inference ask ${model} --input-file prompt.txt\nuv run faraday inference requests`)}</pre><p class="hint">The first command previews the destination without a model call. The second sends the request and can incur provider charges. No automatic retries.</p>`);
 }
 async function inferenceAction(action, element) {
+  if (action.startsWith("inference-access-")) return inferenceAccessAction(action, element);
   await inferenceBudgetAction(action, element);
   if (action === "inference-aws-check") {
     const endpoint = inferenceEndpoint(),

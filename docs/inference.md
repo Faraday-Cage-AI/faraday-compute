@@ -105,14 +105,20 @@ review; it cannot register a destination or contact AWS. CLI `check-aws` exits 1
 
 ## Application API
 
+Use **Inference → Applications** to issue a scoped credential for the backend service.
+It can call only its approved models and read its own request metadata. It cannot
+administer the workspace or read other applications' requests. Its request/rate,
+concurrency, input/output and USD limits apply in addition to the endpoint and
+shared-budget limits. [Setup, permissions and recovery](inference-access.md).
+
 The authenticated, non-streaming API accepts `model`, `messages`, optional `max_tokens`
 and `stream: false`. Text roles are system, user and assistant; put system instructions first and end
 with a user message. Up to 20 messages and the endpoint's character limit are allowed. Unknown fields,
 images and streaming are rejected before dispatch. Model output is plain text in Studio's chat.
 
 ```bash
-curl http://127.0.0.1:8080/v1/chat/completions \
-  -H "Authorization: Bearer $FARADAY_API_TOKEN" \
+curl --noproxy '*' --retry 0 --max-time 130 http://127.0.0.1:8080/v1/chat/completions \
+  -H "Authorization: Bearer $FARADAY_INFERENCE_TOKEN" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: 123e4567-e89b-42d3-a456-426614174000" \
   --data '{"model":"bedrock-iam-trial","messages":[{"role":"user","content":"Hello"}]}'
@@ -146,8 +152,9 @@ and usage can be unknown. Prompts, arguments, tool results and replies are absen
 The native path uses the same AWS SigV4 signing and private ENI routing checks as text requests.
 It supports [Bedrock's Chat Completions tool interface](https://docs.aws.amazon.com/bedrock/latest/userguide/tool-use-client-side.html)
 for a model that supports it; it does not switch APIs, models or routes on failure.
-Read a record with `GET /v1/inference/requests/REQUEST_ID`; `/v1/inference/requests` returns the latest 50.
-`GET /v1/inference/endpoints` returns up to 200 configurations and their current allowances.
+Read an application's own record with `GET /v1/inference/requests/REQUEST_ID`.
+Operators can use `/v1/inference/requests` for the latest 50 across applications,
+and `GET /v1/inference/endpoints` for up to 200 configurations and current allowances.
 
 ## Limits, cost and recovery
 

@@ -89,6 +89,11 @@ Requests are never automatically retried. Conversations stay in tab memory; the 
 stores metadata without prompts or answers by default; an explicit endpoint trace policy can capture selected content. Token costs remain unknown unless complete usage and
 operator prices are available. [AWS setup, API examples and limits](docs/inference.md).
 
+Choose **Inference → Applications** to give a backend service its own model grant,
+expiry, request limits and USD allowance. Review destinations and recording before
+issuing the one-time credential, then copy the access check and request example.
+[Application inference and recovery](docs/inference-access.md).
+
 Workflow comparisons support native function calls using the same `act` prompt, schema and reward
 contract as workflow RL. Register native tool support and the deployed template reference, then choose
 **Compare models** from an environment. Preview the destinations and budget before running.
@@ -212,8 +217,9 @@ flowchart LR
 ```
 
 Run one installation per customer. The API is for trusted operators with Kubernetes permissions.
-It is not a shared SaaS endpoint. Trusted backend applications can use the bounded inference API;
-scoped application credentials are not implemented. Applications can also call model endpoints directly.
+It is not a shared SaaS endpoint. Backend applications can use scoped inference credentials
+for approved models, or separate capture-only credentials for telemetry. Human operator roles
+remain broad. Applications can also call model endpoints directly under their own access controls.
 Data upload and artifact storage stay on the customer-run instance. There is no Faraday-hosted
 inference gateway or outbound heartbeat.
 

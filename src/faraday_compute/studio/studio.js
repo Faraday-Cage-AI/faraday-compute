@@ -2775,10 +2775,9 @@ $("#action-form").addEventListener("submit", async (event) => {
 $("#detail-dialog").addEventListener("close", () => {
   stopEnvironmentPolling();
   stopInferenceRecovery();
-  const secret = $("#trace-key-secret");
-  if (secret) {
-    secret.value = "";
-    secret.remove();
+  for (const selector of ["#trace-key-secret", "#inference-key-secret"]) {
+    const secret = $(selector);
+    if (secret) { secret.value = ""; secret.remove(); }
   }
 });
 function disconnect(announce = true) {

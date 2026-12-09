@@ -4,7 +4,7 @@ export const MAX_BYTES = 65_536;
 const NAME = /^[a-z][a-z0-9-]{0,62}$/;
 const SECRET_KEY = /password|passwd|secret|token|authorization|cookie|credential|api.?key/i;
 const SECRET_PATTERNS = [
-  /\bfct_[a-f0-9]{32}\.[A-Za-z0-9_-]{43}\b/g,
+  /\bfc[ti]_[a-f0-9]{32}\.[A-Za-z0-9_-]{43}\b/g,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
   /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi,
   /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,

@@ -1,4 +1,7 @@
-# Application access
+# Application trace access
+
+For model calls, use separate [inference application access](inference-access.md).
+The credentials on this page submit telemetry and do not grant model access.
 
 Create one **application credential** for each service in Studio's Trace inbox or
 Developer tools. It can submit `POST /v1/traces` for its approved workload, plus

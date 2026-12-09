@@ -147,6 +147,7 @@ on narrow screens. The logo and favicon use the existing Faraday website's `logo
 | Inference budgets | Inference → Budgets → Create / Attach / Review | Shared local USD allowance, retained holds and recorded charges; no AWS invoice cap |
 | Charge reconciliation | Review budget → Requests with held funds → request → Reconcile charge | Explicit evidence and revision check; no release on estimates; pause/resume retains accounting |
 | Inference usage | Recent requests → record detail | Metadata only; missing usage and cost stay unknown; failed attempts consume allowance |
+| Application inference | Inference → Applications | Review model destinations/recording, issue a scoped secret once, check access, inspect usage, replace/revoke |
 | AWS readiness | Inference → Check AWS connection | Read-only identity/model/TLS/private-route checks; no prompts or inference allowance consumed |
 | AWS access review | Endpoint review or Inference → Access plan | Download proposed policies before any grants; no cloud resources changed |
 
@@ -154,7 +155,7 @@ The UI covers the operator API. Host-local filesystem tools and batch model comp
 CLI entry points. Interactive inference shares its request and budget limits with the API and CLI. A VPC is
 optional for getting started: imports, datasets, policies and saved reports
 work locally. Connect compute when ready to run private workloads. This does not add a training queue,
-managed endpoint credentials, canary routing, SSO or cloud-account provisioning.
+provider credential management, canary routing or cloud-account provisioning.
 See [inference setup and data boundaries](inference.md) for Bedrock and private AWS endpoints.
 
 ## Data workflow

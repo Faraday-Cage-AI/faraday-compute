@@ -23,6 +23,8 @@ from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
 from .inference import InferenceError, InferenceService
 from .inference_api import InferenceBodyLimit, inference_router
+from .inference_credential_api import inference_credential_router
+from .inference_credentials import InferenceCredentialError
 from .kubernetes import ClusterError
 from .learning import LearningService
 from .learning_api import learning_router
@@ -55,8 +57,8 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     bearer = HTTPBearer(auto_error=False)
     traces = TraceService(settings)
     retention = TraceRetention(traces)
-    authentication = OperatorAuthentication(settings, traces.credentials)
     inference = InferenceService(settings)
+    authentication = OperatorAuthentication(settings, traces.credentials, inference.credentials)
     environments = EnvironmentService(settings, inference)
     comparisons = ComparisonRuns(environments)
 
@@ -128,6 +130,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         )
 
     @api.exception_handler(TraceCredentialError)
+    @api.exception_handler(InferenceCredentialError)
     def credential_error(_, exc):
         return JSONResponse(
             status_code=exc.status,
@@ -243,6 +246,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         trace_router(traces, retention, TraceEnvironments(traces, environments.artifacts))
     )
     api.include_router(trace_credential_router(traces.credentials))
+    api.include_router(inference_credential_router(inference.credentials))
     api.include_router(trace_outcome_router(traces.outcomes))
     api.include_router(training_draft_router(TrainingDrafts(settings, service)))
     api.include_router(training_input_router(service))
