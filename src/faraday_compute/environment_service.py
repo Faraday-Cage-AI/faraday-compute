@@ -5,6 +5,7 @@ import time
 import uuid
 from decimal import Decimal
 
+from . import comparison_traces
 from .config import Settings
 from .environment_accounting import failure_code, project_requests
 from .environment_checks import ComparisonBlocked, issue
@@ -38,6 +39,7 @@ class EnvironmentService:
                 "CREATE TABLE IF NOT EXISTS environment_benchmarks "
                 "(id TEXT PRIMARY KEY, body TEXT NOT NULL)"
             )
+        comparison_traces.initialize(self.store)
 
     def create(
         self, spec: EnvironmentSpec, content: str, trace_export_id=None, actor="local-operator"
@@ -100,9 +102,14 @@ class EnvironmentService:
                 endpoints.append(self.inference.endpoint(name))
             except (KeyError, ValueError):
                 raise ComparisonBlocked([issue("endpoint_unavailable", endpoint=name)]) from None
-        reservations, issues = {}, []
+        reservations, issues, capture_contracts = {}, [], {}
         for endpoint in endpoints:
             name, budget = endpoint["config"]["name"], endpoint["budget"]
+            capture_contracts[name], compatible = comparison_traces.capture_contract(
+                endpoint, manifest
+            )
+            if not compatible:
+                issues.append(issue("capture_policy_mismatch", endpoint=name))
             if (
                 spec.protocol == "native_tools"
                 and endpoint["config"].get("tool_calling") != "native"
@@ -171,6 +178,7 @@ class EnvironmentService:
                 )
                 for e in endpoints
             },
+            "capture_contracts": capture_contracts,
             "protocol_contract": protocol_metadata(spec.protocol),
             "model_contracts": {
                 e["config"]["name"]: {
@@ -212,6 +220,7 @@ class EnvironmentService:
                         "maximum_model_requests",
                         "endpoint_digests",
                         "budget_contracts",
+                        "capture_contracts",
                         "protocol_contract",
                         "model_contracts",
                     )
@@ -235,6 +244,7 @@ class EnvironmentService:
     def _save(self, report: dict, db=None):
         report["updated_at"] = now()
         if db is not None:
+            comparison_traces.register(db, report)
             db.execute(
                 "INSERT INTO environment_benchmarks VALUES (?,?) "
                 "ON CONFLICT(id) DO UPDATE SET body=excluded.body",

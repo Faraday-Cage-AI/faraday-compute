@@ -6,7 +6,7 @@ import uuid
 import zipfile
 from datetime import datetime, timedelta
 
-from . import trace_relationships
+from . import comparison_traces, trace_relationships
 from .config import Settings
 from .environment_data import validate_task
 from .environment_models import EnvironmentSpec
@@ -37,6 +37,7 @@ class TraceService:
                     redactions INTEGER NOT NULL, UNIQUE(project, trace_id)
                 );
                 CREATE INDEX IF NOT EXISTS traces_expiry ON traces(expires_at);
+                CREATE INDEX IF NOT EXISTS traces_request_identity ON traces(trace_id);
                 CREATE TABLE IF NOT EXISTS trace_events (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT, trace_id TEXT NOT NULL,
                     at TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL,
@@ -57,6 +58,7 @@ class TraceService:
             if owner and owner["tenant"] != self.tenant:
                 raise Conflict("Trace state belongs to another tenant; use a separate directory")
             db.execute("INSERT OR IGNORE INTO trace_owner VALUES (?)", (self.tenant,))
+        comparison_traces.initialize(self.store)
         self.outcomes = TraceOutcomes(self)
 
     @staticmethod
@@ -105,7 +107,7 @@ class TraceService:
         return row
 
     @staticmethod
-    def _record(row, detail=True):
+    def _record(row, detail=True, *, db):
         record = dict(row)
         try:
             record["body"] = json.loads(row["body"])
@@ -134,6 +136,9 @@ class TraceService:
                 if record["review"]
                 else None
             )
+        comparison = comparison_traces.inspect(db, record["body"])
+        if comparison:
+            record["comparison"] = comparison
         return record
 
     def record(self, capture: TraceCapture, actor="local-operator", credential_id=None):
@@ -177,7 +182,7 @@ class TraceService:
                         raise TraceCredentialError(403, "Trace ID belongs to a different producer")
                 if existing["digest"] != digest:
                     raise Conflict("This trace ID already names different content")
-                return self._record(existing)
+                return self._record(existing, db=db)
             if db.execute("SELECT COUNT(*) FROM traces").fetchone()[0] >= MAX_RECORDS:
                 raise Conflict(
                     "Trace capacity reached; operator maintenance is required before new captures"
@@ -204,7 +209,7 @@ class TraceService:
                 db, identifier, "captured", actor, {"digest": digest, "redactions": redactions}
             )
             trace_relationships.add(db, identifier, capture)
-            return self._record(self._row(db, identifier))
+            return self._record(self._row(db, identifier), db=db)
 
     def list(self, after=0):
         with self.store.connection() as db:
@@ -218,7 +223,7 @@ class TraceService:
             items, errors = [], []
             for row in rows[:100]:
                 try:
-                    items.append(self._record(row, detail=False))
+                    items.append(self._record(row, detail=False, db=db))
                 except Conflict:
                     errors.append({"id": row["id"], "error": "Integrity check failed"})
             return {
@@ -231,7 +236,7 @@ class TraceService:
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             self._expire(db)
-            record = self._record(self._row(db, identifier))
+            record = self._record(self._row(db, identifier), db=db)
             record["outcomes"] = self.outcomes.snapshot(db, record)
             events = db.execute(
                 "SELECT at,action,actor,detail FROM trace_events WHERE trace_id=? ORDER BY seq",
@@ -249,7 +254,7 @@ class TraceService:
             db.execute("BEGIN IMMEDIATE")
             self._expire(db)
             row = self._row(db, identifier)
-            record = self._record(row)
+            record = self._record(row, db=db)
             if row["digest"] != review.digest or row["status"] != "pending":
                 raise Conflict(
                     "Refresh this trace; only the current pending original can be reviewed"
@@ -268,6 +273,8 @@ class TraceService:
                 reviewed["outcome_references"] = outcomes["references"]
             reviewed["review_digest"] = content_digest(reviewed)
             if review.decision == "approve":
+                if record.get("comparison"):
+                    raise Conflict(comparison_traces.BOUNDARY)
                 if record["body"]["outcome"] != "completed" or record["redactions"]:
                     raise Conflict(
                         "Use a complete, sanitized capture before approving a training example"
@@ -301,6 +308,8 @@ class TraceService:
 
     @staticmethod
     def _task(record):
+        if record.get("comparison"):
+            raise Conflict(comparison_traces.BOUNDARY)
         content, review = record["body"]["content"], record["review"]
         return validate_task(
             {
@@ -317,7 +326,7 @@ class TraceService:
 
     @classmethod
     def _export_content(cls, db, name, identifiers):
-        records = [cls._record(cls._row(db, identifier)) for identifier in identifiers]
+        records = [cls._record(cls._row(db, identifier), db=db) for identifier in identifiers]
         if any(r["status"] != "approved" for r in records):
             raise Conflict("Every exported trace must be approved, unexpired and not withdrawn")
         boundaries, tasks = [], []

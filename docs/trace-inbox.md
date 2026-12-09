@@ -102,6 +102,18 @@ passes, not necessarily distinct secrets. API validation errors do not echo sour
 
 ## Review and exports
 
+Traces linked to managed workflow comparisons show their original dev/test partition
+and an **Open comparison report** action. They remain evaluation evidence, even if
+the endpoint's general source policy permits training. The server rejects training
+approval and managed export for these records; Studio leaves inspection, rejection
+and withdrawal available. Ordinary application captures keep the existing review
+flow. Provenance comes from the comparison request journal, not a producer-supplied
+tag, and missing or damaged provenance is not a training permission.
+
+Legacy approved captures keep their history, but cannot enter new exports or new
+managed uses of linked environments. This restriction does not erase existing files,
+downloads or trained models. See [comparison recording](workflow-environments.md#benchmark-with-a-request-budget).
+
 `GET /v1/traces` returns metadata in newest-first pages of 100. Use `next_cursor`
 as `?after=CURSOR`. Detail endpoints contain consented content; lists do not.
 All routes require authentication and return `Cache-Control: no-store`.

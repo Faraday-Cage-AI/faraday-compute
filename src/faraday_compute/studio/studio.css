@@ -2935,5 +2935,8 @@ label[hidden] {
   .comparison-readiness { align-items: flex-start; flex-direction: column; gap: 12px; padding: 16px; }
 }
 
-.comparison-destination small { display: block; margin-top: 6px; color: var(--muted); overflow-wrap: anywhere; }
+.comparison-destination small,
+.comparison-capture-settings small { display: block; margin-top: 6px; color: var(--muted); overflow-wrap: anywhere; }
+.comparison-capture-settings .file-row { flex-wrap: wrap; }
+.comparison-capture-settings strong { overflow-wrap: anywhere; }
 .comparison-preview-actions { padding-top: 12px; }

@@ -326,6 +326,11 @@ function compareEnvironment(id, previous = {}) {
   );
 }
 
+function comparisonCaptureSettings(plan) {
+  if (!plan.capture_contracts) return '<p class="hint">Trace recording settings were not saved in this older report.</p>';
+  return `<section class="comparison-capture-settings"><h3>Trace recording</h3>${Object.entries(plan.capture_contracts).map(([name, capture]) => `<div class="file-row"><div><strong>${esc(name)}</strong><small>${capture.mode === "off" ? "Capture off" : capture.mode === "metadata" ? "Timing and outcome only" : "Selected content: " + esc(traceFieldLabels(capture.fields))}${capture.mode === "off" ? "" : " · " + capture.retention_days + " day retention"}</small></div>${badge("Evaluation evidence")}</div>`).join("")}<p class="hint">Captured comparison requests stay out of training approval and managed exports. Capture is best-effort; reports can link only to records that reached the inbox. This does not change provider logging or its retention.</p></section>`;
+}
+
 function showEnvironmentPreview(id, plan) {
   const destinations = plan.spec.models.map((name) =>
     state.endpoints.find((e) => e.config.name === name),
@@ -342,7 +347,7 @@ function showEnvironmentPreview(id, plan) {
       ["Tool protocol", environmentProtocol(plan.spec.protocol)],
       ["Maximum model requests", plan.maximum_model_requests],
       ["Data origin", esc(plan.evidence_kind)],
-    ])}${environmentContracts(plan)}<h3>Data goes to</h3>${destinations.map((e) => `<div class="file-row comparison-destination"><div><strong>${esc(e.config.name)} · ${esc(e.config.model)}</strong><small>${esc(e.config.base_url)}</small><p class="hint">${esc(e.config.data_policy_ref)}</p></div></div>`).join("")}<h3>Budget allowance</h3>${Object.entries(
+    ])}${environmentContracts(plan)}${comparisonCaptureSettings(plan)}<h3>Data goes to</h3>${destinations.map((e) => `<div class="file-row comparison-destination"><div><strong>${esc(e.config.name)} · ${esc(e.config.model)}</strong><small>${esc(e.config.base_url)}</small><p class="hint">${esc(e.config.data_policy_ref)}</p></div></div>`).join("")}<h3>Budget allowance</h3>${Object.entries(
       plan.budgets,
     )
       .map(
@@ -351,7 +356,7 @@ function showEnvironmentPreview(id, plan) {
       )
       .join(
         "",
-      )}<p class="hint">Holds are conservative allowances, not quoted prices. Usage estimates do not release funds. Review provider charges in Inference.</p><p class="method-note">These are local configuration checks, not a network or model test. The selected endpoints receive task inputs, tool definitions and revealed recorded results. Reference answers stay on this instance. Confirm that each destination is permitted for this data.</p>${plan.blockers.length ? "" : !plan.worker?.accepting ? `<p class="method-note">Refresh the preview when the worker has a free slot. Nothing has been submitted.</p>` : `<label class="check-label"><input id="environment-approval" type="checkbox" />I approve these destinations and this request allowance.</label><div class="detail-actions">${button("Run comparison", "env-run", "", "primary")}</div>`}<div class="detail-actions comparison-preview-actions">${button("Refresh preview", "env-recheck", "", "secondary")}${button("Edit comparison", "env-edit", "", "secondary")}</div>`,
+      )}<p class="hint">Holds are conservative allowances, not quoted prices. Usage estimates do not release funds. Review provider charges in Inference.</p><p class="method-note">These are local configuration checks, not a network or model test. The selected endpoints receive task inputs, tool definitions and revealed recorded results. Reference answers stay on this instance. Confirm that each destination is permitted for this data.</p>${plan.blockers.length ? "" : !plan.worker?.accepting ? `<p class="method-note">Refresh the preview when the worker has a free slot. Nothing has been submitted.</p>` : `<label class="check-label"><input id="environment-approval" type="checkbox" />I approve these destinations, recording settings and request allowance.</label><div class="detail-actions">${button("Run comparison", "env-run", "", "primary")}</div>`}<div class="detail-actions comparison-preview-actions">${button("Refresh preview", "env-recheck", "", "secondary")}${button("Edit comparison", "env-edit", "", "secondary")}</div>`,
   );
 
   $("#detail-dialog").scrollTop = 0;
@@ -435,7 +440,7 @@ async function showComparisonRequest(runId, requestId) {
       ["Attempted", entry.attempted_at ? esc(timestamp(entry.attempted_at)) : "Not recorded"],
       ["Attempt ID", `<span class="mono">${esc(entry.id)}</span>`],
       ["Ledger checked", esc(timestamp(report.evidence_checked_at))],
-    ])}${entry.ledger_recorded ? inferenceChargeDetails(entry, runId) : '<p class="hint">There is no recorded reservation to reconcile for this attempt.</p>'}${rawDetails(entry, "Request metadata")}`,
+    ])}<section class="method-note"><h3>Captured trace</h3>${entry.captured_trace ? `<p>${esc(labelStatus(entry.captured_trace.status))} · Evaluation evidence. Kept out of training.</p>${button("Open captured trace", "trace-open", `data-id="${esc(entry.captured_trace.id)}"`, "text-button")}` : '<p>No capture is linked to this request. Capture may be off, pending or omitted. Refresh the report after checking delivery.</p>'}</section>${entry.ledger_recorded ? inferenceChargeDetails(entry, runId) : '<p class="hint">There is no recorded reservation to reconcile for this attempt.</p>'}${rawDetails(entry, "Request metadata")}`,
   );
   $("#detail-dialog").scrollTop = 0;
 }

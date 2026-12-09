@@ -97,6 +97,29 @@ the environment package; capturing a trace does not approve or import it.
 
 ## Benchmark with a request budget
 
+The comparison preview also shows **Trace recording** for each endpoint: off,
+metadata, or the explicitly selected content fields and retention. An endpoint's
+capture project and data origin must match the environment. If content is enabled,
+its complete source-use policy must match too. A mismatch blocks the comparison
+before any request or budget reservation; choose an appropriately configured endpoint.
+This does not change the provider's logging or retention.
+
+Comparison request IDs are journaled with their environment and dev/test partition
+before dispatch. Captured requests are **evaluation evidence** and cannot be approved
+as training examples or included in managed trace exports. This applies to development
+and test comparisons, including requests that fail. Investigate a failure using the
+report's **Review requests → Open captured trace** link when capture reached the inbox.
+The trace links back to its report. Capture remains opt-in and best-effort; an absent
+link is not proof that capture was disabled or that no model request occurred.
+
+Existing comparison journals are indexed when the operator upgrades. Saved capture
+digests, review history and files do not change. Older approved comparison captures
+are blocked from new exports and linked managed training/evaluation use. Already
+downloaded copies and models require separate review; arbitrary reimports with new
+identities and semantic duplicates are not automatically identified. Inspecting test
+failures can itself influence future choices: keep a fresh independent test set for
+the final model decision.
+
 Register inference endpoints and attach an inference budget first. In Studio choose **Compare models**,
 select endpoints and the dev/test partition, then review destinations and the maximum allowance.
 Only **Run comparison** dispatches requests. Native tool calls are the default in Studio, CLI and

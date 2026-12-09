@@ -82,7 +82,7 @@ def related(service, identifier):
     with service.store.connection() as db:
         db.execute("BEGIN IMMEDIATE")
         service._expire(db)
-        anchor = service._record(service._row(db, identifier))
+        anchor = service._record(service._row(db, identifier), db=db)
         result = dict(
             anchor_id=anchor["id"],
             project=anchor["project"],
@@ -119,7 +119,7 @@ def related(service, identifier):
         result["truncated"] = result["total"] > LIMIT
         for index in rows:
             try:
-                record = service._record(service._row(db, index["record_id"]))
+                record = service._record(service._row(db, index["record_id"]), db=db)
                 step = _checked_context(record, index)
                 body = record["body"]
                 result["items"].append(

@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 
+from .comparison_traces import captured_trace
 from .environment_checks import MESSAGES, issue
 from .store import now
 
@@ -28,6 +29,7 @@ def project_requests(inference, report, db):
             "attempted_at": attempt.get("at"),
             "budget": None,
             "failure": None,
+            "captured_trace": captured_trace(db, request_id),
         }
         try:
             request = inference.request(request_id, db)
