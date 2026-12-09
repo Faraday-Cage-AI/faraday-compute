@@ -299,3 +299,31 @@ The six cases also passed locally with the training dependencies installed and
 Hugging Face offline mode enabled. These checks establish training compatibility
 and export/reward behavior on tiny synthetic inputs. They do not establish model
 quality, production GPU compatibility, customer-workflow success or cloud readiness.
+
+## Existing Porter cluster (8 December 2026, Pacific)
+
+The CPU operator from revision `a2635961eda4890b932d1ef9e3e7c0975a62159b`
+was built for Linux amd64, passed the local container smoke check, and was pushed
+to the existing project's private ECR registry. The image index digest was
+`sha256:607bdb9fbc512ad2905c1b5e48c90905dbd386be57eb9298be43e5bd9585d4b1`.
+No new GitHub integration or cluster was needed. The existing autoscaler added one
+small application node because the previous nodes had no remaining pod slots.
+
+Live verification on the existing AWS EKS cluster established:
+
+- One ready operator, uid/gid 10000, a bound 5 GiB gp3 claim mounted as ext4 at
+  `/data`, `Recreate` rollouts, a read-only root filesystem and exec health probes.
+- A ClusterIP service, no Ingress, and deny-all ingress/egress NetworkPolicy.
+- Authenticated health and Studio delivery returned 200 from inside the pod;
+  unauthenticated health and operational API requests returned 401.
+- The synthetic environment passed 60 reference-path consistency checks with
+  zero model requests. This is not a model-performance result.
+- After a full redeployment created a new pod, the same environment and budget
+  remained available with an unchanged digest and creation timestamp.
+
+Only synthetic data was used. No GPU, model endpoint, customer system, paid model
+call or application-driven infrastructure apply was used. Local fresh-volume
+restore passed; a cloud fresh-volume restore has not yet been demonstrated.
+Private browser access, EBS encryption and retention verification, automated
+off-host backups and restore drills, and backup failure alerts remain open.
+See [Porter setup and its current limits](porter-hosting.md).
