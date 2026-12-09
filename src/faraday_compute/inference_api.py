@@ -36,7 +36,9 @@ class InferenceBodyLimit:
         body = bytearray()
         limit = (
             65_536
-            if scope.get("path", "").startswith(("/v1/trace", "/v1/training-drafts"))
+            if scope.get("path", "").startswith(
+                ("/v1/trace", "/v1/training-drafts", "/v1/inference/credentials")
+            )
             else 2_097_152
         )
         if scope.get("path") == "/v1/trace-outcomes":
@@ -132,7 +134,11 @@ def inference_router(service: InferenceService) -> APIRouter:
         return service.requests()
 
     @router.get("/inference/requests/{request_id}")
-    def request(request_id: UUID):
+    def request(request_id: UUID, request: Request):
+        if request.state.principal["method"] == "inference_credential":
+            return service.credentials.own_request(
+                request.state.principal["credential_id"], str(request_id)
+            )
         return service.request(str(request_id))
 
     @router.get("/inference/requests/{request_id}/recovery")
@@ -145,7 +151,16 @@ def inference_router(service: InferenceService) -> APIRouter:
         return service.acknowledge_unknown(str(request_id), body, actor)
 
     @router.get("/models")
-    def models():
+    def models(request: Request):
+        if request.state.principal["method"] == "inference_credential":
+            access = service.credentials.own_access(request.state.principal["credential_id"])
+            return {
+                "object": "list",
+                "data": [
+                    {"id": model["endpoint"], "object": "model", "owned_by": "application"}
+                    for model in access["models"]
+                ],
+            }
         return {
             "object": "list",
             "data": [
@@ -184,11 +199,19 @@ def inference_router(service: InferenceService) -> APIRouter:
         response: Response,
         idempotency_key: Annotated[UUID | None, Header()] = None,
     ):
+        application = (
+            request.state.principal.get("credential_id")
+            if request.state.principal["method"] == "inference_credential"
+            else None
+        )
         result = service.complete(
             body,
             str(idempotency_key) if idempotency_key else None,
             parent=TraceContext.from_headers(request.headers),
+            application=application,
         )
+        if application:
+            result["faraday"] = service.credentials.receipt(result["faraday"])
         response.headers["X-Faraday-Request-ID"] = result["id"]
         return result
 

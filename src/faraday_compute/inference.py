@@ -10,6 +10,7 @@ from decimal import Decimal
 from .aws_inference import AwsCompleter, AwsFailure, access_plan, readiness
 from .config import Settings
 from .inference_budget import BudgetLedger
+from .inference_credentials import InferenceCredentials
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceError
 from .inference_recovery import InferenceRecovery, RunnerActive
 from .inference_traces import InferenceTraces
@@ -38,6 +39,7 @@ class InferenceService:
         self.budgets = BudgetLedger(self.store)
         self.traces = InferenceTraces(settings)
         self.recovery = InferenceRecovery(self)
+        self.credentials = InferenceCredentials(self, settings.tenant)
 
     def close(self):
         return self.traces.client.close()
@@ -157,7 +159,14 @@ class InferenceService:
         return self.recovery.acknowledge(request_id, review, actor)
 
     def _reserve(
-        self, endpoint: InferenceEndpoint, request_id: str, output_limit: int, *, guarded=False
+        self,
+        endpoint: InferenceEndpoint,
+        request_id: str,
+        output_limit: int,
+        *,
+        guarded=False,
+        application=None,
+        request=None,
     ):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -186,6 +195,8 @@ class InferenceService:
                     code="endpoint_busy",
                 )
             budget = self.budgets.reserve(db, endpoint.name, request_id)
+            if application:
+                self.credentials.consume(db, application, request, request_id, budget)
             body = {
                 "id": request_id,
                 "endpoint": endpoint.name,
@@ -200,6 +211,8 @@ class InferenceService:
             }
             if guarded:
                 body["runner_tracking"] = "file-lock-v1"
+            if application:
+                body["application_credential_id"] = application
             db.execute(
                 "INSERT INTO inference_requests VALUES (?, ?, 'pending', ?)",
                 (request_id, endpoint.name, json.dumps(body)),
@@ -250,11 +263,15 @@ class InferenceService:
             "provider_requests_made": 0,
         }
 
-    def complete(self, request: ChatRequest, request_id: str | None = None, *, parent=None) -> dict:
+    def complete(
+        self, request: ChatRequest, request_id: str | None = None, *, parent=None, application=None
+    ) -> dict:
         request_id = str(uuid.UUID(request_id)) if request_id else str(uuid.uuid4())
+        if application:
+            request = self.credentials.prepare(application, request)
         try:
             with self.recovery.guard(request_id):
-                return self._complete_guarded(request, request_id, parent)
+                return self._complete_guarded(request, request_id, parent, application)
         except RunnerActive:
             raise InferenceError(
                 409, "This request still has an active local runner. Wait and refresh.", request_id
@@ -266,7 +283,7 @@ class InferenceService:
                 request_id,
             ) from None
 
-    def _complete_guarded(self, request, request_id, parent):
+    def _complete_guarded(self, request, request_id, parent, application=None):
         try:
             preview = self.preview(request)
             endpoint = InferenceEndpoint.model_validate(preview["endpoint"]["config"])
@@ -282,7 +299,14 @@ class InferenceService:
                     "The endpoint credential is missing or invalid on the operator host.",
                     code="credential_missing",
                 ) from None
-            self._reserve(endpoint, request_id, preview["max_output_tokens"], guarded=True)
+            self._reserve(
+                endpoint,
+                request_id,
+                preview["max_output_tokens"],
+                guarded=True,
+                application=application,
+                request=request,
+            )
         except InferenceError as error:
             # This invocation did not acquire a new reservation. An existing ID
             # can still have a ledger record; readers must prefer that evidence.

@@ -20,6 +20,7 @@ def test_every_bundled_asset_uses_its_content_version(settings):
             "studio-session.js",
             "inference.js",
             "inference-budget.js",
+            "inference-access.js",
             "environments.js",
             "traces.js",
             "trace-live.js",
