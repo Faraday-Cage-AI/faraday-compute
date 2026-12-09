@@ -244,6 +244,10 @@ def test_company_writes_require_exact_origin_and_custom_header(access, evaluatio
         assert client.post("/v1/traces/retention/check", headers=headers).status_code == 403
         assert client.post("/v1/traces/environment-plan", headers=headers).status_code == 403
         assert client.post("/v1/traces/environments", headers=headers).status_code == 403
+        assert client.post("/v1/training-drafts", headers=headers).status_code == 403
+        draft = "/v1/training-drafts/00000000-0000-0000-0000-000000000000"
+        assert client.patch(draft, headers=headers).status_code == 403
+        assert client.post(draft + "/plan", headers=headers).status_code == 403
         assert client.get("/v1/plans", headers={"Cf-Access-Jwt-Assertion": token()}).json() == []
 
 

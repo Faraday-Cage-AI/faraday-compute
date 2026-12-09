@@ -9,9 +9,12 @@ from .render import namespace_for, render
 from .store import Conflict, Store, now
 
 
-def digest_for(spec: dict, manifests: list[dict], context: str) -> str:
+def digest_for(spec: dict, manifests: list[dict], context: str, provenance=None) -> str:
+    body = {"spec": spec, "manifests": manifests, "context": context}
+    if provenance is not None:
+        body["provenance"] = provenance
     payload = json.dumps(
-        {"spec": spec, "manifests": manifests, "context": context},
+        body,
         sort_keys=True,
         separators=(",", ":"),
     )
@@ -25,25 +28,28 @@ class Service:
         self.driver = driver or Kubernetes(settings)
 
     def create(self, spec: Spec) -> dict:
+        return self.store.create(self.prepare(spec))
+
+    def prepare(self, spec: Spec, *, provenance=None) -> dict:
+        """Render an unapproved plan in memory. Does not access the cluster or store."""
         if spec.tenant != self.settings.tenant:
             raise Conflict("Spec tenant must match FARADAY_TENANT for this installation")
         plan_id = uuid.uuid4().hex
         manifests = render(spec, plan_id)
         namespace = namespace_for(spec, plan_id)
-        return self.store.create(
-            {
-                "id": plan_id,
-                "created_at": now(),
-                "namespace": namespace,
-                "target_context": self.settings.context,
-                "spec": spec.model_dump(),
-                "manifests": manifests,
-                "digest": digest_for(spec.model_dump(), manifests, self.settings.context),
-                "endpoint": f"http://{spec.name}.{namespace}.svc.cluster.local:8000/v1"
-                if isinstance(spec, ModelSpec)
-                else None,
-            }
-        )
+        return {
+            "id": plan_id,
+            "created_at": now(),
+            "namespace": namespace,
+            "target_context": self.settings.context,
+            "spec": spec.model_dump(),
+            "manifests": manifests,
+            "digest": digest_for(spec.model_dump(), manifests, self.settings.context, provenance),
+            "endpoint": f"http://{spec.name}.{namespace}.svc.cluster.local:8000/v1"
+            if isinstance(spec, ModelSpec)
+            else None,
+            **({"provenance": provenance} if provenance is not None else {}),
+        }
 
     def get(self, plan_id: str) -> dict:
         plan = self.store.get(plan_id)
@@ -66,7 +72,12 @@ class Service:
     def _verify(self, plan: dict):
         if plan["target_context"] != self.settings.context:
             raise Conflict("Cluster context changed; create and review a new plan")
-        if digest_for(plan["spec"], plan["manifests"], plan["target_context"]) != plan["digest"]:
+        if (
+            digest_for(
+                plan["spec"], plan["manifests"], plan["target_context"], plan.get("provenance")
+            )
+            != plan["digest"]
+        ):
             raise Conflict("Plan integrity check failed")
 
     def apply(self, plan_id: str) -> dict:

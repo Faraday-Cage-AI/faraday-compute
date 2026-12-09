@@ -113,6 +113,21 @@ def main(image: str):
             assert b"Faraday" in request("/studio/", authenticated=False)
             environment = request("/v1/environments/example", {}, expected=201)
             environments = request("/v1/environments")
+            learning_draft = request(
+                "/v1/training-drafts",
+                {
+                    "spec": {
+                        "name": "host-check-learning",
+                        "method": "sft_env",
+                        "source": {"kind": "environments", "id": environment["id"]},
+                    }
+                },
+                expected=201,
+            )
+            draft_route = f"/v1/training-drafts/{learning_draft['id']}"
+            draft_events = request(draft_route + "/events")
+            assert learning_draft["missing"] == ["Choose a base model and revision"]
+            assert learning_draft["plan_id"] is None
             request(
                 "/v1/inference/budgets",
                 {
@@ -136,6 +151,8 @@ def main(image: str):
             start(volumes[0])
             assert request("/v1/environments") == environments
             assert request("/v1/inference/budgets/host-check") == budget
+            assert request(draft_route) == learning_draft
+            assert request(draft_route + "/events") == draft_events
             environment_id = environment["id"]
             replay = request(f"/v1/environments/{environment_id}/verify", {})
             docker("stop", "--time=30", container)
@@ -169,6 +186,8 @@ def main(image: str):
             start(volumes[2])
             assert request("/v1/environments") == environments
             assert request("/v1/inference/budgets/host-check") == budget
+            assert request(draft_route) == learning_draft
+            assert request(draft_route + "/events") == draft_events
             assert request(f"/v1/environments/{environment_id}/verify", {}) == replay
             print(
                 json.dumps(
@@ -181,6 +200,7 @@ def main(image: str):
                         "live_backup_rejected": True,
                         "crash_recovery": True,
                         "fresh_volume_restore": True,
+                        "learning_draft_and_audit_restored": True,
                         "synthetic_environment_id": environment_id,
                         "paid_model_calls": 0,
                     },

@@ -1,5 +1,9 @@
 # Post-training
 
+Start with a [learning draft](learning-drafts.md) to save your method, data version
+and model choice before configuring infrastructure. The same revision can later
+become one unapproved, budgeted compute job plan through Studio, the API or CLI.
+
 The first adapter uses [TRL](https://github.com/huggingface/trl) and
 [PEFT](https://github.com/huggingface/peft). SFT, DPO, reward-model training, learned-reward GRPO
 and recorded-workflow SFT/GRPO run with LoRA. Successful runs export adapter weights, merged

@@ -35,6 +35,8 @@ from .trace_credentials import TraceCredentialError
 from .trace_environments import TraceEnvironments
 from .trace_retention import TraceRetention
 from .traces import TraceService
+from .training_draft_api import training_draft_router
+from .training_drafts import TrainingDrafts
 from .validation import ValidationIssues, schema_fields, validation_details
 
 
@@ -218,6 +220,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         trace_router(traces, retention, TraceEnvironments(traces, environments.artifacts))
     )
     api.include_router(trace_credential_router(traces.credentials))
+    api.include_router(training_draft_router(TrainingDrafts(settings, service)))
     api.include_router(data_router(settings))
     api.include_router(decision_router(DecisionService(settings)))
     setup = ClusterSetup(settings)

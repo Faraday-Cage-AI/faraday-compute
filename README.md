@@ -143,6 +143,10 @@ The console imports ERP data, builds datasets, creates training/evaluation/servi
 corrections, manages lesson-set versions, and exports artifacts. Plan details include manifests,
 audit events, live status and results. Approval and cluster submission are separate actions.
 
+Start a [learning draft](docs/learning-drafts.md) with just a name and training method.
+Save your data and model choices, resume them later, and connect compute when ready.
+An explicit budget and reviewed infrastructure settings are required to turn it into a job plan.
+
 The CLI and console share the tenant's stores. Cluster writes remain disabled by default, and
 customer-evaluation gates still control guidance activation. Local filesystem tools and model-endpoint
 comparisons retain CLI entry points. [Studio guide and feature coverage](docs/studio.md).

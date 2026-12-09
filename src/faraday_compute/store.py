@@ -50,11 +50,13 @@ class Store:
 
     def create(self, plan: dict[str, Any]) -> dict[str, Any]:
         with self.connection() as db:
-            db.execute(
-                "INSERT INTO plans VALUES (?, ?, ?)", (plan["id"], "draft", json.dumps(plan))
-            )
-            self._event(db, plan["id"], "planned", {"digest": plan["digest"]})
+            self.insert(db, plan)
         return self.get(plan["id"])
+
+    def insert(self, db, plan: dict[str, Any]):
+        """Insert a plan and its audit in the caller's transaction."""
+        db.execute("INSERT INTO plans VALUES (?, ?, ?)", (plan["id"], "draft", json.dumps(plan)))
+        self._event(db, plan["id"], "planned", {"digest": plan["digest"]})
 
     def get(self, plan_id: str) -> dict[str, Any]:
         with self.connection() as db:
