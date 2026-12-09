@@ -6,6 +6,10 @@ The Python adapter sends explicitly selected, ended OpenTelemetry spans into
 Faraday's existing trace inbox. Existing trace and parent IDs are preserved.
 Studio shows each selected operation and its related work.
 
+Node.js applications can use the [native Node exporter](opentelemetry-node.md)
+and select **Node.js** in the same Studio setup. Parent links cross languages
+when the application already propagates W3C trace context.
+
 This is a native Python `SpanExporter`, not an OTLP receiver, collector bridge,
 or outgoing export to an observability vendor. It does not install automatic
 instrumentation, replace the global provider, sample additional work, inspect

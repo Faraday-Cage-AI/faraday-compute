@@ -4,11 +4,12 @@ Start with a narrow workflow or reproducible failure. Keep customer data and cre
 issues, tests, commits and logs. Use synthetic fixtures. Preserve the distinction between planned,
 submitted, observed ready, evaluation passed, release eligible, and production traffic changed.
 
-Use Python 3.11+ and Node.js (for executing Studio's generated SDK examples in the
+Use Python 3.11+ and Node.js 22.15+ (for executing Studio's generated SDK examples in the
 HTTP integration checks). Durable trace outbox checks use a POSIX local filesystem.
 
 ```bash
 uv sync --locked --dev
+npm ci --prefix packages/telemetry-node --ignore-scripts
 make check
 uv build
 ```

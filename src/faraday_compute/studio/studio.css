@@ -1698,6 +1698,8 @@ dialog::backdrop {
 .trace-handoff section { align-self: stretch; min-width: 0; padding: 18px; background: #f4f6f1; border: 1px solid var(--border); border-radius: 10px; }
 .trace-handoff p { color: var(--muted); font-size: 13px; }
 .trace-otel-lead { font-size: 17px; color: var(--muted); line-height: 1.6; }
+.trace-otel-languages { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 16px 0; margin-bottom: 16px; border-bottom: 1px solid var(--border); }
+.trace-otel-languages span { margin-left: auto; color: var(--muted); font-size: 12px; }
 .trace-otel-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; margin: 18px 0; }
 .trace-otel-fields label { display: flex; flex-direction: column; gap: 8px; min-width: 0; font-size: 13px; }
 .trace-otel-fields small { color: var(--muted); line-height: 1.5; font-weight: normal; }
