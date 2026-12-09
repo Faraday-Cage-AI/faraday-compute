@@ -721,6 +721,7 @@ function navigate(page) {
 }
 function showDetail(title, label, content) {
   stopEnvironmentPolling();
+  stopInferenceRecovery();
   $("#detail-title").textContent = title;
   $("#detail-label").textContent = label;
   $("#detail-content").innerHTML = content;
@@ -2744,6 +2745,7 @@ $("#action-form").addEventListener("submit", async (event) => {
 });
 $("#detail-dialog").addEventListener("close", () => {
   stopEnvironmentPolling();
+  stopInferenceRecovery();
   const secret = $("#trace-key-secret");
   if (secret) {
     secret.value = "";
@@ -2752,6 +2754,7 @@ $("#detail-dialog").addEventListener("close", () => {
 });
 function disconnect(announce = true) {
   stopEnvironmentPolling();
+  stopInferenceRecovery();
   clearTimeout(sessionTimer);
   state.epoch++;
   Object.assign(state, {

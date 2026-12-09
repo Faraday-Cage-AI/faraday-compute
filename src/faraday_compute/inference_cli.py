@@ -12,6 +12,7 @@ from .config import Settings
 from .inference import InferenceService
 from .inference_budget import BudgetState, InferenceBudget, ReconcileCharge
 from .inference_models import ChatRequest, InferenceEndpoint
+from .inference_recovery import UnknownOutcomeReview
 from .validation import schema_fields, validation_details
 
 inference = typer.Typer(
@@ -231,11 +232,22 @@ def requests():
 
 @inference.command("acknowledge-unknown")
 @handled
-def acknowledge_unknown(request_id: str, runner_stopped: Annotated[bool, typer.Option()] = False):
+def acknowledge_unknown(
+    request_id: str,
+    runner_stopped: Annotated[bool, typer.Option()] = False,
+    evidence_ref: Annotated[str | None, typer.Option()] = None,
+):
     """Release a concurrency slot after the runner stops. The money hold remains."""
     if not runner_stopped:
         raise ValueError(
             "Check that the old runner has stopped, then pass --runner-stopped. "
             "Provider charges may remain unknown."
         )
-    output(service().acknowledge_unknown(request_id))
+    target = service()
+    preview = target.recovery.preview(request_id)
+    review = UnknownOutcomeReview(
+        expected_digest=preview["expected_digest"],
+        runner_stopped=True,
+        evidence_ref=evidence_ref or "CLI operator confirmed the original runner stopped",
+    )
+    output(target.acknowledge_unknown(request_id, review))
