@@ -70,6 +70,7 @@ const state = {
   inferenceRequests: [],
   environments: { items: [], errors: [] },
   environmentReports: [],
+  environmentWorker: null,
   environmentPreview: null,
   traces: { items: [], next_cursor: null },
   traceDelivery: null,
@@ -152,6 +153,8 @@ async function api(path, options = {}) {
     );
     error.fields = Array.isArray(detail) ? detail : [];
     error.requestId = body.request_id;
+    error.comparisonAdmission = body.comparison_admission;
+    error.status = response.status;
     throw error;
   }
   const result = await (options.blob ? response.blob() : response.json());
@@ -634,6 +637,7 @@ async function refresh() {
     inferenceRequests,
     environments,
     environmentReports,
+    environmentWorker,
     traces,
     traceDelivery,
     traceRetention,
@@ -654,6 +658,7 @@ async function refresh() {
     api("/v1/inference/requests"),
     api("/v1/environments"),
     api("/v1/environments/reports"),
+    api("/v1/environments/worker").catch(() => null),
     api("/v1/traces"),
     api("/v1/inference/trace-delivery"),
     retention,
@@ -685,6 +690,7 @@ async function refresh() {
     inferenceRequests,
     environments,
     environmentReports,
+    environmentWorker,
     traces,
     traceDelivery,
     traceRetention,
@@ -2706,8 +2712,9 @@ document.addEventListener("click", async (event) => {
   } catch (error) {
     notify(error.message, true);
   } finally {
-    b.disabled = action === "env-stop" &&
-      (environmentPoll?.stopping || environmentPoll?.report.execution?.state === "stopping");
+    b.disabled = (action === "env-stop" &&
+      (environmentPoll?.stopping || environmentPoll?.report.execution?.state === "stopping")) ||
+      (action === "env-run" && (state.environmentPreview?.started || state.environmentPreview?.needsReview));
   }
 });
 function busy(form, value) {
@@ -2765,6 +2772,7 @@ function disconnect(announce = true) {
     inferenceRequests: [],
     environments: { items: [], errors: [] },
     environmentReports: [],
+    environmentWorker: null,
     environmentPreview: null,
     traces: { items: [], next_cursor: null },
     traceDelivery: null,

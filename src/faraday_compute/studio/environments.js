@@ -48,6 +48,30 @@ function environmentContracts(plan) {
     )}<p class="hint">${esc(plan.template_evidence)} Keep the same template, protocol and generation settings when comparing a base model with a trained model.</p></details>`;
 }
 
+function comparisonWorkerCard(worker, compact = false) {
+  if (!connected()) return '<p class="method-note">Connect to see comparison availability.</p>';
+  const available = worker?.running && !worker.last_error;
+  const accepting = available && worker.accepting;
+  const status = !available ? "unavailable" : accepting ? "ready" : "full";
+  const title = !available ? "Comparisons are unavailable" : accepting ? "Ready for comparisons" : "Comparison queue is full";
+  const detail = !available ? "Existing reports are still available. Ask the operator to restore the worker, then refresh." :
+    `${worker.active - worker.queued} in progress · ${worker.queued} waiting · ${worker.available_slots} of ${worker.max_active} slots available`;
+  return `<section class="comparison-readiness ${available ? "" : "needs-attention"}" data-worker-state="${status}"><div><strong>${title}</strong><p>${esc(detail)}</p><small>Checked ${worker?.checked_at ? esc(timestamp(worker.checked_at)) : "status unavailable"}. One comparison runs at a time. Availability can change.</small></div>${compact ? "" : button("Refresh status", "env-worker-refresh", "", "text-button")}</section>`;
+}
+
+function comparisonIssues(issues = []) {
+  if (!Array.isArray(issues)) return "";
+  return issues.length ? `<div class="comparison-issues" role="note"><h3>What needs attention</h3>${issues.map((i) => `<div><strong>${i.endpoint || i.budget ? `${esc(i.endpoint || i.budget)} · ` : ""}${esc(i.message)}</strong><p>${esc(i.next_step)}</p></div>`).join("")}</div>` : "";
+}
+
+async function refreshEnvironmentWorker() {
+  const epoch = state.epoch;
+  const worker = await api("/v1/environments/worker").catch(() => null);
+  if (state.epoch !== epoch || !connected()) return;
+  state.environmentWorker = worker;
+  if (state.page === "environments") render();
+}
+
 function environmentsPage() {
   const items = state.environments.items;
   const total = (split) => items.reduce((n, e) => n + e.counts[split], 0);
@@ -59,6 +83,7 @@ function environmentsPage() {
         button("Import JSONL", "env-import") +
         button("Try an example", "env-example"),
     ) +
+    comparisonWorkerCard(state.environmentWorker) +
     `<div class="env-intro"><div><span class="eyebrow">POST-TRAINING</span><h2>Start with work you already know how to do.</h2><p>Bring a task, the tools used, their recorded results and a reviewed answer. Faraday prepares training data and independent tests together.</p><div class="button-row">${button("Get example JSONL", "env-template", "", "text-button")}${button("CLI commands", "env-cli", "", "text-button")}</div></div><ol class="env-steps"><li><span>01</span><div><strong>Review the work</strong><small>Approved traces from ERP, code or other tools</small></div></li><li><span>02</span><div><strong>Measure a baseline</strong><small>Held-out tasks, tool coverage and request budgets</small></div></li><li><span>03</span><div><strong>Train and compare</strong><small>SFT or workflow RL; connect compute when ready</small></div></li></ol></div>` +
     `<div class="stats">${stat("Environments", items.length, "Versioned task packages", "models")}${stat("Training tasks", total("train"), "Used by SFT and workflow RL", "training")}${stat("Held-out tasks", total("dev") + total("test"), "Separate business groups", "evals")}${stat("Comparisons", state.environmentReports.length, "Recorded-path benchmark runs", "inference")}</div>` +
     (state.environments.errors.length
@@ -294,33 +319,40 @@ function compareEnvironment(id, previous = {}) {
       if (!v.models.length || v.models.length > 4)
         throw new Error("Select one to four endpoints.");
       const plan = await post(`/v1/environments/${id}/benchmark-plan`, v);
-      const destinations = v.models.map((name) =>
-        state.endpoints.find((e) => e.config.name === name),
-      );
-      const runId = crypto.randomUUID();
-      state.environmentPreview = { id, plan, runId, started: false };
-      showDetail(
-        "Review comparison",
-        "No model calls made",
-        `${kv([
-          ["Tasks per model", plan.cases_per_model],
-          ["Partition", esc(plan.spec.split)],
-          ["Tool protocol", environmentProtocol(plan.spec.protocol)],
-          ["Maximum model requests", plan.maximum_model_requests],
-          ["Data origin", esc(plan.evidence_kind)],
-        ])}${environmentContracts(plan)}<h3>Data goes to</h3>${destinations.map((e) => `<div class="file-row"><div><strong>${esc(e.config.name)} · ${esc(e.config.model)}</strong><small>${esc(e.config.base_url)}</small><p class="hint">${esc(e.config.data_policy_ref)}</p></div></div>`).join("")}<h3>Budget allowance</h3>${Object.entries(
-          plan.budgets,
-        )
-          .map(
-            ([name, b]) =>
-              `<p><strong>${esc(name)}</strong>: up to ${budgetMoney(b.reserved_usd)} held · ${budgetMoney(b.available_usd)} currently available</p>`,
-          )
-          .join(
-            "",
-          )}<p class="hint">Holds are conservative allowances, not quoted prices. Usage estimates do not release funds. Review provider charges in Inference.</p><p class="method-note">The selected endpoints receive task inputs, tool definitions and revealed recorded results. Reference answers stay on this instance. Confirm that each destination is permitted for this data.</p>${plan.blockers.length ? `<p class="alert-box">${plan.blockers.map(esc).join("<br>")}</p>` : `<label class="check-label"><input id="environment-approval" type="checkbox" />I approve these destinations and this request allowance.</label><div class="detail-actions">${button("Run comparison", "env-run", "", "primary")}</div>`}${button("Edit comparison", "env-edit", "", "text-button")}<div id="environment-run-status" aria-live="polite"></div>`,
-      );
+      showEnvironmentPreview(id, plan);
     },
   );
+}
+
+function showEnvironmentPreview(id, plan) {
+  const destinations = plan.spec.models.map((name) =>
+    state.endpoints.find((e) => e.config.name === name),
+  );
+  const runId = crypto.randomUUID();
+  state.environmentPreview = { id, plan, runId, started: false, needsReview: false };
+  state.environmentWorker = plan.worker || null;
+  showDetail(
+    "Review comparison",
+    "No model calls made",
+    `<div id="environment-run-status" aria-live="polite"></div>${plan.blockers.length ? comparisonIssues(plan.issues) || `<p class="alert-box">${plan.blockers.map(esc).join("<br>")}</p>` : ""}${comparisonWorkerCard(plan.worker, true)}${kv([
+      ["Tasks per model", plan.cases_per_model],
+      ["Partition", esc(plan.spec.split)],
+      ["Tool protocol", environmentProtocol(plan.spec.protocol)],
+      ["Maximum model requests", plan.maximum_model_requests],
+      ["Data origin", esc(plan.evidence_kind)],
+    ])}${environmentContracts(plan)}<h3>Data goes to</h3>${destinations.map((e) => `<div class="file-row comparison-destination"><div><strong>${esc(e.config.name)} · ${esc(e.config.model)}</strong><small>${esc(e.config.base_url)}</small><p class="hint">${esc(e.config.data_policy_ref)}</p></div></div>`).join("")}<h3>Budget allowance</h3>${Object.entries(
+      plan.budgets,
+    )
+      .map(
+        ([name, b]) =>
+          `<p><strong>${esc(name)}</strong>: up to ${budgetMoney(b.reserved_usd)} held · ${budgetMoney(b.available_usd)} currently available</p>`,
+      )
+      .join(
+        "",
+      )}<p class="hint">Holds are conservative allowances, not quoted prices. Usage estimates do not release funds. Review provider charges in Inference.</p><p class="method-note">These are local configuration checks, not a network or model test. The selected endpoints receive task inputs, tool definitions and revealed recorded results. Reference answers stay on this instance. Confirm that each destination is permitted for this data.</p>${plan.blockers.length ? "" : !plan.worker?.accepting ? `<p class="method-note">Refresh the preview when the worker has a free slot. Nothing has been submitted.</p>` : `<label class="check-label"><input id="environment-approval" type="checkbox" />I approve these destinations and this request allowance.</label><div class="detail-actions">${button("Run comparison", "env-run", "", "primary")}</div>`}<div class="detail-actions comparison-preview-actions">${button("Refresh preview", "env-recheck", "", "secondary")}${button("Edit comparison", "env-edit", "", "secondary")}</div>`,
+  );
+
+  $("#detail-dialog").scrollTop = 0;
 }
 
 let environmentPoll = null;
@@ -361,7 +393,7 @@ function environmentReportContent(r) {
   const planned = r.plan.cases_per_model * r.plan.spec.models.length;
   const current = r.cases.find((c) => ["pending", "running"].includes(c.status));
   return `<div class="comparison-progress" data-run-state="${esc(status)}"><div class="button-row">${badge(status)}${badge(r.plan.evidence_kind)}</div><h3>${esc(environmentRunMessage(r))}</h3><div class="comparison-counts"><div><strong>${finished} <span>/ ${planned}</span></strong><small>Tasks finished</small></div><div><strong>${r.responses_received} <span>/ up to ${r.plan.maximum_model_requests}</span></strong><small>Responses received</small></div><div><strong>${r.request_accounting.pending}</strong><small>Requests pending</small></div></div><progress aria-label="Tasks finished" max="${Math.max(planned, 1)}" value="${finished}"></progress>${current && environmentRunActive(r) ? `<p class="hint">Current task: <strong>${esc(current.model)}</strong> · <span class="mono">${short(current.task_id)}</span></p>` : ""}<p class="hint">${r.execution?.started_at ? `Started ${esc(timestamp(r.execution.started_at))}. ` : ""}${r.execution?.finished_at ? `Finished ${esc(timestamp(r.execution.finished_at))}.` : ""}</p></div>
-    <div class="table-wrap"><table><thead><tr><th>Endpoint</th><th>Passed</th><th>Coverage gaps</th><th>Finished / planned</th></tr></thead><tbody>${r.summary.map((s) => `<tr><td>${esc(s.model)}</td><td>${s.passed}</td><td>${s.coverage_gaps}</td><td>${s.completed_cases} / ${s.planned_cases}</td></tr>`).join("")}</tbody></table></div><p class="hint">Coverage gaps mean an action was outside the recorded path. They do not show whether it would succeed in the live system.</p>
+    ${comparisonIssues(r.execution?.issues)}<div class="table-wrap"><table><thead><tr><th>Endpoint</th><th>Passed</th><th>Coverage gaps</th><th>Finished / planned</th></tr></thead><tbody>${r.summary.map((s) => `<tr><td>${esc(s.model)}</td><td>${s.passed}</td><td>${s.coverage_gaps}</td><td>${s.completed_cases} / ${s.planned_cases}</td></tr>`).join("")}</tbody></table></div><p class="hint">Coverage gaps mean an action was outside the recorded path. They do not show whether it would succeed in the live system.</p>
     <h3>Requests and cost</h3>${kv([
       ["Reserved requests", r.request_accounting.reserved_attempts],
       ["Unknown outcomes", r.request_accounting.unknown],
@@ -380,8 +412,11 @@ function environmentViewCurrent(view) {
 
 function updateEnvironmentReport(view, r) {
   if (!environmentViewCurrent(view)) return;
+  const wasActive = environmentRunActive(view.report || {});
   view.report = r;
   $("#environment-results").innerHTML = environmentReportContent(r);
+  const review = $("#environment-review-again");
+  if (review) review.hidden = environmentRunActive(r) || r.status === "incomplete";
   const stop = $("#environment-stop");
   stop.hidden = !environmentRunActive(r);
   stop.disabled = r.execution?.state === "stopping" || view.stopping;
@@ -390,7 +425,10 @@ function updateEnvironmentReport(view, r) {
   const previous = state.environmentReports.findIndex((item) => item.id === r.id);
   if (previous < 0) state.environmentReports.unshift(r);
   else state.environmentReports[previous] = r;
-  if (!environmentRunActive(r)) render();
+  if (!environmentRunActive(r)) {
+    render();
+    if (wasActive) refreshEnvironmentWorker();
+  }
 }
 
 async function pollEnvironmentReport(view) {
@@ -422,7 +460,7 @@ async function showEnvironmentReport(id) {
   showDetail(
     "Workflow comparison",
     "Recorded-path benchmark",
-    `<div id="environment-live-status" class="hint" role="status" aria-live="polite"></div><div class="button-row comparison-controls">${button("Stop after current request", "env-stop", `id="environment-stop" data-id="${esc(id)}"`)}${button("Refresh report", "env-report", `data-id="${esc(id)}"`)}${button("Download report", "env-export-report", `data-id="${esc(id)}"`)}</div><div id="environment-results" data-id="${esc(id)}"></div>${kv([
+    `<div id="environment-live-status" class="hint" role="status" aria-live="polite"></div><div class="button-row comparison-controls">${button("Stop after current request", "env-stop", `id="environment-stop" data-id="${esc(id)}"`)}${button("Refresh report", "env-report", `data-id="${esc(id)}"`)}${button("Download report", "env-export-report", `data-id="${esc(id)}"`)}${button("Review a new comparison", "env-review-again", `id="environment-review-again" data-id="${esc(id)}"`)}</div><div id="environment-results" data-id="${esc(id)}"></div>${kv([
       ["Run ID", `<span class="mono">${esc(r.id)}</span>`],
       ["Partition", esc(r.plan.spec.split)],
       ["Tool protocol", environmentProtocol(r.plan.spec.protocol)],
@@ -437,6 +475,20 @@ async function showEnvironmentReport(id) {
 }
 
 async function environmentAction(action, b) {
+  if (action === "env-worker-refresh") await refreshEnvironmentWorker();
+  if (action === "env-recheck") {
+    const preview = state.environmentPreview;
+    if (!preview || preview.started) return;
+    const epoch = state.epoch;
+    const plan = await post(`/v1/environments/${preview.id}/benchmark-plan`, preview.plan.spec);
+    if (state.epoch === epoch && state.environmentPreview === preview && $("#environment-run-status") && $("#detail-dialog").open)
+      showEnvironmentPreview(preview.id, plan);
+  }
+  if (action === "env-review-again") {
+    const view = environmentPoll;
+    if (!view || !environmentViewCurrent(view) || environmentRunActive(view.report) || view.report.status === "incomplete") return;
+    compareEnvironment(view.report.plan.environment_id, view.report.plan.spec);
+  }
   if (action === "env-example") {
     const e = await post("/v1/environments/example");
     await refresh();
@@ -456,7 +508,7 @@ async function environmentAction(action, b) {
     showDetail(
       "Workflow environments",
       "CLI",
-      `<pre class="code">${esc("faraday env example\nfaraday env build environment.yaml traces.jsonl\nfaraday env benchmark ENV_ID --model baseline --model candidate\n# After reviewing destinations and allowance:\nfaraday env benchmark ENV_ID --model baseline --model candidate --run\nfaraday env report RUN_ID")}</pre><p class="hint">CLI previews use saved endpoint and budget configuration on the same operator host.</p>`,
+      `<pre class="code">${esc("faraday env example\nfaraday env build environment.yaml traces.jsonl\nfaraday env benchmark ENV_ID --model baseline --model candidate\n# After reviewing destinations and allowance:\nfaraday env benchmark ENV_ID --model baseline --model candidate --run\nfaraday env report RUN_ID\n# Stop a Studio/background run on the same host:\nfaraday env stop RUN_ID")}</pre><p class="hint">CLI previews use saved endpoint and budget configuration on the same operator host. CLI benchmark --run is synchronous. Studio runs in the background; use its report or env stop to request a stop.</p>`,
     );
   if (action === "env-verify") {
     const r = await post(`/v1/environments/${b.dataset.id}/verify`);
@@ -498,9 +550,9 @@ async function environmentAction(action, b) {
     );
   if (action === "env-run") {
     const preview = state.environmentPreview;
-    if (!preview || preview.started)
+    if (!preview || preview.started || preview.needsReview)
       throw new Error(
-        "This comparison was already submitted. Inspect its report before retrying.",
+        "Refresh the preview or inspect the saved report before starting another run.",
       );
     if (!$("#environment-approval").checked)
       throw new Error(
@@ -508,16 +560,19 @@ async function environmentAction(action, b) {
       );
     preview.started = true;
     $('[data-action="env-edit"]').disabled = true;
+    $('[data-action="env-recheck"]').disabled = true;
     $("#detail-label").textContent = "Submitting comparison";
     $("#environment-approval").disabled = true;
     $("#environment-run-status").innerHTML =
       `<p>Saving the approved run. You can close this panel and find it in Recent comparisons.</p><p class="mono">${preview.runId}</p>`;
+    let accepted = false;
     try {
       await api(`/v1/environments/${preview.id}/runs`, {
         method: "POST",
         headers: { "Idempotency-Key": preview.runId },
         body: json({ ...preview.plan.spec, approved: true, approved_plan: preview.plan.approval_digest }),
       });
+      accepted = true;
       await refresh();
       if (state.environmentPreview === preview && $("#environment-run-status") && $("#detail-dialog").open)
         await showEnvironmentReport(preview.runId);
@@ -526,8 +581,21 @@ async function environmentAction(action, b) {
         state.environmentPreview === preview &&
         $("#environment-run-status")
       ) {
-        $("#environment-run-status").innerHTML =
-          `<p class="alert-box">${esc(error.message)}</p>${button("Check saved report", "env-report", `data-id="${preview.runId}"`)}`;
+        $("#detail-dialog").scrollTop = 0;
+        const admission = error.comparisonAdmission;
+        const rejected = !accepted && error.status === 409 && admission?.run_id === preview.runId && admission.state === "rejected";
+        if (rejected) {
+          preview.started = false;
+          preview.needsReview = true;
+          $("#environment-approval").checked = false;
+          $('[data-action="env-edit"]').disabled = false;
+          $('[data-action="env-recheck"]').disabled = false;
+          $("#environment-run-status").innerHTML = `<p class="method-note">This attempt did not submit a run. Refresh the preview after resolving the checks below.</p>${comparisonIssues(admission.issues)}`;
+          $("#detail-label").textContent = "Not submitted";
+        } else {
+          const known = accepted || (error.status === 409 && admission?.run_id === preview.runId && admission.state === "existing");
+          $("#environment-run-status").innerHTML = `<p class="alert-box">${known ? "This run was saved. Open its report; do not submit it again." : "Submission outcome is unknown. Check the saved report before starting another run."}</p><p class="hint">${esc(error.message)}</p>${button("Check saved report", "env-report", `data-id="${preview.runId}"`)}`;
+        }
       }
       throw error;
     }

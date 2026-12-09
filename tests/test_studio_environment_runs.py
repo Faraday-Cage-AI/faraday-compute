@@ -57,3 +57,97 @@ const report = (s, n) => ({id:'run-a',execution:{state:s},responses_received:n})
     result = subprocess.run(["node", "-e", harness], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     assert "disconnected results handled" in result.stdout
+
+
+def test_submission_recovery_never_blindly_retries_or_reuses_approval():
+    source = Path("src/faraday_compute/studio/environments.js").read_text()
+    script = r"""
+const assert = require('node:assert/strict');
+const elements = {};
+const $ = key => elements[key] ||= {};
+const state={environmentPreview:null,epoch:0};
+const esc=value=>String(value).replaceAll('<','&lt;'), json=JSON.stringify;
+const button=(label,action)=>`[${label}:${action}]`;
+const connected=()=>true;
+let calls=0, mode='', refreshed=0;
+const api=async()=>{
+  calls++;
+  if(mode==='accepted') return {id:'saved'};
+  const e=new Error('Request failed'); e.status=mode==='unknown'?500:409;
+  if(mode!=='unknown')e.comparisonAdmission={state:mode,run_id:'run-a',issues:[
+    {code:'queue_full',message:'Queue full',next_step:'Refresh the preview'}]};
+  throw e;
+};
+const refresh=async()=>{refreshed++;throw Error('Could not refresh after admission');};
+const notify=()=>{};
+"""
+    script += (
+        source
+        + r"""
+(async()=>{
+  for(mode of ['rejected','unknown','existing','accepted']) {
+    for(const key of Object.keys(elements))delete elements[key];
+    state.environmentPreview={id:'env',runId:'run-a',started:false,needsReview:false,
+      plan:{spec:{models:['baseline']},approval_digest:'approved'}};
+    $('#environment-approval').checked=true;
+    $('#detail-dialog').open=true;
+    const before=calls;
+    try{await environmentAction('env-run',{});}catch{}
+    assert.equal(calls,before+1);
+    const preview=state.environmentPreview;
+    if(mode==='rejected') {
+      assert.equal(preview.started,false);assert.equal(preview.needsReview,true);
+      assert.equal($('#environment-approval').checked,false);
+      assert.equal($('[data-action="env-recheck"]').disabled,false);
+      assert.match($('#environment-run-status').innerHTML,/did not submit a run/);
+    } else {
+      assert.equal(preview.started,true);
+      assert.equal($('[data-action="env-recheck"]').disabled,true);
+      assert.match($('#environment-run-status').innerHTML,/Check saved report/);
+    }
+    try{await environmentAction('env-run',{});}catch{}
+    assert.equal(calls,before+1); // no implicit retry for any outcome
+  }
+  assert.equal(refreshed,1);
+  console.log('rejected, existing and unknown outcomes remain distinct');
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+    )
+    result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert "outcomes remain distinct" in result.stdout
+
+
+def test_preview_requires_available_worker_and_escapes_diagnostics():
+    source = Path("src/faraday_compute/studio/environments.js").read_text()
+    script = r"""
+const assert = require('node:assert/strict');
+const state={endpoints:[{config:{name:'baseline',model:'local',base_url:'http://localhost',data_policy_ref:'synthetic'}}]};
+const $=()=>({}), connected=()=>true, timestamp=String;
+const esc=value=>String(value).replaceAll('<','&lt;').replaceAll('>','&gt;');
+const crypto={randomUUID:()=> 'new-id'};
+const button=(label,action)=>`[${label}:${action}]`,kv=()=>'',budgetMoney=String;
+let html=''; const showDetail=(title,label,content)=>{html=content;};
+"""
+    script += (
+        source
+        + r"""
+const plan={spec:{models:['baseline'],split:'dev',protocol:'json_actions'},
+  budgets:{},blockers:[],issues:[]};
+for(const worker of [null,{running:false,accepting:false},
+  {running:true,accepting:false,active:4,queued:3,max_active:4,available_slots:0}]) {
+  showEnvironmentPreview('env',{...plan,worker});
+  assert.ok(!html.includes('[Run comparison:env-run]'));
+  assert.ok(html.includes('Refresh preview'));
+}
+showEnvironmentPreview('env',{...plan,worker:{running:true,accepting:true,active:0,queued:0,max_active:4,available_slots:4}});
+assert.ok(html.includes('[Run comparison:env-run]'));
+assert.equal(state.environmentPreview.started,false);
+const unsafe=comparisonIssues([{message:'<img>',next_step:'<script>',endpoint:'<bad>'}]);
+assert.ok(!unsafe.includes('<script>') && !unsafe.includes('<img>') && !unsafe.includes('<bad>'));
+console.log('preview gates and diagnostic escaping verified');
+"""
+    )
+    result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert "diagnostic escaping verified" in result.stdout

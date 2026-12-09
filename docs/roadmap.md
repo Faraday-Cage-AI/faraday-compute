@@ -17,8 +17,10 @@ Live connector authorization, revocation and customer-system freshness are separ
 
 Studio covers data preparation, plan creation and lifecycle controls, live status/results, correction
 review, lesson-set versions, scoped preview, evidence-gated activation, withdrawal and exports. It
-shares the operator API and tenant stores. Local filesystem tools and endpoint comparisons remain
-CLI workflows. Cost accounting, canary routing and a qualified customer-VPC installer remain open.
+shares the operator API and tenant stores. Workflow model comparisons have a bounded background
+worker, live reports, explicit stop and admission recovery in Studio. Local filesystem tools and
+other batch comparisons remain CLI workflows. Full cost accounting, canary routing and a qualified
+customer-VPC installer remain open.
 
 ## Company learning foundation
 

@@ -12,6 +12,7 @@ import stat
 import uuid
 from threading import Event, Lock, Thread
 
+from .environment_checks import ComparisonAdmission, issue, preflight_issues
 from .environment_models import EnvironmentBenchmark
 from .store import Conflict, now
 
@@ -108,8 +109,12 @@ class ComparisonRuns:
                     "WHERE state IN ('queued','running','stopping') GROUP BY state"
                 )
             }
+        active = sum(counts.values())
         return {
+            "checked_at": now(),
             "running": running,
+            "accepting": running and not error and active < MAX_ACTIVE,
+            "available_slots": max(0, MAX_ACTIVE - active),
             "last_error": error,
             "active": sum(counts.values()),
             "queued": counts.get("queued", 0),
@@ -120,52 +125,53 @@ class ComparisonRuns:
 
     def submit(self, identifier, spec, approved_plan, run_id, actor):
         run_id = str(uuid.UUID(run_id))
-        plan = self.service.plan(identifier, spec)
-        if plan["approval_digest"] != approved_plan:
-            raise Conflict("Comparison choices changed; preview and approve them again")
-        if plan["blockers"]:
-            raise Conflict("Resolve the comparison preview blockers before submitting")
-        report = self.service.new_report(plan, run_id)
-        report["status"] = "queued"
-        body = {
-            "submitted_at": now(),
-            "submitted_by": actor,
-            "approved_plan": approved_plan,
-            "started_at": None,
-            "finished_at": None,
-            "stop_requested_at": None,
-            "stop_requested_by": None,
-            "reason": None,
-            "events": [],
-        }
-        self._event(body, "submitted", actor)
-        with self._guard:
+        with self._guard, self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            # Check identity before other admission gates. A repeated ID must point
+            # to its saved report even when worker or budget state has changed.
+            if db.execute("SELECT 1 FROM environment_benchmarks WHERE id=?", (run_id,)).fetchone():
+                raise ComparisonAdmission(run_id, existing=True)
             if (
                 not self._thread
                 or not self._thread.is_alive()
                 or self._stop.is_set()
                 or self._error
             ):
-                raise Conflict("The comparison worker is unavailable; no run was submitted")
-            with self.store.connection() as db:
-                db.execute("BEGIN IMMEDIATE")
-                if db.execute(
-                    "SELECT 1 FROM environment_benchmarks WHERE id=?", (run_id,)
-                ).fetchone():
-                    raise Conflict("Comparison ID already used; open its saved report")
-                count = db.execute(
-                    "SELECT COUNT(*) FROM environment_runs "
-                    "WHERE state IN ('queued','running','stopping')"
-                ).fetchone()[0]
-                if count >= MAX_ACTIVE:
-                    raise Conflict(
-                        "Four comparisons are already active or queued; wait or stop one"
-                    )
-                self.service._save(report, db)
-                db.execute(
-                    "INSERT INTO environment_runs VALUES (?,?,?,?)",
-                    (run_id, "queued", self.owner, json.dumps(body)),
-                )
+                raise ComparisonAdmission(run_id, issues=[issue("worker_unavailable")])
+            count = db.execute(
+                "SELECT COUNT(*) FROM environment_runs "
+                "WHERE state IN ('queued','running','stopping')"
+            ).fetchone()[0]
+            if count >= MAX_ACTIVE:
+                raise ComparisonAdmission(run_id, issues=[issue("queue_full")])
+            try:
+                plan = self.service.plan(identifier, spec)
+            except (ValueError, KeyError, FileNotFoundError) as error:
+                raise ComparisonAdmission(run_id, issues=preflight_issues(error)) from None
+            if plan["approval_digest"] != approved_plan:
+                raise ComparisonAdmission(run_id, issues=[issue("choices_changed")])
+            if plan["blockers"]:
+                raise ComparisonAdmission(run_id, issues=plan["issues"])
+            report = self.service.new_report(plan, run_id)
+            report["status"] = "queued"
+            body = {
+                "submitted_at": now(),
+                "submitted_by": actor,
+                "approved_plan": approved_plan,
+                "started_at": None,
+                "finished_at": None,
+                "stop_requested_at": None,
+                "stop_requested_by": None,
+                "reason": None,
+                "issues": [],
+                "events": [],
+            }
+            self._event(body, "submitted", actor)
+            self.service._save(report, db)
+            db.execute(
+                "INSERT INTO environment_runs VALUES (?,?,?,?)",
+                (run_id, "queued", self.owner, json.dumps(body)),
+            )
         self._wake.set()
         return self.service.report(run_id)
 
@@ -224,10 +230,12 @@ class ComparisonRuns:
             ).fetchone()
             return json.loads(raw["body"])
 
-    def _terminal(self, db, run_id, state, reason=None):
+    def _terminal(self, db, run_id, state, reason=None, issues=None):
         row = db.execute("SELECT body FROM environment_runs WHERE id=?", (run_id,)).fetchone()
         body = json.loads(row["body"])
         body["finished_at"], body["reason"] = now(), reason
+        if issues is not None:
+            body["issues"] = issues
         self._event(body, state, "comparison-worker")
         db.execute(
             "UPDATE environment_runs SET state=?,body=? WHERE id=?",
@@ -243,7 +251,7 @@ class ComparisonRuns:
         self.service._save(report, db)
 
     def _execute(self, report):
-        state, reason = "failed", "runner_error"
+        state, reason, issues = "failed", "runner_error", []
         try:
             result = self.service.run(
                 report["plan"]["environment_id"],
@@ -256,14 +264,20 @@ class ComparisonRuns:
                 "cancelled" if result.get("stop_reason") == "stop_requested" else result["status"]
             )
             reason = result.get("stop_reason")
-        except (ValueError, KeyError):
-            state, reason = "blocked", "preflight_changed"
+            if reason == "source_permission_blocked":
+                issues = [issue("source_permission_changed")]
+        except (ValueError, KeyError, FileNotFoundError) as error:
+            if not report["request_ids"]:
+                state, reason = "blocked", "preflight_changed"
+                issues = preflight_issues(error)
+            else:
+                issues = [issue("checks_unavailable")]
         except Exception:
             # Never retain exception text, prompts, tool results or provider bodies.
             logger.warning("Workflow comparison stopped after a runner error")
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            self._terminal(db, report["id"], state, reason)
+            self._terminal(db, report["id"], state, reason, issues)
 
     def _loop(self):
         try:

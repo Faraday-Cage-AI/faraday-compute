@@ -231,6 +231,10 @@ You can close the panel and return through **Recent comparisons**, or use **Stop
 request**. Stopping preserves budget holds. Operator restarts interrupt saved runs without replaying
 them; review their request IDs before approving a new comparison. See
 [workflow comparison execution](workflow-environments.md) for the API and single-host limits.
+The environment workspace and preview show checked-at queue availability. A saved blocked run
+explains what to fix. Confirmed admission rejection offers a fresh preview; uncertain responses
+offer saved-report inspection. **Review a new comparison** restores earlier choices without
+reusing approval or automatically retrying model requests.
 
 Hosted inference metadata capture can be selected during endpoint setup. The trace inbox
 shows process-local delivery counters and a copyable Python SDK example. Content capture
