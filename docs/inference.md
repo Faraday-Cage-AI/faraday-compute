@@ -282,3 +282,10 @@ checks are not automated by this release. Registration never provisions infrastr
 This is a single-installation trusted-operator API. Every route requires the instance bearer token;
 it is not a multi-user service with scoped application credentials. Keep it on loopback or behind an
 approved TLS/access boundary. Do not expose the token in frontend application code.
+
+## Optional trace capture
+
+Endpoint configurations can include an explicit `trace` workload policy. It is off
+by default; metadata capture can be selected in Studio setup. A reviewed field-level
+consent is required for content. Capture uses a finite background queue independent
+of inference dispatch and budget accounting. [Configuration, SDK and limits](trace-sdk.md).

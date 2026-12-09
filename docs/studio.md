@@ -186,3 +186,8 @@ only when selected. Review shows the original request, answer and tool results;
 the operator writes an independent reviewed answer before approving an example.
 Exports contain reviewed tasks, permissions and source history for environment build.
 Expiry and withdrawal block later downloads. [Capture contract and governance limits](trace-inbox.md).
+
+Hosted inference metadata capture can be selected during endpoint setup. The trace inbox
+shows process-local delivery counters and a copyable Python SDK example. Content capture
+requires a separate reviewed policy; endpoint conversation privacy text reflects the
+selected fields and retention. [SDK and delivery limits](trace-sdk.md).

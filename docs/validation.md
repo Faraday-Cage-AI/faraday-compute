@@ -414,3 +414,23 @@ corrected target and capture/review lineage. A discovered filter bug was fixed.
 These tests do not establish customer capture, automatic SDK instrumentation,
 streaming telemetry, background retention, residency enforcement, reviewer RBAC,
 complete erasure or downstream model/dataset revocation. See [trace limits](trace-inbox.md).
+
+## December 8, 2026: background trace capture
+
+- The full local suite passed 465 tests, including real tiny-model CPU training.
+  Follow-up focused checks passed 97 tests after queue-bound validation was added.
+  A final direct-submission size regression was then added and checked separately.
+- SDK tests exercise actual loopback HTTP delivery, redirects/auth failures, bounded
+  retry bytes and idempotent storage, queue saturation, expiry, bounded shutdown,
+  redaction before transmission, content omission and sync/async/stream cancellation.
+- Inference tests verify metadata-only defaults, explicit content, native recorded
+  tool arguments/results, failure isolation, attributable request IDs and shutdown
+  draining. No real model provider is called by these fixtures.
+- Local Studio walkthrough verified metadata-only and consented-content inference
+  records, a separate SDK trace delivered over HTTP, capture counters, the Python
+  copy button, opt-in and opt-out setup previews, and retained edit choices.
+  Desktop and 390px mobile layouts had no horizontal document overflow.
+- Remote workload credentials, guaranteed telemetry delivery, live provider quality
+  and cost comparisons, downstream revocation, reviewer roles and backup recovery
+  remain unqualified. The existing Cloudflare browser session does not authenticate
+  remote SDK clients. No customer data, GPU workload or paid inference was used.

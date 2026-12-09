@@ -11,6 +11,7 @@ from .chat_contract import ChatRequest as ChatRequest
 from .learning_models import Contract, Name, Target
 from .provider_config import provider_url
 from .providers import ProviderSelection
+from .trace_models import TracePolicy
 
 
 class InferenceError(ValueError):
@@ -50,6 +51,7 @@ class TokenPricing(Contract):
 
 
 class InferenceEndpoint(Target):
+    trace: TracePolicy | None = None
     budget: Name | None = None
     api_key_env: Annotated[str | None, Field(pattern=r"^[A-Z][A-Z0-9_]{0,100}$")] = None
     aws: AwsIam | None = None
@@ -84,6 +86,7 @@ class InferenceEndpoint(Target):
 
 
 class InferenceSetup(ProviderSelection):
+    trace: TracePolicy | None = None
     budget: Name | None = None
     aws: AwsIam | None = None
     data_policy_ref: Annotated[str, Field(min_length=1, max_length=1000)]
@@ -116,4 +119,5 @@ class InferenceSetup(ProviderSelection):
             tool_calling=self.tool_calling,
             chat_template_ref=self.chat_template_ref,
             chat_template_sha256=self.chat_template_sha256,
+            trace=self.trace,
         )

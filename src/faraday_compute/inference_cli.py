@@ -216,7 +216,10 @@ def ask(
         )
         raise typer.Exit(1) from None
     svc = service()
-    output(svc.preview(body) if dry_run else svc.complete(body, request_id))
+    try:
+        output(svc.preview(body) if dry_run else svc.complete(body, request_id))
+    finally:
+        svc.close()
 
 
 @inference.command()

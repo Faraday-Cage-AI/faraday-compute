@@ -14,6 +14,7 @@ from faraday_compute.inference import InferenceError, InferenceService
 from faraday_compute.inference_budget import InferenceBudget
 from faraday_compute.inference_models import ChatRequest, InferenceEndpoint
 from faraday_compute.store import Conflict
+from faraday_compute.traces import TraceService
 
 
 @pytest.fixture
@@ -109,6 +110,175 @@ def request(**changes):
             **changes,
         }
     )
+
+
+def capture_policy(content=False):
+    policy = {
+        "project": "synthetic",
+        "workflow": "model-check",
+        "evidence_kind": "synthetic",
+        "source_ref": "synthetic:inference-test",
+        "code_revision": "test-revision",
+    }
+    if content:
+        policy["consent"] = {
+            "fields": ["input", "output", "calls"],
+            "retention_days": 1,
+            "redaction_ref": "Synthetic fixture",
+            "policy": {
+                "tenant": "demo",
+                "project": "synthetic",
+                "principals": ["operator"],
+                "rights_ref": "Synthetic test",
+                "approved_by": "fixture-owner",
+                "allowed_uses": ["training", "evaluation"],
+            },
+        }
+    return policy
+
+
+def test_inference_capture_is_opt_in_and_metadata_first(settings, wire):
+    service = InferenceService(settings)
+    try:
+        service.register(config(wire, trace=capture_policy()))
+        identifier = str(uuid.uuid4())
+        result = service.complete(request(), identifier)
+        assert result["choices"][0]["message"]["content"] == "private-answer-canary"
+        assert service.traces.client.flush()
+        record = TraceService(settings).list()["items"][0]
+        record = TraceService(settings).get(record["id"])
+        assert record["body"]["request_id"] == record["trace_id"] == identifier
+        assert record["body"]["content"] is None and record["status"] == "metadata_only"
+        assert record["body"]["input_tokens"] == 10
+        assert record["body"]["source_kind"] == "inference"
+        assert record["body"]["model"] == "fixture-v1"
+        assert record["body"]["release"] == "test-model"
+        assert "private-prompt-canary" not in json.dumps(record)
+        assert "private-answer-canary" not in json.dumps(record)
+    finally:
+        service.close()
+
+
+def test_inference_content_capture_and_error_state(settings, wire):
+    service = InferenceService(settings)
+    try:
+        service.register(config(wire, trace=capture_policy(True)))
+        service.complete(request())
+        wire["status"] = 503
+        with pytest.raises(InferenceError):
+            service.complete(request())
+        assert service.traces.client.flush()
+        records = TraceService(settings).list()["items"]
+        detail = [TraceService(settings).get(r["id"]) for r in records]
+        assert [r["body"]["outcome"] for r in detail] == ["error", "completed"]
+        assert detail[0]["body"]["content"]["output"] is None
+        assert detail[1]["body"]["content"]["input"] == "private-prompt-canary"
+        assert detail[1]["body"]["content"]["output"] == "private-answer-canary"
+        assert detail[1]["events"][0]["actor"] == "host-inference"
+        assert len(wire["requests"]) == 2
+    finally:
+        service.close()
+
+
+def test_trace_failure_never_retries_or_fails_provider_work(settings, wire):
+    service = InferenceService(settings)
+    try:
+        service.register(config(wire, trace=capture_policy(True)))
+
+        def unavailable(_):
+            raise RuntimeError("private-storage-error-canary")
+
+        service.traces.client._send = unavailable
+        result = service.complete(request())
+        assert result["choices"][0]["message"]["content"] == "private-answer-canary"
+        assert service.traces.client.flush()
+        assert service.traces.status()["failed"] == 1
+        assert len(wire["requests"]) == 1
+        assert result["faraday"]["status"] == "completed"
+    finally:
+        service.close()
+
+
+def test_capture_policy_tenant_and_secret_metadata_are_validated_before_registration(
+    settings, wire
+):
+    service = InferenceService(settings)
+    policy = capture_policy(True)
+    policy["consent"]["policy"]["tenant"] = "another-tenant"
+    with pytest.raises(ValueError, match="another tenant"):
+        service.register(config(wire, trace=policy))
+    policy = capture_policy()
+    policy["source_ref"] = "Bearer private-canary"
+    with pytest.raises(ValueError, match="Remove secrets"):
+        service.register(config(wire, trace=policy))
+    assert service.endpoints() == []
+
+
+def test_api_drains_inference_capture_on_shutdown_and_protects_counters(settings, wire):
+    service = InferenceService(settings)
+    service.register(config(wire, trace=capture_policy()))
+    with TestClient(create_app(settings)) as client:
+        assert client.get("/v1/inference/trace-delivery").status_code == 401
+        client.headers["Authorization"] = f"Bearer {settings.token}"
+        assert client.post("/v1/chat/completions", json=request().model_dump()).status_code == 200
+        counters = client.get("/v1/inference/trace-delivery").json()
+        assert counters["scope"] == "this_process" and counters["accepted"] == 1
+    assert len(TraceService(settings).list()["items"]) == 1
+
+
+def test_native_inference_capture_preserves_recorded_tool_arguments_and_results(settings, wire):
+    service = InferenceService(settings)
+    try:
+        service.register(
+            config(
+                wire,
+                trace=capture_policy(True),
+                tool_calling="native",
+                chat_template_ref="Synthetic provider contract",
+            )
+        )
+        conversation = request(
+            tools=[
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "erp.order",
+                        "description": "Read an order",
+                        "parameters": {"type": "object", "properties": {"id": {"type": "string"}}},
+                    },
+                }
+            ],
+            messages=[
+                {"role": "user", "content": "Can order 1 ship?"},
+                {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "erp.order", "arguments": '{"id":"1"}'},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "call_1", "content": '{"hold":true}'},
+            ],
+        )
+        service.complete(conversation)
+        assert service.traces.client.flush()
+        svc = TraceService(settings)
+        item = svc.get(svc.list()["items"][0]["id"])
+        content = item["body"]["content"]
+        assert content["calls"] == [
+            {
+                "name": "erp.order",
+                "description": "Read an order",
+                "arguments": {"id": "1"},
+                "result": {"hold": True},
+            }
+        ]
+        assert json.loads(content["input"])[2]["tool_call_id"] == "call_1"
+    finally:
+        service.close()
 
 
 @pytest.fixture

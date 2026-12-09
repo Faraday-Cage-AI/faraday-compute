@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
@@ -7,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 
 from .access import OperatorAuthentication
 from .cluster import ClusterProfile, ClusterSetup, check_cluster
@@ -39,6 +41,14 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     service = service or Service(settings)
     bearer = HTTPBearer(auto_error=False)
     authentication = OperatorAuthentication(settings)
+    inference = InferenceService(settings)
+
+    @asynccontextmanager
+    async def lifespan(_):
+        try:
+            yield
+        finally:
+            await run_in_threadpool(inference.close)
 
     def authenticate(
         request: Request,
@@ -56,6 +66,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         version="0.1.0",
         description="Customer-owned model training, serving and evaluation. Trusted operator API.",
         dependencies=[Depends(authenticate)],
+        lifespan=lifespan,
     )
     api.add_middleware(InferenceBodyLimit)
 
@@ -182,8 +193,8 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         return service.release_check(model_id, evaluation_id, baseline_id)
 
     api.include_router(learning_router(LearningService(settings)))
-    api.include_router(inference_router(InferenceService(settings)))
-    api.include_router(environment_router(EnvironmentService(settings)))
+    api.include_router(inference_router(inference))
+    api.include_router(environment_router(EnvironmentService(settings, inference)))
     api.include_router(trace_router(TraceService(settings)))
     api.include_router(data_router(settings))
     api.include_router(decision_router(DecisionService(settings)))

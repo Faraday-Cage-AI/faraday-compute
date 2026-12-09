@@ -1,0 +1,162 @@
+# Capture from application code
+
+Per Datta's Compute build chat, 8 December 2026: collect traces across systems and
+code without making setup difficult, and keep cost and governance central. The
+SDK observes explicitly selected work. It does not connect to an ERP, execute
+tools, retry business actions or approve training examples.
+
+Install this repository's package (`uv pip install .` from the checkout). Create
+one client after worker processes fork, reuse it, and close it during shutdown.
+For async applications, use `await asyncio.to_thread(traces.close)` at shutdown
+so a bounded delivery wait does not block the event loop.
+The package has not been published to a package registry by this change.
+
+```python
+import os
+from faraday_compute.telemetry import TraceClient
+
+traces = TraceClient(os.environ["FARADAY_TRACE_ORIGIN"])
+orders = traces.workload(
+    project="synthetic",
+    workflow="shipment-review",
+    evidence_kind="synthetic",
+    source_kind="code",
+    source_ref="synthetic:order-service",
+    code_revision="your-deployed-commit",
+)
+
+
+@orders.observe()
+def check_order():
+    return {"ready_to_ship": False, "reason": "credit_hold"}
+
+
+check_order()
+traces.flush()  # Optional at a controlled boundary, not on each request.
+print(traces.stats())
+traces.close()  # Application shutdown; default wait is at most two seconds.
+```
+
+This records a trace ID, code reference, timing and outcome. Function arguments,
+return values, stream chunks and exception text are **not inspected** by the
+decorator. The decorator also handles `async def` functions. Exceptions and
+cancellation still reach the application unchanged.
+
+`FARADAY_TRACE_ORIGIN` is an existing private operator HTTPS origin, with no path,
+query, credentials or fragment. `FARADAY_API_TOKEN` is the existing server-side
+operator credential; a different variable name can be selected with `token_env`.
+For an application on the same host, `http://127.0.0.1:8080` (or IPv6 loopback) is
+accepted. Other plain HTTP destinations are rejected. TLS verification is enabled;
+redirects and environment HTTP proxies are not used. Tokens are never put in URLs.
+
+The current Cloudflare browser sign-in link does **not** authenticate an SDK.
+Do not grant an application the broad operator credential across tenants or users.
+Use this only inside the trusted operator boundary over an existing approved
+route. Workload-scoped service authentication and remote Access machine identities
+remain governance work; no grants, tunnel routes or credentials are created here.
+
+## Streams and explicit content
+
+Wrap a synchronous iterator with `orders.stream(iterator)`, or an async iterator
+with `orders.astream(async_iterator)`. Iteration stays lazy. Normal exhaustion is
+completed; errors are failed; cancellation or early `close()` / `aclose()` is
+interrupted. Generator `send`/`throw` and async-generator `asend`/`athrow` are
+forwarded. Use `contextlib.closing` / `aclosing` when consumers may break early.
+Abandoned, unclosed streams do not guarantee a terminal trace. The SDK does not
+replay a stream or automatically concatenate chunks into a response.
+
+For field-level content capture, pass the existing `CaptureConsent` structure as
+the workload's `consent` (see [capture policy](trace-inbox.md#capture-from-code)).
+Then explicitly select values inside a scope:
+
+```python
+# approved_orders is a workload with reviewed input/output/calls consent.
+with approved_orders.trace(trace_id=request_uuid, request_id=request_uuid) as trace:
+    trace.input("Can synthetic order 1 ship?")
+    trace.tool(
+        name="erp.get_order",
+        description="Recorded order state",
+        arguments={"order_id": "1"},
+        result={"credit_hold": True},
+    )
+    trace.output("No, it has a credit hold.")
+    trace.usage(input_tokens=20, output_tokens=9)
+```
+
+`async with` also works. Unselected fields are ignored without inspecting their
+values. Select actual recorded tool arguments/results; the SDK never invokes the
+tool. Use a stable trace UUID for retries of the same capture. Queue retries reuse
+the exact sanitized bytes. A separate application invocation gets a separate UUID
+unless you explicitly provide one.
+
+Selected content is copied with finite depth, size and call-count limits. Invalid,
+oversized or excess content is omitted as a whole; it is never truncated into an
+apparently complete training example. Common credentials are redacted before the
+payload enters the delivery queue. `client_redactions` carries that information
+to the server so redacted examples cannot be approved. This is not complete DLP.
+Review permission, residency, data rights and retention before selecting content.
+
+## Delivery boundaries
+
+One daemon worker sends a finite in-memory queue (default 128 records, at most
+64 KiB each, plus one in flight). No payload spool is written to disk. Capturing
+does bounded local validation and serialization, but waits for no network or
+storage I/O. A full queue drops the new trace. HTTP 429/5xx and transport failures
+can retry at most three times; authentication, redirects and validation failures
+are terminal. These retries only resend telemetry, never inference or tool calls.
+
+Queued records are checked against a 30-second age before each attempt. This is
+not a hard transport deadline: socket timeouts do not bound system DNS resolution
+or an uncooperative custom transport. One stalled transport can occupy the worker;
+queued records are discarded when it recovers or the client closes. `close()`
+waits at most its configured timeout, drops remaining queued records and stops new
+submissions. An in-flight send may still finish afterward. Abrupt process exit
+can lose unsent records. No guaranteed-delivery or immediate-memory-erasure claim
+is made. Close the client when disabling capture.
+
+`stats()` exposes accepted, delivered, failed, dropped, pending and omitted-content
+counts without payloads or exception strings. Check them in application health
+monitoring. Counters reset with the process and are not a durable audit log.
+An explicit custom `transport` can support a local sink; transient failures must
+raise `DeliveryError(retryable=True)`. Other failures are terminal.
+
+## Hosted inference
+
+In Studio's **Add an inference endpoint** flow, select **Capture request metadata
+in the trace inbox** and choose the project, workflow and data origin. Review and
+register the endpoint file as usual. This creates no model requests. Existing
+endpoints remain unchanged and capture stays off by default. A changed capture
+policy requires a new endpoint name because configurations are immutable.
+
+The registered JSON uses an optional `trace` policy:
+
+```json
+{
+  "trace": {
+    "project": "synthetic",
+    "workflow": "shipment-review",
+    "evidence_kind": "synthetic",
+    "source_kind": "inference",
+    "source_ref": "inference:my-model"
+  }
+}
+```
+
+With a reviewed `trace.consent`, explicitly selected input/output/call fields are
+also captured. The UI shows the selected content fields and retention before a
+request is sent. Single-message input is recorded as text; multi-message input is
+encoded as the native conversation JSON. Already-returned tool results and their
+arguments are preserved. Requested tools without results are not invented as
+executed steps. This is per-model-request evidence, not automatic reconstruction
+of a whole business workflow or verification that a tool result is true.
+
+Trace IDs link to the durable inference request ID. Endpoint name and model
+revision come from the registered configuration. The audit actor is
+`host-inference`, not an inferred human identity. Hosted API and environment
+benchmarks share one queue; CLI inference and benchmark commands drain at shutdown.
+The durable inference budget ledger remains independent of this best-effort queue.
+
+**Trace inbox → Hosted inference capture** shows process-local delivery counters.
+The authenticated API is `GET /v1/inference/trace-delivery`. External SDK queues
+report their own counters and are not included in that panel. No live provider
+or customer traffic has been qualified by the synthetic checks for this change.

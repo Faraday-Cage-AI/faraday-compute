@@ -1,5 +1,28 @@
 "use strict";
 
+async function refreshTraceData() {
+  const epoch = state.epoch;
+  const [traces, traceDelivery] = await Promise.all([
+    api("/v1/traces"),
+    api("/v1/inference/trace-delivery"),
+  ]);
+  if (epoch !== state.epoch) return;
+  Object.assign(state, { traces, traceDelivery });
+  if (state.page === "traces") {
+    const field = document.querySelector('#main input[type="search"]');
+    const focused = field && document.activeElement === field;
+    const selection = focused
+      ? [field.selectionStart, field.selectionEnd]
+      : null;
+    render();
+    if (focused) {
+      const next = document.querySelector('#main input[type="search"]');
+      next?.focus();
+      next?.setSelectionRange(...selection);
+    }
+  }
+}
+
 function traceTable() {
   const items = filtered(
     state.traces.items,
@@ -47,9 +70,37 @@ function tracesPage() {
       button("Export reviewed examples", "trace-export"),
       state.traces.items.length,
     ) +
-    `<p class="method-note">Collection is explicit. This inbox does not automatically log inference or connect to your ERP. Content stays on this operator host; downloaded copies and backups need their own retention controls.</p>` +
+    traceDeliverySummary() +
+    `<p class="method-note">Capture is opt-in per workload or endpoint. Metadata is the default; prompts, replies and tool results need explicit permission. Downloaded copies and backups need their own retention controls.</p>` +
     button("Capture from code or the CLI", "trace-help", "", "text-button")
   );
+}
+
+function traceDeliverySummary() {
+  const d = state.traceDelivery;
+  const configured = state.endpoints.filter((e) => e.config.trace).length;
+  return `<section class="panel"><div class="panel-body"><h3>Hosted inference capture</h3><p>${configured ? `${configured} endpoint${configured === 1 ? "" : "s"} configured for capture.` : "Enable metadata capture when adding an inference endpoint, or connect your application with the Python SDK."}</p>${d ? `<p class="hint">${d.delivered} delivered · ${d.pending} pending · ${d.failed} failed · ${d.dropped} dropped · ${d.suppressed_content} content captures omitted. Counts cover this operator process since restart. External SDK queues report their own status.</p>${d.failed || d.dropped || d.suppressed_content ? '<p class="alert-box">Some traces or content could not be saved. Application requests continue independently. Check the capture policy, storage and queue before relying on coverage.</p>' : ""}` : ""}</div></section>`;
+}
+
+function traceSdkExample() {
+  return `import os
+from faraday_compute.telemetry import TraceClient
+
+# Use your existing private operator route and host-side credential.
+with TraceClient(os.environ["FARADAY_TRACE_ORIGIN"]) as traces:
+    orders = traces.workload(
+        project="synthetic", workflow="shipment-review",
+        evidence_kind="synthetic", source_kind="code",
+        source_ref="synthetic:order-service",
+    )
+
+    @orders.observe()
+    def check_order():
+        return {"ready_to_ship": False, "reason": "credit_hold"}
+
+    check_order()  # Records timing and outcome. No content captured.
+    traces.flush()
+    print(traces.stats())`;
 }
 
 async function showTrace(id) {
@@ -455,6 +506,10 @@ async function traceAction(action, b) {
     showDetail(
       "Capture from your application",
       "DEVELOPER TOOLS",
-      `<p>Send an explicit record to <code>POST /v1/traces</code> with your existing operator authentication. Use a stable UUID per project and request; retrying the same record returns the existing trace.</p><p>Content is opt-in. The initial capture API records complete traces; automatic SDK instrumentation and streaming capture are still pending.</p><pre class="code">${esc("faraday trace record trace.json\nfaraday trace list\nfaraday trace show TRACE_ID\nfaraday trace review TRACE_ID review.json\nfaraday trace export selection.json examples.zip\nfaraday trace purge")}</pre><p class="hint">CLI commands use the configured local operator store. They do not send traffic to a hosted instance. Expired content is also removed when the inbox is accessed.</p>`,
+      `<p>Wrap a Python function to capture timing and outcome in the background. Async functions use the same decorator. Content stays off until a workload has an explicit field-level policy.</p><pre class="code">${esc(traceSdkExample())}</pre>${button("Copy Python example", "trace-copy-sdk")}<p class="hint">Set FARADAY_TRACE_ORIGIN and FARADAY_API_TOKEN in the application environment. Company browser sign-in does not authenticate an SDK. Use an existing private operator route; never put operator credentials in frontend code.</p><p>For streams use <code>orders.stream(iterator)</code> or <code>orders.astream(async_iterator)</code>. Close interrupted streams. Create one client per application process and close it at shutdown. Delivery is bounded and best-effort; inspect its counters.</p><h3>Local operator CLI</h3><pre class="code">${esc("faraday trace record trace.json\nfaraday trace list\nfaraday trace show TRACE_ID\nfaraday trace review TRACE_ID review.json\nfaraday trace export selection.json examples.zip\nfaraday trace purge")}</pre><p class="hint">CLI commands use the configured local operator store. Expired content is also removed when the inbox is accessed.</p>`,
     );
+  if (action === "trace-copy-sdk") {
+    await navigator.clipboard.writeText(traceSdkExample());
+    notify("Python example copied");
+  }
 }

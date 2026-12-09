@@ -37,7 +37,9 @@ No cloud setup is needed to prepare data. [Workflow environments and limits](doc
 
 Use **Trace inbox** to capture an example with explicit permission, correct its answer,
 and export approved work for environment build. Metadata is the default; inference
-traffic is not recorded automatically. [Capture API, CLI and retention boundaries](docs/trace-inbox.md).
+traffic capture is opt-in per workload or endpoint. The [Python SDK](docs/trace-sdk.md)
+adds bounded background delivery for sync, async and streaming code.
+[Capture API, CLI and retention boundaries](docs/trace-inbox.md).
 
 ## Run the learning demo
 
@@ -69,7 +71,7 @@ Destinations and limits are operator-controlled. Each attempted call consumes th
 request allowance and holds a reviewed USD reserve until its charge is reconciled. Failed and unknown
 calls keep their holds; token estimates never release funds. The local budget is not an AWS billing cap.
 Requests are never automatically retried. Conversations stay in tab memory; the ledger
-stores metadata without prompts or answers. Token costs remain unknown unless complete usage and
+stores metadata without prompts or answers by default; an explicit endpoint trace policy can capture selected content. Token costs remain unknown unless complete usage and
 operator prices are available. [AWS setup, API examples and limits](docs/inference.md).
 
 Workflow comparisons support native function calls using the same `act` prompt, schema and reward

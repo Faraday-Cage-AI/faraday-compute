@@ -1,8 +1,9 @@
 # Trace inbox
 
 Record useful work, review the answer, then export approved examples. The inbox is
-an explicit capture API and review screen. It does not automatically observe model
-traffic, attach to customer systems, or run tools.
+an explicit capture API and review screen. The [Python SDK](trace-sdk.md) captures
+selected application workflows in the background. Registered inference endpoints
+can opt in to the same inbox. Neither attaches to customer systems or runs tools.
 
 This implements the first slice of FC-12 / execution order 11 in Roma, per Datta's
 Compute build chat on 8 December 2026: collect traces across systems and code,
@@ -91,11 +92,13 @@ Reference-only permission supports review but cannot export training/eval exampl
 `SourcePolicy` is an operator declaration, not proof of rights or individual-user
 authorization. Every authenticated operator can access this tenant's inbox.
 
-Redact **before sending**. The server additionally removes common credential keys,
+Redact **before sending**. The SDK and server remove common credential keys,
 bearer tokens, JWTs, private keys and common API-key patterns before storing content.
 This is not complete PII or secret detection. Any such redaction prevents approval;
 review the source and submit a newly sanitized trace. Secrets found in metadata
-or a reviewed target are rejected. API validation errors do not echo source content.
+or a reviewed target are rejected. The SDK sends `client_redactions` so upstream
+redaction also blocks approval. Counts include matching operations across both
+passes, not necessarily distinct secrets. API validation errors do not echo source content.
 
 ## Review and exports
 
@@ -176,8 +179,9 @@ Export creates a new mode-0600 file and refuses overwrite. Source/reference valu
 are plain data; the service does not open paths, fetch URLs, execute code or call
 customer tools supplied in a trace.
 
-Automatic synchronous/async/streaming instrumentation, bounded background SDK
-delivery, delayed business outcomes, OTel export, workload-scoped credentials,
-reviewer RBAC and downstream revocation remain follow-up work. Do not wire the
-synchronous capture endpoint into a critical application path without a bounded
-delivery mechanism that isolates telemetry failure from application success.
+Sync/async function instrumentation, streaming iterator capture and bounded
+background SDK delivery are available with explicit workload selection. Hosted
+inference capture is off unless its immutable endpoint configuration enables it.
+Delayed business outcomes, OTel export, workload-scoped credentials, reviewer RBAC
+and downstream revocation remain follow-up work. Delivery is best-effort and is
+not an audit or billing ledger; inspect its counters before relying on coverage.

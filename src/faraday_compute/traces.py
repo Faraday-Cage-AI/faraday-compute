@@ -132,6 +132,8 @@ class TraceService:
         if redact(metadata)[1]:
             raise ValueError("Remove secrets from trace metadata and consent references")
         body["content"], redactions = redact(body["content"])
+        # Upstream redaction must not make a damaged example appear pristine.
+        redactions += capture.client_redactions
         digest = content_digest(body)
         captured_at = now()
         expires_at = (
