@@ -1,0 +1,137 @@
+# Application access
+
+Create one **application credential** for each service in Studio's Trace inbox or
+Developer tools. It can only submit `POST /v1/traces` for its approved workload.
+It cannot read the inbox, export data, approve answers, call models, train, deploy,
+or issue other credentials. Operators retain their existing company sign-in or
+host credential; application credentials do not replace operator authentication.
+
+## Connect a service
+
+1. Select **Add application**. Choose the project, workflow, source, stable service
+   reference and data origin. Metadata is the default. Set an expiry (1–720 hours),
+   total capture allowance and per-minute limit.
+2. Enable content only after reviewing its data permissions. Select requests,
+   replies and/or recorded tool calls, the retention period, and the permission
+   and redaction references. Training permission is separate from capture and
+   still requires a human-reviewed example.
+3. Store the one-time secret in the service's secret manager as
+   `FARADAY_TRACE_TOKEN`. Copy the generated SDK code or download the capture
+   policy. Neither contains the secret. Closing the secret dialog clears its
+   field; the application does not save it in browser storage. A copied secret
+   remains on your clipboard until you replace it.
+4. Set `FARADAY_TRACE_ORIGIN` to the approved HTTPS operator origin. Use the SDK
+   from the service, not frontend code. Create one client after each worker fork
+   and close it at process shutdown. Check its counters and the inbox before
+   relying on coverage.
+
+```python
+import json
+import os
+from faraday_compute.telemetry import TraceClient
+
+with open("order-service-capture.json") as stream:
+    policy = json.load(stream)
+
+traces = TraceClient(os.environ["FARADAY_TRACE_ORIGIN"], token_env="FARADAY_TRACE_TOKEN")
+work = traces.workload(**policy)
+
+
+@work.observe()
+def check_order():
+    # Your application function. The decorator does not inspect its arguments,
+    # return value or exception text.
+    return {"ready_to_ship": False}
+
+
+check_order()
+traces.close()  # Do this at shutdown, not after each service request.
+print(traces.stats())
+```
+
+The decorator captures metadata only, even when the credential permits content.
+Use explicit scopes and `input`, `output` and `tool` calls to select content.
+See [the SDK reference](trace-sdk.md) for async and streaming code.
+
+## Network access is separate
+
+A Faraday credential grants application permission; it does not open a VPC route,
+configure a tunnel, or grant Cloudflare Access permission. For a Cloudflare-protected
+origin, an administrator must separately approve a **Service Auth** policy and
+service token. Preserve the company sign-in policy and the existing private origin.
+Do not bypass Access or expose the operator to solve an SDK connection failure.
+
+Configure both edge credentials in the service's secret manager and pass their
+environment variable names explicitly:
+
+```python
+traces = TraceClient(
+    os.environ["FARADAY_TRACE_ORIGIN"],
+    token_env="FARADAY_TRACE_TOKEN",
+    access_client_id_env="FARADAY_ACCESS_CLIENT_ID",
+    access_client_secret_env="FARADAY_ACCESS_CLIENT_SECRET",
+)
+```
+
+The SDK sends the documented `CF-Access-Client-Id` and
+`CF-Access-Client-Secret` headers only to the configured HTTPS origin. Redirects
+and environment proxies remain disabled. Both credentials must be present;
+HTTP loopback is allowed for local testing only when edge credentials are absent.
+See [Cloudflare's service-token documentation](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/).
+The live Studio's browser sign-in alone does not prove a machine-access path.
+
+## Limits, replacement and revocation
+
+- Records without a content policy expire after seven days. When a content policy
+  is supplied, its 1–30 day retention applies even to a metadata-only record.
+  Issuing a key does not verify legal rights to the data.
+- Project, workflow, evidence kind, source kind and service reference must match
+  exactly. When the approved policy pins model, release or code revision, those
+  must also match. Unpinned provenance remains a producer declaration.
+- A producer may omit consent and content. If it includes consent, that policy
+  must exactly match the issued grant, including allowed uses, fields and retention.
+  It cannot grant itself broader training rights or different reviewers.
+- A credential defaults to 24 hours, 1,000 new traces and 60 new traces per UTC
+  minute. The limits are enforced in the same SQLite transaction as capture.
+  Identical retries from the same credential count once. They receive only a
+  receipt; they never reveal saved content or a later human review.
+- Total capture exhaustion returns 409; minute limits return 429 with a 60-second
+  retry hint. The SDK's short bounded retry window may drop a rate-limited trace.
+  It does not queue until the next minute or retry the model/tool operation.
+- Use **Create replacement** to copy the exact policy into a new credential with
+  a fresh capture allowance and expiry. Test the new secret, restart or reload the
+  service workers so their clients pick up the new environment,
+  then revoke the old one. Old and new credentials can overlap during this step.
+- Revocation and expiry are checked again inside the capture transaction. A
+  capture committed before revocation remains stored. Revocation stops later
+  submissions and retries; it does not withdraw already-captured data.
+- If an issuance response is lost, inspect the list and revoke that credential,
+  then start a new request. Reusing its `request_id` returns a conflict instead of
+  minting another secret. The secret cannot be recovered.
+
+## Operator API
+
+`POST /v1/trace-credentials` accepts `TraceCredentialSpec`: a caller-generated
+UUID `request_id`, `name`, a `capture` policy and the three limits.
+`GET /v1/trace-credentials` lists public metadata; `GET /v1/trace-credentials/{id}`
+also includes issuance/revocation actors. `POST /v1/trace-credentials/{id}/revoke`
+revokes idempotently. All management routes require operator authentication;
+company-session writes retain the existing Origin and CSRF checks.
+
+The secret has 256 random bits and a recognizable `fct_` prefix. Only its SHA-256
+hash is persisted, and the common-secret filter recognizes this format. Raw
+credentials are never included in capture records, audits or list/get responses.
+Policy hashes detect accidental corruption; they are not protection against an
+attacker with write access to the database and application host.
+
+## Current boundary
+
+This is still one trusted-operator tenant. Human reviewer/admin roles and broader
+project isolation remain separate work. Credentials add bounded, write-only
+application identities; they are not a full identity platform or denial-of-service
+defense. The host has a 10,000-trace limit and 500 credential records; expired or
+revoked credentials remain for audit. Database maintenance is an operator task.
+Production backup restore must reconcile credential revocations before accepting
+traffic: an older database can restore an older active grant. Restoring a backup
+does not establish up-to-date access or consent. No Cloudflare policies, service
+tokens, routes, provider keys or customer access are created by this feature.

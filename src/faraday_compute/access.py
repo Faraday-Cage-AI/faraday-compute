@@ -11,11 +11,13 @@ from fastapi import HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
 
 from .config import Settings
+from .trace_credentials import TraceCredentialError
 
 
 class OperatorAuthentication:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, trace_credentials=None):
         self.settings = settings
+        self.trace_credentials = trace_credentials
         self.keys = None
         self.key_lock = Lock()
         self.keys_retry_after = 0.0
@@ -70,13 +72,26 @@ class OperatorAuthentication:
         self, request: Request, credentials: HTTPAuthorizationCredentials | None
     ) -> dict:
         if "authorization" in request.headers:
-            if credentials is None or not secrets.compare_digest(
-                credentials.credentials.encode(), self.settings.token.encode()
-            ):
+            if credentials is None:
                 raise HTTPException(
                     401, "Bearer token required", headers={"WWW-Authenticate": "Bearer"}
                 )
-            principal = {"method": "operator_token", "email": None, "expires_at": None}
+            if secrets.compare_digest(
+                credentials.credentials.encode(), self.settings.token.encode()
+            ):
+                principal = {"method": "operator_token", "email": None, "expires_at": None}
+            else:
+                try:
+                    if self.trace_credentials is None:
+                        raise TraceCredentialError(401, "Bearer token required")
+                    identifier = self.trace_credentials.identify(credentials.credentials)
+                except TraceCredentialError as exc:
+                    raise HTTPException(
+                        401, str(exc), headers={"WWW-Authenticate": "Bearer"}
+                    ) from None
+                if request.method != "POST" or request.url.path != "/v1/traces":
+                    raise HTTPException(403, "This credential can only submit traces")
+                principal = {"method": "trace_credential", "credential_id": identifier}
         else:
             principal = self.access_identity(request)
         request.state.principal = principal

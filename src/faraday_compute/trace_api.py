@@ -72,7 +72,18 @@ def trace_router(service: TraceService):
             raise HTTPException(
                 422, "Check trace fields, size and explicit capture consent"
             ) from None
-        return await run_in_threadpool(service.record, body, actor(request))
+        principal = request.state.principal
+        identifier = principal.get("credential_id")
+        record = await run_in_threadpool(
+            service.record,
+            body,
+            f"trace-credential:{identifier}" if identifier else actor(request),
+            identifier,
+        )
+        if identifier:
+            # An ingestion credential never receives a stored prompt, review or other content.
+            return {key: record[key] for key in ("id", "trace_id", "status", "digest")}
+        return record
 
     @router.get("")
     def listing(after: int = Query(default=0, ge=0, le=2**63 - 1)):

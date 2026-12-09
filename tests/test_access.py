@@ -15,6 +15,38 @@ from faraday_compute.api import create_app
 from faraday_compute.config import Settings
 
 
+def test_company_session_credential_management_requires_same_origin_write(access):
+    from uuid import uuid4
+
+    settings, token, _, _ = access
+    body = dict(
+        request_id=str(uuid4()),
+        name="fixture-service",
+        capture=dict(
+            project="synthetic",
+            workflow="test-workflow",
+            evidence_kind="synthetic",
+            source_ref="synthetic:service",
+        ),
+    )
+    headers = {"Cf-Access-Jwt-Assertion": token()}
+    with TestClient(create_app(settings)) as client:
+        assert client.post("/v1/trace-credentials", headers=headers, json=body).status_code == 403
+        headers.update(Origin=settings.studio_origin, **{"X-Faraday-CSRF": "1"})
+        response = client.post("/v1/trace-credentials", headers=headers, json=body)
+        assert response.status_code == 201
+        key = response.json()
+        assert key["created_by"] == "operator@example.com"
+        scope_headers = {**headers, "Authorization": "Bearer " + key["token"]}
+        assert client.get("/v1/session", headers=scope_headers).status_code == 403
+        assert (
+            client.post(
+                "/v1/trace-credentials/" + key["id"] + "/revoke", headers=headers
+            ).status_code
+            == 200
+        )
+
+
 @pytest.fixture
 def access(settings, monkeypatch):
     settings = replace(

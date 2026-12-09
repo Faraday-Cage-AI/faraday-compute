@@ -30,6 +30,8 @@ from .source_api import data_router
 from .store import Conflict
 from .studio_assets import StudioFiles
 from .trace_api import trace_router
+from .trace_credential_api import trace_credential_router
+from .trace_credentials import TraceCredentialError
 from .traces import TraceService
 from .validation import ValidationIssues, schema_fields, validation_details
 
@@ -40,7 +42,8 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         raise RuntimeError("Set FARADAY_API_TOKEN to a random token of at least 32 characters")
     service = service or Service(settings)
     bearer = HTTPBearer(auto_error=False)
-    authentication = OperatorAuthentication(settings)
+    traces = TraceService(settings)
+    authentication = OperatorAuthentication(settings, traces.credentials)
     inference = InferenceService(settings)
 
     @asynccontextmanager
@@ -94,6 +97,14 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     @api.exception_handler(Conflict)
     def conflict(_, exc):
         return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    @api.exception_handler(TraceCredentialError)
+    def credential_error(_, exc):
+        return JSONResponse(
+            status_code=exc.status,
+            content={"detail": str(exc)},
+            headers={"Retry-After": "60"} if exc.status == 429 else {},
+        )
 
     @api.exception_handler(FileNotFoundError)
     @api.exception_handler(KeyError)
@@ -195,7 +206,8 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     api.include_router(learning_router(LearningService(settings)))
     api.include_router(inference_router(inference))
     api.include_router(environment_router(EnvironmentService(settings, inference)))
-    api.include_router(trace_router(TraceService(settings)))
+    api.include_router(trace_router(traces))
+    api.include_router(trace_credential_router(traces.credentials))
     api.include_router(data_router(settings))
     api.include_router(decision_router(DecisionService(settings)))
     setup = ClusterSetup(settings)

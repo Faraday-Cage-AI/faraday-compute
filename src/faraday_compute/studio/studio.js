@@ -72,6 +72,7 @@ const state = {
   environmentPreview: null,
   traces: { items: [], next_cursor: null },
   traceDelivery: null,
+  traceCredentials: { items: [], errors: [] },
   inference: newInferenceState(),
   providerConfiguration: null,
   providerDraft: null,
@@ -156,6 +157,8 @@ async function api(path, options = {}) {
 function validationField(location = []) {
   const form = $("#action-form");
   const parts = location.filter((x) => x !== "body");
+  if (form.dataset.traceCredential === "true" && parts[0] === "capture")
+    return form.elements.namedItem(parts.at(-1));
   const name =
     form.dataset.providerSetup === "true" && parts[0] === "targets"
       ? `${parts[2]}_${parts[1]}`
@@ -520,9 +523,11 @@ function developerPage() {
       "Developer tools",
       "CLI commands, API reference and local utilities.",
       button("Try inference", "page", 'data-id="inference"') +
+        button("Connect an application", "trace-key-create") +
         button("Set up model providers", "provider-setup") +
         '<a class="secondary" href="/docs" target="_blank" rel="noreferrer">API reference ↗</a>',
     ) +
+    traceCredentialsPanel() +
     `<div class="two-col equal"><div>${codeCard("Start Studio", "quickstart", "Set FARADAY_API_TOKEN before starting the server.")}${codeCard("Import local sources", "sources", "Use a source config for committed Git content, document folders or larger ERP exports.")}${codeCard("Check local datasets", "checks", "Validate records, detect prompt overlap and prepare approved feedback.")}</div><div>${codeCard("Run inference", "inference", "Register a reviewed endpoint, then preview or send a prompt. The same limits apply in Studio and the API.")}${codeCard("Compare model endpoints", "compare", "Set credentials on the CLI host. Preview destinations and request limits before approving the comparison.")}${codeCard("Export a lesson set", "export", "The export includes a standalone runtime, reviewed examples and file hashes.")}${codeCard("Use the API", "api", "The CLI and Studio share the same plan store. CLI requests use the instance token; Studio can use configured company sign-in.")}</div></div><p class="inline-note">Local file access, batch evaluations and offline demos use the CLI. Studio and the operator API also support bounded text inference.</p>`
   );
 }
@@ -613,6 +618,7 @@ async function refresh() {
     environmentReports,
     traces,
     traceDelivery,
+    traceCredentials,
     schema,
   ] = await Promise.all([
     api("/v1/data/workspace"),
@@ -630,6 +636,7 @@ async function refresh() {
     api("/v1/environments/reports"),
     api("/v1/traces"),
     api("/v1/inference/trace-delivery"),
+    api("/v1/trace-credentials"),
     Object.keys(state.schemas).length
       ? Promise.resolve(null)
       : api("/openapi.json"),
@@ -651,6 +658,7 @@ async function refresh() {
     environmentReports,
     traces,
     traceDelivery,
+    traceCredentials,
     updated: Date.now(),
   });
   if (schema) state.schemas = schema.components.schemas;
@@ -664,7 +672,7 @@ function navigate(page) {
   $("#sidebar").classList.remove("open");
   $("#menu-toggle").setAttribute("aria-expanded", "false");
   render();
-  if (page === "traces" && connected())
+  if (["traces", "developer"].includes(page) && connected())
     refreshTraceData().catch(() =>
       notify("Trace refresh failed. Try refreshing again.", true),
     );
@@ -883,6 +891,7 @@ function openForm(
   delete form.dataset.providerSetup;
   delete form.dataset.inferenceSetup;
   delete form.dataset.traceCapture;
+  delete form.dataset.traceCredential;
   form.reset();
   form.querySelector(".form-error").textContent = "";
   $("#action-title").textContent = title;
@@ -2607,6 +2616,13 @@ $("#action-form").addEventListener("submit", async (event) => {
     busy(form, false);
   }
 });
+$("#detail-dialog").addEventListener("close", () => {
+  const secret = $("#trace-key-secret");
+  if (secret) {
+    secret.value = "";
+    secret.remove();
+  }
+});
 function disconnect(announce = true) {
   clearTimeout(sessionTimer);
   state.epoch++;
@@ -2630,6 +2646,7 @@ function disconnect(announce = true) {
     environmentPreview: null,
     traces: { items: [], next_cursor: null },
     traceDelivery: null,
+    traceCredentials: { items: [], errors: [] },
     inference: newInferenceState(),
     providerConfiguration: null,
     providerDraft: null,
@@ -2873,6 +2890,8 @@ $("#action-form").addEventListener("input", rememberProviderDraft);
 $("#action-form").addEventListener("change", (event) => {
   if (event.currentTarget.dataset.traceCapture === "true")
     updateTraceCaptureFields();
+  if (event.currentTarget.dataset.traceCredential === "true")
+    updateTraceCredentialFields();
   if (event.currentTarget.dataset.providerSetup === "true") {
     rememberProviderDraft();
     updateProviderFields();
