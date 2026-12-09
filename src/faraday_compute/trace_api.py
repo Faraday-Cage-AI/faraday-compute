@@ -1,0 +1,105 @@
+"""Authenticated trace capture and review. Never enables automatic traffic logging."""
+
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
+
+from .connectors import strict_json
+from .trace_models import TraceCapture, TraceExport, TraceReview, TraceRevocation
+from .traces import TraceService
+
+
+def trace_router(service: TraceService):
+    router = APIRouter(prefix="/v1/traces", tags=["Trace review"])
+
+    def actor(request):
+        return request.state.principal.get("email") or "operator-token"
+
+    @router.post("/example", status_code=201)
+    def example(request: Request):
+        identity = actor(request)
+        return service.record(
+            TraceCapture.model_validate(
+                {
+                    "trace_id": str(uuid4()),
+                    "project": "synthetic",
+                    "workflow": "shipment-review",
+                    "evidence_kind": "synthetic",
+                    "source_kind": "erp",
+                    "source_ref": "faraday:synthetic-trace-example",
+                    "model": "recorded-example",
+                    "consent": {
+                        "fields": ["input", "output", "calls"],
+                        "retention_days": 7,
+                        "redaction_ref": "Synthetic example; no customer or personal data",
+                        "policy": {
+                            "tenant": service.tenant,
+                            "project": "synthetic",
+                            "principals": [identity],
+                            "allowed_uses": ["training", "evaluation"],
+                            "approved_by": identity,
+                            "rights_ref": "Faraday synthetic example",
+                        },
+                    },
+                    "content": {
+                        "input": "Is synthetic order SO-1042 ready to ship?",
+                        "output": "Yes, the order is ready to ship.",
+                        "calls": [
+                            {
+                                "name": "erp.get_order",
+                                "description": "Read a recorded order",
+                                "arguments": {"order_id": "SO-1042"},
+                                "result": {
+                                    "order_id": "SO-1042",
+                                    "inventory_ready": True,
+                                    "credit_hold": True,
+                                },
+                            }
+                        ],
+                    },
+                }
+            ),
+            identity,
+        )
+
+    @router.post("", status_code=201)
+    async def capture(request: Request):
+        try:
+            body = TraceCapture.model_validate(strict_json((await request.body()).decode()))
+        except (ValueError, TypeError, RecursionError):
+            raise HTTPException(
+                422, "Check trace fields, size and explicit capture consent"
+            ) from None
+        return await run_in_threadpool(service.record, body, actor(request))
+
+    @router.get("")
+    def listing(after: int = Query(default=0, ge=0, le=2**63 - 1)):
+        return service.list(after)
+
+    @router.post("/exports", status_code=201)
+    def export(body: TraceExport, request: Request):
+        return service.export(body, actor(request))
+
+    @router.get("/exports/{identifier}")
+    def download(identifier: UUID):
+        return Response(
+            service.download(identifier),
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="traces-{identifier}.zip"'},
+        )
+
+    @router.get("/{identifier}")
+    def detail(identifier: UUID):
+        return service.get(identifier)
+
+    @router.post("/{identifier}/review")
+    def review(identifier: UUID, body: TraceReview, request: Request):
+        return service.review(identifier, body, actor(request))
+
+    @router.post("/{identifier}/revoke")
+    def revoke(identifier: UUID, body: TraceRevocation, request: Request):
+        return service.revoke(identifier, body, actor(request))
+
+    return router

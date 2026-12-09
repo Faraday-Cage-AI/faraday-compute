@@ -20,6 +20,7 @@ def test_every_bundled_asset_uses_its_content_version(settings):
             "inference.js",
             "inference-budget.js",
             "environments.js",
+            "traces.js",
             "faraday-logo.svg",
         }
         for name, digest in references:

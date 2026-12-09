@@ -35,6 +35,10 @@ before trying workflow RL. RL runs without within-task reward contrast save diag
 no candidate. Successful training still requires held-out evaluation.
 No cloud setup is needed to prepare data. [Workflow environments and limits](docs/workflow-environments.md).
 
+Use **Trace inbox** to capture an example with explicit permission, correct its answer,
+and export approved work for environment build. Metadata is the default; inference
+traffic is not recorded automatically. [Capture API, CLI and retention boundaries](docs/trace-inbox.md).
+
 ## Run the learning demo
 
 ```bash

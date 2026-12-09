@@ -27,6 +27,8 @@ from .service import Service
 from .source_api import data_router
 from .store import Conflict
 from .studio_assets import StudioFiles
+from .trace_api import trace_router
+from .traces import TraceService
 from .validation import ValidationIssues, schema_fields, validation_details
 
 
@@ -182,6 +184,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     api.include_router(learning_router(LearningService(settings)))
     api.include_router(inference_router(InferenceService(settings)))
     api.include_router(environment_router(EnvironmentService(settings)))
+    api.include_router(trace_router(TraceService(settings)))
     api.include_router(data_router(settings))
     api.include_router(decision_router(DecisionService(settings)))
     setup = ClusterSetup(settings)

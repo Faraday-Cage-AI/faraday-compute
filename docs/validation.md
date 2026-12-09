@@ -394,3 +394,23 @@ Disabling the browser cache temporarily confirmed the stale code; normal cache
 behavior was then restored. Studio now generates asset URLs from content hashes.
 Regression checks cover all bundled assets, unchanged file sizes/timestamps across
 an upgrade, index aliases, method restrictions and static path traversal protection.
+
+Normal-cache follow-up: PR #24 is merged and main `b5c70ca` runs as Porter operator
+v8, healthy 1/1 with zero restarts. A normal browser reload loaded content-hashed
+scripts, the real signed company identity and the retained environment. Cache
+bypass was not enabled. All five main CI jobs passed in run `48246324015`.
+
+## Consented trace inbox
+
+Tests exercise explicit field consent, tenant ownership, common-secret redaction,
+immutable review, competing reviewers, retry idempotency, transaction rollback,
+expiry, withdrawal, export impact, permission mixing, pagination, storage caps,
+API authentication/body limits and safe CLI output. Sixty synthetic approved trace
+exports build an actual group-split environment and pass all recorded paths without
+model calls. The local signed-identity browser fixture exercised capture, answer
+correction, approval and a real ZIP download; the downloaded archive contained the
+corrected target and capture/review lineage. A discovered filter bug was fixed.
+
+These tests do not establish customer capture, automatic SDK instrumentation,
+streaming telemetry, background retention, residency enforcement, reviewer RBAC,
+complete erasure or downstream model/dataset revocation. See [trace limits](trace-inbox.md).
