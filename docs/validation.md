@@ -276,3 +276,26 @@ example plan rendering passed. The wheel contains the native contracts, runtime 
 This closes the native transport gap described under FC-32. It does not establish pretrained-model
 quality, GPU compatibility, live AWS inference, live-system success, total operating cost or a price/
 speed advantage. See [qualification recipe and remaining evidence](native-tool-qualification.md).
+
+## Training runs in CI (8 December 2026)
+
+The `training-cpu` job runs the six optional training integration cases on every
+push and pull request. It creates tiny random models and synthetic datasets
+locally, then exercises SFT, DPO, reward-model training, learned-reward GRPO,
+workflow SFT and rejection of workflow GRPO without reward contrast. It also
+checks native tool-schema compatibility, actual LoRA weight updates, exported
+model reload and the absence of exports when no reward signal exists.
+
+The job uses Python 3.12 and versions constrained by `uv.lock`, with the matching
+CPU build of PyTorch from its official index. This CPU wheel differs from the
+default Linux CUDA wheel in the project lock. The job verifies the runtime imports,
+requires a CPU build and fails if any selected integration case is skipped.
+Hugging Face downloads and telemetry are disabled during the tests; no pretrained
+model, cloud credentials, GPU or paid model endpoint is needed. The job has a
+15-minute timeout. See the [uv PyTorch integration guide](https://docs.astral.sh/uv/guides/integration/pytorch/)
+for the CPU backend selection used during installation.
+
+The six cases also passed locally with the training dependencies installed and
+Hugging Face offline mode enabled. These checks establish training compatibility
+and export/reward behavior on tiny synthetic inputs. They do not establish model
+quality, production GPU compatibility, customer-workflow success or cloud readiness.

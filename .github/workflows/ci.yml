@@ -13,6 +13,68 @@ jobs:
         run: docker build -f deploy/operator.Dockerfile -t faraday-compute:check .
       - name: Verify authentication, crash recovery and restore
         run: python3 scripts/operator_smoke.py faraday-compute:check
+  training-cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.12"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      DO_NOT_TRACK: "1"
+      WANDB_MODE: disabled
+      CUDA_VISIBLE_DEVICES: ""
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install uv==0.9.18
+      - name: Install version-constrained training dependencies with CPU PyTorch
+        run: |
+          uv export --locked --extra training --no-hashes --no-emit-project \
+            --format requirements-txt > "$RUNNER_TEMP/training-constraints.txt"
+          uv venv
+          uv pip install --torch-backend cpu \
+            --constraint "$RUNNER_TEMP/training-constraints.txt" \
+            --editable '.[training]' pytest httpx
+          uv pip check
+      - name: Require a working CPU training runtime
+        run: |
+          .venv/bin/python - <<'PY'
+          import json
+          import peft
+          import torch
+          import transformers
+          import trl
+
+          assert torch.version.cuda is None, "The training check must use CPU PyTorch"
+          assert not torch.cuda.is_available(), "The training check must not use a GPU"
+          print(json.dumps({
+              "torch": torch.__version__, "trl": trl.__version__,
+              "transformers": transformers.__version__, "peft": peft.__version__,
+              "device": "cpu", "data": "tiny synthetic models created by the tests",
+          }))
+          PY
+      - name: Run real optimization, export and workflow reward checks
+        run: |
+          .venv/bin/python -m pytest -q --junitxml="$RUNNER_TEMP/training-results.xml" \
+            tests/test_data_training.py::test_real_trl_training_on_tiny_local_model \
+            tests/test_environments.py::test_real_trl_environment_training_on_local_tiny_model \
+            tests/test_native_tools.py::test_tool_schema_matches_installed_training_adapter
+          .venv/bin/python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          report = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "training-results.xml")
+          cases = report.findall(".//testcase")
+          assert len(cases) >= 6, "Expected all six training integration cases"
+          assert not report.findall(".//skipped"), "Training integration checks cannot be skipped"
+          print(f"Verified {len(cases)} training integration cases with no skips")
+          PY
   test:
     runs-on: ubuntu-latest
     env:
