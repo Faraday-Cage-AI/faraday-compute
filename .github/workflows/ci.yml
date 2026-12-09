@@ -114,6 +114,7 @@ jobs:
           uvx cfn-lint==1.62.0 /tmp/aws-operator.json
           bash -n deploy/aws/bootstrap.sh
       - run: node --check src/faraday_compute/studio/studio.js
+      - run: node --check src/faraday_compute/studio/studio-session.js
       - run: node --check src/faraday_compute/studio/traces.js
       - run: node --check src/faraday_compute/studio/trace-links.js
       - run: node --check src/faraday_compute/studio/trace-otel.js

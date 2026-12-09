@@ -1457,6 +1457,15 @@ td:last-child {
   line-height: 1.6;
   margin-bottom: 18px;
 }
+.hint.connection-warning {
+  padding: 12px 14px;
+  border: 1px solid #ead6a9;
+  border-radius: 8px;
+  background: #fff8e9;
+  color: #725b26;
+  font-size: 12px;
+  line-height: 1.6;
+}
 .detail-kv {
   display: grid;
   grid-template-columns: 140px minmax(0, 1fr);

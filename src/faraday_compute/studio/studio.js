@@ -54,6 +54,7 @@ const state = {
   session: null,
   checkingSession: true,
   sessionIssue: "",
+  connectionIssue: "",
   epoch: 0,
   page: "overview",
   workspace: null,
@@ -119,20 +120,21 @@ async function api(path, options = {}) {
       redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
     });
-  } catch (error) {
-    throw new Error(
-      options.method && options.method !== "GET"
-        ? "The request did not finish. Its outcome is unknown; refresh and inspect the record before retrying."
-        : "Could not reach this instance. Check the server and try again.",
-    );
+  } catch {
+    throw transportError(!options.method || options.method === "GET");
   }
   if (epoch !== state.epoch)
     throw new Error("The connection changed. Reconnect to load this record.");
   if (!response.ok) {
-    if (response.status === 401 && state.session) {
-      expireSession();
+    if (state.session && (response.status === 401 ||
+        (response.status === 403 && response.headers.get("X-Faraday-Authentication") === "company"))) {
+      const denied = response.status === 403;
+      expireSession(denied
+        ? "Company access was not accepted. Check access, then sign in again."
+        : undefined);
       throw new Error(
-        "Your company session ended. Sign in again. No request was retried.",
+        denied ? "Company access was not accepted. No request was retried."
+          : "Your company session ended. Sign in again. No request was retried.",
       );
     }
     let body = {};
@@ -155,9 +157,18 @@ async function api(path, options = {}) {
     error.requestId = body.request_id;
     error.comparisonAdmission = body.comparison_admission;
     error.status = response.status;
+    error.retryableRead = (!options.method || options.method === "GET") &&
+      response.status >= 500 && response.status <= 599;
     throw error;
   }
-  const result = await (options.blob ? response.blob() : response.json());
+  let result;
+  try {
+    result = await (options.blob ? response.blob() : response.json());
+  } catch {
+    // A proxy response or a truncated body is not evidence that a write failed.
+    // Do not expose a parser error that may contain response content.
+    throw transportError(!options.method || options.method === "GET");
+  }
   if (epoch !== state.epoch)
     throw new Error("The connection changed. Reconnect to load this record.");
   return result;
@@ -213,11 +224,15 @@ const post = (path, body) =>
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 function requireConnection() {
-  if (connected()) return true;
   if (state.checkingSession) {
-    notify("Checking your company sign-in…");
+    notify("Opening your workspace. Only saved state is being checked.");
     return false;
   }
+  if (state.connectionIssue && !state.workspace) {
+    connectCompanySession();
+    return false;
+  }
+  if (connected()) return true;
   if (state.sessionIssue) {
     location.reload();
     return false;
@@ -582,8 +597,10 @@ function render() {
       ? "Disconnect"
       : state.sessionIssue
         ? "Sign in again"
-        : "Connect";
-  $("#connect").disabled = state.checkingSession;
+        : state.connectionIssue
+          ? "Retry connection"
+          : "Connect";
+  $("#connect").disabled = state.checkingSession && !state.session;
   $("#updated").textContent = state.updated
     ? `Updated ${new Date(state.updated).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`
     : "No data loaded";
@@ -593,7 +610,7 @@ function render() {
     else b.removeAttribute("aria-current");
   });
   const banner = !state.workspace
-    ? `<div class="connection-banner" role="status"><span>${esc(state.checkingSession ? "Opening your workspace…" : state.sessionIssue || "Connect to load your workspace and manage plans.")}</span>${state.checkingSession ? '<span class="session-loader" aria-hidden="true"></span>' : button(state.sessionIssue ? "Sign in again" : "Connect", "connect")}</div>`
+    ? `<div class="connection-banner" role="status"><span>${esc(state.connectionIssue || (state.checkingSession ? "Opening your workspace…" : state.sessionIssue || "Connect to load your workspace and manage plans."))}</span>${state.checkingSession ? '<span class="session-loader" aria-hidden="true"></span>' : state.connectionIssue ? `<div class="button-row">${button("Retry connection", "connection-retry")}${button("Reload page", "connection-reload", "", "text-button")}</div>` : button(state.sessionIssue ? "Sign in again" : "Connect", "connect")}</div>`
     : "";
   const errors = state.workspace?.errors.length
     ? `<div class="alert-box">${state.workspace.errors.length} artifacts failed integrity checks. Inspect the local store before using them.</div>`
@@ -2558,6 +2575,14 @@ document.addEventListener("click", async (event) => {
       requireConnection();
       return;
     }
+    if (action === "connection-retry") {
+      await connectCompanySession();
+      return;
+    }
+    if (action === "connection-reload") {
+      location.reload();
+      return;
+    }
     if (action === "page") {
       navigate(b.dataset.id);
       return;
@@ -2753,6 +2778,7 @@ $("#detail-dialog").addEventListener("close", () => {
   }
 });
 function disconnect(announce = true) {
+  stopCompanyConnection();
   stopEnvironmentPolling();
   stopInferenceRecovery();
   clearTimeout(sessionTimer);
@@ -2761,6 +2787,7 @@ function disconnect(announce = true) {
     token: "",
     session: null,
     sessionIssue: "",
+    connectionIssue: "",
     workspace: null,
     plans: [],
     trainingDrafts: { items: [], errors: [], truncated: false },
@@ -2802,55 +2829,6 @@ function disconnect(announce = true) {
   render();
   if (announce) notify("Disconnected. Token and loaded records cleared.");
 }
-function expireSession() {
-  disconnect(false);
-  state.sessionIssue =
-    "Your company session ended. Sign in again to reopen your workspace.";
-  render();
-}
-async function connectCompanySession() {
-  const epoch = state.epoch;
-  try {
-    const response = await fetch("/v1/session", {
-      headers: { "X-Requested-With": "XMLHttpRequest" },
-      credentials: "same-origin",
-      cache: "no-store",
-      redirect: "error",
-      signal: AbortSignal.timeout(15000),
-    });
-    if (epoch !== state.epoch) return;
-    if (response.status === 401) {
-      if (response.headers.get("X-Faraday-Authentication") === "company") {
-        state.sessionIssue =
-          "Company sign-in was not accepted. Sign in again to reopen your workspace.";
-      }
-      return;
-    }
-    if (!response.ok)
-      throw new Error(
-        "Company sign-in could not be verified. Try signing in again.",
-      );
-    const session = await response.json();
-    if (epoch !== state.epoch) return;
-    if (session.method !== "cloudflare_access") return;
-    state.session = session;
-    const remaining = session.expires_at * 1000 - Date.now();
-    if (remaining <= 0) {
-      expireSession();
-      return;
-    }
-    sessionTimer = setTimeout(expireSession, Math.min(remaining, 2147483647));
-    await refresh();
-  } catch (error) {
-    if (epoch !== state.epoch) return;
-    disconnect(false);
-    state.sessionIssue =
-      "Could not open your workspace. Sign in again to retry; no work was submitted.";
-  } finally {
-    state.checkingSession = false;
-    render();
-  }
-}
 $("#connect").addEventListener("click", () => {
   if (state.session) $("#signout-dialog").showModal();
   else if (state.token) disconnect();
@@ -2865,8 +2843,12 @@ $("#connect-form").addEventListener("submit", async (event) => {
   const form = event.target;
   busy(form, true);
   form.querySelector(".form-error").textContent = "";
+  stopCompanyConnection();
+  clearTimeout(sessionTimer);
   state.epoch++;
   state.session = null;
+  state.connectionIssue = "";
+  state.sessionIssue = "";
   state.token = form.elements.token.value;
   form.elements.token.value = "";
   try {
