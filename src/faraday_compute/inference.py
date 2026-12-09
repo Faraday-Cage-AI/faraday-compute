@@ -13,6 +13,7 @@ from .inference_budget import BudgetLedger
 from .inference_credentials import InferenceCredentials
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceError
 from .inference_recovery import InferenceRecovery, RunnerActive
+from .inference_setups import InferenceSetups
 from .inference_stream import InferenceStreams
 from .inference_traces import InferenceTraces
 from .learning import LearningService
@@ -42,6 +43,7 @@ class InferenceService:
         self.recovery = InferenceRecovery(self)
         self.credentials = InferenceCredentials(self, settings.tenant)
         self.streams = InferenceStreams(self)
+        self.setups = InferenceSetups(self, settings)
 
     def close(self):
         self.streams.close()
@@ -49,24 +51,27 @@ class InferenceService:
 
     def register(self, endpoint: InferenceEndpoint) -> dict:
         # Local CLI only. No API write route can add or alter a dispatch destination.
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._register(db, endpoint)
+        return self.endpoint(endpoint.name)
+
+    def _register(self, db, endpoint):
+        # Also used by the host-only setup approval, in its receipt transaction.
         self.traces.validate(endpoint)
         config = endpoint.model_dump(mode="json")
         body = {"config": config, "digest": content_digest(config), "created_at": now()}
-        with self.store.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            if db.execute(
-                "SELECT 1 FROM inference_endpoints WHERE name=?", (endpoint.name,)
-            ).fetchone():
-                raise Conflict(
-                    "Endpoint names are immutable. Use a new name for a new configuration."
-                )
-            db.execute(
-                "INSERT INTO inference_endpoints VALUES (?, 1, ?)",
-                (endpoint.name, json.dumps(body)),
-            )
-            if endpoint.budget:
-                self.budgets.bind(db, endpoint.name, endpoint.budget)
-        return self.endpoint(endpoint.name)
+        if db.execute(
+            "SELECT 1 FROM inference_endpoints WHERE name=?", (endpoint.name,)
+        ).fetchone():
+            raise Conflict("Endpoint names are immutable. Use a new name for a new configuration.")
+        db.execute(
+            "INSERT INTO inference_endpoints VALUES (?, 1, ?)",
+            (endpoint.name, json.dumps(body)),
+        )
+        if endpoint.budget:
+            self.budgets.bind(db, endpoint.name, endpoint.budget)
+        return body
 
     def bind_budget(self, endpoint: str, budget: str) -> dict:
         # One-time binding; destination, request limits and credentials stay immutable.

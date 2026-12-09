@@ -9,15 +9,51 @@ The backend retains the existing provider contracts for compatibility and evalua
 
 1. In Studio, choose Amazon Bedrock and IAM, enter the AWS account ID, approved region, model ID, revision and
    data-permission reference. Keep the initial allowance small. Setup makes no model requests.
-2. Review and download `endpoint.json`. On the operator host, using Studio's `FARADAY_DATA_DIR`
-   and `FARADAY_TENANT`, run `uv run faraday inference register endpoint.json`.
+2. Choose **Review endpoint → Save setup**. Return later through **Saved setups**. On the
+   operator host, using Studio's installation, `FARADAY_DATA_DIR` and `FARADAY_TENANT`, run
+   the copied preview command, review its configuration and current budget, then run the
+   exact-digest command with `--approve`. Choose **Check status → Use this endpoint** in Studio.
 3. Choose **Budgets → Create budget**. Review the total USD allowance and a conservative per-request
    hold against the endpoint's limits and provider charges. Attach it to the registered endpoint once.
    You can share this budget across endpoints. Existing endpoints also need a budget before sending.
-4. Review the downloadable AWS access plan. Use an existing local AWS profile (optional in Advanced
+4. Review the downloadable AWS access plan under **Configuration and manual setup**. Use an existing local AWS profile (optional in Advanced
    settings) or the host's workload role. Refresh Inference and choose **Check AWS connection**.
    The check sends no prompt. Studio enables Send after the checks pass; review the results before
    sending an approved test request. Reloading or disconnecting clears the tab's check result.
+
+## Save now, approve on the host
+
+Per Datta, Compute build chat, 9 December 2026: make setup easy while keeping cost and data governance central.
+Saving a setup creates no endpoint, cloud resource, credential or model request. Studio shows
+the destination, model revision, data permission, recording policy, request limits and budget.
+The signed-in operator can edit or withdraw an unregistered setup. Each save has a version and
+SHA-256 digest; editing invalidates older approval commands. Imported content-capture policies
+and provider-specific values use the complete JSON editor to preserve their fields.
+
+```bash
+faraday inference setup list
+faraday inference setup show SETUP_UUID
+faraday inference setup apply SETUP_UUID --expected-digest SAVED_SHA256
+# After reviewing the exact saved version:
+faraday inference setup apply SETUP_UUID --expected-digest SAVED_SHA256 --approve
+faraday inference setup events SETUP_UUID
+```
+
+Use `uv run faraday` in a source checkout, or `faraday` in the installed host environment.
+Approval is deliberately host-only: no browser API can register a destination. Registration,
+budget binding and the approval receipt commit together. If the response is lost, repeat the
+same command: it returns the original receipt and does not duplicate registration, reset usage
+or re-enable a paused endpoint. Editing and approval serialize; a changed or withdrawn version
+fails closed. Registered setups are immutable. Start a new setup with a new endpoint name to
+change its destination or limits.
+
+The CLI also supports `setup save endpoint.json --id UUID`, `setup edit UUID endpoint.json
+--expected-digest SHA256`, and `setup withdraw UUID --expected-digest SHA256`. Studio's saved
+setup list and event history each show the latest 200 records; older setups remain accessible
+by ID. Digests detect store corruption, not a malicious host administrator. The data directory
+remains one tenant's operator trust boundary. Budget balances are current snapshots and may
+change after review. Actual credentials, AWS access, private connectivity, model availability
+and paid inference still require their separate checks.
 
 For a file-first workflow, copy [the IAM example](../examples/inference-bedrock-iam.json) and review
 its region, model, revision and data permission. The example model is taken from AWS documentation;
