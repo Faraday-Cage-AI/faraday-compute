@@ -94,6 +94,10 @@ inference after restoring an older snapshot.
 
 ## AWS and Cloudflare
 
+The [AWS first-host launcher](aws-hosting.md) prepares a reviewed CloudFormation
+plan for an existing VPC, encrypted disks, private access and S3 backups. Its
+template and launch guards are verified; the real cloud bootstrap remains to be qualified.
+
 For AWS, use a small CPU host with encrypted EBS in the selected Region, no public
 application ingress, and a private TLS gateway. The full cost includes compute,
 storage, backup, networking and any gateway, separately from GPU/model costs.

@@ -1,0 +1,464 @@
+"""Review, create and inspect a single AWS operator host using the AWS CLI.
+
+prepare is read-only in AWS. create requires the exact saved plan digest and a
+non-root identity in its reviewed account. No credentials are copied to EC2.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def digest(value):
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def file_digest(file):
+    with file.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def command(args, *, timeout=60):
+    result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or "Command failed")
+    return result.stdout
+
+
+def aws(profile, region, service, operation, body=None, extra=()):
+    args = [
+        "aws",
+        "--profile",
+        profile,
+        "--region",
+        region,
+        "--no-cli-pager",
+        service,
+        operation,
+        "--output",
+        "json",
+    ]
+    if body is not None:
+        args += ["--cli-input-json", json.dumps(body)]
+    args += list(extra)
+    return json.loads(command(args))
+
+
+def write(file, value):
+    file.write_text(json.dumps(value, indent=2) + "\n")
+    file.chmod(0o600)
+
+
+def subnet_evidence(profile, region, subnet_id):
+    subnet = aws(profile, region, "ec2", "describe-subnets", {"SubnetIds": [subnet_id]})["Subnets"][
+        0
+    ]
+    tables = aws(
+        profile,
+        region,
+        "ec2",
+        "describe-route-tables",
+        {
+            "Filters": [{"Name": "vpc-id", "Values": [subnet["VpcId"]]}],
+        },
+    )["RouteTables"]
+    explicit = [
+        table
+        for table in tables
+        if any(assoc.get("SubnetId") == subnet_id for assoc in table["Associations"])
+    ]
+    selected = explicit or [
+        table for table in tables if any(assoc.get("Main") for assoc in table["Associations"])
+    ]
+    if len(selected) != 1 or not any(
+        route.get("DestinationCidrBlock") == "0.0.0.0/0"
+        and route.get("GatewayId", "").startswith("igw-")
+        and route.get("State") == "active"
+        for route in selected[0]["Routes"]
+    ):
+        raise ValueError(
+            "This low-cost host needs an existing subnet with an active internet-gateway route"
+        )
+    return {
+        "VpcId": subnet["VpcId"],
+        "SubnetId": subnet_id,
+        "AvailabilityZone": subnet["AvailabilityZone"],
+    }
+
+
+def render_template():
+    spec = importlib.util.spec_from_file_location(
+        "operator_template", ROOT / "deploy/aws/template.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.template()
+
+
+def prepare(args):
+    if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9-]{0,63}", args.name):
+        raise ValueError("Use a stack name of 1-64 letters, numbers and hyphens")
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", args.tenant):
+        raise ValueError("Use a lowercase tenant name of at most 48 characters")
+    if command(["git", "-C", str(ROOT), "status", "--porcelain"]).strip():
+        raise ValueError("Commit or isolate source changes before preparing a deployment")
+    identity = aws(args.profile, args.region, "sts", "get-caller-identity")
+    if identity["Account"] != args.account:
+        raise ValueError("AWS identity does not match the expected account")
+    parameters = subnet_evidence(args.profile, args.region, args.subnet)
+    ami = aws(
+        args.profile,
+        args.region,
+        "ssm",
+        "get-parameter",
+        {
+            "Name": "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",
+        },
+    )["Parameter"]["Value"]
+    image = aws(
+        args.profile,
+        args.region,
+        "ec2",
+        "describe-images",
+        {
+            "ImageIds": [ami],
+            "Owners": ["amazon"],
+        },
+    )["Images"][0]
+    if image["Architecture"] != "x86_64" or image["State"] != "available":
+        raise ValueError("The Amazon Linux image is not an available x86_64 image")
+    if image.get("RootDeviceName") != "/dev/xvda":
+        raise ValueError("The image root device differs from the reviewed template")
+    revision = command(["git", "-C", str(ROOT), "rev-parse", "HEAD"]).strip()
+    files = command(["git", "-C", str(ROOT), "ls-tree", "-r", "--name-only", revision]).splitlines()
+    for name in files:
+        file = Path(name)
+        private_env = file.name.startswith(".env.") and file.name not in {
+            ".env.example",
+            ".env.sample",
+        }
+        if private_env or file.name in {".env", "credentials"} or file.suffix in {".pem", ".key"}:
+            raise ValueError(
+                "Source contains a credential-like filename; inspect it before packaging"
+            )
+    directory = args.output.absolute()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+    archive = directory / "source.tar.gz"
+    command(
+        [
+            "git",
+            "-C",
+            str(ROOT),
+            "archive",
+            "--format=tar.gz",
+            "--prefix=source/",
+            "--output",
+            str(archive),
+            revision,
+        ]
+    )
+    archive.chmod(0o600)
+    parameters.update(
+        {
+            "AmiId": ami,
+            "SourceCommit": revision,
+            "SourceSha256": file_digest(archive),
+            "Tenant": args.tenant,
+        }
+    )
+    body = render_template()
+    write(directory / "template.json", body)
+    validation = aws(
+        args.profile,
+        args.region,
+        "cloudformation",
+        "validate-template",
+        {
+            "TemplateBody": json.dumps(body),
+        },
+    )
+    plan = {
+        "format": "faraday-aws-operator/1",
+        "account": args.account,
+        "region": args.region,
+        "stack_name": args.name,
+        "parameters": parameters,
+        "template_sha256": digest(body),
+        "prepared_by": identity["Arn"],
+        "non_root_identity_observed": not identity["Arn"].endswith(":root"),
+        "required_capabilities": validation.get("Capabilities", []),
+        "resources": {
+            "instance": "t3.small",
+            "replicas": 1,
+            "cpu_credit_mode": "standard",
+            "encrypted_root_gib": 20,
+            "encrypted_data_gib": 20,
+            "public_ipv4_for_egress": 1,
+            "public_inbound_ports": [],
+            "managed_secrets": 1,
+            "private_versioned_s3_buckets": 1,
+            "backup_expiration_days": 30,
+            "backup_noncurrent_days": 7,
+            "access": "AWS Session Manager port forwarding",
+            "paid_model_calls": 0,
+        },
+        "cost": {
+            "base_monthly_usd": "22.434" if args.region == "us-east-2" else None,
+            "basis": "2026-12-08 Ohio list prices; 730 hours; 40 GiB gp3; one IPv4 and secret",
+            "excludes": [
+                "S3 storage and requests",
+                "Secrets Manager requests",
+                "data transfer",
+                "taxes",
+                "operator labor",
+                "training",
+                "model inference",
+            ],
+            "billing_cap": False,
+        },
+        "retained_after_stack_delete": ["data volume", "artifact/backup bucket", "operator secret"],
+        "verification": "Template validated; cloud bootstrap and recovery remain unverified",
+    }
+    plan["digest"] = digest(plan)
+    write(directory / "plan.json", plan)
+    return plan
+
+
+def load_plan(file, confirmation=None):
+    plan = json.loads(file.read_text())
+    expected = plan.pop("digest")
+    if digest(plan) != expected or (confirmation is not None and confirmation != expected):
+        raise ValueError("Plan changed or confirmation digest does not match")
+    plan["digest"] = expected
+    if plan["format"] != "faraday-aws-operator/1":
+        raise ValueError("Unsupported deployment plan")
+    body = json.loads(file.with_name("template.json").read_text())
+    if digest(body) != plan["template_sha256"]:
+        raise ValueError("Template differs from the reviewed plan")
+    if file_digest(file.with_name("source.tar.gz")) != plan["parameters"]["SourceSha256"]:
+        raise ValueError("Source archive differs from the reviewed plan")
+    return plan, body
+
+
+def selected_identity(profile, plan, *, write_access=False):
+    identity = aws(profile, plan["region"], "sts", "get-caller-identity")
+    if identity["Account"] != plan["account"]:
+        raise ValueError("AWS identity does not match the reviewed account")
+    if write_access and identity["Arn"].endswith(":root"):
+        raise ValueError(
+            "Sign in with the reviewed non-root deployment profile; root creation is refused"
+        )
+    return identity
+
+
+def read_stack(profile, plan):
+    try:
+        stacks = aws(
+            profile,
+            plan["region"],
+            "cloudformation",
+            "describe-stacks",
+            {
+                "StackName": plan["stack_name"],
+            },
+        )["Stacks"]
+    except ValueError as exc:
+        if "does not exist" in str(exc):
+            return None
+        raise
+    stack = stacks[0]
+    tags = {tag["Key"]: tag["Value"] for tag in stack.get("Tags", [])}
+    if tags.get("FaradayPlanSha256") != plan["digest"]:
+        raise ValueError("An existing stack has a different plan; no changes were made")
+    parameters = {item["ParameterKey"]: item["ParameterValue"] for item in stack["Parameters"]}
+    if parameters != plan["parameters"]:
+        raise ValueError("Existing stack parameters differ from the reviewed plan")
+    saved = aws(
+        profile,
+        plan["region"],
+        "cloudformation",
+        "get-template",
+        {
+            "StackName": stack["StackId"],
+            "TemplateStage": "Original",
+        },
+    )["TemplateBody"]
+    if isinstance(saved, str):
+        saved = json.loads(saved)
+    if digest(saved) != plan["template_sha256"]:
+        raise ValueError("Existing stack template differs from the reviewed plan")
+    return stack
+
+
+def outputs(stack):
+    return {value["OutputKey"]: value["OutputValue"] for value in stack.get("Outputs", [])}
+
+
+def create(args):
+    plan, body = load_plan(args.plan, args.confirm)
+    selected_identity(args.profile, plan, write_access=True)
+    fresh = subnet_evidence(args.profile, plan["region"], plan["parameters"]["SubnetId"])
+    if any(plan["parameters"][key] != value for key, value in fresh.items()):
+        raise ValueError("Subnet or availability zone changed; prepare a new plan")
+    stack = read_stack(args.profile, plan)
+    if stack is None:
+        aws(
+            args.profile,
+            plan["region"],
+            "cloudformation",
+            "create-stack",
+            {
+                "StackName": plan["stack_name"],
+                "TemplateBody": json.dumps(body),
+                "Parameters": [
+                    {"ParameterKey": key, "ParameterValue": value}
+                    for key, value in plan["parameters"].items()
+                ],
+                "Capabilities": ["CAPABILITY_IAM"],
+                "OnFailure": "DO_NOTHING",
+                "ClientRequestToken": "faraday-" + plan["digest"][:32],
+                "Tags": [{"Key": "FaradayPlanSha256", "Value": plan["digest"]}],
+            },
+        )
+    deadline = time.monotonic() + 900
+    while time.monotonic() < deadline:
+        stack = read_stack(args.profile, plan)
+        if stack and stack["StackStatus"] == "CREATE_COMPLETE":
+            break
+        if stack and stack["StackStatus"] != "CREATE_IN_PROGRESS":
+            raise ValueError(
+                f"Stack is {stack['StackStatus']}; inspect its events and retained resources"
+            )
+        time.sleep(10)
+    else:
+        raise ValueError("Stack is still creating; inspect status before resuming this exact plan")
+    values = outputs(stack)
+    aws(
+        args.profile,
+        plan["region"],
+        "s3api",
+        "put-object",
+        extra=[
+            "--bucket",
+            values["ArtifactsBucket"],
+            "--key",
+            f"releases/{plan['parameters']['SourceCommit']}.tar.gz",
+            "--body",
+            str(args.plan.with_name("source.tar.gz")),
+            "--server-side-encryption",
+            "AES256",
+        ],
+    )
+    receipt = {
+        "stack_id": stack["StackId"],
+        "outputs": values,
+        "plan_digest": plan["digest"],
+        "state": "infrastructure_created_bootstrap_pending",
+    }
+    write(args.plan.with_name("receipt.json"), receipt)
+    return receipt
+
+
+def status(args):
+    plan, _ = load_plan(args.plan)
+    selected_identity(args.profile, plan)
+    stack = read_stack(args.profile, plan)
+    if stack is None:
+        return {"state": "not_created", "cloud_ready": False}
+    values = outputs(stack)
+    managed = []
+    if values.get("InstanceId"):
+        managed = aws(
+            args.profile,
+            plan["region"],
+            "ssm",
+            "describe-instance-information",
+            {
+                "Filters": [{"Key": "InstanceIds", "Values": [values["InstanceId"]]}],
+            },
+        )["InstanceInformationList"]
+    return {
+        "stack_status": stack["StackStatus"],
+        "outputs": values,
+        "ssm_status": managed[0]["PingStatus"] if managed else "not_registered",
+        "cloud_ready": False,
+        "next": "Connect and verify authenticated Studio, restart and off-host recovery",
+    }
+
+
+def connect(args):
+    if not 1024 <= args.port <= 65535:
+        raise ValueError("Use a local port between 1024 and 65535")
+    plan, _ = load_plan(args.plan)
+    selected_identity(args.profile, plan)
+    stack = read_stack(args.profile, plan)
+    if not stack or stack["StackStatus"] != "CREATE_COMPLETE":
+        raise ValueError("The reviewed stack has not finished creating")
+    if not shutil.which("session-manager-plugin"):
+        raise ValueError("Install the AWS Session Manager plugin before connecting")
+    instance = outputs(stack)["InstanceId"]
+    os.execvp(
+        "aws",
+        [
+            "aws",
+            "--profile",
+            args.profile,
+            "--region",
+            plan["region"],
+            "ssm",
+            "start-session",
+            "--target",
+            instance,
+            "--document-name",
+            "AWS-StartPortForwardingSession",
+            "--parameters",
+            json.dumps({"portNumber": ["8080"], "localPortNumber": [str(args.port)]}),
+        ],
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", default="faraday-sso")
+    commands = parser.add_subparsers(dest="action", required=True)
+    prep = commands.add_parser(
+        "prepare", help="Read-only preflight and exact source/template review"
+    )
+    prep.add_argument("--account", required=True)
+    prep.add_argument("--region", required=True)
+    prep.add_argument("--subnet", required=True)
+    prep.add_argument("--name", default="faraday-compute")
+    prep.add_argument("--tenant", default="faraday")
+    prep.add_argument("--output", type=Path, required=True)
+    for name in ["create", "status", "connect"]:
+        cmd = commands.add_parser(name)
+        cmd.add_argument("plan", type=Path)
+        if name == "create":
+            cmd.add_argument("--confirm", required=True, help="Exact digest printed by prepare")
+        elif name == "connect":
+            cmd.add_argument("--port", type=int, default=8080)
+    args = parser.parse_args()
+    try:
+        result = {"prepare": prepare, "create": create, "status": status, "connect": connect}[
+            args.action
+        ](args)
+        print(json.dumps(result, indent=2))
+    except (ValueError, OSError, KeyError, subprocess.TimeoutExpired) as exc:
+        parser.exit(1, f"{exc}\n")
+
+
+if __name__ == "__main__":
+    main()
