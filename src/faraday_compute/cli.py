@@ -20,6 +20,7 @@ from .service import Service
 from .source_cli import data_app
 from .store import Conflict
 from .trace_cli import traces
+from .training_draft_cli import train
 
 app = typer.Typer(
     help="Faraday Compute: private models, post-training and evaluations in your cloud."
@@ -33,6 +34,7 @@ app.add_typer(inference, name="inference")
 app.add_typer(environments, name="env")
 app.add_typer(hosting, name="host")
 app.add_typer(traces, name="trace")
+app.add_typer(train, name="train")
 
 
 def service() -> Service:

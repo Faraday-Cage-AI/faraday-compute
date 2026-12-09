@@ -915,6 +915,31 @@ small {
   gap: 12px;
   margin: 20px 0;
 }
+.learning-progress {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+  margin: 22px 0;
+}
+.learning-progress > div {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 18px;
+  min-width: 0;
+}
+.learning-progress strong,
+.learning-progress span,
+.learning-progress small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.learning-progress strong {
+  margin: 12px 0 8px;
+}
+.learning-progress span {
+  color: var(--muted);
+  font-size: 12px;
+}
 .trace-build-splits > div {
   padding: 16px;
   border: 1px solid var(--border);

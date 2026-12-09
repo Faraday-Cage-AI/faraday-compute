@@ -19,18 +19,23 @@ class InferenceBodyLimit:
     async def __call__(self, scope, receive, send):
         if (
             scope["type"] != "http"
-            or scope.get("method") != "POST"
+            or scope.get("method") not in {"POST", "PATCH"}
             or not (
                 scope.get("path") == "/v1/chat/completions"
                 or scope.get("path", "").startswith("/v1/inference/")
                 or scope.get("path", "").startswith("/v1/environments/")
                 or scope.get("path", "").startswith("/v1/traces")
                 or scope.get("path", "").startswith("/v1/trace-credentials")
+                or scope.get("path", "").startswith("/v1/training-drafts")
             )
         ):
             return await self.app(scope, receive, send)
         body = bytearray()
-        limit = 65_536 if scope.get("path", "").startswith("/v1/trace") else 2_097_152
+        limit = (
+            65_536
+            if scope.get("path", "").startswith(("/v1/trace", "/v1/training-drafts"))
+            else 2_097_152
+        )
         while True:
             message = await receive()
             if message["type"] == "http.disconnect":

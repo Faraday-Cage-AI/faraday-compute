@@ -22,6 +22,7 @@ def test_every_bundled_asset_uses_its_content_version(settings):
             "environments.js",
             "traces.js",
             "trace-credentials.js",
+            "training-drafts.js",
             "faraday-logo.svg",
         }
         for name, digest in references:

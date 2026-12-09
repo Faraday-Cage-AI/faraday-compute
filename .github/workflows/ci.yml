@@ -100,6 +100,7 @@ jobs:
       - run: node --check src/faraday_compute/studio/studio.js
       - run: node --check src/faraday_compute/studio/traces.js
       - run: node --check src/faraday_compute/studio/trace-credentials.js
+      - run: node --check src/faraday_compute/studio/training-drafts.js
       - run: node --check src/faraday_compute/studio/environments.js
       - run: node --check src/faraday_compute/studio/inference.js
       - run: node --check src/faraday_compute/studio/inference-budget.js

@@ -58,6 +58,7 @@ const state = {
   page: "overview",
   workspace: null,
   plans: [],
+  trainingDrafts: { items: [], errors: [], truncated: false },
   corrections: [],
   capabilities: [],
   reports: [],
@@ -276,6 +277,8 @@ function filterControl(placeholder) {
   return `<label class="sr-only" for="table-filter">${placeholder}</label><input id="table-filter" class="filter-input" type="search" placeholder="${placeholder}" value="${esc(state.filter)}" />`;
 }
 function planTable(plans, showKind = false) {
+  if (!plans.length && state.page === "training" && !state.filter)
+    return '<p class="panel-body muted">No compute job plans yet. Resume a learning draft and connect compute when ready.</p>';
   if (!plans.length)
     return empty(
       state.filter ? "No matching plans" : "No plans yet",
@@ -393,7 +396,7 @@ function workloadPage(kind) {
   }[kind];
   const descriptions = {
     training:
-      "Teach with examples, learn preferences, or improve with a reward model.",
+      "Save your learning choices. Connect compute and review a budget when ready.",
     evaluation: "Evaluation plans and saved model comparisons.",
     model: "Model serving plans and their deployment state.",
   };
@@ -407,14 +410,19 @@ function workloadPage(kind) {
       descriptions[kind],
       (kind === "evaluation" ? button("Release check", "release-check") : "") +
         button(
-          `${icon("plus")} ${kind === "model" ? "New serving plan" : kind === "training" ? "New training plan" : "New evaluation"}`,
+          `${icon("plus")} ${kind === "model" ? "New serving plan" : kind === "training" ? "New learning draft" : "New evaluation"}`,
           "new-plan",
           `data-kind="${kind}"`,
           "primary",
-        ),
+        ) +
+        (kind === "training"
+          ? button("Advanced job plan", "new-job-plan", 'data-kind="training"')
+          : ""),
     ) +
-    (kind === "training" ? trainingMethods() : "") +
-    `<div class="toolbar"><span class="muted">${plansOf(kind).length} ${plansOf(kind).length === 1 ? "plan" : "plans"}</span>${filterControl("Filter plans by name or ID")}</div><div class="panel" id="filtered-table">${planTable(filteredPlans)}</div>` +
+    `<div class="toolbar"><span class="muted">${plansOf(kind).length} ${plansOf(kind).length === 1 ? "job plan" : "job plans"}</span>${filterControl("Filter by name, model or ID")}</div><div class="${kind === "training" ? "" : "panel"}" id="filtered-table">${kind === "training" ? trainingTables() : planTable(filteredPlans)}</div>` +
+    (kind === "training"
+      ? `<details class="detail-section"><summary>Explore training methods</summary>${trainingMethods()}</details>`
+      : "") +
     (kind === "evaluation"
       ? panel(
           "Model comparisons",
@@ -501,6 +509,8 @@ const snippets = {
   inference:
     "uv run faraday inference register endpoint.json\nuv run faraday inference ask my-model --input-file prompt.txt --dry-run\nuv run faraday inference ask my-model --input-file prompt.txt\nuv run faraday inference requests",
   quickstart: "uv sync --locked --dev\nuv run faraday studio",
+  learningDraft:
+    "uv run faraday train draft examples/training-draft.yaml\nuv run faraday train list\nuv run faraday train show DRAFT_UUID\nuv run faraday train update DRAFT_UUID choices.json --expected-digest DRAFT_DIGEST\nuv run faraday train plan DRAFT_UUID compute.json --expected-digest DRAFT_DIGEST",
   sources:
     "uv run faraday data snapshot source.yaml\nuv run faraday data build dataset.yaml\nuv run faraday data verify datasets DATASET_SHA256",
   compare:
@@ -530,7 +540,7 @@ function developerPage() {
         '<a class="secondary" href="/docs" target="_blank" rel="noreferrer">API reference ↗</a>',
     ) +
     traceCredentialsPanel() +
-    `<div class="two-col equal"><div>${codeCard("Start Studio", "quickstart", "Set FARADAY_API_TOKEN before starting the server.")}${codeCard("Import local sources", "sources", "Use a source config for committed Git content, document folders or larger ERP exports.")}${codeCard("Check local datasets", "checks", "Validate records, detect prompt overlap and prepare approved feedback.")}</div><div>${codeCard("Run inference", "inference", "Register a reviewed endpoint, then preview or send a prompt. The same limits apply in Studio and the API.")}${codeCard("Compare model endpoints", "compare", "Set credentials on the CLI host. Preview destinations and request limits before approving the comparison.")}${codeCard("Export a lesson set", "export", "The export includes a standalone runtime, reviewed examples and file hashes.")}${codeCard("Use the API", "api", "The CLI and Studio share the same plan store. CLI requests use the instance token; Studio can use configured company sign-in.")}</div></div><p class="inline-note">Local file access, batch evaluations and offline demos use the CLI. Studio and the operator API also support bounded text inference.</p>`
+    `<div class="two-col equal"><div>${codeCard("Start Studio", "quickstart", "Set FARADAY_API_TOKEN before starting the server.")}${codeCard("Import local sources", "sources", "Use a source config for committed Git content, document folders or larger ERP exports.")}${codeCard("Save learning choices", "learningDraft", "Save without a cluster. Resume the same draft from Studio or the API. Add a reviewed compute setup and budget when ready; planning does not submit a job.")}${codeCard("Check local datasets", "checks", "Validate records, detect prompt overlap and prepare approved feedback.")}</div><div>${codeCard("Run inference", "inference", "Register a reviewed endpoint, then preview or send a prompt. The same limits apply in Studio and the API.")}${codeCard("Compare model endpoints", "compare", "Set credentials on the CLI host. Preview destinations and request limits before approving the comparison.")}${codeCard("Export a lesson set", "export", "The export includes a standalone runtime, reviewed examples and file hashes.")}${codeCard("Use the API", "api", "The CLI and Studio share the same plan store. CLI requests use the instance token; Studio can use configured company sign-in.")}</div></div><p class="inline-note">Local file access, batch evaluations and offline demos use the CLI. Studio and the operator API also support bounded text inference.</p>`
   );
 }
 function render() {
@@ -608,6 +618,7 @@ async function refresh() {
   const [
     workspace,
     plans,
+    trainingDrafts,
     corrections,
     capabilities,
     reports,
@@ -627,6 +638,7 @@ async function refresh() {
   ] = await Promise.all([
     api("/v1/data/workspace"),
     api("/v1/plans"),
+    api("/v1/training-drafts"),
     api("/v1/learning/corrections"),
     api("/v1/learning/capabilities"),
     api("/v1/learning/reports"),
@@ -657,6 +669,7 @@ async function refresh() {
   Object.assign(state, {
     workspace,
     plans,
+    trainingDrafts,
     corrections,
     capabilities,
     reports,
@@ -678,6 +691,7 @@ async function refresh() {
   render();
 }
 function navigate(page) {
+  $("#detail-dialog").close();
   state.page = page;
   state.selected = null;
   state.filter = "";
@@ -771,7 +785,7 @@ async function inspectPlan(id) {
   showDetail(
     p.spec.name,
     `${p.spec.kind} plan`,
-    `${badge(p.status)}${trainingBudget(p)}${kv([["Plan ID", `<span class="mono">${p.id}</span>`], ["Cluster context", esc(p.target_context || "Not configured")], ["Namespace", `<span class="mono">${esc(p.namespace)}</span>`], ["Digest", `<span class="mono">${p.digest}</span>`], ["Created", esc(timestamp(p.created_at))], ...(p.endpoint ? [["Planned endpoint", `<span class="mono">${esc(p.endpoint)}</span>`]] : [])])}<div class="button-row">${button("Check live status", "observe-plan")}${p.spec.kind === "evaluation" ? button("Collect results", "results-plan") : ""}${button("Audit trail", "events-plan")}${button("Download YAML", "yaml-plan")}${button("Foundation YAML", "foundation-plan")}${button("Prepare storage", "prepare-plan")}</div><div id="plan-output" class="detail-section" aria-live="polite"></div><details><summary>Configuration</summary><pre class="code">${esc(json(p.spec))}</pre></details><details><summary>Kubernetes manifest (${p.manifests.length} resources)</summary><pre class="code">${esc(json(p.manifests))}</pre></details><div class="detail-actions">${p.status === "draft" ? button("Review and approve", "approve-plan", "", "primary") : ""}${p.status === "approved" ? button("Submit to cluster", "apply-plan", writable ? "" : 'disabled title="Cluster writes are disabled"', "primary") : ""}${button("Delete namespace", "delete-plan", writable ? "" : 'disabled title="Cluster writes are disabled"', "danger")}</div>${!writable ? '<p class="inline-note">Cluster writes are disabled on this instance. Approval saves a decision; it does not start the workload.</p>' : ""}`,
+    `${badge(p.status)}${learningDraftPlanProvenance(p)}${trainingBudget(p)}${kv([["Plan ID", `<span class="mono">${p.id}</span>`], ["Cluster context", esc(p.target_context || "Not configured")], ["Namespace", `<span class="mono">${esc(p.namespace)}</span>`], ["Digest", `<span class="mono">${p.digest}</span>`], ["Created", esc(timestamp(p.created_at))], ...(p.endpoint ? [["Planned endpoint", `<span class="mono">${esc(p.endpoint)}</span>`]] : [])])}<div class="button-row">${button("Check live status", "observe-plan")}${p.spec.kind === "evaluation" ? button("Collect results", "results-plan") : ""}${button("Audit trail", "events-plan")}${button("Download YAML", "yaml-plan")}${button("Foundation YAML", "foundation-plan")}${button("Prepare storage", "prepare-plan")}</div><div id="plan-output" class="detail-section" aria-live="polite"></div><details><summary>Configuration</summary><pre class="code">${esc(json(p.spec))}</pre></details><details><summary>Kubernetes manifest (${p.manifests.length} resources)</summary><pre class="code">${esc(json(p.manifests))}</pre></details><div class="detail-actions">${p.status === "draft" ? button("Review and approve", "approve-plan", "", "primary") : ""}${p.status === "approved" ? button("Submit to cluster", "apply-plan", writable ? "" : 'disabled title="Cluster writes are disabled"', "primary") : ""}${button("Delete namespace", "delete-plan", writable ? "" : 'disabled title="Cluster writes are disabled"', "danger")}</div>${!writable ? '<p class="inline-note">Cluster writes are disabled on this instance. Approval saves a decision; it does not start the workload.</p>' : ""}`,
   );
 }
 async function inspectCorrection(id) {
@@ -901,6 +915,8 @@ function openForm(
   if (!requireConnection()) return;
   const form = $("#action-form");
   delete form.dataset.planKind;
+  delete form.dataset.trainingMethod;
+  delete form.dataset.learningDraft;
   delete form.dataset.providerSetup;
   delete form.dataset.inferenceSetup;
   delete form.dataset.traceCapture;
@@ -1030,7 +1046,7 @@ function trainingMethods() {
 function updateTrainingFields() {
   const form = $("#action-form");
   if (form.dataset.planKind !== "training") return;
-  const method = form.elements.method.value;
+  const method = form.elements.method?.value || form.dataset.trainingMethod;
   $("#training-explanation").textContent = trainingOptions[method].text;
   const dataset = form.elements.prepared_dataset;
   if (dataset) {
@@ -1518,8 +1534,10 @@ const planLabels = {
   memory_mib: "Memory (MiB)",
   ephemeral_storage_mib: "Ephemeral storage (MiB)",
 };
-function newPlan(kind, method = "sft", datasetId = "") {
+function newPlan(kind, method = "sft", datasetId = "", learningDraft = null) {
   if (!requireConnection()) return;
+  const epoch = state.epoch;
+  const tenant = state.workspace.tenant;
   const schema =
     state.schemas[
       {
@@ -1535,6 +1553,7 @@ function newPlan(kind, method = "sft", datasetId = "") {
     fields.push(
       {
         name: "compute_budget.max_compute_usd",
+        required: !!learningDraft,
         label: "Training compute budget ($)",
         type: "number",
         min: 0.01,
@@ -1543,6 +1562,7 @@ function newPlan(kind, method = "sft", datasetId = "") {
       },
       {
         name: "compute_budget.gpu_hourly_usd",
+        required: !!learningDraft,
         label: "GPU rate per hour ($)",
         type: "number",
         min: 0.01,
@@ -1551,13 +1571,14 @@ function newPlan(kind, method = "sft", datasetId = "") {
       },
       {
         name: "compute_budget.price_ref",
+        required: !!learningDraft,
         label: "GPU price source",
         advanced: true,
         hint: "Your quote or provider price reference. Storage and idle cluster costs are separate.",
       },
     );
   const prepared = [...art("datasets"), ...state.environments.items];
-  if (kind !== "model" && prepared.length)
+  if (kind !== "model" && prepared.length && !learningDraft)
     fields.push({
       name: "prepared_dataset",
       label: "Dataset",
@@ -1602,6 +1623,17 @@ function newPlan(kind, method = "sft", datasetId = "") {
     });
   for (const [key, property] of Object.entries(schema.properties)) {
     if (["kind", "tenant", "resources", "compute_budget"].includes(key))
+      continue;
+    if (
+      learningDraft &&
+      [
+        "name",
+        "method",
+        "dataset_path",
+        "dataset_sha256",
+        "max_steps",
+      ].includes(key)
+    )
       continue;
     const s = property.anyOf
       ? { ...property, ...property.anyOf.find((item) => item.type !== "null") }
@@ -1689,16 +1721,22 @@ function newPlan(kind, method = "sft", datasetId = "") {
       advanced: true,
     });
   openForm(
-    kind === "training"
-      ? "New training plan"
-      : kind === "model"
-        ? "New serving plan"
-        : "New evaluation",
-    `Create a draft for tenant ${state.workspace.tenant}. This does not submit a workload.`,
+    learningDraft
+      ? "Connect compute"
+      : kind === "training"
+        ? "New training plan"
+        : kind === "model"
+          ? "New serving plan"
+          : "New evaluation",
+    learningDraft
+      ? `Create an unapproved job plan for ${learningDraft.spec.name}, revision ${learningDraft.revision}. Verify the model, staged data and compute settings. Nothing starts here.`
+      : `Create a draft for tenant ${state.workspace.tenant}. This does not submit a workload.`,
     fields,
-    "Create plan",
+    learningDraft ? "Create job plan" : "Create plan",
     async (v) => {
-      const body = { kind, tenant: state.workspace.tenant, resources: {} };
+      if (epoch !== state.epoch)
+        throw new Error("Reconnect before creating this plan.");
+      const body = { kind, tenant, resources: {} };
       for (const [key, value] of Object.entries(v)) {
         if (
           ["existing_model", "prepared_dataset", "compute_setup"].includes(key)
@@ -1711,8 +1749,18 @@ function newPlan(kind, method = "sft", datasetId = "") {
           body.resources[key.split(".")[1]] = value;
         else body[key] = value;
       }
-      const p = await post("/v1/plans", body);
+      let p;
+      if (learningDraft) {
+        delete body.kind;
+        delete body.tenant;
+        p = await post(`/v1/training-drafts/${learningDraft.id}/plan`, {
+          expected_digest: learningDraft.digest,
+          setup: body,
+        });
+      } else p = await post("/v1/plans", body);
+      if (epoch !== state.epoch) return;
       await refresh();
+      if (epoch !== state.epoch) return;
       navigate(
         kind === "model"
           ? "models"
@@ -1726,17 +1774,19 @@ function newPlan(kind, method = "sft", datasetId = "") {
     {
       extra:
         kind === "training"
-          ? '<div id="training-explanation" class="method-note" aria-live="polite"></div>'
+          ? `<div id="training-explanation" class="method-note" aria-live="polite"></div>${learningDraft ? `<p><strong>${esc(learningDraft.spec.model_choice)}</strong> · ${esc(learningDraft.source.name)} · ${learningDraft.source.counts.train} training examples</p><p class="hint">Bound training file: ${esc(learningDraft.source.file)}. The data version and learning choices cannot change in this form. Model identity and cluster inputs still need verification.</p>` : ""}`
           : "",
     },
   );
   $("#action-form").dataset.planKind = kind;
+  $("#action-form").dataset.trainingMethod = method;
   const settings = $("#action-fields details");
   if (settings)
     settings.querySelector("summary").textContent =
       "Compute setup & advanced settings";
   updateTrainingFields();
-  if (datasetId) usePreparedDataset().catch((e) => notify(e.message, true));
+  if (datasetId && !learningDraft)
+    usePreparedDataset().catch((e) => notify(e.message, true));
 }
 async function openBuild(selectedId = "") {
   if (!requireConnection()) return;
@@ -2474,6 +2524,8 @@ document.addEventListener("click", async (event) => {
     b.disabled = true;
     if (action.startsWith("inference-")) await inferenceAction(action, b);
     if (action.startsWith("env-")) await environmentAction(action, b);
+    if (action.startsWith("training-draft-"))
+      return await trainingDraftAction(action, b);
     if (action === "import") {
       $("#import-form .form-error").textContent = "";
       $("#import-dialog").showModal();
@@ -2523,7 +2575,9 @@ document.addEventListener("click", async (event) => {
       );
     }
     if (action === "plan") await inspectPlan(b.dataset.id);
-    if (action === "new-plan")
+    if (action === "new-plan" && b.dataset.kind === "training")
+      learningDraftForm(b.dataset.method || "sft", b.dataset.dataset || "");
+    else if (action === "new-plan" || action === "new-job-plan")
       newPlan(
         b.dataset.kind || "model",
         b.dataset.method || "sft",
@@ -2645,6 +2699,7 @@ function disconnect(announce = true) {
     sessionIssue: "",
     workspace: null,
     plans: [],
+    trainingDrafts: { items: [], errors: [], truncated: false },
     corrections: [],
     capabilities: [],
     reports: [],
@@ -2866,6 +2921,7 @@ document.addEventListener("input", (event) => {
     );
   else if (state.page === "reviews") table.innerHTML = reviewTable();
   else if (state.page === "traces") table.innerHTML = traceTable();
+  else if (state.page === "training") table.innerHTML = trainingTables();
   else {
     const kind = { training: "training", evals: "evaluation", models: "model" }[
       state.page
@@ -2903,6 +2959,10 @@ document.querySelector(".brand").addEventListener("click", (e) => {
 });
 $("#action-form").addEventListener("input", rememberProviderDraft);
 $("#action-form").addEventListener("change", (event) => {
+  if (event.currentTarget.dataset.learningDraft === "true") {
+    updateLearningDraftFields();
+    return;
+  }
   if (event.currentTarget.dataset.traceCapture === "true")
     updateTraceCaptureFields();
   if (event.currentTarget.dataset.traceCredential === "true")

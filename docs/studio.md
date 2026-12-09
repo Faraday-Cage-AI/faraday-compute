@@ -59,8 +59,10 @@ See [Porter networking and deployment](porter-hosting.md#add-company-sign-in-wit
 - **Overview:** actual dataset, plan and review counts, recent plans and pending corrections.
 - **Data:** import approved JSONL/CSV, project columns, select source snapshots, map fields, configure
   group splits, verify hashes and download manifests, lineage and training/evaluation files.
-- **Training:** choose SFT, DPO, reward-model training or learned-reward GRPO. Select a prepared
-  dataset and reuse compute settings; infrastructure fields live under advanced settings.
+- **Training:** save a learning draft with SFT, workflow SFT, DPO, reward-model training,
+  learned-reward GRPO or workflow RL. Add reviewed data and a model choice as you go;
+  resume after closing the tab. Connect compute and a budget later to create an unapproved
+  job plan. Existing job plans remain separate. See [learning drafts](learning-drafts.md).
 - **Evaluations:** create evaluation plans, collect results, inspect saved paired model comparisons
   and check release eligibility. Freeze cost assumptions and create quality/cost scorecards.
   Set up two to five provider targets and download a comparison config without entering provider
@@ -83,6 +85,8 @@ on narrow screens. The logo and favicon use the existing Faraday website's `logo
 | --- | --- | --- |
 | ERP import, dataset build, integrity verification, artifact export | Data forms and artifact detail | Browser imports up to 1 MiB; full request up to 2 MiB |
 | Multiple source selection, field projection, split fractions/seed | Import and build forms | Server enforces project, evidence and permission compatibility |
+| Save and resume learning choices | Training → New learning draft; Edit choices; Revision history | No cloud setup needed; edits cannot overwrite a newer revision |
+| Connect compute to a learning draft | Draft detail → Connect compute | Requires reviewed data, a model choice, target context and explicit compute budget; no workload submitted |
 | Create model/training/evaluation plans | Dedicated page forms generated from the API schema | Creating a plan does not start a workload |
 | Read plans, manifests and audit events | Plan detail; full or foundation YAML download | Foundation export omits Job, Deployment and Service |
 | Approve exact plan digest | Separate review dialog and acknowledgment | Server retains digest/context checks |
@@ -175,7 +179,8 @@ The **Environments** page prepares reviewed task or sequential chat/tool exports
 groups into train/dev/test, checks reference paths without model calls and compares registered
 endpoints under shared inference budgets. Each preview shows destinations, data policy references
 and conservative request holds. Reports survive reloads and separate coverage gaps from incorrect answers.
-SFT and workflow RL plan buttons prefill the training file and hash; compute setup can happen later.
+SFT and workflow RL buttons open learning drafts with the data version already selected;
+compute setup can happen later. Job creation binds the training partition and its hash.
 [Formats, protocols and limitations](workflow-environments.md).
 
 ## Trace inbox

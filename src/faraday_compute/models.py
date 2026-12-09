@@ -8,6 +8,7 @@ Image = Annotated[
     str,
     Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._/:-]*@sha256:[a-f0-9]{64}$", max_length=512),
 ]
+TrainingMethod = Literal["sft", "sft_env", "dpo", "reward", "grpo", "grpo_env"]
 
 
 class StrictModel(BaseModel):
@@ -67,7 +68,7 @@ class ComputeBudget(StrictModel):
 
 class TrainingSpec(Workload):
     kind: Literal["training"]
-    method: Literal["sft", "sft_env", "dpo", "reward", "grpo", "grpo_env"] = "sft"
+    method: TrainingMethod = "sft"
     base_model_pvc: KubeName
     base_model_path: str = Field(pattern=r"^/models(?:/[a-zA-Z0-9_-][a-zA-Z0-9._-]*)+$")
     dataset_pvc: KubeName

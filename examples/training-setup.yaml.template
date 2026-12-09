@@ -1,0 +1,14 @@
+# Fill real, reviewed settings. Empty fields intentionally fail validation.
+# Source, method, name, maximum steps and dataset hash come from the learning draft.
+image: ""
+base_model_pvc: ""
+base_model_path: ""
+dataset_pvc: ""
+output_pvc: ""
+compute_budget:
+  gpu_hourly_usd: null
+  max_compute_usd: null
+  price_ref: ""
+timeout_seconds: 7200
+# GRPO also requires reward_model_pvc/path/sha256.
+# Reward training also requires feedback_origin and feedback_ref.
