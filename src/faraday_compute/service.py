@@ -6,6 +6,7 @@ from .config import Settings
 from .kubernetes import Kubernetes
 from .models import EvaluationSpec, ModelSpec, Spec, TrainingSpec
 from .render import namespace_for, render
+from .source_eligibility import SourceEligibility
 from .store import Conflict, Store, now
 
 
@@ -25,6 +26,7 @@ class Service:
     def __init__(self, settings: Settings, driver: Kubernetes | None = None):
         self.settings = settings
         self.store = Store(settings.data_dir)
+        self.eligibility = SourceEligibility(settings, self.store)
         self.driver = driver or Kubernetes(settings)
 
     def create(self, spec: Spec) -> dict:
@@ -65,9 +67,13 @@ class Service:
         self._verify(plan)
         if digest != plan["digest"]:
             raise Conflict("Approval digest does not match the exact plan")
-        if plan["status"] == "approved":
-            return plan
-        return self.store.transition(plan_id, "draft", "approved", digest=digest)
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.eligibility.require_plan(plan, db)
+            current = db.execute("SELECT status FROM plans WHERE id=?", (plan_id,)).fetchone()
+            if current["status"] != "approved":
+                self.store.transition_in(db, plan_id, "draft", "approved", digest=digest)
+        return self.get(plan_id)
 
     def _verify(self, plan: dict):
         if plan["target_context"] != self.settings.context:
@@ -91,8 +97,14 @@ class Service:
             spec = TrainingSpec.model_validate(plan["spec"])
             if spec.compute_budget is None:
                 raise Conflict("Set a training compute budget in a new plan before submitting")
+        self.eligibility.require_plan(plan)
         self.driver.preflight(plan)  # Read-only checks; a failure keeps the approval usable.
-        self.store.transition(plan_id, "approved", "applying")
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            # Authorize and claim together. Withdrawal after this point does not
+            # cancel an already-authorized cluster operation or a running workload.
+            self.eligibility.require_plan(plan, db)
+            self.store.transition_in(db, plan_id, "approved", "applying")
         try:
             self.driver.apply(plan)
         except Exception as exc:

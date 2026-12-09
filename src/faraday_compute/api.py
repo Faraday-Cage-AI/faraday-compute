@@ -171,11 +171,15 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
 
     @api.get("/v1/plans/{plan_id}")
     def get(plan_id: str):
-        return service.get(plan_id)
+        plan = service.get(plan_id)
+        return {**plan, "source_eligibility": service.eligibility.inspect_plan(plan)}
 
     @api.get("/v1/plans/{plan_id}/manifests")
     def manifests(plan_id: str, foundation_only: bool = False):
-        resources = service.get(plan_id)["manifests"]
+        plan = service.get(plan_id)
+        if not foundation_only:
+            service.eligibility.require_plan(plan)
+        resources = plan["manifests"]
         if foundation_only:
             resources = [
                 item for item in resources if item["kind"] not in ("Job", "Deployment", "Service")

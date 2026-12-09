@@ -435,3 +435,19 @@ complete erasure or downstream model/dataset revocation. See [trace limits](trac
   and cost comparisons, downstream revocation, reviewer roles and backup recovery
   remain unqualified. The existing Cloudflare browser session does not authenticate
   remote SDK clients. No customer data, GPU workload or paid inference was used.
+
+## Linked source permissions
+
+`tests/test_source_eligibility.py` covers withdrawal and expiry across retained
+environments, drafts, input packages, job approval/apply and benchmark dispatch.
+It checks withdrawal during preflight, withdrawal after a job claim, stopping a
+benchmark after its first response, direct managed dataset paths, receipt-bound
+CLI imports, source/storage corruption, incomplete inventory, authorization and
+download-audit rollback. The synthetic fixtures make no external provider or
+customer-system request. Existing CPU training integration tests remain enabled.
+
+Local browser verification covered an eligible 60-task replay, a withdrawn
+source's linked environment/draft/job inventory, disabled environment/job use,
+retained history and a 390-pixel mobile layout without horizontal overflow.
+This is not qualification of a real customer workload, GPU training, cancellation,
+remote copy removal or model unlearning. See [source permissions](source-permissions.md).

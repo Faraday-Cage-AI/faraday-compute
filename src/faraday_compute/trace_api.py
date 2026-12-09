@@ -8,6 +8,8 @@ from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
 from .connectors import strict_json
+from .source_eligibility import SourceEligibility
+from .source_impact import trace_impact
 from .trace_environments import TraceEnvironments
 from .trace_models import (
     TraceCapture,
@@ -139,6 +141,16 @@ def trace_router(service: TraceService, retention: TraceRetention, environments:
             media_type="application/zip",
             headers={"Content-Disposition": f'attachment; filename="traces-{identifier}.zip"'},
         )
+
+    @router.get("/{identifier}/impact")
+    def impact(identifier: UUID):
+        eligibility = SourceEligibility(service.settings, service.store)
+        try:
+            return trace_impact(eligibility, identifier)
+        except (sqlite3.Error, OSError):
+            raise HTTPException(
+                503, "Could not inspect affected work; check operator storage"
+            ) from None
 
     @router.get("/{identifier}")
     def detail(identifier: UUID):

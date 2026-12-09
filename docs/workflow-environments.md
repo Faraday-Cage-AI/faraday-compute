@@ -35,7 +35,8 @@ partition. Cloud setup and its approved budget can be added when the plan is rea
 For examples already in the Trace inbox, choose **Use reviewed traces**. Select
 one workflow, preview its train/dev/test groups and data approvals, then build
 directly into the workspace. The package is a separate copy with its own retention;
-inbox expiry or withdrawal does not remove it. No ZIP download, manual JSONL
+inbox expiry or withdrawal keeps the files but blocks new linked managed use.
+Review affected work from the source trace. No ZIP download, manual JSONL
 transfer or cloud setup is needed. [Guided build and recovery behavior](trace-inbox.md#build-an-environment-in-studio).
 
 Use `examples/environment.yaml.template` as the configuration for

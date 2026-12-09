@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from typing import Annotated
+from uuid import UUID
 
 import typer
 import yaml
@@ -27,6 +28,9 @@ def service():
 def build(
     config: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
     traces: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    trace_export: Annotated[
+        UUID | None, typer.Option(help="Original inbox export ID, when importing trace files.")
+    ] = None,
 ):
     """Import approved JSONL and freeze group-separated training and eval packages."""
     if config.stat().st_size > 65536 or traces.stat().st_size > 8 * 1024 * 1024:
@@ -38,7 +42,7 @@ def build(
             "Check environment configuration fields and data-use permissions"
         ) from None
     svc = service()
-    output(svc.summary(svc.create(spec, traces.read_text())))
+    output(svc.summary(svc.create(spec, traces.read_text(), trace_export)))
 
 
 @environments.command("example")
@@ -63,14 +67,14 @@ def listing():
 @handled
 def detail(identifier: str):
     svc = service()
-    output(svc.artifacts.load("environments", identifier))
+    output(svc.detail(identifier))
 
 
 @environments.command("verify")
 @handled
 def verify(identifier: str):
     """Check reference-path consistency. Does not measure model performance."""
-    output(service().artifacts.verify_replay(identifier))
+    output(service().verify(identifier))
 
 
 @environments.command("benchmark")

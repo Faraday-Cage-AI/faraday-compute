@@ -95,6 +95,9 @@ maintenance; the product does not silently discard history.
 
 These are operator-owned drafts within the current single-tenant installation.
 Recorded data-use approvals are not per-person/project authorization. Existing
-environment/dataset copies have separate retention: source trace withdrawal does
-not automatically erase or invalidate a saved draft or an already-created job.
+environment/dataset copies have separate retention. Source trace withdrawal or
+expiry blocks new managed use of linked environments, including draft changes,
+input packages, job approval and submission. Saved records remain readable;
+already-authorized work and external copies require separate review.
+[Source permission boundaries](source-permissions.md).
 Backup/recovery must preserve draft, artifact, plan and audit state together.

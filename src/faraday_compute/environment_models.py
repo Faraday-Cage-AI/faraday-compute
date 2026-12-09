@@ -1,6 +1,7 @@
 """Reviewed workflow traces, not arbitrary executable tools or live-system credentials."""
 
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import Field, JsonValue, field_validator, model_validator
 
@@ -57,6 +58,7 @@ class EnvironmentSpec(Contract):
 
 class EnvironmentImport(EnvironmentSpec):
     content: Annotated[str, Field(min_length=1, max_length=1048576)]
+    trace_export_id: UUID | None = None
 
 
 class EnvironmentBenchmark(Contract):

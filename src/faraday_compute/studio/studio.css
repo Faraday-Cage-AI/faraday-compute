@@ -1309,12 +1309,15 @@ td:last-child {
 #learning-draft-history .file-row > span:last-child {
   flex-shrink: 0;
 }
+.source-impact-row strong,
+.source-impact-row small,
 .env-contract strong,
 .env-contract small,
 .env-contract code {
   display: block;
   overflow-wrap: anywhere;
 }
+.source-impact-row small,
 .env-contract small,
 .env-contract code {
   margin-top: 4px;

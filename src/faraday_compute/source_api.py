@@ -2,6 +2,7 @@
 
 import json
 import re
+import sqlite3
 import tempfile
 from pathlib import Path
 from typing import Annotated, Literal
@@ -15,6 +16,7 @@ from .config import Settings
 from .learning_models import Actor, Contract, Name
 from .source_data import SourceStore
 from .source_demo import run_data_demo
+from .source_eligibility import SourceEligibility
 from .source_models import DatasetSpec, SourceSpec
 from .source_preview import preview_source
 
@@ -45,6 +47,7 @@ def data_router(settings: Settings) -> APIRouter:
         raise ValueError("Use a valid tenant identifier")
     router = APIRouter(prefix="/v1/data", tags=["Company data"])
     store = SourceStore(settings.data_dir / settings.tenant / "sources")
+    eligibility = SourceEligibility(settings)
 
     def describe(manifest: dict) -> dict:
         source = manifest.get("source", {})
@@ -89,15 +92,26 @@ def data_router(settings: Settings) -> APIRouter:
     @router.get("/artifacts/{kind}/{identifier}")
     def artifact(kind: str, identifier: str):
         try:
-            return store.load(kind, identifier)
+            manifest = store.load(kind, identifier)
+            return {**manifest, "source_eligibility": eligibility.inspect(manifest)}
         except FileNotFoundError as exc:
             raise HTTPException(404, "Artifact not found") from exc
 
     @router.get("/artifacts/{kind}/{identifier}/files/{filename}")
-    def download(kind: str, identifier: str, filename: str):
+    def download(kind: str, identifier: str, filename: str, request: Request):
         manifest = artifact(kind, identifier)
         if filename not in {"manifest.json", *manifest["files"]}:
             raise HTTPException(404, "Artifact file not found")
+        try:
+            with eligibility.store.connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                eligibility.authorize_download(
+                    manifest, filename, request.state.principal.get("email") or "operator-token", db
+                )
+        except sqlite3.Error:
+            raise HTTPException(
+                503, "Could not authorize the download; check operator storage"
+            ) from None
         return FileResponse(
             store.directory / kind / identifier / filename,
             filename=filename,

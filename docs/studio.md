@@ -213,3 +213,17 @@ Studio guides metadata/content selection, expiry and capture limits, then suppli
 code and a downloadable policy without embedding the secret. Operators can inspect use,
 create a replacement with the same policy, and revoke old credentials. Network access
 and company sign-in remain separate. [Setup and limits](application-access.md).
+
+### Source permission and affected work
+
+An environment shows its current source approval and earliest source expiry.
+Blocked versions retain their counts, provenance and history; download, compare
+and training controls are disabled. Checks also run on the server before use.
+Job details show source status and block approval, submission, YAML export and
+input staging when required. Foundation YAML and inspection remain available.
+
+In a trace, **Where this trace is used** lists linked environments, learning
+drafts, job plans and export receipts. **Withdraw trace** opens this view first.
+It labels an incomplete inventory and jobs that need a separate run/output
+review. Refresh for current status. Withdrawal does not cancel authorized work
+or erase external copies. See [source permissions](source-permissions.md).

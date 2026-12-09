@@ -72,14 +72,17 @@ class Store:
 
     def transition(self, plan_id: str, expected: str, target: str, **detail: Any):
         with self.connection() as db:
-            result = db.execute(
-                "UPDATE plans SET status = ? WHERE id = ? AND status = ?",
-                (target, plan_id, expected),
-            )
-            if result.rowcount != 1:
-                raise Conflict(f"Plan must be {expected}; refresh its state before retrying")
-            self._event(db, plan_id, target, detail)
+            self.transition_in(db, plan_id, expected, target, **detail)
         return self.get(plan_id)
+
+    def transition_in(self, db, plan_id, expected, target, **detail):
+        result = db.execute(
+            "UPDATE plans SET status = ? WHERE id = ? AND status = ?",
+            (target, plan_id, expected),
+        )
+        if result.rowcount != 1:
+            raise Conflict(f"Plan must be {expected}; refresh its state before retrying")
+        self._event(db, plan_id, target, detail)
 
     def events(self, plan_id: str) -> list[dict[str, Any]]:
         self.get(plan_id)

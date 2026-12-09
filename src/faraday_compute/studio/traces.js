@@ -286,13 +286,14 @@ async function showTrace(id) {
       (actionable && !canApprove
         ? '<p class="hint">Approval requires a complete, sanitized capture with request content. You can reject this example or submit a new capture.</p>'
         : "") +
-      `<div class="button-row">${canApprove ? button("Write reviewed answer", "trace-review", 'data-decision="approve"', "primary") : ""}${actionable ? button("Reject example", "trace-review", 'data-decision="reject"') : ""}${!["revoked", "expired"].includes(r.status) ? button("Withdraw trace", "trace-revoke", "", "text-button") : ""}</div>` +
+      `<div class="button-row">${canApprove ? button("Write reviewed answer", "trace-review", 'data-decision="approve"', "primary") : ""}${actionable ? button("Reject example", "trace-review", 'data-decision="reject"') : ""}${!["revoked", "expired"].includes(r.status) ? button("Withdraw trace", "trace-impact", `data-id="${r.id}"`, "text-button") : ""}</div>` +
       (r.body.consent
         ? rawDetails(r.body.consent, "Capture permissions")
         : "") +
       (r.export_ids.length
         ? `<h3>Exports containing this trace</h3><p class="hint">Copies already downloaded require separate review or removal.</p><ul>${r.export_ids.map((id) => `<li class="mono">${esc(id)}</li>`).join("")}</ul>`
         : "") +
+      button("Where this trace is used", "trace-impact", `data-id="${r.id}"`) +
       rawDetails(r.events, "History"),
   );
 }
@@ -540,11 +541,42 @@ function reviewTrace(decision) {
   );
 }
 
+async function showTraceImpact(id) {
+  const r = await api(`/v1/traces/${id}`);
+  let impact;
+  try {
+    impact = await api(`/v1/traces/${id}/impact`);
+  } catch (error) {
+    state.selected = { type: "trace", record: r };
+    showDetail(
+      "Review source permission",
+      "Inventory unavailable",
+      `<p class="alert-box">Affected work could not be listed. ${esc(error.message)}</p><p>You can still withdraw this trace. New linked use will be blocked; inspect existing work and copies separately.</p><div class="detail-actions">${button("Back to trace", "trace-open", `data-id="${r.id}"`)}${!["revoked", "expired"].includes(r.status) ? button("Withdraw trace", "trace-revoke", "", "danger") : ""}${button("Retry inventory", "trace-impact", `data-id="${r.id}"`)}</div>`,
+    );
+    return;
+  }
+  state.selected = { type: "trace", record: r };
+  const rows = (items, action, detail) =>
+    items.length
+      ? items
+          .map(
+            (item) =>
+              `<div class="file-row source-impact-row"><div><strong>${esc(item.name)}</strong><small>${esc(detail(item))}</small></div>${button("Open", action, `data-id="${esc(item.id)}"`, "text-button")}</div>`,
+          )
+          .join("")
+      : '<p class="muted">None found in this inventory.</p>';
+  showDetail(
+    "Where this trace is used",
+    "Source permissions",
+    `${badge(r.status)}<p>${impact.source_usable ? "Withdrawing this trace will block new use of the linked work below." : "This trace is not eligible for new managed use."}</p><div class="env-splits"><span><strong>${impact.environments.length}</strong> environments</span><span><strong>${impact.learning_drafts.length}</strong> learning drafts</span><span><strong>${impact.job_plans.length}</strong> job plans</span></div>${impact.truncated || impact.errors.length ? '<p class="alert-box">This inventory is incomplete. Some records could not be inspected or exceed the listing limit. Ask the operator to review storage.</p>' : ""}<h3>Workflow environments</h3>${rows(impact.environments, "env-open", (item) => (item.source_eligibility.usable ? "Current source approval" : "Source use blocked"))}<h3>Learning drafts</h3>${rows(impact.learning_drafts, "training-draft-open", (item) => `Revision ${item.revision}`)}<h3>Compute job plans</h3>${rows(impact.job_plans, "plan", (item) => `${labelStatus(item.status)}${item.requires_run_review ? " · inspect running work and outputs" : " · next approval and submission will check source permission"}`)}<p class="method-note">${esc(impact.boundary)}</p>${impact.export_ids.length ? `<details><summary>${impact.export_ids.length} export receipts</summary>${impact.export_ids.map((key) => `<p class="mono">${esc(key)}</p>`).join("")}<p class="hint">A receipt does not prove that a download completed or that an external copy was removed.</p></details>` : ""}<div class="detail-actions">${button("Back to trace", "trace-open", `data-id="${r.id}"`)}${!["revoked", "expired"].includes(r.status) ? button("Withdraw trace", "trace-revoke", "", "danger") : ""}${button("Refresh inventory", "trace-impact", `data-id="${r.id}"`, "text-button")}</div><p class="hint">Checked ${esc(timestamp(impact.checked_at))}. This is the current managed inventory, not a complete history of external copies.</p>`,
+  );
+}
+
 function revokeTrace() {
   const r = state.selected.record;
   openForm(
     "Withdraw captured content",
-    "This removes this inbox's content and review, and blocks future exports. Downloaded copies, datasets, models and backups require separate handling.",
+    "This removes the inbox content and review, and blocks new downloads, benchmarks and managed training linked to this trace. Already-authorized work, external copies, models and backups need separate review.",
     [
       {
         name: "reason",
@@ -558,7 +590,7 @@ function revokeTrace() {
       },
       {
         name: "confirm",
-        label: "Remove the stored content and block future exports",
+        label: "Remove the stored content and block new linked use",
         type: "checkbox",
         required: true,
       },
@@ -571,7 +603,9 @@ function revokeTrace() {
       });
       await refresh();
       await showTrace(r.id);
-      notify("Content withdrawn. Check any downloaded copies.");
+      notify(
+        "Content withdrawn. New linked use is blocked; review existing work and copies.",
+      );
     },
     { danger: true },
   );
@@ -817,6 +851,7 @@ async function traceAction(action, b) {
   if (action === "trace-record") recordTrace();
   if (action === "trace-review") reviewTrace(b.dataset.decision);
   if (action === "trace-outcome") recordTraceOutcome(b.dataset.id);
+  if (action === "trace-impact") return showTraceImpact(b.dataset.id);
   if (action === "trace-revoke") revokeTrace();
   if (action === "trace-export") exportTraces();
   if (action === "trace-example") {
