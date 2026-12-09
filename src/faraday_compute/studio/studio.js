@@ -76,6 +76,7 @@ const state = {
   traces: { items: [], next_cursor: null },
   traceDelivery: null,
   traceRetention: null,
+  traceLive: newTraceLiveState(),
   traceEnvironmentPreview: null,
   traceCredentials: { items: [], errors: [] },
   inference: newInferenceState(),
@@ -635,9 +636,12 @@ function render() {
       deployment: deploymentPage,
       developer: developerPage,
     }[state.page]();
+  syncTraceWatch();
 }
 async function refresh() {
   const epoch = state.epoch;
+  stopTraceWatch();
+  const traceRead = beginTraceRead();
   const retention = traceRetentionRequest();
   const [
     workspace,
@@ -686,12 +690,13 @@ async function refresh() {
   ]).catch(async (error) => {
     const health = await retention;
     if (epoch === state.epoch) {
-      state.traceRetention = health;
+      if (currentTraceRead(traceRead)) state.traceRetention = health;
       render();
     }
     throw error;
   });
   if (epoch !== state.epoch) return;
+  applyTraceRead(traceRead, {traces, traceDelivery, traceRetention, traceCredentials});
   Object.assign(state, {
     workspace,
     plans,
@@ -708,10 +713,6 @@ async function refresh() {
     environments,
     environmentReports,
     environmentWorker,
-    traces,
-    traceDelivery,
-    traceRetention,
-    traceCredentials,
     updated: Date.now(),
   });
   if (schema) {
@@ -720,16 +721,17 @@ async function refresh() {
   }
   render();
 }
-function navigate(page) {
+function navigate(page, updateHistory = true) {
   $("#detail-dialog").close();
+  tracePageChanged();
   state.page = page;
   state.selected = null;
   state.filter = "";
-  history.pushState(null, "", `#${page}`);
+  if (updateHistory) history.pushState(null, "", `#${page}`);
   $("#sidebar").classList.remove("open");
   $("#menu-toggle").setAttribute("aria-expanded", "false");
   render();
-  if (["traces", "developer"].includes(page) && connected())
+  if (page === "developer" && connected())
     refreshTraceData().catch(() =>
       notify("Trace refresh failed. Try refreshing again.", true),
     );
@@ -743,6 +745,7 @@ function showDetail(title, label, content) {
   $("#detail-label").textContent = label;
   $("#detail-content").innerHTML = content;
   if (!$("#detail-dialog").open) $("#detail-dialog").showModal();
+  syncTraceWatch();
 }
 function kv(entries) {
   return `<dl class="detail-kv">${entries.map(([key, value]) => `<dt>${key}</dt><dd>${value}</dd>`).join("")}</dl>`;
@@ -998,6 +1001,7 @@ function openForm(
   $("#action-submit").className = danger ? "danger" : "primary";
   submitAction = async () => onSubmit(parseFields(form, fields));
   if (!$("#action-dialog").open) $("#action-dialog").showModal();
+  syncTraceWatch();
 }
 const slugField = (name, label, value = "") => ({
   name,
@@ -2778,6 +2782,7 @@ $("#detail-dialog").addEventListener("close", () => {
   }
 });
 function disconnect(announce = true) {
+  stopTraceWatch();
   stopCompanyConnection();
   stopEnvironmentPolling();
   stopInferenceRecovery();
@@ -2807,6 +2812,7 @@ function disconnect(announce = true) {
     traces: { items: [], next_cursor: null },
     traceDelivery: null,
     traceRetention: null,
+    traceLive: newTraceLiveState(),
     traceEnvironmentPreview: null,
     traceCredentials: { items: [], errors: [] },
     inference: newInferenceState(),
@@ -3106,10 +3112,12 @@ document.addEventListener(
   true,
 );
 window.addEventListener("hashchange", () => {
-  state.page = location.hash.slice(1) || "overview";
-  state.filter = "";
-  render();
+  navigate(location.hash.slice(1) || "overview", false);
 });
+document.addEventListener("visibilitychange", traceWatchLifecycle);
+window.addEventListener("online", traceWatchLifecycle);
+window.addEventListener("offline", traceWatchLifecycle);
+document.querySelectorAll("dialog").forEach(d => d.addEventListener("close", traceWatchLifecycle));
 state.page = location.hash.slice(1) || "overview";
 render();
 connectCompanySession();

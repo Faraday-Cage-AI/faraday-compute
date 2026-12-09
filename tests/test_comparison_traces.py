@@ -20,7 +20,7 @@ from faraday_compute.environment_models import EnvironmentBenchmark
 from faraday_compute.inference_models import InferenceEndpoint
 from faraday_compute.portability import Completion, HTTPCompleter
 from faraday_compute.source_eligibility import SourceBlocked, SourceEligibility
-from faraday_compute.store import Conflict
+from faraday_compute.store import Conflict, Store
 from faraday_compute.trace_models import TraceCapture, TraceExport, TraceReview, TraceRevocation
 from faraday_compute.traces import TraceService
 
@@ -88,6 +88,29 @@ def approval(record):
         group="unrelated-new-group",
         review_ref="synthetic human review",
     )
+
+
+def test_capture_link_waits_for_trace_schema_and_host_receipt(settings):
+    # A report can be read while the background capture initializes its tables.
+    request_id = str(uuid4())
+    with Store(settings.data_dir).connection() as db:
+        assert comparison_traces.captured_trace(db, request_id) is None
+        db.execute("CREATE TABLE traces(id TEXT,trace_id TEXT,status TEXT,expires_at TEXT)")
+        db.execute(
+            "INSERT INTO traces VALUES(?,?,?,?)",
+            ("capture", request_id, "pending", "9999-01-01T00:00:00Z"),
+        )
+        assert comparison_traces.captured_trace(db, request_id) is None
+        db.execute("CREATE TABLE trace_events(trace_id TEXT,action TEXT,actor TEXT)")
+        assert comparison_traces.captured_trace(db, request_id) is None
+        db.execute("INSERT INTO trace_events VALUES('capture','captured','application')")
+        assert comparison_traces.captured_trace(db, request_id) is None
+        db.execute("INSERT INTO trace_events VALUES('capture','captured','host-inference')")
+        assert comparison_traces.captured_trace(db, request_id) == {
+            "id": "capture",
+            "status": "pending",
+            "training_allowed": False,
+        }
 
 
 def test_test_comparison_capture_cannot_be_approved_for_training(captured_comparison, settings):
