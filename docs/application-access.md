@@ -135,3 +135,7 @@ Production backup restore must reconcile credential revocations before accepting
 traffic: an older database can restore an older active grant. Restoring a backup
 does not establish up-to-date access or consent. No Cloudflare policies, service
 tokens, routes, provider keys or customer access are created by this feature.
+
+The running operator automatically clears expired inbox content; Studio shows
+cleanup health and the latest completed check. That does not erase downloaded
+copies, expire audit tombstones or reconcile old backups. See [retention behavior](trace-inbox.md#retention-and-withdrawal-boundaries).

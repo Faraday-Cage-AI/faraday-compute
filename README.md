@@ -44,6 +44,10 @@ with capture limits, explicit content permissions and revocation.
 [Application access and network setup](docs/application-access.md).
 [Capture API, CLI and retention boundaries](docs/trace-inbox.md).
 
+The running operator automatically clears expired trace content. Studio's Retention
+panel shows cleanup health and its last completed check; external copies and
+backups remain separate lifecycle work.
+
 ## Run the learning demo
 
 ```bash

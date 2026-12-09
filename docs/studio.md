@@ -187,6 +187,11 @@ the operator writes an independent reviewed answer before approving an example.
 Exports contain reviewed tasks, permissions and source history for environment build.
 Expiry and withdrawal block later downloads. [Capture contract and governance limits](trace-inbox.md).
 
+**Retention** shows automatic inbox cleanup, the last completed check and records
+waiting. It warns when cleanup stops or storage fails. **Check now** runs one batch
+without extending retention or changing a capture policy. This clears expired
+inbox content; external copies, trained models and backups need their own controls.
+
 Hosted inference metadata capture can be selected during endpoint setup. The trace inbox
 shows process-local delivery counters and a copyable Python SDK example. Content capture
 requires a separate reviewed policy; endpoint conversation privacy text reflects the

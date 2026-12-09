@@ -1,5 +1,6 @@
 """Explicit local capture and review using the same rules as Studio."""
 
+import sqlite3
 from pathlib import Path
 
 import typer
@@ -89,4 +90,17 @@ def export(file: Path, destination: Path):
 @handled
 def purge():
     """Remove expired inbox content. Backups and external copies need separate handling."""
-    output(service().purge())
+    try:
+        output(service().purge())
+    except sqlite3.Error:
+        raise ValueError("Trace cleanup could not finish; check operator storage") from None
+
+
+@traces.command()
+@handled
+def retention():
+    """Read the durable cleanup checkpoint and due count without removing content."""
+    try:
+        output(service().retention_status())
+    except sqlite3.Error:
+        raise ValueError("Trace cleanup status could not read operator storage") from None

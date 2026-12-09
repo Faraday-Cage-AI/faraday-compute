@@ -72,6 +72,7 @@ const state = {
   environmentPreview: null,
   traces: { items: [], next_cursor: null },
   traceDelivery: null,
+  traceRetention: null,
   traceCredentials: { items: [], errors: [] },
   inference: newInferenceState(),
   providerConfiguration: null,
@@ -602,6 +603,7 @@ function render() {
 }
 async function refresh() {
   const epoch = state.epoch;
+  const retention = traceRetentionRequest();
   const [
     workspace,
     plans,
@@ -618,6 +620,7 @@ async function refresh() {
     environmentReports,
     traces,
     traceDelivery,
+    traceRetention,
     traceCredentials,
     schema,
   ] = await Promise.all([
@@ -636,11 +639,19 @@ async function refresh() {
     api("/v1/environments/reports"),
     api("/v1/traces"),
     api("/v1/inference/trace-delivery"),
+    retention,
     api("/v1/trace-credentials"),
     Object.keys(state.schemas).length
       ? Promise.resolve(null)
       : api("/openapi.json"),
-  ]);
+  ]).catch(async (error) => {
+    const health = await retention;
+    if (epoch === state.epoch) {
+      state.traceRetention = health;
+      render();
+    }
+    throw error;
+  });
   if (epoch !== state.epoch) return;
   Object.assign(state, {
     workspace,
@@ -658,6 +669,7 @@ async function refresh() {
     environmentReports,
     traces,
     traceDelivery,
+    traceRetention,
     traceCredentials,
     updated: Date.now(),
   });
@@ -2646,6 +2658,7 @@ function disconnect(announce = true) {
     environmentPreview: null,
     traces: { items: [], next_cursor: null },
     traceDelivery: null,
+    traceRetention: null,
     traceCredentials: { items: [], errors: [] },
     inference: newInferenceState(),
     providerConfiguration: null,

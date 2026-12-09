@@ -30,7 +30,7 @@ Training and evaluation continue through the existing Environments workflow.
 
 ## Capture from code
 
-Send `POST /v1/traces` with the existing operator authentication and a stable UUID
+Send `POST /v1/traces` with a [scoped application credential](application-access.md) and a stable UUID
 for each project/request pair. Keep the same UUID when retrying an uncertain
 submission. An identical sanitized record returns the original; different content
 under the same key returns 409. Withdrawal and expiry cannot be undone by a retry.
@@ -114,6 +114,8 @@ All routes require authentication and return `Cache-Control: no-store`.
 | `POST /v1/traces/{id}/revoke` | Remove inbox content/review and block future export |
 | `POST /v1/traces/exports` | Record a reviewed snapshot and its lineage |
 | `GET /v1/traces/exports/{id}` | Recheck eligibility and download the snapshot ZIP |
+| `GET /v1/traces/retention` | Read cleanup health, last completed check and due count |
+| `POST /v1/traces/retention/check` | Run one bounded cleanup batch as the signed-in operator |
 
 Review body:
 
@@ -141,10 +143,38 @@ idempotent for the same content/name and retain IDs/digests, not another content
 
 ## Retention and withdrawal boundaries
 
-Content retention is 1–30 days, measured from server capture time. Metadata-only
-records expire after seven days. Every access, review and export checks expiry;
-expired content and reviews are removed when the inbox is accessed or when
-`faraday trace purge` runs. No background purge schedule is installed by this change.
+Content retention is 1–30 days, measured from server capture time. Records without
+a content policy expire after seven days; a supplied policy's retention also
+applies to metadata-only captures. Every access, review and export checks expiry.
+
+The running operator starts cleanup automatically, checks every minute, and
+removes expired content, consent references and reviewed answers in batches of
+100. With more overdue records it yields between batches and continues; storage
+failures retry on the next scheduled check. Expiry and its per-record audit event
+commit together. A durable checkpoint records the latest completed sweep, its
+actor and count. It records cleanup progress, not physical erasure.
+
+Studio's **Retention** panel shows the current worker state, last completed check
+and number waiting. **Check now** runs one batch without changing anyone's policy.
+The read-only status endpoint does not expire records as a side effect. It reports
+storage failures or a worker that has stopped or missed its expected progress.
+Refresh to update the UI; this does not install external alerts. Application trace
+credentials cannot read or trigger cleanup. Company-session checks retain the same
+Origin/CSRF protection as other writes.
+
+Cleanup is part of the API application's lifespan, not a separate cron service.
+It cannot run while the operator is stopped and resumes when it starts. A custom
+ASGI server must enable lifespan events. SQLite lock waits are limited to one
+second for cleanup, and failure details in responses/logs omit exception text.
+Backlog and storage availability affect completion time; this is not a hard
+deletion deadline. Existing access-time expiry checks remain in place, so overdue
+records cannot be reviewed/exported while cleanup catches up.
+
+For local administration, `faraday trace retention` reads stored cleanup evidence
+and due counts; it does not establish that a worker is running.
+`faraday trace purge` clears all currently due inbox records and reports its count. The live API
+status also reports this process's worker state; its failure counter resets when
+the process restarts.
 
 Withdrawal body: `{"digest":"CAPTURE_DIGEST","reason":"consent_withdrawn"}`.
 Other reasons are `not_useful` and `incorrect_capture`. Withdrawal removes active
@@ -171,6 +201,7 @@ faraday trace review CAPTURE_ID review.json
 faraday trace export selection.json examples.zip
 faraday trace revoke CAPTURE_ID withdrawal.json
 faraday trace purge
+faraday trace retention
 ```
 
 Commands use `FARADAY_DATA_DIR` / `FARADAY_TENANT` on the operator host, not a remote

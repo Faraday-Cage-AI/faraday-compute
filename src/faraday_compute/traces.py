@@ -4,7 +4,7 @@ import io
 import json
 import uuid
 import zipfile
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from .config import Settings
 from .environment_data import validate_task
@@ -43,6 +43,10 @@ class TraceService:
                     id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL,
                     digest TEXT NOT NULL, trace_ids TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS trace_retention_state (
+                    id INTEGER PRIMARY KEY CHECK(id=1), checked_at TEXT NOT NULL,
+                    removed INTEGER NOT NULL, actor TEXT NOT NULL
+                );
             """)
             db.execute("BEGIN IMMEDIATE")
             owner = db.execute("SELECT tenant FROM trace_owner").fetchone()
@@ -57,21 +61,26 @@ class TraceService:
             (identifier, now(), action, actor, json.dumps(detail or {})),
         )
 
-    def _expire(self, db):
+    def _expire(self, db, limit=MAX_RECORDS, actor="retention"):
         rows = db.execute(
             "SELECT id,body FROM traces WHERE expires_at <= ? "
-            "AND status NOT IN ('expired','revoked')",
-            (now(),),
-        ).fetchall()
-        for row in rows:
-            self._remove_content(db, row, "expired")
-            self._event(db, row["id"], "expired", "retention")
+            "AND status NOT IN ('expired','revoked') ORDER BY expires_at,id LIMIT ?",
+            (now(), limit),
+        )
+        removed = 0
+        # Avoid materializing a full inbox of consented content in memory.
+        while batch := rows.fetchmany(100):
+            for row in batch:
+                self._remove_content(db, row, "expired")
+                self._event(db, row["id"], "expired", actor)
+                removed += 1
+        return removed
 
     @staticmethod
     def _remove_content(db, row, status):
         try:
             body = json.loads(row["body"])
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             body = {}
         if not isinstance(body, dict):
             body = {}
@@ -385,8 +394,49 @@ class TraceService:
                 )
             return output.getvalue()
 
-    def purge(self):
-        with self.store.connection() as db:
+    @staticmethod
+    def _retention_counts(db):
+        at = now()
+        return dict(
+            db.execute(
+                "SELECT COUNT(*) AS total, "
+                "COALESCE(SUM(status='expired'),0) AS expired, "
+                "COALESCE(SUM(status='revoked'),0) AS withdrawn, "
+                "COALESCE(SUM(expires_at<=? AND status NOT IN ('expired','revoked')),0) AS due, "
+                "MIN(CASE WHEN expires_at<=? AND status NOT IN ('expired','revoked') "
+                "THEN expires_at END) AS oldest_due_at "
+                "FROM traces",
+                (at, at),
+            ).fetchone()
+        )
+
+    def retention_status(self):
+        """Read cleanup evidence without causing a cleanup as a side effect."""
+        with self.store.connection(timeout=1) as db:
+            db.execute("BEGIN")
+            counts = self._retention_counts(db)
+            last = db.execute(
+                "SELECT checked_at,removed,actor FROM trace_retention_state WHERE id=1"
+            ).fetchone()
+            return {"inbox": counts, "last_cleanup": dict(last) if last else None}
+
+    def purge(self, *, limit=MAX_RECORDS, actor="local-operator"):
+        if type(limit) is not int or not 1 <= limit <= MAX_RECORDS:
+            raise ValueError("Choose a cleanup batch between 1 and 10000 records")
+        with self.store.connection(timeout=1) as db:
             db.execute("BEGIN IMMEDIATE")
-            self._expire(db)
-        return {"checked_at": datetime.now(UTC).isoformat(), "status": "expired_content_removed"}
+            removed = self._expire(db, limit, actor)
+            checked_at = now()
+            db.execute(
+                "INSERT INTO trace_retention_state VALUES(1,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET checked_at=excluded.checked_at, "
+                "removed=excluded.removed,actor=excluded.actor",
+                (checked_at, removed, actor),
+            )
+            remaining = self._retention_counts(db)["due"]
+        return {
+            "checked_at": checked_at,
+            "status": "expired_content_removed",
+            "removed": removed,
+            "remaining": remaining,
+        }
