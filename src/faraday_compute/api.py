@@ -6,7 +6,6 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
 from .access import OperatorAuthentication
@@ -27,6 +26,7 @@ from .providers import ProviderComparison
 from .service import Service
 from .source_api import data_router
 from .store import Conflict
+from .studio_assets import StudioFiles
 from .validation import ValidationIssues, schema_fields, validation_details
 
 
@@ -205,7 +205,5 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         return setup.prepare(plan, profile_id)
 
     # Static UI is public, like /docs. Every operational API route still authenticates.
-    api.mount(
-        "/studio", StaticFiles(directory=Path(__file__).parent / "studio", html=True), name="studio"
-    )
+    api.mount("/studio", StudioFiles(directory=Path(__file__).parent / "studio"), name="studio")
     return api

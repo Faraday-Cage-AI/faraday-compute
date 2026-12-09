@@ -2,6 +2,9 @@
 
 Studio is the operator console bundled with the Python package. It uses the same plan, data and
 review stores as the CLI. No frontend build service, external fonts or analytics are required.
+Local script, stylesheet and logo URLs include content hashes computed when the operator starts.
+Upgrades therefore load new assets even if a gateway or browser cached the previous version.
+Restart the operator after changing bundled assets; the HTML keeps revalidation headers.
 
 ```bash
 export FARADAY_API_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
