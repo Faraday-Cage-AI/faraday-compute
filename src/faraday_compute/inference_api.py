@@ -24,19 +24,21 @@ class InferenceBodyLimit:
                 scope.get("path") == "/v1/chat/completions"
                 or scope.get("path", "").startswith("/v1/inference/")
                 or scope.get("path", "").startswith("/v1/environments/")
+                or scope.get("path", "").startswith("/v1/traces")
             )
         ):
             return await self.app(scope, receive, send)
         body = bytearray()
+        limit = 65_536 if scope.get("path", "").startswith("/v1/traces") else 2_097_152
         while True:
             message = await receive()
             if message["type"] == "http.disconnect":
                 return
             body.extend(message.get("body", b""))
-            if len(body) > 2_097_152:
+            if len(body) > limit:
                 response = JSONResponse(
                     status_code=413,
-                    content={"detail": "Shorten the request; the maximum body size is 2 MiB."},
+                    content={"detail": f"Shorten the request; maximum body size is {limit} bytes."},
                     headers={"Cache-Control": "no-store"},
                 )
                 return await response(scope, receive, send)

@@ -14,6 +14,7 @@ const names = {
   overview: "Overview",
   data: "Data",
   environments: "Environments",
+  traces: "Trace inbox",
   training: "Training",
   evals: "Evaluations",
   models: "Models",
@@ -69,6 +70,7 @@ const state = {
   environments: { items: [], errors: [] },
   environmentReports: [],
   environmentPreview: null,
+  traces: { items: [], next_cursor: null },
   inference: newInferenceState(),
   providerConfiguration: null,
   providerDraft: null,
@@ -582,6 +584,7 @@ function render() {
       overview,
       data: dataPage,
       environments: environmentsPage,
+      traces: tracesPage,
       training: () => workloadPage("training"),
       evals: () => workloadPage("evaluation"),
       models: () => workloadPage("model"),
@@ -607,6 +610,7 @@ async function refresh() {
     inferenceRequests,
     environments,
     environmentReports,
+    traces,
     schema,
   ] = await Promise.all([
     api("/v1/data/workspace"),
@@ -622,6 +626,7 @@ async function refresh() {
     api("/v1/inference/requests"),
     api("/v1/environments"),
     api("/v1/environments/reports"),
+    api("/v1/traces"),
     Object.keys(state.schemas).length
       ? Promise.resolve(null)
       : api("/openapi.json"),
@@ -641,6 +646,7 @@ async function refresh() {
     inferenceRequests,
     environments,
     environmentReports,
+    traces,
     updated: Date.now(),
   });
   if (schema) state.schemas = schema.components.schemas;
@@ -868,6 +874,7 @@ function openForm(
   delete form.dataset.planKind;
   delete form.dataset.providerSetup;
   delete form.dataset.inferenceSetup;
+  delete form.dataset.traceCapture;
   form.reset();
   form.querySelector(".form-error").textContent = "";
   $("#action-title").textContent = title;
@@ -2412,6 +2419,10 @@ document.addEventListener("click", async (event) => {
   if (!action) return;
   if (b.hasAttribute("data-search-result")) $("#search-dialog").close();
   try {
+    if (action.startsWith("trace-")) {
+      await traceAction(action, b);
+      return;
+    }
     if (action === "connect") {
       requireConnection();
       return;
@@ -2609,6 +2620,7 @@ function disconnect(announce = true) {
     environments: { items: [], errors: [] },
     environmentReports: [],
     environmentPreview: null,
+    traces: { items: [], next_cursor: null },
     inference: newInferenceState(),
     providerConfiguration: null,
     providerDraft: null,
@@ -2812,6 +2824,7 @@ document.addEventListener("input", (event) => {
       filtered(art(state.dataTab), (a) => `${a.name} ${a.project} ${a.id}`),
     );
   else if (state.page === "reviews") table.innerHTML = reviewTable();
+  else if (state.page === "traces") table.innerHTML = traceTable();
   else {
     const kind = { training: "training", evals: "evaluation", models: "model" }[
       state.page
@@ -2849,6 +2862,8 @@ document.querySelector(".brand").addEventListener("click", (e) => {
 });
 $("#action-form").addEventListener("input", rememberProviderDraft);
 $("#action-form").addEventListener("change", (event) => {
+  if (event.currentTarget.dataset.traceCapture === "true")
+    updateTraceCaptureFields();
   if (event.currentTarget.dataset.providerSetup === "true") {
     rememberProviderDraft();
     updateProviderFields();

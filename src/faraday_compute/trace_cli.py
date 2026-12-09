@@ -1,0 +1,92 @@
+"""Explicit local capture and review using the same rules as Studio."""
+
+from pathlib import Path
+
+import typer
+
+from .cli_support import handled, output
+from .config import Settings
+from .connectors import strict_json
+from .trace_models import TraceCapture, TraceExport, TraceReview, TraceRevocation
+from .traces import TraceService
+
+traces = typer.Typer(help="Record consented work, review it, and export approved examples.")
+
+
+def read(file: Path, model):
+    with file.open("rb") as stream:
+        content = stream.read(65_537)
+    if len(content) > 65_536:
+        raise ValueError("Use a JSON document under 64 KiB")
+    try:
+        return model.model_validate(strict_json(content.decode()))
+    except (ValueError, TypeError, RecursionError):
+        raise ValueError("Check the documented trace fields and permissions") from None
+
+
+def service():
+    return TraceService(Settings.from_env())
+
+
+@traces.command()
+@handled
+def record(file: Path):
+    """Store one trace JSON. No content is accepted without field-level consent."""
+    result = service().record(read(file, TraceCapture))
+    output({key: result[key] for key in ("id", "status", "digest", "expires_at", "redactions")})
+
+
+@traces.command("list")
+@handled
+def listing(after: int = 0):
+    """List metadata only; use --after with next_cursor for subsequent pages."""
+    if after < 0:
+        raise ValueError("Use a nonnegative cursor")
+    output(service().list(after))
+
+
+@traces.command()
+@handled
+def show(identifier: str):
+    """Read consented content, review, export lineage and actor-attributed events."""
+    output(service().get(identifier))
+
+
+@traces.command()
+@handled
+def review(identifier: str, file: Path):
+    """Approve or reject the exact captured digest using an explicit review JSON."""
+    result = service().review(identifier, read(file, TraceReview))
+    output({key: result[key] for key in ("id", "status", "digest")})
+
+
+@traces.command()
+@handled
+def revoke(identifier: str, file: Path):
+    """Withdraw stored content and block subsequent exports and re-downloads."""
+    result = service().revoke(identifier, read(file, TraceRevocation))
+    output({key: result[key] for key in ("id", "status", "export_ids")})
+
+
+@traces.command()
+@handled
+def export(file: Path, destination: Path):
+    """Write approved examples to a new private zip; does not train a model."""
+    if destination.exists():
+        raise ValueError("Choose a new destination; exports are never overwritten")
+    svc = service()
+    result = svc.export(read(file, TraceExport))
+    content = svc.download(result["id"])
+    import os
+
+    fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(content)
+    output(result)
+
+
+@traces.command()
+@handled
+def purge():
+    """Remove expired inbox content. Backups and external copies need separate handling."""
+    output(service().purge())

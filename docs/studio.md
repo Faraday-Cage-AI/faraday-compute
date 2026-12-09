@@ -177,3 +177,12 @@ endpoints under shared inference budgets. Each preview shows destinations, data 
 and conservative request holds. Reports survive reloads and separate coverage gaps from incorrect answers.
 SFT and workflow RL plan buttons prefill the training file and hash; compute setup can happen later.
 [Formats, protocols and limitations](workflow-environments.md).
+
+## Trace inbox
+
+**Trace inbox** records explicit work from applications, ERP, code or inference.
+Metadata is the default. Content capture exposes permission and retention fields
+only when selected. Review shows the original request, answer and tool results;
+the operator writes an independent reviewed answer before approving an example.
+Exports contain reviewed tasks, permissions and source history for environment build.
+Expiry and withdrawal block later downloads. [Capture contract and governance limits](trace-inbox.md).

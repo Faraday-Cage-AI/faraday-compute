@@ -1,0 +1,183 @@
+# Trace inbox
+
+Record useful work, review the answer, then export approved examples. The inbox is
+an explicit capture API and review screen. It does not automatically observe model
+traffic, attach to customer systems, or run tools.
+
+This implements the first slice of FC-12 / execution order 11 in Roma, per Datta's
+Compute build chat on 8 December 2026: collect traces across systems and code,
+keep setup easy, and treat data governance and cost as rollout requirements.
+
+## Try the complete review flow
+
+Open **Trace inbox → Try an example**. The synthetic shipment answer says an order
+can ship, while the recorded ERP result has `credit_hold: true`. Open the tool
+results, write the correct answer, choose a group such as `order-SO-1042`, and
+approve the example. The recorded answer remains unchanged.
+
+**Export reviewed examples** produces a ZIP with `tasks.jsonl`, `environment.json`,
+`lineage.json` and a README. After accumulating enough independent business groups:
+
+```sh
+faraday env build environment.json tasks.jsonl
+```
+
+Environment build checks duplicate inputs and nonempty train/dev/test partitions.
+Related records must use the same group. One example demonstrates review and
+export, but cannot create three independent partitions or establish model quality.
+Training and evaluation continue through the existing Environments workflow.
+
+## Capture from code
+
+Send `POST /v1/traces` with the existing operator authentication and a stable UUID
+for each project/request pair. Keep the same UUID when retrying an uncertain
+submission. An identical sanitized record returns the original; different content
+under the same key returns 409. Withdrawal and expiry cannot be undone by a retry.
+Studio also preserves the UUID while a record form remains open.
+
+The default is metadata only:
+
+```json
+{
+  "trace_id": "a97210be-8af0-4dd4-a0f5-f64d44ac8f64",
+  "project": "synthetic",
+  "workflow": "shipment-review",
+  "evidence_kind": "synthetic",
+  "source_kind": "application",
+  "source_ref": "synthetic:order-1042",
+  "model": "registered-model-name",
+  "outcome": "completed",
+  "duration_ms": 320
+}
+```
+
+Optional metadata includes `code_revision`, `release`, `request_id`, input/output
+token counts, and `outcome` (`completed`, `error`, `interrupted`). Do not put
+request content or credentials in metadata fields. No arbitrary metadata bag is accepted.
+
+To store content, add both `content` and `consent`:
+
+```json
+{
+  "content": {
+    "input": "Is order SO-1042 ready to ship?",
+    "output": "Yes.",
+    "calls": [{
+      "name": "erp.get_order",
+      "description": "Read a recorded order",
+      "arguments": {"order_id": "SO-1042"},
+      "result": {"credit_hold": true}
+    }]
+  },
+  "consent": {
+    "fields": ["input", "output", "calls"],
+    "retention_days": 7,
+    "redaction_ref": "Synthetic example; no customer or personal data",
+    "policy": {
+      "tenant": "demo",
+      "project": "synthetic",
+      "principals": ["workflow-reviewers"],
+      "approved_by": "data-owner",
+      "rights_ref": "Approval reference",
+      "allowed_uses": ["training", "evaluation"]
+    }
+  }
+}
+```
+
+Use the actual configured tenant/project and real permission records. Capture
+fields are an exact allowlist; unexpected fields are rejected, not silently stored.
+Reference-only permission supports review but cannot export training/eval examples.
+`SourcePolicy` is an operator declaration, not proof of rights or individual-user
+authorization. Every authenticated operator can access this tenant's inbox.
+
+Redact **before sending**. The server additionally removes common credential keys,
+bearer tokens, JWTs, private keys and common API-key patterns before storing content.
+This is not complete PII or secret detection. Any such redaction prevents approval;
+review the source and submit a newly sanitized trace. Secrets found in metadata
+or a reviewed target are rejected. API validation errors do not echo source content.
+
+## Review and exports
+
+`GET /v1/traces` returns metadata in newest-first pages of 100. Use `next_cursor`
+as `?after=CURSOR`. Detail endpoints contain consented content; lists do not.
+All routes require authentication and return `Cache-Control: no-store`.
+
+| Route | Effect |
+| --- | --- |
+| `POST /v1/traces` | Store one explicit record, up to 64 KiB |
+| `GET /v1/traces/{id}` | Content, review, actor history and affected export IDs |
+| `POST /v1/traces/{id}/review` | Approve/reject the current original digest once |
+| `POST /v1/traces/{id}/revoke` | Remove inbox content/review and block future export |
+| `POST /v1/traces/exports` | Record a reviewed snapshot and its lineage |
+| `GET /v1/traces/exports/{id}` | Recheck eligibility and download the snapshot ZIP |
+
+Review body:
+
+```json
+{
+  "digest": "COPY_THE_CAPTURE_DIGEST",
+  "decision": "approve",
+  "expected": "No. Resolve the credit hold before shipping.",
+  "group": "order-SO-1042",
+  "metric": "exact_match",
+  "review_ref": "Reviewed order credit hold"
+}
+```
+
+Rejection uses `decision: reject` and omits `expected` and `group`. Interrupted,
+failed, metadata-only and redacted traces cannot be approved. The authenticated
+company email is recorded as the actor. Bearer access is labeled `operator-token`;
+local CLI actions are labeled `local-operator`. Neither creates a named reviewer
+identity or separates review permissions from operator access.
+
+Export body: `{"name":"reviewed-workflow","trace_ids":["CAPTURE_ID"]}`. Select
+up to 100 approved records from one workflow, evidence kind and identical data-use
+policy. Training and evaluation permissions are both required. Exports are
+idempotent for the same content/name and retain IDs/digests, not another content copy.
+
+## Retention and withdrawal boundaries
+
+Content retention is 1–30 days, measured from server capture time. Metadata-only
+records expire after seven days. Every access, review and export checks expiry;
+expired content and reviews are removed when the inbox is accessed or when
+`faraday trace purge` runs. No background purge schedule is installed by this change.
+
+Withdrawal body: `{"digest":"CAPTURE_DIGEST","reason":"consent_withdrawn"}`.
+Other reasons are `not_useful` and `incorrect_capture`. Withdrawal removes active
+inbox content and review while retaining bounded metadata, digest and audit
+tombstones so retries cannot revive the record. Prior export IDs remain visible;
+those exports cannot be downloaded again. The inbox caps records at 10,000 and
+exports at 1,000; reaching either limit requires operator maintenance. Automatic
+archiving/rotation is not implemented.
+
+These are **logical inbox controls**, not complete erasure. Previously downloaded
+copies, imported datasets, already-trained artifacts, browser memory, SQLite/WAL
+remnants and offline backups need separate removal or review. Restoring an older
+backup can restore old consent state; apply current revocations before reopening
+it. There is no cross-artifact revocation journal or downstream model unlearning.
+These gaps keep FC-12 and governance ticket 03A open before customer rollout.
+
+## Local CLI
+
+```sh
+faraday trace record trace.json
+faraday trace list
+faraday trace show CAPTURE_ID
+faraday trace review CAPTURE_ID review.json
+faraday trace export selection.json examples.zip
+faraday trace revoke CAPTURE_ID withdrawal.json
+faraday trace purge
+```
+
+Commands use `FARADAY_DATA_DIR` / `FARADAY_TENANT` on the operator host, not a remote
+Studio URL. Capture prints only the ID, status, digest, expiry and redaction count.
+Export creates a new mode-0600 file and refuses overwrite. Source/reference values
+are plain data; the service does not open paths, fetch URLs, execute code or call
+customer tools supplied in a trace.
+
+Automatic synchronous/async/streaming instrumentation, bounded background SDK
+delivery, delayed business outcomes, OTel export, workload-scoped credentials,
+reviewer RBAC and downstream revocation remain follow-up work. Do not wire the
+synchronous capture endpoint into a critical application path without a bounded
+delivery mechanism that isolates telemetry failure from application success.
