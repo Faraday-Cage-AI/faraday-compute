@@ -37,7 +37,7 @@ print(traces.stats())
 traces.close()  # Application shutdown; default wait is at most two seconds.
 ```
 
-This records a trace ID, code reference, timing and outcome. Function arguments,
+This records a capture UUID, request context, code reference, timing and outcome. Function arguments,
 return values, stream chunks and exception text are **not inspected** by the
 default decorator. The decorator also handles `async def` functions. Exceptions and
 cancellation still reach the application unchanged.
@@ -110,18 +110,19 @@ return value. Inspect `suppressed_content` in delivery counters.
 The same decorators work with `async def` and preserve cancellation and raised
 application exceptions. Each observed invocation has an isolated context across
 async tasks and threads. `asyncio.to_thread` carries the calling context; bare
-threads and executors do not automatically inherit it. Child tasks must finish
-before the observed function returns. A child that starts only after its parent
-returns is not captured; the SDK cannot establish that the application awaited
-all its work. Context does not cross process or network
-boundaries; instrument each service separately. There is no automatic distributed
-trace join or OTel bridge in this release.
+threads and executors do not automatically inherit it. Decorated **tool** calls
+must finish before their observed scope returns; late tool calls do not inspect
+content. Separately observed child tasks create their own capture and retain the
+parent request link even if they start after their parent finishes. Across
+processes or network boundaries, instrument each service and explicitly pass
+context as described in [linked requests](linked-requests.md). There is no
+automatic HTTP instrumentation or OTel exporter.
 
-Tool decorators attach only inside an active `orders.observe()` invocation on the
+Tool decorators attach inside an active `orders.observe()` or `orders.trace()` scope on the
 **same workload object**. Calls outside it run normally without capture or selector
 evaluation. Nested observed functions produce separate traces; the innermost
 invocation receives its own tool steps. Explicit `with orders.trace()` scopes
-continue to use `trace.tool(...)`; they do not activate tool decorators.
+also support `trace.tool(...)` for manually selected calls.
 
 Current training environments represent up to eight **sequential** tool steps.
 Nested/overlapping decorated tools, failed or cancelled tools (even if application
@@ -133,7 +134,9 @@ evidence of what selected code returned, not independent verification of an ERP
 state or business outcome. Manual review and existing data rights still apply.
 
 Decorators reject generator functions. Use the metadata stream wrappers below;
-content selectors and tool-context propagation are not provided for streams.
+content selectors and decorated tool capture are not provided for streams.
+Request context is active only while a wrapped generator executes, including its
+close/finalization, and is restored before each chunk is yielded to its caller.
 
 ## Streams and explicit content
 

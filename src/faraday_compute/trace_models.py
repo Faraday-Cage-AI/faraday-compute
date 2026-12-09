@@ -4,11 +4,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, Field, field_validator, model_validator
+from pydantic import AwareDatetime, Field, field_validator, model_serializer, model_validator
 
 from .environment_models import RecordedCall, Text
 from .learning_models import Contract, Digest, Name
 from .source_models import SourcePolicy
+from .trace_context import TraceContext
 
 Reference = Annotated[str, Field(min_length=1, max_length=1000)]
 
@@ -64,6 +65,16 @@ class TraceCapture(TracePolicy):
     output_tokens: int | None = Field(default=None, ge=0, le=10_000_000)
     client_redactions: int = Field(default=0, ge=0, le=100_000)
     content: TraceContent | None = None
+    context: TraceContext | None = None
+
+    @model_serializer(mode="wrap")
+    def preserve_legacy_payload(self, handler):
+        # Old stored records and queued bytes have no context key. Do not change
+        # their canonical digest when an older SDK retries after this upgrade.
+        value = handler(self)
+        if value.get("context") is None:
+            value.pop("context", None)
+        return value
 
     @model_validator(mode="after")
     def explicit_capture(self):

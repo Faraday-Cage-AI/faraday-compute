@@ -1651,6 +1651,60 @@ dialog::backdrop {
   background: #14152752;
   backdrop-filter: blur(3px);
 }
+
+.trace-link-card, .trace-linked-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 22px;
+  margin: 20px 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #f4f6f1;
+}
+.trace-link-card h3, .trace-linked-summary h3 { margin: 7px 0; }
+.trace-link-card p, .trace-linked-summary p { margin: 0; color: var(--muted); }
+.trace-link-card > button { flex-shrink: 0; }
+.trace-context-id { display: block; margin-top: 10px; font-size: 12px; overflow-wrap: anywhere; }
+.trace-linked-summary { align-items: flex-start; }
+.trace-linked-summary h3 { font-size: 27px; letter-spacing: -0.7px; }
+.trace-linked-list { list-style: none; padding: 0; margin: 24px 0; }
+.trace-depth-0 { --trace-depth: 0; }
+.trace-depth-1 { --trace-depth: 1; }
+.trace-depth-2 { --trace-depth: 2; }
+.trace-depth-3 { --trace-depth: 3; }
+.trace-linked-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 15px;
+  padding: 18px;
+  margin: 0 0 10px calc(var(--trace-depth) * 20px);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.trace-linked-step.is-current { background: #f4f6f1; border-color: #a7b99f; }
+.trace-step-dot { width: 9px; height: 9px; margin-top: 7px; border: 2px solid var(--accent); border-radius: 50%; background: white; }
+.trace-step-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.trace-step-title button { text-align: left; overflow-wrap: anywhere; }
+.trace-current { font-size: 10px; text-transform: uppercase; letter-spacing: 1px; color: var(--accent); }
+.trace-step-main p { margin: 6px 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.trace-step-meta { display: flex; flex-wrap: wrap; gap: 5px 12px; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.trace-step-meta > * { min-width: 0; }
+.trace-step-result { display: flex; align-items: flex-end; flex-direction: column; gap: 5px; font-size: 12px; }
+.trace-handoff { display: grid; grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1fr); align-items: center; gap: 16px; margin: 24px 0; }
+.trace-handoff section { align-self: stretch; min-width: 0; padding: 18px; background: #f4f6f1; border: 1px solid var(--border); border-radius: 10px; }
+.trace-handoff p { color: var(--muted); font-size: 13px; }
+.trace-handoff .code { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+@media (max-width: 640px) {
+  .trace-link-card, .trace-linked-summary { align-items: flex-start; flex-direction: column; padding: 16px; }
+  .trace-handoff { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .trace-handoff > span { transform: rotate(90deg); justify-self: center; }
+  .trace-linked-step { grid-template-columns: 9px minmax(0, 1fr); gap: 10px; padding: 12px; margin-left: calc(var(--trace-depth) * 8px); }
+  .trace-step-result { grid-column: 2; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; }
+}
 .modal-head {
   display: flex;
   justify-content: space-between;

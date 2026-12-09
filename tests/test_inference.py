@@ -14,6 +14,7 @@ from faraday_compute.inference import InferenceError, InferenceService
 from faraday_compute.inference_budget import InferenceBudget
 from faraday_compute.inference_models import ChatRequest, InferenceEndpoint
 from faraday_compute.store import Conflict
+from faraday_compute.trace_context import TraceContext
 from faraday_compute.traces import TraceService
 
 
@@ -29,7 +30,12 @@ def wire(monkeypatch, settings):
             approval_ref="Synthetic tests only",
         )
     )
-    state = {"requests": [], "status": 200, "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
+    state = {
+        "requests": [],
+        "headers": [],
+        "status": 200,
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+    }
     entered, release = threading.Event(), threading.Event()
     release.set()
 
@@ -40,6 +46,7 @@ def wire(monkeypatch, settings):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             state["requests"].append((self.path, body, self.headers["Authorization"]))
+            state["headers"].append(dict(self.headers))
             entered.set()
             release.wait(5)
             self.send_response(state["status"])
@@ -224,6 +231,52 @@ def test_api_drains_inference_capture_on_shutdown_and_protects_counters(settings
         counters = client.get("/v1/inference/trace-delivery").json()
         assert counters["scope"] == "this_process" and counters["accepted"] == 1
     assert len(TraceService(settings).list()["items"]) == 1
+
+
+@pytest.mark.parametrize("capture,valid", [(True, True), (True, False), (False, True)])
+def test_inference_parent_links_require_opt_in_and_do_not_reach_provider(
+    settings, wire, capture, valid
+):
+    service = InferenceService(settings)
+    service.register(config(wire, trace=capture_policy() if capture else None))
+    parent = TraceContext.new()
+    identifier = str(uuid.uuid4())
+    headers = {
+        **parent.headers(),
+        "Idempotency-Key": identifier,
+        "baggage": "private-canary",
+        "tracestate": "private-canary",
+    }
+    if not valid:
+        headers["traceparent"] = "invalid-header"
+    with TestClient(create_app(settings)) as client:
+        assert (
+            client.post(
+                "/v1/chat/completions", json=request().model_dump(), headers=headers
+            ).status_code
+            == 401
+        )
+        assert wire["requests"] == []
+        client.headers["Authorization"] = f"Bearer {settings.token}"
+        result = client.post("/v1/chat/completions", json=request().model_dump(), headers=headers)
+        assert result.status_code == 200
+        assert result.headers["X-Faraday-Request-ID"] == identifier
+        assert (
+            client.post(
+                "/v1/chat/completions", json=request().model_dump(), headers=headers
+            ).status_code
+            == 409
+        )
+    records = TraceService(settings).list()["items"]
+    assert len(records) == int(capture)
+    if capture:
+        context = records[0]["body"]["context"]
+        assert context["parent_span_id"] == (parent.span_id if valid else None)
+        assert (context["trace_id"] == parent.trace_id) is valid
+        assert TraceService(settings).get(records[0]["id"])["body"]["content"] is None
+    assert len(wire["requests"]) == 1
+    sent = {key.lower(): value for key, value in wire["headers"][0].items()}
+    assert not {"traceparent", "tracestate", "baggage"}.intersection(sent)
 
 
 def test_native_inference_capture_preserves_recorded_tool_arguments_and_results(settings, wire):

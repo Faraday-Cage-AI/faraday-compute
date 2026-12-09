@@ -50,7 +50,7 @@ async function refreshTraceData() {
 function traceTable() {
   const items = filtered(
     state.traces.items,
-    (r) => `${r.body.workflow} ${r.project} ${r.body.source_kind} ${r.status}`,
+    (r) => `${r.body.workflow} ${r.project} ${r.body.source_kind} ${r.body.source_ref} ${r.body.context?.trace_id || ""} ${r.status}`,
   );
   const rows = items
     .map(
@@ -103,7 +103,7 @@ function tracesPage() {
     traceDeliverySummary() +
     traceCredentialsPanel() +
     `<p class="method-note">Capture is opt-in per workload or endpoint. Metadata is the default; prompts, replies and tool results need explicit permission. Downloaded copies and backups need their own retention controls.</p>` +
-    button("Capture from code or the CLI", "trace-help", "", "text-button")
+    `<div class="button-row">${button("Capture from code or the CLI", "trace-help", "", "text-button")}${button("Connect services", "trace-linked-help", "", "text-button")}</div>`
   );
 }
 
@@ -305,6 +305,7 @@ async function showTrace(id) {
         ],
         ["Expires", esc(timestamp(r.expires_at))],
       ]) +
+      traceLinkCard(r) +
       (c
         ? `<div class="trace-content"><section><h3>Request</h3><pre class="trace-text">${esc(c.input || "Not captured")}</pre></section><section><h3>Recorded answer</h3><pre class="trace-text">${esc(c.output || "Not captured")}</pre></section></div>${traceToolSteps(c.calls)}`
         : `<p class="method-note">${r.status === "metadata_only" ? "Only metadata was recorded. There is no content to review or train on." : "Content is no longer available. Future exports are blocked."}</p>`) +
@@ -860,6 +861,16 @@ function exportTraces() {
 
 async function traceAction(action, b) {
   if (!requireConnection()) return;
+  if (action === "trace-related") return showTraceRelated(b.dataset.id);
+  if (action === "trace-linked-help") return showTraceLinkedGuide();
+  if (action === "trace-copy-linked") {
+    await navigator.clipboard.writeText(traceLinkedExample());
+    return notify("Linked example copied");
+  }
+  if (action === "trace-linked-access") {
+    $("#detail-dialog").close();
+    return newTraceCredential();
+  }
   if (action === "trace-env-plan") return planTraceEnvironment();
   if (action === "trace-env-edit")
     return planTraceEnvironment(state.traceEnvironmentPreview?.plan.selection);

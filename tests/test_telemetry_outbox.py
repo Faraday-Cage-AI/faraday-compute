@@ -17,6 +17,7 @@ from test_trace_outcomes import observation
 from faraday_compute import telemetry_outbox
 from faraday_compute.telemetry import DeliveryError, HTTPTraceTransport, TraceClient, TraceOutbox
 from faraday_compute.telemetry_outbox import OutboxError
+from faraday_compute.trace_context import TraceContext
 from faraday_compute.trace_models import TraceCapture, TraceOutcome
 from faraday_compute.traces import TraceService
 
@@ -81,6 +82,31 @@ def test_restart_sends_sanitized_exact_payload_and_persistent_counts(config, mon
     assert sent == [before]
     assert os.stat(config.directory).st_mode & 0o777 == 0o700
     assert all(p.stat().st_mode & 0o777 == 0o600 for p in config.directory.iterdir())
+
+
+def test_restart_preserves_legacy_payload_and_linked_context_exactly(config, monkeypatch, settings):
+    legacy, linked = sample(), sample()
+    linked.context = TraceContext.new().child()
+    c = parked(config, monkeypatch)
+    assert c.submit(legacy) and c.submit(linked)
+    before = [row[0] for row in c._outbox._db.execute("SELECT payload FROM pending")]
+    bodies = [json.loads(payload) for payload in before]
+    assert sum("context" in body for body in bodies) == 1
+    assert (
+        next(body["context"] for body in bodies if "context" in body) == linked.context.model_dump()
+    )
+    stop(c)
+    delivered, inbox = [], TraceService(settings)
+
+    def record(payload):
+        delivered.append(payload)
+        inbox.record(TraceCapture.model_validate_json(payload))
+
+    with client(config, record) as resumed:
+        assert resumed.flush(2)
+        assert resumed.stats()["outbox"]["delivered"] == 2
+    assert set(before) == set(delivered)
+    assert len(inbox.list()["items"]) == 2
 
 
 def test_capacity_bytes_and_changed_pending_payload_reject_without_evicting(config, monkeypatch):

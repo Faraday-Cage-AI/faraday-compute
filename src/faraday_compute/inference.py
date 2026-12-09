@@ -239,7 +239,7 @@ class InferenceService:
             "provider_requests_made": 0,
         }
 
-    def complete(self, request: ChatRequest, request_id: str | None = None) -> dict:
+    def complete(self, request: ChatRequest, request_id: str | None = None, *, parent=None) -> dict:
         request_id = str(uuid.UUID(request_id)) if request_id else str(uuid.uuid4())
         preview = self.preview(request)
         endpoint = InferenceEndpoint.model_validate(preview["endpoint"]["config"])
@@ -254,7 +254,7 @@ class InferenceService:
                 503, "The endpoint credential is missing or invalid on the operator host."
             ) from None
         self._reserve(endpoint, request_id, preview["max_output_tokens"])
-        with self.traces.capture(endpoint, request, request_id) as trace:
+        with self.traces.capture(endpoint, request, request_id, parent=parent) as trace:
             return self._dispatch(endpoint, request, request_id, complete, trace)
 
     def _dispatch(self, endpoint, request, request_id, complete, trace):
