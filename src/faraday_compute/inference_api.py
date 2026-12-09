@@ -26,6 +26,7 @@ class InferenceBodyLimit:
                 or scope.get("path", "").startswith("/v1/environments/")
                 or scope.get("path", "").startswith("/v1/traces")
                 or scope.get("path", "").startswith("/v1/trace-credentials")
+                or scope.get("path") == "/v1/trace-outcomes"
                 or scope.get("path", "").startswith("/v1/training-drafts")
             )
         ):
@@ -36,6 +37,8 @@ class InferenceBodyLimit:
             if scope.get("path", "").startswith(("/v1/trace", "/v1/training-drafts"))
             else 2_097_152
         )
+        if scope.get("path") == "/v1/trace-outcomes":
+            limit = 16_384
         while True:
             message = await receive()
             if message["type"] == "http.disconnect":

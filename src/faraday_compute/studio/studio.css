@@ -2501,6 +2501,54 @@ label[hidden] {
 .trace-tool-body h4 {
   margin: 4px 0 8px;
 }
+.trace-outcomes {
+  margin: 28px 0;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+.trace-outcomes-heading,
+.trace-outcome-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.trace-outcomes-heading h3 {
+  margin: 8px 0;
+}
+.trace-outcome {
+  margin: 14px 0;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-left: 3px solid #71816b;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.trace-outcome .detail-badges {
+  margin: 0;
+}
+.trace-outcome-replaced {
+  background: #f7f8f5;
+  border-left-color: var(--line);
+}
+.trace-outcome-note {
+  white-space: pre-wrap;
+  line-height: 1.65;
+}
+.trace-outcome-reference,
+.trace-outcome details {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.trace-outcome-reference span {
+  margin-right: 8px;
+  font-weight: 600;
+}
+.trace-outcome summary {
+  cursor: pointer;
+}
 @media (max-width: 760px) {
   .trace-stats {
     grid-template-columns: 1fr;

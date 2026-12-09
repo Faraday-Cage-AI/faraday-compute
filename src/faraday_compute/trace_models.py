@@ -1,9 +1,10 @@
 """Opt-in recorded work. Capture consent is separate from answer approval."""
 
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import AwareDatetime, Field, field_validator, model_validator
 
 from .environment_models import RecordedCall, Text
 from .learning_models import Contract, Digest, Name
@@ -20,7 +21,9 @@ class TraceContent(Contract):
 
 class CaptureConsent(Contract):
     policy: SourcePolicy
-    fields: list[Literal["input", "output", "calls"]] = Field(min_length=1, max_length=3)
+    fields: list[Literal["input", "output", "calls", "outcomes"]] = Field(
+        min_length=1, max_length=4
+    )
     retention_days: int = Field(ge=1, le=30)
     redaction_ref: Reference
 
@@ -75,6 +78,7 @@ class TraceCapture(TracePolicy):
 
 class TraceReview(Contract):
     digest: Digest
+    outcomes_digest: Digest | None = None
     decision: Literal["approve", "reject"]
     expected: Text | None = None
     group: Annotated[str | None, Field(min_length=1, max_length=200)] = None
@@ -93,6 +97,29 @@ class TraceReview(Contract):
 class TraceRevocation(Contract):
     digest: Digest
     reason: Literal["consent_withdrawn", "not_useful", "incorrect_capture"]
+
+
+class TraceOutcome(Contract):
+    """A reported business observation, never an automatic training label."""
+
+    outcome_id: UUID
+    project: Name
+    trace_id: UUID
+    signal: Name
+    value: Literal["success", "failure", "inconclusive"]
+    basis: Literal["system_record", "human_feedback", "model_judgment"]
+    observed_at: AwareDatetime
+    evidence_ref: Reference
+    note: Annotated[str | None, Field(min_length=1, max_length=4000)] = None
+    supersedes: UUID | None = None
+    client_redactions: int = Field(default=0, ge=0, le=100_000)
+
+    @field_validator("observed_at")
+    @classmethod
+    def observation_time(cls, value):
+        if value > datetime.now(UTC) + timedelta(minutes=5):
+            raise ValueError("Use an observation time no more than five minutes in the future")
+        return value.astimezone(UTC)
 
 
 class TraceExport(Contract):

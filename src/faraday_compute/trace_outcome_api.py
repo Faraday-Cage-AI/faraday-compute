@@ -1,0 +1,37 @@
+"""Write-only business evidence; operator detail supplies the separately protected history."""
+
+import sqlite3
+
+from fastapi import APIRouter, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
+
+from .connectors import strict_json
+from .trace_models import TraceOutcome
+
+
+def trace_outcome_router(service):
+    router = APIRouter(prefix="/v1/trace-outcomes", tags=["Trace outcomes"])
+
+    @router.post("", status_code=201)
+    async def record(request: Request):
+        try:
+            body = TraceOutcome.model_validate(strict_json((await request.body()).decode()))
+        except (ValueError, TypeError, RecursionError):
+            raise HTTPException(422, "Check outcome fields, IDs and observation time") from None
+        principal = request.state.principal
+        credential_id = principal.get("credential_id")
+        actor = (
+            f"trace-credential:{credential_id}"
+            if credential_id
+            else principal.get("email") or "operator-token"
+        )
+        try:
+            return await run_in_threadpool(service.record, body, actor, credential_id)
+        except (sqlite3.Error, OSError):
+            raise HTTPException(
+                503,
+                "Outcome storage is unavailable; retry with the same outcome ID",
+                headers={"Retry-After": "60"},
+            ) from None
+
+    return router

@@ -94,7 +94,7 @@ authorization. Every authenticated operator can access this tenant's inbox.
 
 Redact **before sending**. The SDK and server remove common credential keys,
 bearer tokens, JWTs, private keys and common API-key patterns before storing content.
-This is not complete PII or secret detection. Any such redaction prevents approval;
+This is not complete PII or secret detection. Any redaction of original trace content prevents approval;
 review the source and submit a newly sanitized trace. Secrets found in metadata
 or a reviewed target are rejected. The SDK sends `client_redactions` so upstream
 redaction also blocks approval. Counts include matching operations across both
@@ -108,6 +108,7 @@ All routes require authentication and return `Cache-Control: no-store`.
 
 | Route | Effect |
 | --- | --- |
+| `POST /v1/trace-outcomes` | Append a permitted later result, up to 16 KiB |
 | `POST /v1/traces` | Store one explicit record, up to 64 KiB |
 | `GET /v1/traces/{id}` | Content, review, actor history and affected export IDs |
 | `POST /v1/traces/{id}/review` | Approve/reject the current original digest once |
@@ -260,3 +261,11 @@ inference capture is off unless its immutable endpoint configuration enables it.
 Delayed business outcomes, OTel export, workload-scoped credentials, reviewer RBAC
 and downstream revocation remain follow-up work. Delivery is best-effort and is
 not an audit or billing ledger; inspect its counters before relying on coverage.
+
+## Later business results
+
+Attach results from systems, people or models without changing the original
+request. Studio displays reported evidence and append-only corrections. Review
+binds the visible outcome history; later evidence does not silently rewrite an
+approved target. See [later workflow outcomes](trace-outcomes.md) for permissions,
+API/SDK setup and withdrawal behavior.

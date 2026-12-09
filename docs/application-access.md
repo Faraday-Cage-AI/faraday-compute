@@ -1,7 +1,8 @@
 # Application access
 
 Create one **application credential** for each service in Studio's Trace inbox or
-Developer tools. It can only submit `POST /v1/traces` for its approved workload.
+Developer tools. It can submit `POST /v1/traces` for its approved workload, plus
+`POST /v1/trace-outcomes` when Later outcomes is explicitly permitted.
 It cannot read the inbox, export data, approve answers, call models, train, deploy,
 or issue other credentials. Operators retain their existing company sign-in or
 host credential; application credentials do not replace operator authentication.
@@ -12,7 +13,7 @@ host credential; application credentials do not replace operator authentication.
    reference and data origin. Metadata is the default. Set an expiry (1–720 hours),
    total capture allowance and per-minute limit.
 2. Enable content only after reviewing its data permissions. Select requests,
-   replies and/or recorded tool calls, the retention period, and the permission
+   replies, recorded tool calls and/or later outcomes, the retention period, and the permission
    and redaction references. Training permission is separate from capture and
    still requires a human-reviewed example.
 3. Store the one-time secret in the service's secret manager as
@@ -91,8 +92,8 @@ The live Studio's browser sign-in alone does not prove a machine-access path.
 - A producer may omit consent and content. If it includes consent, that policy
   must exactly match the issued grant, including allowed uses, fields and retention.
   It cannot grant itself broader training rights or different reviewers.
-- A credential defaults to 24 hours, 1,000 new traces and 60 new traces per UTC
-  minute. The limits are enforced in the same SQLite transaction as capture.
+- A credential defaults to 24 hours, 1,000 new records and 60 new records per UTC
+  minute, shared by traces and outcomes. The limits are enforced in the same SQLite transaction as capture.
   Identical retries from the same credential count once. They receive only a
   receipt; they never reveal saved content or a later human review.
 - Total capture exhaustion returns 409; minute limits return 429 with a 60-second
@@ -139,3 +140,7 @@ tokens, routes, provider keys or customer access are created by this feature.
 The running operator automatically clears expired inbox content; Studio shows
 cleanup health and the latest completed check. That does not erase downloaded
 copies, expire audit tombstones or reconcile old backups. See [retention behavior](trace-inbox.md#retention-and-withdrawal-boundaries).
+
+[Later outcomes](trace-outcomes.md) describes correlation, matching replacement
+credentials, review evidence and shared retention. Original captures without
+outcome permission remain ineligible; this release does not expand old grants.

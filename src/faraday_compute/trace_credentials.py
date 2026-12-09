@@ -244,6 +244,13 @@ class TraceCredentials:
         if capture.consent is not None and capture.consent != permitted.consent:
             raise TraceCredentialError(403, "Use the capture policy approved for this credential")
 
+    def permits_outcomes(self, identifier):
+        with self.store.connection() as db:
+            row = self._row(db, identifier)
+            self._active(row)
+            consent = self._spec(row).capture.consent
+            return consent is not None and "outcomes" in consent.fields
+
     def consume(self, db, identifier):
         row = self._row(db, identifier)
         spec = self._spec(row)

@@ -10,10 +10,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from contextvars import ContextVar
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from .telemetry_instrumentation import observe, select, tool
-from .trace_models import TraceCapture, TraceContent, TracePolicy
+from .trace_models import TraceCapture, TraceContent, TraceOutcome, TracePolicy
+from .trace_outcomes import MAX_OUTCOME_BYTES
 from .trace_redaction import redact
 
 MAX_BYTES = 65_536
@@ -64,6 +66,7 @@ class HTTPTraceTransport:
         if not 0.1 <= timeout_seconds <= 10:
             raise ValueError("Choose a trace socket timeout between 0.1 and 10 seconds")
         self._url = base_url.rstrip("/") + "/v1/traces"
+        self._outcome_url = base_url.rstrip("/") + "/v1/trace-outcomes"
         self._token = token
         self._timeout = timeout_seconds
         self._access_headers = {}
@@ -89,8 +92,14 @@ class HTTPTraceTransport:
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
     def __call__(self, payload):
+        return self._post(payload, self._url)
+
+    def outcome(self, payload):
+        return self._post(payload, self._outcome_url)
+
+    def _post(self, payload, url):
         request = urllib.request.Request(
-            self._url,
+            url,
             data=payload,
             headers={
                 "Authorization": f"Bearer {self._token}",
@@ -157,6 +166,7 @@ class TraceClient:
         *,
         token_env="FARADAY_API_TOKEN",
         transport=None,
+        outcome_transport=None,
         capacity=128,
         max_attempts=3,
         max_age_seconds=30,
@@ -182,6 +192,9 @@ class TraceClient:
         )
         if not callable(self._send):
             raise ValueError("An explicit transport must be callable")
+        if outcome_transport is not None and (transport is None or not callable(outcome_transport)):
+            raise ValueError("An outcome transport requires an explicit local trace transport")
+        self._send_outcome = self._send.outcome if transport is None else outcome_transport
         self._queue = queue.Queue(maxsize=capacity)
         self._attempts = max_attempts
         self._age = max_age_seconds
@@ -206,6 +219,26 @@ class TraceClient:
                 "closed": self._closed,
                 "forked": False,
             }
+
+    def submit_outcome(self, outcome):
+        if self._pid != os.getpid():
+            return False
+        if self._send_outcome is None:
+            self._count("dropped")
+            return False
+        try:
+            body = _bounded_copy(outcome.model_dump(mode="json"))
+            if redact({k: v for k, v in body.items() if k != "note"})[1]:
+                raise ValueError("Unsafe outcome metadata")
+            body["note"], redactions = redact(body["note"])
+            body["client_redactions"] += redactions
+            payload = json.dumps(body, allow_nan=False).encode()
+            if len(payload) > MAX_OUTCOME_BYTES:
+                raise ValueError("Outcome exceeds bounds")
+        except Exception:
+            self._count("dropped")
+            return False
+        return self._enqueue(payload, "outcome")
 
     def _count(self, name):
         if self._pid != os.getpid():
@@ -260,6 +293,9 @@ class TraceClient:
         except Exception:
             self._count("dropped")
             return False
+        return self._enqueue(payload, "trace")
+
+    def _enqueue(self, payload, kind):
         with self._condition:
             if self._closed:
                 self._counts["dropped"] += 1
@@ -274,7 +310,7 @@ class TraceClient:
                     except RuntimeError:
                         self._worker = None
                         raise
-                self._queue.put_nowait((payload, time.monotonic() + self._age))
+                self._queue.put_nowait((kind, payload, time.monotonic() + self._age))
             except (queue.Full, RuntimeError):
                 self._counts["dropped"] += 1
                 return False
@@ -291,7 +327,7 @@ class TraceClient:
     def _run(self):
         while not self._stop.is_set():
             try:
-                payload, deadline = self._queue.get(timeout=0.1)
+                kind, payload, deadline = self._queue.get(timeout=0.1)
             except queue.Empty:
                 continue
             result = "failed"
@@ -300,7 +336,7 @@ class TraceClient:
                     result = "dropped"
                     break
                 try:
-                    self._send(payload)
+                    (self._send_outcome if kind == "outcome" else self._send)(payload)
                     result = "delivered"
                     break
                 except DeliveryError as exc:
@@ -366,14 +402,49 @@ class TraceWorkload:
     def trace(self, *, trace_id=None, request_id=None):
         return TraceScope(self, trace_id or uuid4(), request_id)
 
-    def observe(self, function=None, *, input=None, output=None):
+    def observe(self, function=None, *, input=None, output=None, trace_id=None):
         """Observe one invocation; content needs both consent and explicit selectors."""
-        decorator = observe(self, input=input, output=output)
+        decorator = observe(self, input=input, output=output, trace_id=trace_id)
         return decorator if function is None else decorator(function)
 
     def tool(self, *, name, description, arguments, result):
         """Attach a selected tool call to this workload's active observed invocation."""
         return tool(self, name=name, description=description, arguments=arguments, result=result)
+
+    def outcome(
+        self,
+        *,
+        trace_id,
+        outcome_id,
+        signal,
+        value,
+        basis,
+        evidence_ref,
+        note=None,
+        observed_at=None,
+        supersedes=None,
+    ):
+        consent = self._policy.consent
+        if consent is None or "outcomes" not in consent.fields:
+            return False
+        try:
+            return self.client.submit_outcome(
+                TraceOutcome(
+                    project=self._policy.project,
+                    trace_id=trace_id,
+                    outcome_id=outcome_id,
+                    signal=signal,
+                    value=value,
+                    basis=basis,
+                    evidence_ref=evidence_ref,
+                    note=note,
+                    observed_at=datetime.now(UTC) if observed_at is None else observed_at,
+                    supersedes=supersedes,
+                )
+            )
+        except Exception:
+            self.client._count("dropped")
+            return False
 
     def stream(self, source):
         return _TracedIterator(iter(source), self.trace())

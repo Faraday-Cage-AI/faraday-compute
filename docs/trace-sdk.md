@@ -243,3 +243,10 @@ CPU or storage contention, which still needs workload-level measurement.
 The authenticated API is `GET /v1/inference/trace-delivery`. External SDK queues
 report their own counters and are not included in that panel. No live provider
 or customer traffic has been qualified by the synthetic checks for this change.
+
+## Attach a later result
+
+Studio’s **Later outcomes** example correlates a request UUID with a later event.
+Use `observe(trace_id=...)` and `work.outcome(...)` with explicit outcome consent.
+See [later workflow outcomes](trace-outcomes.md) for stable event IDs, observation
+times, delivery ordering, permissions, corrections and human review.

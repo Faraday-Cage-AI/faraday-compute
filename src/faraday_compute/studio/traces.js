@@ -131,7 +131,7 @@ function traceRetentionPanel() {
           : "";
   return panel(
     "Retention",
-    `<div class="panel-body"><div class="detail-badges">${badge(labels[r.state] || r.state, attention ? "bad" : r.state === "waiting" ? "good" : "warn")}</div><p>Expired requests, replies, tool results and reviewed answers are removed automatically while this operator runs.</p>${r.inbox ? `<div class="retention-facts"><div><small>Waiting for cleanup</small><strong>${r.inbox.due}</strong></div><div><small>Last completed check</small><strong>${last ? esc(timestamp(last.checked_at)) : "Not yet checked"}</strong></div><div><small>Records cleaned in that check</small><strong>${last ? last.removed : "—"}</strong></div></div>` : ""}${warning ? `<p class="alert-box">${esc(warning)}</p>` : ""}<p class="hint">Checks every minute and clears a backlog in small batches. Minimal metadata and audit records remain. Downloaded copies, datasets, models and backups need separate retention controls. Status updates when you refresh.</p></div>`,
+    `<div class="panel-body"><div class="detail-badges">${badge(labels[r.state] || r.state, attention ? "bad" : r.state === "waiting" ? "good" : "warn")}</div><p>Expired requests, replies, tool results, later outcomes and reviewed answers are removed automatically while this operator runs.</p>${r.inbox ? `<div class="retention-facts"><div><small>Waiting for cleanup</small><strong>${r.inbox.due}</strong></div><div><small>Last completed check</small><strong>${last ? esc(timestamp(last.checked_at)) : "Not yet checked"}</strong></div><div><small>Records cleaned in that check</small><strong>${last ? last.removed : "—"}</strong></div></div>` : ""}${warning ? `<p class="alert-box">${esc(warning)}</p>` : ""}<p class="hint">Checks every minute and clears a backlog in small batches. Minimal metadata and audit records remain. Downloaded copies, datasets, models and backups need separate retention controls. Status updates when you refresh.</p></div>`,
     button(
       "Check now",
       "trace-retention-check",
@@ -153,8 +153,38 @@ function traceSdkExample(mode = "metadata", capture = null) {
 # Replace this filename with <application>-capture.json.
 with open("application-capture.json") as policy_file:
     policy = json.load(policy_file)`;
-  const workflow = mode === "tools"
-    ? `# Select only the fields this workflow needs.
+  const workflow =
+    mode === "outcomes"
+      ? `# Enable Later outcomes in the approved capture policy.
+# Persist the request UUID with the business record.
+@orders.observe(
+    trace_id=lambda order_id, request_id: request_id,
+    input=lambda order_id, request_id: f"Can order {order_id} ship?",
+    output=lambda answer: answer,
+)
+def check_order(order_id, request_id):
+    return "No, it has a credit hold."  # Synthetic fixture.
+
+# Run the fixture only with a synthetic capture policy.
+if policy["evidence_kind"] == "synthetic":
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    request_id = uuid4()
+    check_order("SO-1042", request_id)
+    # Later, your event handler uses the same request UUID.
+    # Persist outcome_id and observed_at with the event before retrying.
+    event_id, event_time = uuid4(), datetime.now(timezone.utc)
+    orders.outcome(
+        trace_id=request_id, outcome_id=event_id,
+        signal="shipment-approved", value="failure",
+        basis="system_record", observed_at=event_time,
+        evidence_ref="synthetic:shipment-event-1042",
+        note="Shipment approval was denied because the credit hold remains.",
+    )
+# For customer data, replace the fixture and connect your approved event handler.`
+      : mode === "tools"
+        ? `# Select only the fields this workflow needs.
 @orders.tool(
     name="erp.get_order",
     description="Read the order's credit status",
@@ -176,7 +206,7 @@ def check_order(order_id):
 if policy["evidence_kind"] == "synthetic":
     check_order("SO-1042")
 # For customer data, replace the fixture and call from your real workflow.`
-    : `@orders.observe()
+        : `@orders.observe()
 def check_order():
     return {"ready_to_ship": False, "reason": "credit_hold"}
 
@@ -205,11 +235,12 @@ print(traces.stats())`;
 }
 
 function showTraceSdk(mode = "metadata") {
-  const tools = mode === "tools";
+  const tools = mode === "tools",
+    outcomes = mode === "outcomes";
   showDetail(
     "Connect your application",
     "PYTHON SDK",
-    `<div class="trace-setup-steps"><div><span>01</span><strong>Choose a workflow</strong><p>Create application access and download its approved policy.</p></div><div><span>02</span><strong>Wrap your code</strong><p>Sync and async functions use the same decorators.</p></div><div><span>03</span><strong>Review the evidence</strong><p>Check delivery, then review examples in the trace inbox.</p></div></div><div class="button-row trace-sdk-modes" role="group" aria-label="Capture example">${button("Timing only", "trace-help", `data-mode="metadata" aria-pressed="${!tools}"`, tools ? "secondary" : "primary")}${button("Requests and tool calls", "trace-help", `data-mode="tools" aria-pressed="${tools}"`, tools ? "primary" : "secondary")}</div><p>${tools ? "Choose the input, answer, tool arguments and result fields you need. Selectors run only for fields allowed by the capture policy. This example uses a synthetic order; it makes no ERP or model request." : "Start with timing and outcome. Arguments, replies and exception messages are not inspected."}</p><pre class="code">${esc(traceSdkExample(mode))}</pre>${button("Copy Python example", "trace-copy-sdk", `data-mode="${mode}"`)}<p class="hint">Install from your Faraday Compute checkout with <code>uv pip install .</code>. Set FARADAY_TRACE_ORIGIN and FARADAY_TRACE_TOKEN in your service. Applications behind company sign-in need a separately approved machine-access route. Keep credentials out of frontend code.</p>${tools ? '<p class="method-note">Tool decorators attach to an active <code>orders.observe()</code> call on the same workload. Keep each tool step sequential and await it before returning. Failed, unfinished, nested or overlapping tool captures omit all content; application calls continue normally. Capturing a result does not approve it for training.</p>' : ""}<details class="trace-sdk-more"><summary>Streams, delivery and local CLI</summary><p>For streams use <code>orders.stream(iterator)</code> or <code>orders.astream(async_iterator)</code>; close interrupted streams. Decorator content selectors do not apply to streams. Use one client per process and close it at shutdown. Delivery is bounded and best-effort; inspect its counters.</p><pre class="code">${esc("faraday trace record trace.json\nfaraday trace list\nfaraday trace show TRACE_ID\nfaraday trace review TRACE_ID review.json\nfaraday trace export selection.json examples.zip\nfaraday trace purge")}</pre><p class="hint">CLI commands use the configured local operator store. The running operator checks expiry automatically.</p></details>`,
+    `<div class="trace-setup-steps"><div><span>01</span><strong>Choose a workflow</strong><p>Create application access and download its approved policy.</p></div><div><span>02</span><strong>Wrap your code</strong><p>Sync and async functions use the same decorators.</p></div><div><span>03</span><strong>Review the evidence</strong><p>Check delivery, then review examples in the trace inbox.</p></div></div><div class="button-row trace-sdk-modes" role="group" aria-label="Capture example">${button("Timing only", "trace-help", `data-mode="metadata" aria-pressed="${mode === "metadata"}"`, mode === "metadata" ? "primary" : "secondary")}${button("Requests and tool calls", "trace-help", `data-mode="tools" aria-pressed="${tools}"`, tools ? "primary" : "secondary")}${button("Later outcomes", "trace-help", `data-mode="outcomes" aria-pressed="${outcomes}"`, outcomes ? "primary" : "secondary")}</div><p>${outcomes ? "Keep a request UUID with your business record, then attach the later result. The original capture must permit Later outcomes. This fixture makes no ERP or model request." : tools ? "Choose the input, answer, tool arguments and result fields you need. Selectors run only for fields allowed by the capture policy. This example uses a synthetic order; it makes no ERP or model request." : "Start with timing and outcome. Arguments, replies and exception messages are not inspected."}</p><pre class="code">${esc(traceSdkExample(mode))}</pre>${button("Copy Python example", "trace-copy-sdk", `data-mode="${mode}"`)}<p class="hint">Install from your Faraday Compute checkout with <code>uv pip install .</code>. Set FARADAY_TRACE_ORIGIN and FARADAY_TRACE_TOKEN in your service. Applications behind company sign-in need a separately approved machine-access route. Keep credentials out of frontend code.</p>${outcomes ? '<p class="method-note">Use a stable event UUID and observation time for retries. Delivery is best-effort: the original capture must reach the inbox before its outcome. New evidence does not rewrite an approved answer or its exports. No outcome note is automatically used as a training target.</p>' : ""}${tools ? '<p class="method-note">Tool decorators attach to an active <code>orders.observe()</code> call on the same workload. Keep each tool step sequential and await it before returning. Failed, unfinished, nested or overlapping tool captures omit all content; application calls continue normally. Capturing a result does not approve it for training.</p>' : ""}<details class="trace-sdk-more"><summary>Streams, delivery and local CLI</summary><p>For streams use <code>orders.stream(iterator)</code> or <code>orders.astream(async_iterator)</code>; close interrupted streams. Decorator content selectors do not apply to streams. Use one client per process and close it at shutdown. Delivery is bounded and best-effort; inspect its counters.</p><pre class="code">${esc("faraday trace record trace.json\nfaraday trace list\nfaraday trace show TRACE_ID\nfaraday trace outcome outcome.json\nfaraday trace review TRACE_ID review.json\nfaraday trace export selection.json examples.zip\nfaraday trace purge")}</pre><p class="hint">CLI commands use the configured local operator store. The running operator checks expiry automatically.</p></details>`,
   );
 }
 
@@ -234,7 +265,12 @@ async function showTrace(id) {
         ["Source", esc(r.body.source_kind)],
         ["Reference", esc(r.body.source_ref)],
         ["Code revision", esc(r.body.code_revision || "Not recorded")],
-        ["Duration", r.body.duration_ms == null ? "Not recorded" : `${r.body.duration_ms} ms`],
+        [
+          "Duration",
+          r.body.duration_ms == null
+            ? "Not recorded"
+            : `${r.body.duration_ms} ms`,
+        ],
         ["Expires", esc(timestamp(r.expires_at))],
       ]) +
       (c
@@ -246,6 +282,7 @@ async function showTrace(id) {
       (r.review
         ? `<h3>${r.status === "approved" ? "Reviewed answer" : "Review"}</h3>${r.review.expected ? `<pre class="trace-text">${esc(r.review.expected)}</pre>` : ""}<p class="hint">${esc(r.review.actor)} · ${esc(r.review.review_ref)}</p>`
         : "") +
+      traceOutcomes(r) +
       (actionable && !canApprove
         ? '<p class="hint">Approval requires a complete, sanitized capture with request content. You can reject this example or submit a new capture.</p>'
         : "") +
@@ -293,6 +330,11 @@ function recordTrace() {
         type: "checkbox",
       },
       { name: "input", label: "Request", type: "textarea", maxLength: 16000 },
+      {
+        name: "allow_outcomes",
+        label: "Allow later outcomes for this request",
+        type: "checkbox",
+      },
       {
         name: "output",
         label: "Recorded answer",
@@ -356,10 +398,10 @@ function recordTrace() {
         (!v.rights_ref ||
           !v.approved_by ||
           !v.redaction_ref ||
-          !Object.keys(content).length)
+          (!Object.keys(content).length && !v.allow_outcomes))
       )
         throw new Error(
-          "Add content, its permission reference, approver and redaction check.",
+          "Select content or later outcomes, and add the permission reference, approver and redaction check.",
         );
       const body = {
         trace_id: traceId,
@@ -371,9 +413,12 @@ function recordTrace() {
       };
       if (v.capture_content)
         Object.assign(body, {
-          content,
+          content: Object.keys(content).length ? content : null,
           consent: {
-            fields: Object.keys(content),
+            fields: [
+              ...Object.keys(content),
+              ...(v.allow_outcomes ? ["outcomes"] : []),
+            ],
             retention_days: v.retention_days,
             redaction_ref: v.redaction_ref,
             policy: {
@@ -405,6 +450,7 @@ function updateTraceCaptureFields() {
     "input",
     "output",
     "calls",
+    "allow_outcomes",
     "rights_ref",
     "approved_by",
     "redaction_ref",
@@ -472,7 +518,7 @@ function reviewTrace(decision) {
       {
         name: "confirm",
         label: approve
-          ? "I checked the answer and recorded tool results"
+          ? "I checked the answer, tool results and any later outcomes"
           : "This example should not be used",
         type: "checkbox",
         required: true,
@@ -484,6 +530,7 @@ function reviewTrace(decision) {
       await post(`/v1/traces/${r.id}/review`, {
         ...v,
         digest: r.digest,
+        outcomes_digest: r.outcomes.digest,
         decision,
       });
       await refresh();
@@ -769,6 +816,7 @@ async function traceAction(action, b) {
   if (action === "trace-open") await showTrace(b.dataset.id);
   if (action === "trace-record") recordTrace();
   if (action === "trace-review") reviewTrace(b.dataset.decision);
+  if (action === "trace-outcome") recordTraceOutcome(b.dataset.id);
   if (action === "trace-revoke") revokeTrace();
   if (action === "trace-export") exportTraces();
   if (action === "trace-example") {
@@ -799,7 +847,9 @@ async function traceAction(action, b) {
   }
   if (action === "trace-help") showTraceSdk(b.dataset.mode || "metadata");
   if (action === "trace-copy-sdk") {
-    await navigator.clipboard.writeText(traceSdkExample(b.dataset.mode || "metadata"));
+    await navigator.clipboard.writeText(
+      traceSdkExample(b.dataset.mode || "metadata"),
+    );
     notify("Python example copied");
   }
 }

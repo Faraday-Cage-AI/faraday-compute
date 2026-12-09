@@ -89,7 +89,11 @@ class OperatorAuthentication:
                     raise HTTPException(
                         401, str(exc), headers={"WWW-Authenticate": "Bearer"}
                     ) from None
-                if request.method != "POST" or request.url.path != "/v1/traces":
+                outcome = (
+                    request.url.path == "/v1/trace-outcomes"
+                    and self.trace_credentials.permits_outcomes(identifier)
+                )
+                if request.method != "POST" or not (request.url.path == "/v1/traces" or outcome):
                     raise HTTPException(403, "This credential can only submit traces")
                 principal = {"method": "trace_credential", "credential_id": identifier}
         else:

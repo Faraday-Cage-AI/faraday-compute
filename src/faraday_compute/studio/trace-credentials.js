@@ -4,8 +4,12 @@ function traceFieldLabels(fields) {
   return fields
     .map(
       (name) =>
-        ({ input: "Requests", output: "Replies", calls: "Tool calls" })[name] ||
-        name,
+        ({
+          input: "Requests",
+          output: "Replies",
+          calls: "Tool calls",
+          outcomes: "Later outcomes",
+        })[name] || name,
     )
     .join(", ");
 }
@@ -19,7 +23,7 @@ function traceCredentialsPanel() {
     .join("");
   return panel(
     "Application access",
-    '<div class="panel-body"><p class="muted">Give each service its own expiring credential. It can submit traces for one workflow; it cannot read, review, train or deploy.</p>' +
+    '<div class="panel-body"><p class="muted">Give each service its own expiring credential. It can submit traces and permitted outcomes for one workflow; it cannot read, review, train or deploy.</p>' +
       (state.traceCredentials.errors.length
         ? '<p class="alert-box">A credential policy failed integrity checks. The operator must inspect and revoke the affected credential.</p>'
         : "") +
@@ -28,7 +32,7 @@ function traceCredentialsPanel() {
         : "<p>No application credentials yet. Start with metadata and add content only after a data review.</p>") +
       "</div>" +
       (rows
-        ? `<div class="table-wrap"><table><thead><tr><th>Application</th><th>Access</th><th>Captured traces</th><th>Expires</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+        ? `<div class="table-wrap"><table><thead><tr><th>Application</th><th>Access</th><th>Captured records</th><th>Expires</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
         : ""),
     button("Add application", "trace-key-create"),
   );
@@ -80,7 +84,7 @@ function newTraceCredential() {
       },
       {
         name: "max_records",
-        label: "Maximum captured traces",
+        label: "Maximum captured records",
         type: "number",
         value: 1000,
         min: 1,
@@ -89,7 +93,7 @@ function newTraceCredential() {
       },
       {
         name: "records_per_minute",
-        label: "Captured traces per minute",
+        label: "Captured records per minute",
         type: "number",
         value: 60,
         min: 1,
@@ -103,6 +107,7 @@ function newTraceCredential() {
       },
       { name: "allow_input", label: "Requests", type: "checkbox" },
       { name: "allow_output", label: "Replies", type: "checkbox" },
+      { name: "allow_outcomes", label: "Later outcomes", type: "checkbox" },
       {
         name: "allow_calls",
         label: "Tool arguments and results",
@@ -151,7 +156,7 @@ function newTraceCredential() {
         ].map((k) => [k, v[k]]),
       );
       if (v.capture_content) {
-        const fields = ["input", "output", "calls"].filter(
+        const fields = ["input", "output", "calls", "outcomes"].filter(
           (k) => v[`allow_${k}`],
         );
         if (!fields.length)
@@ -190,7 +195,7 @@ function newTraceCredential() {
     },
     {
       extra:
-        '<p class="method-note">With content off, records are retained for seven days. A credential does not open a network route. For a company-protected URL, your administrator must also approve machine access. This does not enable a live ERP connection or customer-data rollout.</p>',
+        '<p class="method-note">Trace captures and outcomes share the record limits. With content off, records are retained for seven days. A credential does not open a network route. For a company-protected URL, your administrator must also approve machine access. This does not enable a live ERP connection or customer-data rollout.</p>',
     },
   );
   $("#action-form").dataset.traceCredential = "true";
@@ -237,7 +242,7 @@ function replaceTraceCredential(record) {
       );
     },
     {
-      extra: `<p class="method-note">${esc(record.capture.project)} / ${esc(record.capture.workflow)} · ${record.max_records} new captures · ${record.records_per_minute} per minute. The old credential remains active until you revoke it.</p>${rawDetails(record.capture, "Capture policy copied to the replacement")}`,
+      extra: `<p class="method-note">${esc(record.capture.project)} / ${esc(record.capture.workflow)} · ${record.max_records} new records · ${record.records_per_minute} per minute. The old credential remains active until you revoke it.</p>${rawDetails(record.capture, "Capture policy copied to the replacement")}`,
     },
   );
 }
@@ -249,6 +254,7 @@ function updateTraceCredentialFields() {
     "allow_input",
     "allow_output",
     "allow_calls",
+    "allow_outcomes",
     "retention_days",
     "rights_ref",
     "approved_by",
@@ -269,7 +275,14 @@ function updateTraceCredentialFields() {
 }
 
 function credentialSdkExample(record) {
-  return traceSdkExample(record.capture.consent ? "tools" : "metadata", record.capture);
+  return traceSdkExample(
+    record.capture.consent?.fields.includes("outcomes")
+      ? "outcomes"
+      : record.capture.consent
+        ? "tools"
+        : "metadata",
+    record.capture,
+  );
 }
 
 function credentialConnection(record) {
@@ -282,7 +295,7 @@ function showIssuedTraceCredential(issued) {
   showDetail(
     "Save your application credential",
     "APPLICATION ACCESS",
-    `<p>This is the only time the secret is shown. Store it before closing. The server keeps a hash; it cannot recover the secret.</p><label>Application credential<input id="trace-key-secret" type="password" readonly autocomplete="off" /></label>${button("Copy credential", "trace-key-copy-secret")}<p class="hint">Expires ${esc(timestamp(record.expires_at))}. Can submit up to ${record.max_records} traces for ${esc(record.capture.project)} / ${esc(record.capture.workflow)}.</p>${credentialConnection(record)}`,
+    `<p>This is the only time the secret is shown. Store it before closing. The server keeps a hash; it cannot recover the secret.</p><label>Application credential<input id="trace-key-secret" type="password" readonly autocomplete="off" /></label>${button("Copy credential", "trace-key-copy-secret")}<p class="hint">Expires ${esc(timestamp(record.expires_at))}. Can submit up to ${record.max_records} records (traces and outcomes) for ${esc(record.capture.project)} / ${esc(record.capture.workflow)}.</p>${credentialConnection(record)}`,
   );
   $("#trace-key-secret").value = token;
 }
