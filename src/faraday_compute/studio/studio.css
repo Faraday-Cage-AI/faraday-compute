@@ -2940,3 +2940,15 @@ label[hidden] {
 .comparison-capture-settings .file-row { flex-wrap: wrap; }
 .comparison-capture-settings strong { overflow-wrap: anywhere; }
 .comparison-preview-actions { padding-top: 12px; }
+
+.trace-live { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 18px 0; padding: 14px 18px; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
+.trace-live strong { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.trace-live strong::before { content: ""; width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; background: #929ba5; }
+.trace-live-current strong::before { background: #659277; }
+.trace-live p { margin: 5px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.trace-live button { flex-shrink: 0; }
+.trace-live-warning { border-color: #d6bd91; }
+.trace-live-warning strong::before { background: #ad7931; }
+@media (max-width: 540px) {
+  .trace-live { align-items: flex-start; flex-direction: column; gap: 8px; }
+}

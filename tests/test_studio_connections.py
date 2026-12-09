@@ -7,6 +7,11 @@ from pathlib import Path
 def run(script):
     studio = Path("src/faraday_compute/studio/studio.js").read_text()
     source = Path("src/faraday_compute/studio/studio-session.js").read_text()
+    source += Path("src/faraday_compute/studio/trace-live.js").read_text()
+    traces = Path("src/faraday_compute/studio/traces.js").read_text()
+    source += traces[
+        traces.index("async function refreshTraceData(") : traces.index("function traceTable(")
+    ]
     source += studio[
         studio.index("async function api(") : studio.index("function validationField(")
     ]
@@ -37,6 +42,9 @@ const response=(status,body,company=false)=>({status,ok:status>=200&&status<300,
  blob:async()=>{throw Error('PRIVATE-BLOB');}});
 const normal=path=>response(200,path==='/v1/session'?session:
  path==='/openapi.json'?{components:{schemas:{}},paths:{}}:
+ path==='/v1/traces'?{items:[],errors:[],next_cursor:null}:
+ path==='/v1/trace-credentials'?{items:[],errors:[]}:
+ path==='/v1/inference/trace-delivery'?{}:
  path==='/v1/data/workspace'?{tenant:'synthetic',errors:[],artifacts:[]}:[]);
 let route=async path=>normal(path);
 const fetch=async(path,options)=>{calls.push({path,options});return route(path,options);};
@@ -195,6 +203,24 @@ def test_api_never_retries_writes_or_exposes_malformed_response_content():
  route=async()=>response(200,{});
  await assert.rejects(api('/v1/export',{blob:true}),
    e=>e.retryableRead&&!e.message.includes('PRIVATE'));
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+
+
+def test_late_workspace_response_preserves_a_newer_inbox_read():
+    run(r"""
+(async()=>{
+ state.token='synthetic-token';let resolveOld,reads=0;
+ const snapshot=id=>({items:[{id,project:'synthetic',status:'metadata_only',
+   body:{workflow:'test'}}],
+   errors:[],next_cursor:null});
+ route=path=>path==='/v1/traces'&&++reads===1?new Promise(r=>resolveOld=r):
+   path==='/v1/traces'?response(200,snapshot('current')):normal(path);
+ const old=refresh();while(!resolveOld)await Promise.resolve();
+ await refreshTraceData();assert.equal(state.traces.items[0].id,'current');
+ resolveOld(response(200,snapshot('obsolete')));await old;
+ assert.equal(state.traces.items[0].id,'current');
+ assert.equal(state.workspace.tenant,'synthetic');
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """)
 

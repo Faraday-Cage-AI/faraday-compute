@@ -1,50 +1,43 @@
 "use strict";
 
-function traceRetentionRequest() {
-  return api("/v1/traces/retention").catch(() => ({
+function traceRetentionRequest(options = {}) {
+  return api("/v1/traces/retention", options).catch(() => ({
     state: "unavailable",
     inbox: null,
     last_cleanup: null,
   }));
 }
 
-async function refreshTraceData() {
-  const epoch = state.epoch;
-  const retention = traceRetentionRequest();
+async function refreshTraceData({current = () => true, timeoutMs = 10000} = {}) {
+  const read = beginTraceRead();
+  // A fast failure must not start a retry while the other reads are pending.
+  const results = await Promise.allSettled([
+    api("/v1/traces", {timeoutMs}),
+    api("/v1/inference/trace-delivery", {timeoutMs}),
+    api("/v1/trace-credentials", {timeoutMs}),
+    traceRetentionRequest({timeoutMs}),
+  ]);
+  const failures = results.filter(result => result.status === "rejected");
+  const failure = failures.find(result => result.reason.status === 401) ||
+    failures.find(result => result.reason.status === 403) || failures[0];
+  if (failure) {
+    if (currentTraceRead(read) && current()) {
+      state.traceRetention = results[3].value;
+      renderTraceSnapshot();
+    }
+    throw failure.reason;
+  }
   const [traces, traceDelivery, traceCredentials, traceRetention] =
-    await Promise.all([
-      api("/v1/traces"),
-      api("/v1/inference/trace-delivery"),
-      api("/v1/trace-credentials"),
-      retention,
-    ]).catch(async (error) => {
-      const health = await retention;
-      if (epoch === state.epoch) {
-        state.traceRetention = health;
-        render();
-      }
-      throw error;
-    });
-  if (epoch !== state.epoch) return;
-  Object.assign(state, {
+    results.map(result => result.value);
+  if (!current()) return false;
+  if (!applyTraceRead(read, {
     traces,
     traceDelivery,
     traceCredentials,
     traceRetention,
-  });
-  if (["traces", "developer"].includes(state.page)) {
-    const field = document.querySelector('#main input[type="search"]');
-    const focused = field && document.activeElement === field;
-    const selection = focused
-      ? [field.selectionStart, field.selectionEnd]
-      : null;
-    render();
-    if (focused) {
-      const next = document.querySelector('#main input[type="search"]');
-      next?.focus();
-      next?.setSelectionRange(...selection);
-    }
-  }
+  })) return false;
+  renderTraceSnapshot();
+  return true;
 }
 
 function traceTable() {
@@ -79,7 +72,7 @@ function tracesPage() {
       "Keep useful examples. Decide what your models should learn.",
       button("Record a trace", "trace-record", "", "primary") +
         button("Try an example", "trace-example"),
-    ) +
+    ) + traceLivePanel() +
     (["attention", "stopped", "unavailable"].includes(
       state.traceRetention?.state,
     )
@@ -92,7 +85,7 @@ function tracesPage() {
     `<div class="stats trace-stats">${stat("Needs review", state.traces.items.filter((r) => r.status === "pending" && !r.comparison).length, "Captured, not approved", "reviews")}${stat("Approved", state.traces.items.filter((r) => r.status === "approved" && !r.comparison).length, "Reviewed answers", "evals")}${stat("Metadata only", state.traces.items.filter((r) => r.status === "metadata_only").length, "No request or response content", "data")}</div>` +
     panel(
       "Recorded work",
-      `<div class="trace-filter">${filterControl("Filter by operation, workflow or project")}</div><div id="filtered-table">${traceTable()}</div>` +
+      `<div class="trace-filter">${filterControl("Filter by operation, workflow or project")}<p class="hint">Search and counts cover the loaded traces${state.traces.next_cursor ? "; older records are available below" : ""}.</p></div><div id="filtered-table">${traceTable()}</div>` +
         (state.traces.next_cursor
           ? button("Load more traces", "trace-more")
           : ""),
@@ -872,6 +865,7 @@ function exportTraces() {
 
 async function traceAction(action, b) {
   if (!requireConnection()) return;
+  if (action === "trace-live-toggle") return toggleTraceWatch();
   if (action === "trace-related") return showTraceRelated(b.dataset.id);
   if (action === "trace-linked-help") return showTraceLinkedGuide();
   if (action.startsWith("trace-otel-")) return traceOtelAction(action, b);
@@ -922,15 +916,7 @@ async function traceAction(action, b) {
   if (action === "trace-more" && state.traces.next_cursor) {
     b.disabled = true;
     try {
-      const next = await api(`/v1/traces?after=${state.traces.next_cursor}`);
-      const items = new Map(
-        [...state.traces.items, ...next.items].map((r) => [r.id, r]),
-      );
-      state.traces = {
-        items: [...items.values()],
-        next_cursor: next.next_cursor,
-      };
-      render();
+      await loadMoreTraces();
     } finally {
       b.disabled = false;
     }

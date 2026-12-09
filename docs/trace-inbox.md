@@ -118,6 +118,28 @@ downloads or trained models. See [comparison recording](workflow-environments.md
 as `?after=CURSOR`. Detail endpoints contain consented content; lists do not.
 All routes require authentication and return `Cache-Control: no-store`.
 
+Studio checks the latest inbox page, delivery, credential and retention summaries
+every ten seconds while the inbox is visible. Sidebar and browser-history navigation
+check again. The last-check time distinguishes the loaded snapshot from a current
+read. Filters, search selection and open reviews are preserved. Search and counts
+cover the loaded records, not a server-wide total.
+
+Updates pause during a dialog, while hidden or offline, and when you choose
+**Pause updates** or **Load more traces**. Browsing older pages preserves your place;
+**Back to latest** explicitly replaces that history view with the newest page.
+Closing a review or returning to the tab resumes checks unless you paused them or
+are browsing history. Open trace details and edited answers are not rewritten by a
+background read; reopen a detail to retrieve its latest state before review.
+
+Temporary failures retain the last snapshot and retry after 2, 5, 15 and 30 seconds,
+then show **Updates stopped** until explicit retry or a new visit. Permission errors
+are not automatically retried; rejected authentication clears the session's records.
+Each metadata read has a ten-second timeout, with no next poll until it settles.
+Navigation, disconnect and newer reads invalidate old responses. Already-started
+HTTP reads can finish, but their stale results are ignored. These checks never
+repeat capture, review, training, inference, or any other write, and cannot prove
+that every application event was delivered.
+
 | Route | Effect |
 | --- | --- |
 | `POST /v1/trace-outcomes` | Append a permitted later result, up to 16 KiB |

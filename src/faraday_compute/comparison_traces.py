@@ -144,7 +144,8 @@ def inspect(db, body):
 
 def captured_trace(db, request_id):
     """Return a link to host-captured evidence, never prompts, answers or a delivery claim."""
-    if not _exists(db, "traces"):
+    # Background capture can still be initializing the audit table on the first read.
+    if not _exists(db, "traces") or not _exists(db, "trace_events"):
         return None
     rows = db.execute(
         "SELECT t.id,t.status,t.expires_at FROM traces t JOIN trace_events e "
