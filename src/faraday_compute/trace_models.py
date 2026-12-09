@@ -66,14 +66,17 @@ class TraceCapture(TracePolicy):
     client_redactions: int = Field(default=0, ge=0, le=100_000)
     content: TraceContent | None = None
     context: TraceContext | None = None
+    operation: Annotated[str | None, Field(min_length=1, max_length=160)] = None
 
     @model_serializer(mode="wrap")
     def preserve_legacy_payload(self, handler):
-        # Old stored records and queued bytes have no context key. Do not change
+        # Old stored records and queued bytes lack context/operation. Do not change
         # their canonical digest when an older SDK retries after this upgrade.
         value = handler(self)
         if value.get("context") is None:
             value.pop("context", None)
+        if value.get("operation") is None:
+            value.pop("operation", None)
         return value
 
     @model_validator(mode="after")

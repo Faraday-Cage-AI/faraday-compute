@@ -1697,8 +1697,17 @@ dialog::backdrop {
 .trace-handoff { display: grid; grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1fr); align-items: center; gap: 16px; margin: 24px 0; }
 .trace-handoff section { align-self: stretch; min-width: 0; padding: 18px; background: #f4f6f1; border: 1px solid var(--border); border-radius: 10px; }
 .trace-handoff p { color: var(--muted); font-size: 13px; }
+.trace-otel-lead { font-size: 17px; color: var(--muted); line-height: 1.6; }
+.trace-otel-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; margin: 18px 0; }
+.trace-otel-fields label { display: flex; flex-direction: column; gap: 8px; min-width: 0; font-size: 13px; }
+.trace-otel-fields small { color: var(--muted); line-height: 1.5; font-weight: normal; }
+.trace-otel-fields input, .trace-otel-fields textarea { width: 100%; font-family: ui-monospace, monospace; }
+.trace-otel-notes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; border-top: 1px solid var(--border); margin-top: 24px; padding-top: 12px; }
+.trace-otel-notes p { font-size: 12px; line-height: 1.6; color: var(--muted); }
+.trace-otel-notes strong { display: block; color: #20232b; margin-bottom: 5px; }
 .trace-handoff .code { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 @media (max-width: 640px) {
+  .trace-otel-fields, .trace-otel-notes { grid-template-columns: minmax(0, 1fr); }
   .trace-link-card, .trace-linked-summary { align-items: flex-start; flex-direction: column; padding: 16px; }
   .trace-handoff { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .trace-handoff > span { transform: rotate(90deg); justify-self: center; }

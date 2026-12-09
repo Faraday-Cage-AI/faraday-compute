@@ -42,6 +42,9 @@ adds bounded background delivery for sync, async and streaming code.
 Use **Add application** to issue an expiring, write-only credential for one workload,
 with capture limits, explicit content permissions and revocation.
 [Application access and network setup](docs/application-access.md).
+Already use OpenTelemetry? The optional [Python span exporter](docs/opentelemetry.md)
+selects existing operations and preserves parent links. Studio provides editable
+setup with timing-only capture by default and explicit consent for selected text.
 [Capture API, CLI and retention boundaries](docs/trace-inbox.md).
 
 The running operator automatically clears expired trace content. Studio's Retention
