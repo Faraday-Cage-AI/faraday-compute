@@ -3,7 +3,7 @@
 import json
 from typing import Annotated, Literal
 
-from pydantic import ConfigDict, Field, JsonValue, model_validator
+from pydantic import ConfigDict, Field, JsonValue, StrictBool, model_validator
 
 from .environment_runtime import parse_action
 from .learning_models import Contract, Name
@@ -80,11 +80,16 @@ class ChatMessage(Contract):
         return body
 
 
+class StreamOptions(Contract):
+    include_usage: StrictBool = False
+
+
 class ChatRequest(Contract):
     model: Name
     messages: Annotated[list[ChatMessage], Field(min_length=1, max_length=20)]
     max_tokens: Annotated[int | None, Field(ge=1, le=8192)] = None
-    stream: Literal[False] = False
+    stream: StrictBool = False
+    stream_options: StreamOptions | None = None
     tools: Annotated[list[ToolDefinition] | None, Field(min_length=1, max_length=16)] = None
     tool_choice: Literal["auto"] | None = None
     parallel_tool_calls: Literal[False] | None = None
@@ -102,6 +107,12 @@ class ChatRequest(Contract):
 
     @model_validator(mode="after")
     def bounded_conversation(self):
+        if self.stream_options is not None and not self.stream:
+            raise ValueError("Stream options require streaming")
+        if self.stream and (
+            self.tools or any(m.tool_calls or m.role == "tool" for m in self.messages)
+        ):
+            raise ValueError("Streaming accepts text conversations; use non-streaming for tools")
         if self.input_characters() > 128000:
             raise ValueError("Start a new conversation or shorten the messages and tools")
         if any(m.role == "system" for m in self.messages[1:]):

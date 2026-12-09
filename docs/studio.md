@@ -143,7 +143,8 @@ on narrow screens. The logo and favicon use the existing Faraday website's `logo
 | Provider configuration | Evaluations or Developer tools → Set up model providers | Download a validated config; no credential values or provider requests |
 | Running a multi-endpoint comparison | CLI preview and approved command from a lesson-set detail | Execution and credentials remain on the host; refresh to see results |
 | Endpoint load tests | Evaluations → Load tests → View results / Download results | CLI execution; stopped and incomplete runs stay inspectable; never release evidence |
-| Interactive inference | Inference → Add endpoint → attach budget → select model → Send | AWS-first setup; CLI registration; bounded text requests with tab-only conversations |
+| Interactive inference | Inference → Add endpoint → attach budget → select model → Send | AWS-first setup; CLI registration; bounded text requests, live streaming/Stop and tab-only conversations |
+| Interrupted replies | Check request → Allow a new request | Keep partial text separate, inspect the original ID, then explicitly choose another paid attempt; no automatic retries |
 | Inference budgets | Inference → Budgets → Create / Attach / Review | Shared local USD allowance, retained holds and recorded charges; no AWS invoice cap |
 | Charge reconciliation | Review budget → Requests with held funds → request → Reconcile charge | Explicit evidence and revision check; no release on estimates; pause/resume retains accounting |
 | Inference usage | Recent requests → record detail | Metadata only; missing usage and cost stay unknown; failed attempts consume allowance |

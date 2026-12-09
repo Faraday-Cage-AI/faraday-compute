@@ -13,6 +13,7 @@ from .inference_budget import BudgetLedger
 from .inference_credentials import InferenceCredentials
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceError
 from .inference_recovery import InferenceRecovery, RunnerActive
+from .inference_stream import InferenceStreams
 from .inference_traces import InferenceTraces
 from .learning import LearningService
 from .portability import CompletionSettings, HTTPCompleter
@@ -40,8 +41,10 @@ class InferenceService:
         self.traces = InferenceTraces(settings)
         self.recovery = InferenceRecovery(self)
         self.credentials = InferenceCredentials(self, settings.tenant)
+        self.streams = InferenceStreams(self)
 
     def close(self):
+        self.streams.close()
         return self.traces.client.close()
 
     def register(self, endpoint: InferenceEndpoint) -> dict:
@@ -266,6 +269,8 @@ class InferenceService:
     def complete(
         self, request: ChatRequest, request_id: str | None = None, *, parent=None, application=None
     ) -> dict:
+        if request.stream:
+            raise InferenceError(422, "Use the streaming response path for this request")
         request_id = str(uuid.UUID(request_id)) if request_id else str(uuid.uuid4())
         if application:
             request = self.credentials.prepare(application, request)
@@ -284,6 +289,11 @@ class InferenceService:
             ) from None
 
     def _complete_guarded(self, request, request_id, parent, application=None):
+        endpoint, complete = self._prepare(request, request_id, application)
+        with self.traces.capture(endpoint, request, request_id, parent=parent) as trace:
+            return self._dispatch(endpoint, request, request_id, complete, trace)
+
+    def _prepare(self, request, request_id, application=None):
         try:
             preview = self.preview(request)
             endpoint = InferenceEndpoint.model_validate(preview["endpoint"]["config"])
@@ -312,8 +322,7 @@ class InferenceService:
             # can still have a ledger record; readers must prefer that evidence.
             error.before_reservation = True
             raise
-        with self.traces.capture(endpoint, request, request_id, parent=parent) as trace:
-            return self._dispatch(endpoint, request, request_id, complete, trace)
+        return endpoint, complete
 
     def _dispatch(self, endpoint, request, request_id, complete, trace):
         started = time.perf_counter()
@@ -350,6 +359,9 @@ class InferenceService:
                 request_id,
                 code=failure_code,
             ) from None
+        return self._finish(endpoint, request_id, response, trace, started)
+
+    def _finish(self, endpoint, request_id, response, trace, started, **extra):
         self.traces.response(trace, response)
         usage = (
             {
@@ -376,6 +388,7 @@ class InferenceService:
             finish_reason=response.finish_reason,
             provider_request_id=response.request_id,
             response_model=response.response_model,
+            **extra,
         )
         return {
             "id": request_id,

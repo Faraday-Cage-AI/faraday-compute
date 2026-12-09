@@ -6,6 +6,11 @@ function newInferenceState() {
     messages: [],
     draft: "",
     pending: false,
+    stream: true,
+    controller: null,
+    partial: null,
+    interrupted: null,
+    stopRequested: false,
     error: "",
     requestId: "",
     sample: false,
@@ -30,7 +35,7 @@ function inferenceCost(value) {
   return value == null ? "Unknown" : `$${value.toFixed(6)}`;
 }
 function inferenceMetrics(record) {
-  return `<div class="inference-metrics"><span>${record.elapsed_ms == null ? "Time unknown" : `${(record.elapsed_ms / 1000).toFixed(2)} s`}</span><span>${record.usage == null ? "Usage unknown" : `${record.usage.prompt_tokens} in · ${record.usage.completion_tokens} out`}</span><span>Token estimate ${inferenceCost(record.estimated_token_cost_usd)}</span></div>`;
+  return `<div class="inference-metrics">${record.streaming ? `<span>${record.time_to_first_token_ms == null ? "First text unknown" : `First text ${(record.time_to_first_token_ms / 1000).toFixed(2)} s`}</span>` : ""}<span>${record.elapsed_ms == null ? "Time unknown" : `${(record.elapsed_ms / 1000).toFixed(2)} s total`}</span><span>${record.usage == null ? "Usage unknown" : `${record.usage.prompt_tokens} in · ${record.usage.completion_tokens} out`}</span><span>Token estimate ${inferenceCost(record.estimated_token_cost_usd)}</span></div>`;
 }
 function inferenceMessage(message) {
   return `<article class="chat-message ${message.role}"><div class="chat-author">${message.role === "user" ? "You" : "Model"}</div><div class="chat-text">${esc(message.content)}</div>${message.record ? inferenceMetrics(message.record) : ""}${message.record?.finish_reason === "length" ? '<p class="hint">Output reached the token limit and may be incomplete.</p>' : ""}</article>`;
@@ -47,6 +52,8 @@ function inferenceCaptureDetails(config) {
 }
 function inferenceBlocked(endpoint) {
   if (!endpoint) return "Add an endpoint to send your first request.";
+  if (state.inference.interrupted && !state.inference.interrupted.reviewed)
+    return "Check the interrupted request before starting a new attempt.";
   if (!endpoint.enabled)
     return "This endpoint is disabled. Ask the operator to enable it.";
   if (endpoint.credential_configured === false)
@@ -99,7 +106,11 @@ function inferencePage() {
   const selector = `<label class="inference-selector">Model<select id="inference-model" ${chat.pending ? "disabled" : ""}><option value="" ${endpoint ? "disabled" : "selected"}>Choose an endpoint</option>${state.endpoints.map((e) => `<option value="${esc(e.config.name)}" ${e.config.name === chat.model ? "selected" : ""}>${esc(e.config.name)}${e.enabled ? "" : " · Disabled"}</option>`).join("")}</select></label>`;
   const welcome = `<div class="chat-welcome"><span class="chat-mark">${icon("inference")}</span><h2>${endpoint ? "What do you want to try?" : "Your model. One place to use it."}</h2><p>${endpoint ? "Send a prompt, refine the answer, then use the same endpoint in your application." : "Start with Amazon Bedrock or a model endpoint in your AWS VPC."}</p><div class="button-row">${endpoint ? button("Summarize a work order", "inference-prompt", 'data-prompt="work"') + button("Explain a function", "inference-prompt", 'data-prompt="code"') : button("Add endpoint", "inference-setup", "", "primary") + button("See a sample", "inference-sample")}</div></div>`;
   const sample = `<div class="sample-note">${badge("Simulated", "purple")} Fixed text preview. No model was called.</div>${inferenceMessage({ role: "user", content: "Summarize this work order: Replace the worn belt on line 2. Parts arrive Friday. Keep the line stopped until maintenance clears it." })}${inferenceMessage({ role: "assistant", content: "Line 2 is stopped pending a belt replacement. Parts arrive Friday. Maintenance must clear the line before it restarts." })}<div class="panel-body">${button("Use an endpoint", "inference-new", "", "primary")}</div>`;
-  const composer = `<form id="inference-form" class="chat-composer"><label for="inference-prompt" class="sr-only">Message</label><textarea id="inference-prompt" name="prompt" rows="3" required maxlength="${config?.limits.max_input_chars || 16000}" placeholder="Write a message…" ${chat.pending || !endpoint ? "disabled" : ""}>${esc(chat.draft)}</textarea><div class="composer-bottom"><span class="hint">${chat.pending ? "Waiting for the endpoint…" : "⌘ / Ctrl + Enter to send"}</span><button class="primary" type="submit" ${chat.pending || blocked ? "disabled" : ""}>${chat.pending ? "Sending…" : `Send ${icon("arrow")}`}</button></div>${blocked ? `<p class="hint">${esc(blocked)}</p>` : ""}</form>`;
+  const composer = `<form id="inference-form" class="chat-composer"><label for="inference-prompt" class="sr-only">Message</label><textarea id="inference-prompt" name="prompt" rows="3" required maxlength="${config?.limits.max_input_chars || 16000}" placeholder="Write a message…" ${chat.pending || !endpoint ? "disabled" : ""}>${esc(chat.draft)}</textarea><div class="composer-bottom"><span class="hint">${chat.pending ? "No automatic retries" : "⌘ / Ctrl + Enter to send"}</span>${chat.pending && chat.stream ? button("Stop stream", "inference-stop", `type="button" ${chat.stopRequested ? "disabled" : ""}`, "secondary") : `<button class="primary" type="submit" ${chat.pending || blocked ? "disabled" : ""}>${chat.pending ? "Sending…" : `${chat.interrupted?.reviewed ? "Send new request" : "Send"} ${icon("arrow")}`}</button>`}</div>${blocked ? `<p class="hint">${esc(blocked)}</p>` : ""}</form>`;
+  const interrupted = chat.interrupted
+    ? `<div class="interrupted-reply">${badge("Partial reply", "warn")}${inferenceMessage({role: "user", content: chat.interrupted.prompt})}${chat.interrupted.content ? inferenceMessage({role: "assistant", content: chat.interrupted.content}) : '<p class="hint">No reply text was received.</p>'}<p class="hint">This attempt did not finish in the browser. Partial text is not included in your next conversation.</p></div>` : "";
+  const pending = chat.pending
+    ? `${inferenceMessage({role: "user", content: chat.draft})}<article class="chat-message assistant"><div class="chat-author">Model</div><p id="inference-stream-status" class="chat-wait" role="status">${chat.partial?.content ? "Receiving reply…" : "Waiting for the model…"}</p><div id="inference-stream-text" class="chat-text">${esc(chat.partial?.content || "")}</div></article>` : "";
   const error = chat.error
     ? `<div class="inference-error" role="alert"><strong>Request needs attention</strong><p>${esc(chat.error)}</p>${chat.requestId ? `<span class="mono">${esc(chat.requestId)}</span><div>${button("Check request", "inference-check", "", "text-button")}</div>` : ""}</div>`
     : "";
@@ -120,7 +131,7 @@ function inferencePage() {
     ) +
     inferenceBudgetCard(endpoint) +
     awsReadinessCard(endpoint) +
-    `<div class="inference-layout"><section class="panel chat-panel" aria-label="Conversation"><div class="chat-toolbar">${selector}${button("New chat", "inference-new", chat.pending ? "disabled" : "", "text-button")}</div><div class="chat-scroll" aria-live="polite" aria-busy="${chat.pending}">${chat.sample ? sample : chat.messages.length ? chat.messages.map(inferenceMessage).join("") : welcome}${chat.pending ? `<article class="chat-message user"><div class="chat-author">You</div><div class="chat-text">${esc(chat.draft)}</div></article><p class="chat-wait" role="status">Waiting for the model. This request will not be retried automatically.</p>` : ""}</div>${error}${chat.sample ? "" : composer}<p class="chat-privacy">Conversation is sent to the selected endpoint. ${config?.trace?.consent ? `The operator also captures ${esc(config.trace.consent.fields.join(", "))} for ${config.trace.consent.retention_days} ${config.trace.consent.retention_days === 1 ? "day" : "days"} under its configured permission policy.` : "Faraday keeps request metadata; prompts and replies stay in this tab."} Reload or disconnect to clear the tab. The provider’s retention rules still apply.</p></section><aside class="panel endpoint-panel"><div class="panel-head"><h3>${config ? "Endpoint details" : "Start with a model"}</h3></div><div class="panel-body">${controls}</div></aside></div>` +
+    `<div class="inference-layout"><section class="panel chat-panel" aria-label="Conversation"><div class="chat-toolbar">${selector}<label class="inference-mode"><input id="inference-streaming" type="checkbox" ${chat.stream ? "checked" : ""} ${chat.pending ? "disabled" : ""} /> Stream reply</label>${button("New chat", "inference-new", chat.pending ? "disabled" : "", "text-button")}</div><div class="chat-scroll" aria-live="polite" aria-busy="${chat.pending}">${chat.sample ? sample : chat.messages.length ? chat.messages.map(inferenceMessage).join("") : chat.pending || chat.interrupted ? "" : welcome}${interrupted}${pending}</div>${error}${chat.sample ? "" : composer}<p class="chat-privacy">Conversation is sent to the selected endpoint. ${config?.trace?.consent ? `The operator also captures ${esc(config.trace.consent.fields.join(", "))} for ${config.trace.consent.retention_days} ${config.trace.consent.retention_days === 1 ? "day" : "days"} under its configured permission policy.` : "Faraday keeps request metadata; prompts and replies stay in this tab."} Reload or disconnect to clear the tab. The provider’s retention rules still apply.</p></section><aside class="panel endpoint-panel"><div class="panel-head"><h3>${config ? "Endpoint details" : "Start with a model"}</h3></div><div class="panel-body">${controls}</div></aside></div>` +
     panel(
       "Recent requests",
       rows.length
@@ -128,7 +139,7 @@ function inferencePage() {
         : '<div class="panel-body"><p class="muted">No requests yet. This history contains metadata. Opt-in content appears in the trace inbox.</p></div>',
       button("Refresh", "inference-refresh", "", "text-button"),
     ) +
-    '<p class="inline-note">Latest 10 matching records from the last 50 requests. This chat is text-only. Native tool calls are available in workflow comparisons and the API. Streaming is not enabled.</p>'
+    '<p class="inline-note">Latest 10 matching records from the last 50 requests. This chat is text-only. Native tool calls are available in workflow comparisons and the API. Streaming needs support from the selected model. Turn it off before sending to use a non-streaming endpoint. Stopping closes this stream; it does not guarantee provider cancellation or a refund.</p>'
   );
 }
 async function refreshInference() {
@@ -151,6 +162,9 @@ function resetInferenceConversation(model = state.inference.model) {
     error: "",
     requestId: "",
     sample: false,
+    partial: null,
+    interrupted: null,
+    stopRequested: false,
   });
   render();
 }
@@ -190,36 +204,64 @@ async function sendInference(event) {
   chat.pending = true;
   chat.error = "";
   chat.requestId = crypto.randomUUID();
+  chat.partial = {content: ""};
+  chat.interrupted = null;
+  chat.stopRequested = false;
+  chat.controller = new AbortController();
   render();
   try {
     const result = await api("/v1/chat/completions", {
       method: "POST",
+      raw: chat.stream,
+      signal: chat.controller.signal,
       headers: { "Idempotency-Key": chat.requestId },
       timeoutMs:
         (endpoint.config.limits.timeout_seconds +
           (endpoint.config.aws ? 65 : 5)) *
         1000,
-      body: JSON.stringify({ model: chat.model, messages }),
+      body: JSON.stringify({ model: chat.model, messages, stream: chat.stream,
+        ...(chat.stream ? {stream_options: {include_usage: true}} : {}) }),
     });
+    if (epoch !== state.epoch) return;
+    let answer, record;
+    if (chat.stream) {
+      const streamed = await readInferenceStream(result, chat.requestId, chat.model, text => {
+        chat.partial.content = text;
+        queueInferencePaint();
+      }, () => epoch === state.epoch);
+      answer = streamed.message;
+      record = streamed.record;
+    } else {
+      answer = result.choices[0].message;
+      record = result.faraday;
+    }
     if (epoch !== state.epoch) return;
     chat.messages.push(
       { role: "user", content },
-      { ...result.choices[0].message, record: result.faraday },
+      { ...answer, record },
     );
     chat.draft = "";
   } catch (error) {
     if (epoch !== state.epoch) return;
-    chat.error = error.message;
+    chat.error = chat.stopRequested
+      ? "Stream stopped. The provider may still finish or charge for this request. Check its outcome before another attempt."
+      : error.message;
+    if (chat.stopRequested || !error.status || error.status >= 500) {
+      chat.interrupted = {requestId: chat.requestId, prompt: content,
+        content: chat.partial?.content || "", reviewed: false};
+    }
   } finally {
     if (epoch === state.epoch) {
+      cancelInferencePaint();
       chat.pending = false;
+      chat.controller = null;
       try {
         await refreshInference();
       } catch {
         chat.error ||=
           "Response received, but usage could not refresh. Check recent requests before sending again.";
       }
-      if (epoch === state.epoch) {
+      if (epoch === state.epoch && state.page === "inference") {
         render();
         const scroll = $(".chat-scroll");
         if (scroll) scroll.scrollTop = scroll.scrollHeight;
@@ -234,6 +276,18 @@ function inferenceCode() {
     `<h3>From an application</h3><p>Create a scoped inference credential for the service. Choose its models, expiry and allowance, then copy the access check and request example.</p><div class="button-row">${button("Application access", "inference-access-list", "", "primary")}</div><p class="hint">The application can read its own request status; it cannot manage the workspace. Existing trace credentials cannot call models. Company browser sign-in and machine network access are separate.</p><h3>On the operator host</h3><pre class="code">${esc(`uv run faraday inference ask ${model} --input-file prompt.txt --dry-run\nuv run faraday inference ask ${model} --input-file prompt.txt\nuv run faraday inference requests`)}</pre><p class="hint">The first command previews the destination without a model call. The second sends the request and can incur provider charges. No automatic retries.</p>`);
 }
 async function inferenceAction(action, element) {
+  if (action === "inference-stop" && state.inference.pending) {
+    state.inference.stopRequested = true;
+    state.inference.controller?.abort();
+    element.disabled = true;
+    element.textContent = "Stopping…";
+  }
+  if (action === "inference-retry-reviewed" && state.inference.interrupted) {
+    state.inference.interrupted.reviewed = true;
+    $("#detail-dialog").close();
+    render();
+    $("#inference-prompt")?.focus();
+  }
   if (action.startsWith("inference-access-")) return inferenceAccessAction(action, element);
   await inferenceBudgetAction(action, element);
   if (action === "inference-aws-check") {
@@ -295,11 +349,23 @@ async function inferenceAction(action, element) {
       action === "inference-check"
         ? state.inference.requestId
         : element.dataset.id;
-    const record = await api(`/v1/inference/requests/${id}`);
+    let record;
+    try { record = await api(`/v1/inference/requests/${id}`); }
+    catch (error) {
+      if (error.status !== 404 || state.inference.interrupted?.requestId !== id) throw error;
+      showDetail("Request not recorded", "CHECKED THIS INSTANCE",
+        `<p>No record is available for ${esc(id)}. This check cannot rule out a request still arriving or a provider charge. A new attempt uses a new ID and can incur another charge.</p>${button("Allow a new request", "inference-retry-reviewed")}`);
+      return;
+    }
+    // Stop can race the worker's final ledger write. Refresh the allowance after
+    // reading the outcome so a completed stop does not leave a stale busy state.
+    await refreshInference();
+    const retry = state.inference.interrupted?.requestId === id && record.status !== "pending"
+      ? `<p>A new request can incur another charge. The partial reply is kept only in this tab and is not added to the conversation sent to the model.</p>${button("Allow a new request", "inference-retry-reviewed")}` : "";
     showDetail(
       `Request ${short(id)}`,
       "Metadata only",
-      `${comparisonReturn(element.dataset.runId)}${badge(record.status)}${inferenceMetrics(record)}<p>Conversation text is not stored. A completed record cannot replay a lost answer. Pending calls need operator review if the runner has stopped.</p>${inferenceChargeDetails(record, element.dataset.runId)}${rawDetails(record, "Request metadata")}`,
+      `${comparisonReturn(element.dataset.runId)}${badge(record.status)}${inferenceMetrics(record)}<p>Conversation text is not stored. A completed record cannot replay a lost answer. Pending calls need operator review if the runner has stopped.</p>${record.status === "pending" ? button("Check again", "inference-record", `data-id="${esc(id)}"`) : ""}${retry}${inferenceChargeDetails(record, element.dataset.runId)}${rawDetails(record, "Request metadata")}`,
     );
   }
   if (action === "inference-download" && state.inference.configuration)
@@ -740,6 +806,8 @@ document.addEventListener("input", (event) => {
     );
 });
 document.addEventListener("change", (event) => {
+  if (event.target.id === "inference-streaming" && !state.inference.pending)
+    state.inference.stream = event.target.checked;
   if (event.target.id === "inference-model")
     resetInferenceConversation(event.target.value);
   if (event.target.closest("#action-form")?.dataset.inferenceSetup === "true")

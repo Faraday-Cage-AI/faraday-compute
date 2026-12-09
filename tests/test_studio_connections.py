@@ -7,6 +7,7 @@ from pathlib import Path
 def run(script):
     studio = Path("src/faraday_compute/studio/studio.js").read_text()
     source = Path("src/faraday_compute/studio/studio-session.js").read_text()
+    source += Path("src/faraday_compute/studio/inference-stream.js").read_text()
     source += Path("src/faraday_compute/studio/trace-live.js").read_text()
     traces = Path("src/faraday_compute/studio/traces.js").read_text()
     source += traces[
@@ -22,8 +23,9 @@ def run(script):
     prelude = r"""
 const assert=require('node:assert/strict');
 const state={epoch:0,token:'',session:null,sessionIssue:'',connectionIssue:'',checkingSession:true,
- workspace:null,schemas:{},traceRetention:null};
-let sessionTimer,submitAction,rendered=0,nextTimer=0;
+ workspace:null,schemas:{},traceRetention:null,
+ inference:{controller:{abort(){controllerAborts++;}}}};
+let sessionTimer,submitAction,rendered=0,nextTimer=0,controllerAborts=0;
 const timers=new Map(),calls=[],elements={};
 const setTimeout=(fn,delay)=>{const id=++nextTimer;timers.set(id,{fn,delay});return id;};
 const clearTimeout=id=>timers.delete(id);
@@ -108,6 +110,7 @@ def test_disconnect_cancels_retry_and_late_session_cannot_clobber_a_new_connecti
 (async()=>{
  route=async()=>{throw Error('offline');};await connectCompanySession();
  const staleRetry=readTimers()[0][1].fn;disconnect(false);const count=calls.length;
+ assert.equal(controllerAborts,1);
  await staleRetry();assert.equal(calls.length,count);assert.equal(readTimers().length,0);
  let resolveOld,resolveNew;
  route=path=>path==='/v1/session'?new Promise(resolve=>resolveOld=resolve):normal(path);

@@ -90,7 +90,7 @@ class HTTPCompleter:
             )
         return self._openers.value
 
-    def __call__(self, target: Target, messages: list[dict], *, tools=None) -> Completion:
+    def payload(self, target, messages, tools=None):
         body = {
             "model": target.model,
             "messages": messages,
@@ -102,6 +102,10 @@ class HTTPCompleter:
             body["context_length_exceeded_behavior"] = "error"
         if tools:
             body.update(tools=tools, tool_choice="auto", parallel_tool_calls=False)
+        return body
+
+    def __call__(self, target: Target, messages: list[dict], *, tools=None) -> Completion:
+        body = self.payload(target, messages, tools)
         data = json.dumps(body).encode()
         request = urllib.request.Request(
             target.base_url + "/chat/completions",

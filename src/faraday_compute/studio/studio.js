@@ -105,7 +105,7 @@ async function api(path, options = {}) {
   if (!connected()) throw new Error("Connect to this instance first.");
   const epoch = state.epoch;
   let response;
-  const { timeoutMs = 30000, ...fetchOptions } = options;
+  const { timeoutMs = 30000, raw = false, signal, ...fetchOptions } = options;
   try {
     response = await fetch(path, {
       ...fetchOptions,
@@ -119,7 +119,7 @@ async function api(path, options = {}) {
       cache: "no-store",
       credentials: "same-origin",
       redirect: "error",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     });
   } catch {
     throw transportError(!options.method || options.method === "GET");
@@ -162,6 +162,7 @@ async function api(path, options = {}) {
       response.status >= 500 && response.status <= 599;
     throw error;
   }
+  if (raw) return response;
   let result;
   try {
     result = await (options.blob ? response.blob() : response.json());
@@ -2781,6 +2782,8 @@ $("#detail-dialog").addEventListener("close", () => {
   }
 });
 function disconnect(announce = true) {
+  state.inference.controller?.abort();
+  cancelInferencePaint();
   stopTraceWatch();
   stopCompanyConnection();
   stopEnvironmentPolling();

@@ -11,6 +11,7 @@ from .inference import InferenceService
 from .inference_budget import BudgetBinding, BudgetState, InferenceBudget, ReconcileCharge
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceSetup
 from .inference_recovery import UnknownOutcomeReview
+from .inference_stream import InferenceStreamResponse
 from .trace_context import TraceContext
 
 
@@ -204,6 +205,15 @@ def inference_router(service: InferenceService) -> APIRouter:
             if request.state.principal["method"] == "inference_credential"
             else None
         )
+        if body.stream:
+            return InferenceStreamResponse(
+                service.streams.start(
+                    body,
+                    str(idempotency_key) if idempotency_key else None,
+                    parent=TraceContext.from_headers(request.headers),
+                    application=application,
+                )
+            )
         result = service.complete(
             body,
             str(idempotency_key) if idempotency_key else None,

@@ -82,6 +82,11 @@ in Studio's **Budgets** view. Choose the model and chat, or call
 `POST /v1/chat/completions` from your application. CLI users can start with
 `uv run faraday inference ask MODEL_NAME --input-file prompt.txt --dry-run`.
 
+Studio streams text as it arrives when the selected model supports it. **Stop stream**
+keeps the partial reply visible. Check the original request before sending a new attempt;
+stopping does not guarantee provider cancellation or a refund. API clients can set
+`stream: true`; native tool calls continue to use non-streaming requests.
+
 Destinations and limits are operator-controlled. Each attempted call consumes the configured
 request allowance and holds a reviewed USD reserve until its charge is reconciled. Failed and unknown
 calls keep their holds; token estimates never release funds. The local budget is not an AWS billing cap.
