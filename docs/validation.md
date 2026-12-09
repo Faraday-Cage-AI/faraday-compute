@@ -380,3 +380,17 @@ Lint/format, JavaScript syntax, wheel/source builds and diff checks passed.
 Fine-grained authorization roles, full actor attribution and data retention remain
 open; all explicitly configured company identities receive the existing trusted
 operator role for one tenant.
+
+Live follow-up: operator revision `b39b6625a80dd950192b99e9940cb9f7272802fb`
+ran on the existing Porter cluster with one ready pod. The actual company identity
+opened Studio without an operator token and read the retained environment. A
+signed-in browser POST passed all 60 recorded-path checks without calling a model.
+The key endpoint was reachable through the configured DNS/Cloudflare-only egress.
+
+This check also found an upgrade issue: the browser retained old scripts at the
+same versioned URL even while HTML and the operator were current. The origin sent
+`no-cache`, but the observed browser asset response had a four-hour cache lifetime.
+Disabling the browser cache temporarily confirmed the stale code; normal cache
+behavior was then restored. Studio now generates asset URLs from content hashes.
+Regression checks cover all bundled assets, unchanged file sizes/timestamps across
+an upgrade, index aliases, method restrictions and static path traversal protection.

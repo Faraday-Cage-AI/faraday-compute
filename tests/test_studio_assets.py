@@ -1,0 +1,66 @@
+import hashlib
+import os
+import re
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from faraday_compute.api import create_app
+from faraday_compute.studio_assets import StudioFiles
+
+
+def test_every_bundled_asset_uses_its_content_version(settings):
+    with TestClient(create_app(settings)) as client:
+        page = client.get("/studio/")
+        references = re.findall(r'(?:src|href)="\./([^"?]+)\?v=([a-f0-9]{16})"', page.text)
+        assert {name for name, _ in references} == {
+            "studio.css",
+            "studio.js",
+            "inference.js",
+            "inference-budget.js",
+            "environments.js",
+            "faraday-logo.svg",
+        }
+        for name, digest in references:
+            response = client.get(f"/studio/{name}?v={digest}")
+            assert response.status_code == 200
+            assert hashlib.sha256(response.content).hexdigest().startswith(digest)
+        assert page.text == client.get("/studio/index.html").text
+        assert client.post("/studio/").status_code == 405
+
+
+def test_upgrade_changes_asset_url_even_when_file_size_and_timestamp_match(tmp_path):
+    (tmp_path / "index.html").write_text('<script src="./studio.js?v=4"></script>')
+    script = tmp_path / "studio.js"
+    script.write_text('console.log("old")')
+    stat = script.stat()
+
+    def client():
+        api = FastAPI()
+        api.mount("/studio", StudioFiles(tmp_path))
+        return TestClient(api)
+
+    with client() as before:
+        old = before.get("/studio/")
+        old_script = before.get("/studio/studio.js")
+    script.write_text('console.log("new")')
+    os.utime(script, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    with client() as after:
+        new = after.get("/studio/", headers={"If-None-Match": old_script.headers["etag"]})
+        assert new.status_code == 200
+        assert new.text != old.text
+        assert (tmp_path / "index.html").read_text().endswith('?v=4"></script>')
+        assert "etag" not in new.headers
+
+
+def test_versioning_preserves_static_path_protection_and_external_links(tmp_path):
+    public = tmp_path / "public"
+    public.mkdir()
+    (public / "index.html").write_text('<a href="https://example.com">Docs</a>')
+    (tmp_path / "private.txt").write_text("must-not-be-served")
+    api = FastAPI()
+    api.mount("/studio", StudioFiles(Path(public)))
+    with TestClient(api) as client:
+        assert 'href="https://example.com"' in client.get("/studio/").text
+        assert client.get("/studio/%2e%2e/private.txt").status_code == 404
