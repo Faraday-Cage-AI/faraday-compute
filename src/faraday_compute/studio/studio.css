@@ -909,6 +909,30 @@ small {
   color: var(--muted);
   margin-bottom: 5px;
 }
+.trace-build-splits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 12px;
+  margin: 20px 0;
+}
+.trace-build-splits > div {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.trace-build-splits small,
+.trace-build-splits strong,
+.trace-build-splits span {
+  display: block;
+}
+.trace-build-splits strong {
+  font-size: 28px;
+  margin: 6px 0;
+}
+.trace-build-splits span {
+  color: var(--muted);
+  font-size: 12px;
+}
 .two-col {
   display: grid;
   grid-template-columns: minmax(0, 1.6fr) minmax(270px, 1fr);

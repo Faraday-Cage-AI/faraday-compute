@@ -88,7 +88,7 @@ function tracesPage() {
     (state.traces.errors?.length
       ? `<p class="alert-box">${state.traces.errors.length} traces failed integrity checks and were excluded. Ask the operator to inspect the store.</p>`
       : "") +
-    `<section class="trace-intro"><div><span class="eyebrow">FROM WORK TO TRAINING DATA</span><h2>A recorded answer is a starting point.</h2><p>Review the request and tool results, write the right answer, then export the approved examples.</p></div><ol><li><strong>Capture</strong><span>Metadata first. Content needs permission.</span></li><li><strong>Review</strong><span>Approve a specific answer and business group.</span></li><li><strong>Export</strong><span>Prepare separate training and test sets.</span></li></ol></section>` +
+    `<section class="trace-intro"><div><span class="eyebrow">FROM WORK TO TRAINING DATA</span><h2>A recorded answer is a starting point.</h2><p>Review the request and tool results, write the right answer, then build a training and evaluation environment.</p></div><ol><li><strong>Capture</strong><span>Metadata first. Content needs permission.</span></li><li><strong>Review</strong><span>Approve a specific answer and business group.</span></li><li><strong>Build</strong><span>Prepare separate training and test sets.</span></li></ol></section>` +
     `<div class="stats trace-stats">${stat("Needs review", state.traces.items.filter((r) => r.status === "pending").length, "Captured, not approved", "reviews")}${stat("Approved", state.traces.items.filter((r) => r.status === "approved").length, "Reviewed answers", "evals")}${stat("Metadata only", state.traces.items.filter((r) => r.status === "metadata_only").length, "No request or response content", "data")}</div>` +
     panel(
       "Recorded work",
@@ -96,7 +96,7 @@ function tracesPage() {
         (state.traces.next_cursor
           ? button("Load more traces", "trace-more")
           : ""),
-      button("Export reviewed examples", "trace-export"),
+      `<div class="button-row">${button("Build environment", "trace-env-plan", "", "primary")}${button("Export examples", "trace-export")}</div>`,
       state.traces.items.length,
     ) +
     traceRetentionPanel() +
@@ -478,14 +478,173 @@ function revokeTrace() {
   );
 }
 
-function exportTraces() {
-  const approved = state.traces.items.filter(
+function approvedTraceExamples() {
+  return state.traces.items.filter(
     (r) =>
       r.status === "approved" &&
       ["training", "evaluation"].every((use) =>
         r.body.consent?.policy.allowed_uses.includes(use),
       ),
   );
+}
+
+function planTraceEnvironment(previous = {}) {
+  const approved = approvedTraceExamples();
+  if (!approved.length) {
+    notify("Approve an example with training and evaluation permission first.");
+    $("#detail-dialog").close();
+    navigate("traces");
+    return;
+  }
+  const grouped = new Map();
+  for (const record of approved) {
+    const key = json([
+      record.body.workflow,
+      record.body.evidence_kind,
+      record.body.consent.policy,
+    ]);
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push(record);
+  }
+  const groups = [...grouped.values()];
+  const initial = Math.max(
+    0,
+    groups.findIndex((group) =>
+      group.some((record) => previous.trace_ids?.includes(record.id)),
+    ),
+  );
+  const suggested = (index) =>
+    `${groups[index][0].body.workflow.slice(0, 51)}-environment`;
+  let suggestedName = suggested(initial);
+  const choices = (index, selected) => ({
+    name: "trace_ids",
+    label: "Reviewed examples · up to 100",
+    type: "choices",
+    value: selected || groups[index].slice(0, 100).map((record) => record.id),
+    options: groups[index].map((record) => ({
+      value: record.id,
+      label: `${short(record.trace_id)} · ${record.body.source_kind} · ${timestamp(record.created_at)}`,
+    })),
+  });
+  const epoch = state.epoch;
+  openForm(
+    "Build a workflow environment",
+    "Start with reviewed examples already in this workspace. Preview the split before creating a separate training and evaluation package.",
+    [
+      slugField("name", "Environment name", previous.name || suggestedName),
+      choices(initial, previous.trace_ids),
+    ],
+    "Preview environment",
+    async (value) => {
+      if (!value.trace_ids.length || value.trace_ids.length > 100)
+        throw new Error("Select between 1 and 100 reviewed examples.");
+      const plan = await post("/v1/traces/environment-plan", {
+        name: value.name,
+        trace_ids: value.trace_ids,
+      });
+      if (epoch !== state.epoch) return;
+      state.traceEnvironmentPreview = { plan, epoch, started: false };
+      showTraceEnvironmentPlan(plan);
+    },
+    {
+      extra: `<label>Reviewed workflow<select id="trace-env-workflow">${groups.map((records, index) => `<option value="${index}" ${index === initial ? "selected" : ""}>${esc(records[0].body.workflow)} · ${esc(records[0].project)} · ${records.length} reviewed · ${esc(records[0].body.consent.policy.rights_ref.slice(0, 80))}</option>`).join("")}</select></label><p class="hint">Workflows with different permissions stay separate. Up to 100 loaded examples from this workflow are selected. Adjust them below. More examples can be loaded from the Trace inbox.</p>`,
+    },
+  );
+  $("#trace-env-workflow").addEventListener("change", (event) => {
+    const index = Number(event.target.value);
+    const name = $('#action-form input[name="name"]');
+    if (name.value === suggestedName) name.value = suggested(index);
+    suggestedName = suggested(index);
+    $("#action-form fieldset").outerHTML = field(choices(index));
+  });
+}
+
+function showTraceEnvironmentPlan(plan) {
+  const labels = { train: "Training", dev: "Development", test: "Test" };
+  showDetail(
+    plan.selection.name,
+    "Environment preview",
+    `<div class="button-row">${badge(plan.evidence_kind)}<span id="trace-env-state">${badge(plan.ready ? "Ready to build" : "More groups needed", plan.ready ? "good" : "warn")}</span></div><p>${plan.task_count} reviewed example${plan.task_count === 1 ? "" : "s"}. Examples from the same business group stay together. This preview creates no files and makes no model calls.</p><div class="trace-build-splits">${Object.entries(
+      labels,
+    )
+      .map(
+        ([split, label]) =>
+          `<div><small>${label}</small><strong>${plan.counts[split]}</strong><span>${plan.group_counts[split]} business group${plan.group_counts[split] === 1 ? "" : "s"}</span></div>`,
+      )
+      .join(
+        "",
+      )}</div><p class="hint">Review sample size and workflow coverage before trusting a score. Keep the same business groups across versions.</p>${plan.blockers.length ? `<div class="alert-box" role="status">${plan.blockers.map((message) => `<p>${esc(message)}</p>`).join("")}<p>Add more reviewed work. Repeating a group or moving test cases into training does not fix coverage.</p></div>` : ""}<div class="detail-section"><h3>Permissions carried forward</h3>${kv(
+      [
+        ["Project", esc(plan.policy.project)],
+        ["Approved by", esc(plan.policy.approved_by)],
+        ["Approval reference", esc(plan.policy.rights_ref)],
+        [
+          "Permitted people or services",
+          esc(plan.policy.principals.join(", ")),
+        ],
+        ["Source eligibility ends", esc(timestamp(plan.source_expires_at))],
+        [
+          "Recorded tools",
+          esc(plan.tool_names.join(", ") || "Answer-only examples"),
+        ],
+      ],
+    )}<p class="hint">These are recorded data-use approvals, not per-person access controls.</p></div><div class="detail-section"><h3>A separate copy in this workspace</h3><p>The environment contains reviewed inputs, tool results, answers and source history. Withdrawing or expiring a trace stops new builds; it does not remove existing environments, exports or trained models.</p>${plan.ready ? '<label class="check-label"><input id="trace-env-copy" type="checkbox" />I will manage retention for this environment and its exports.</label>' : ""}<div class="button-row">${button("Edit selection", "trace-env-edit")}${plan.ready ? button("Build environment", "trace-env-build", "disabled", "primary") : ""}</div><div id="trace-env-build-result" aria-live="polite"></div><p class="hint">No cloud connection is needed. Compare models or draft SFT/RL training after the package is ready.</p></div>`,
+  );
+  $("#trace-env-copy")?.addEventListener("change", (event) => {
+    $('[data-action="trace-env-build"]').disabled = !event.target.checked;
+  });
+}
+
+async function buildTraceEnvironment(buttonElement) {
+  const preview = state.traceEnvironmentPreview;
+  if (!preview || preview.started || preview.epoch !== state.epoch)
+    throw new Error("Preview the current examples before building.");
+  if (!$("#trace-env-copy")?.checked)
+    throw new Error("Acknowledge the environment's separate retention first.");
+  preview.started = true;
+  $("#trace-env-state").innerHTML = badge("Building", "warn");
+  buttonElement.disabled = true;
+  $('[data-action="trace-env-edit"]').disabled = true;
+  $("#trace-env-copy").disabled = true;
+  $("#trace-env-build-result").innerHTML =
+    "<p>Building the reviewed environment…</p>";
+  try {
+    const environment = await post("/v1/traces/environments", {
+      ...preview.plan.selection,
+      approved_plan: preview.plan.digest,
+      acknowledge_copy: true,
+    });
+    if (preview.epoch !== state.epoch) return;
+    await refresh();
+    if (preview.epoch !== state.epoch) return;
+    state.traceEnvironmentPreview = null;
+    navigate("environments");
+    await inspectEnvironment(environment.id);
+    notify(
+      "Environment ready. Compare models or draft workflow training next.",
+    );
+  } catch (error) {
+    if (
+      preview === state.traceEnvironmentPreview &&
+      $("#trace-env-build-result")
+    ) {
+      $("#trace-env-state").innerHTML = badge("Check build status", "warn");
+      $('[data-action="trace-env-edit"]').remove();
+      buttonElement.outerHTML = button(
+        "Preview again",
+        "trace-env-edit",
+        "",
+        "primary",
+      );
+      $("#trace-env-build-result").innerHTML =
+        `<p class="alert-box">${esc(error.message)}</p><div class="button-row">${button("Check for built environment", "env-open", `data-id="${preview.plan.environment_id}"`)}</div><p class="hint">A response can fail after a package is saved. Check first; previewing and building the same selection again reuses the same package.</p>`;
+    }
+    throw error;
+  }
+}
+
+function exportTraces() {
+  const approved = approvedTraceExamples();
   if (!approved.length)
     return notify(
       "Approve an example with training and evaluation permission first.",
@@ -536,6 +695,10 @@ function exportTraces() {
 
 async function traceAction(action, b) {
   if (!requireConnection()) return;
+  if (action === "trace-env-plan") return planTraceEnvironment();
+  if (action === "trace-env-edit")
+    return planTraceEnvironment(state.traceEnvironmentPreview?.plan.selection);
+  if (action === "trace-env-build") return buildTraceEnvironment(b);
   if (action.startsWith("trace-key-")) return traceCredentialAction(action, b);
   if (action === "trace-retention-check") {
     b.disabled = true;

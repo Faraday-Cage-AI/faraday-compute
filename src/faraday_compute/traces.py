@@ -342,24 +342,36 @@ class TraceService:
             db.execute("BEGIN IMMEDIATE")
             self._expire(db)
             content = self._export_content(db, spec.name, identifiers)
-            digest = content_digest(content)
-            identifier = str(uuid.uuid5(uuid.NAMESPACE_URL, "faraday-traces:" + digest))
-            exists = db.execute("SELECT id FROM trace_exports WHERE id=?", (identifier,)).fetchone()
-            if (
-                not exists
-                and db.execute("SELECT COUNT(*) FROM trace_exports").fetchone()[0] >= MAX_EXPORTS
-            ):
-                raise Conflict(
-                    "Export capacity reached; operator maintenance is required before new exports"
-                )
-            inserted = db.execute(
-                "INSERT OR IGNORE INTO trace_exports VALUES(?,?,?,?,?)",
-                (identifier, spec.name, now(), digest, json.dumps(identifiers)),
+            result = self._register_export(db, spec, content, actor)
+        return result
+
+    @staticmethod
+    def export_receipt(spec, content):
+        digest = content_digest(content)
+        return {
+            "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "faraday-traces:" + digest)),
+            "digest": digest,
+            "trace_ids": sorted(str(i) for i in spec.trace_ids),
+        }
+
+    def _register_export(self, db, spec, content, actor):
+        receipt = self.export_receipt(spec, content)
+        exists = db.execute("SELECT id FROM trace_exports WHERE id=?", (receipt["id"],)).fetchone()
+        if (
+            not exists
+            and db.execute("SELECT COUNT(*) FROM trace_exports").fetchone()[0] >= MAX_EXPORTS
+        ):
+            raise Conflict(
+                "Export capacity reached; operator maintenance is required before new exports"
             )
-            if inserted.rowcount:
-                for trace_id in identifiers:
-                    self._event(db, trace_id, "exported", actor, {"export_id": identifier})
-        return {"id": identifier, "digest": digest, "trace_ids": identifiers}
+        inserted = db.execute(
+            "INSERT OR IGNORE INTO trace_exports VALUES(?,?,?,?,?)",
+            (receipt["id"], spec.name, now(), receipt["digest"], json.dumps(receipt["trace_ids"])),
+        )
+        if inserted.rowcount:
+            for trace_id in receipt["trace_ids"]:
+                self._event(db, trace_id, "exported", actor, {"export_id": receipt["id"]})
+        return receipt
 
     def download(self, identifier):
         with self.store.connection() as db:

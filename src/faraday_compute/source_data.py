@@ -89,7 +89,8 @@ class SourceStore:
                 raise ValueError("Artifact file integrity check failed")
         return manifest
 
-    def _write(self, kind: str, metadata: dict, files: dict[str, bytes]) -> dict:
+    @staticmethod
+    def manifest(kind: str, metadata: dict, files: dict[str, bytes]) -> dict:
         if sum(map(len, files.values())) > MAX_PACKAGE_BYTES:
             raise ValueError("Artifact exceeds 128 MiB; use a smaller input")
         payload = {
@@ -99,7 +100,11 @@ class SourceStore:
             "files": {name: sha(data) for name, data in sorted(files.items())},
         }
         identifier = sha(encode(payload))
-        manifest = {"id": identifier, **payload}
+        return {"id": identifier, **payload}
+
+    def _write(self, kind: str, metadata: dict, files: dict[str, bytes]) -> dict:
+        manifest = self.manifest(kind, metadata, files)
+        identifier = manifest["id"]
         folder = self._folder(kind, identifier)
         if folder.exists():
             return self.load(kind, identifier)

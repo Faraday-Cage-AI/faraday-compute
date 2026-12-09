@@ -3,7 +3,7 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from .environment_models import RecordedCall, Text
 from .learning_models import Contract, Digest, Name
@@ -104,3 +104,15 @@ class TraceExport(Contract):
         if len(set(self.trace_ids)) != len(self.trace_ids):
             raise ValueError("Select each trace once")
         return self
+
+
+class TraceEnvironmentBuild(TraceExport):
+    approved_plan: Digest
+    acknowledge_copy: Literal[True]
+
+    @field_validator("acknowledge_copy", mode="before")
+    @classmethod
+    def explicit_copy(cls, value):
+        if value is not True:
+            raise ValueError("Acknowledge the environment's separate retention before building")
+        return value
