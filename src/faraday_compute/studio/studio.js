@@ -80,6 +80,8 @@ const state = {
   providerConfiguration: null,
   providerDraft: null,
   schemas: {},
+  apiPaths: {},
+  apiExample: null,
   selected: null,
   dataTab: "snapshots",
   reviewTab: "corrections",
@@ -533,12 +535,13 @@ function developerPage() {
   return (
     heading(
       "Developer tools",
-      "CLI commands, API reference and local utilities.",
+      "Working requests, application access and tools for your own stack.",
       button("Try inference", "page", 'data-id="inference"') +
         button("Connect an application", "trace-key-create") +
         button("Set up model providers", "provider-setup") +
         '<a class="secondary" href="/docs" target="_blank" rel="noreferrer">API reference ↗</a>',
     ) +
+    apiExamplesPanel() +
     traceCredentialsPanel() +
     `<div class="two-col equal"><div>${codeCard("Start Studio", "quickstart", "Set FARADAY_API_TOKEN before starting the server.")}${codeCard("Import local sources", "sources", "Use a source config for committed Git content, document folders or larger ERP exports.")}${codeCard("Save learning choices", "learningDraft", "Save without a cluster. Resume the same draft from Studio or the API. Add a reviewed compute setup and budget when ready; planning does not submit a job.")}${codeCard("Check local datasets", "checks", "Validate records, detect prompt overlap and prepare approved feedback.")}</div><div>${codeCard("Run inference", "inference", "Register a reviewed endpoint, then preview or send a prompt. The same limits apply in Studio and the API.")}${codeCard("Compare model endpoints", "compare", "Set credentials on the CLI host. Preview destinations and request limits before approving the comparison.")}${codeCard("Export a lesson set", "export", "The export includes a standalone runtime, reviewed examples and file hashes.")}${codeCard("Use the API", "api", "The CLI and Studio share the same plan store. CLI requests use the instance token; Studio can use configured company sign-in.")}</div></div><p class="inline-note">Local file access, batch evaluations and offline demos use the CLI. Studio and the operator API also support bounded text inference.</p>`
   );
@@ -687,7 +690,10 @@ async function refresh() {
     traceCredentials,
     updated: Date.now(),
   });
-  if (schema) state.schemas = schema.components.schemas;
+  if (schema) {
+    state.schemas = schema.components.schemas;
+    state.apiPaths = schema.paths;
+  }
   render();
 }
 function navigate(page) {
@@ -2531,6 +2537,10 @@ document.addEventListener("click", async (event) => {
   if (!action) return;
   if (b.hasAttribute("data-search-result")) $("#search-dialog").close();
   try {
+    if (action.startsWith("api-example-")) {
+      await apiExampleAction(action, b);
+      return;
+    }
     if (action.startsWith("trace-")) {
       await traceAction(action, b);
       return;
@@ -2762,6 +2772,8 @@ function disconnect(announce = true) {
     selected: null,
     updated: null,
     schemas: {},
+    apiPaths: {},
+    apiExample: null,
   });
   submitAction = null;
   document.querySelectorAll("dialog").forEach((d) => d.close());

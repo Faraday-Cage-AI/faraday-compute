@@ -56,6 +56,30 @@ See [Porter networking and deployment](porter-hosting.md#add-company-sign-in-wit
 
 ## Interface
 
+**Developer tools → Start with a working request** reads examples and request limits from
+this operator's OpenAPI document. Choose a trace (timing only or request/tool content), a later
+outcome, a JSONL/CSV source import, or reviewed environment tasks. Download the JSON and copy
+its matching cURL command. These controls never submit a request or include credentials.
+
+The examples use synthetic records and the current workspace tenant. Trace and outcome IDs,
+and the outcome's observation time, stay fixed until disconnect/reload so identical retries
+remain idempotent. Send the request/tool trace before its outcome; the timing-only example
+does not permit outcomes. A refreshed example represents new evidence. Adjust the policy to
+the approved workload before using company data. Application capture credentials must match
+that policy; imports require operator access.
+
+Set `FARADAY_API_ORIGIN` to an approved HTTPS machine route and supply the named token from
+your secret manager. If Cloudflare Access protects that route, the optional service headers
+require a separately approved Service Auth policy and service token. Browser company sign-in
+does not authorize a script. The command requires HTTPS, does not follow redirects or retry,
+ignores local cURL configuration, and prints the HTTP status. `201` means the request was saved;
+an Access redirect is not a successful import. See [application access](application-access.md).
+
+The three-task environment example exercises partitioning and recorded tool replay. It does
+not call a live ERP or model, start training, or establish useful model quality. Imports of
+actual trace-export files must retain the original `trace_export_id` and exact exported tasks
+to preserve their live source-permission link.
+
 - **Overview:** actual dataset, plan and review counts, recent plans and pending corrections.
 - **Data:** import approved JSONL/CSV, project columns, select source snapshots, map fields, configure
   group splits, verify hashes and download manifests, lineage and training/evaluation files.
