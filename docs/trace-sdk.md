@@ -178,6 +178,8 @@ Review permission, residency, data rights and retention before selecting content
 
 ## Delivery boundaries
 
+### Default: memory only
+
 One daemon worker sends a finite in-memory queue (default 128 records, at most
 64 KiB each, plus one in flight). No payload spool is written to disk. Capturing
 does bounded local validation and serialization, but waits for no network or
@@ -200,6 +202,98 @@ monitoring. Counters reset with the process and are not a durable audit log. A c
 after a fork reports `forked: true` and refuses work; construct a new client there.
 An explicit custom `transport` can support a local sink; transient failures must
 raise `DeliveryError(retryable=True)`. Other failures are terminal.
+
+### Optional: recover after restart
+
+Choose **Recover after restart** in Studio's SDK setup, or explicitly pass an
+outbox. This creates a local copy of the selected, sanitized payload. Use it only
+when that storage location and retention are approved. It does not broaden the
+capture policy or create network access.
+
+```python
+from faraday_compute.telemetry import TraceClient, TraceOutbox
+
+traces = TraceClient(
+    os.environ["FARADAY_TRACE_ORIGIN"],
+    token_env="FARADAY_TRACE_TOKEN",
+    outbox=TraceOutbox(
+        directory=os.environ["FARADAY_TRACE_OUTBOX"],
+        storage_ref=os.environ["FARADAY_TRACE_STORAGE_REF"],
+    ),
+)
+```
+
+Set `FARADAY_TRACE_OUTBOX` to a stable directory on an **approved encrypted local
+volume**, one per service worker. Its parent must already exist. The SDK creates
+the private directory (0700), database and lock (0600); existing paths must be
+private and owned by the process user. Symlinked directories/files and hard-linked
+files are rejected. This option supports Linux/macOS POSIX filesystems, not a
+shared/network filesystem or object storage. Construct clients after forking.
+Do not share one directory between processes, use a changing PID as its name, or
+delete a directory while a client owns it. Use your deployment's stable worker
+identity. A container needs a persistent volume for recovery across replacement.
+
+`FARADAY_TRACE_STORAGE_REF` is your non-secret approval reference for this local
+copy, not a permission grant or encryption key. SQLite is **not encrypted by the
+SDK**. Keep this folder out of backups and provide its own storage lifecycle.
+Remote trace withdrawal and credential revocation cannot erase an offline copy.
+Expiry cleanup runs while the client runs and when it reopens; an application
+that never restarts needs external cleanup. Secure deletion is best effort, not
+forensic erasure of filesystem snapshots, journals or backups.
+
+The outbox defaults to 128 pending records, 8 MiB of serialized payload, a
+five-minute local lifetime and ten attempts per record. `TraceOutbox` accepts
+`capacity` (1–1024), `max_bytes` (1 KiB–64 MiB), `max_age_seconds` (0.1–3600) and
+`max_attempts` (1–20). These limits replace the client's **memory queue** limits
+for durable delivery. The database has a separate bounded page budget; indexes,
+free pages and a temporary rollback journal add storage overhead. This is not a
+filesystem quota. Use an accurate system clock for persisted deadlines.
+
+`submit` / `submit_outcome` returning true means the sanitized bytes were committed
+locally, not received by the operator. Capture now waits for a local disk commit;
+filesystem latency is not bounded by the SDK. It still does not wait for network.
+Do not opt into synchronous disk writes on a latency-sensitive async path without
+measuring them. Full queues reject new captures without evicting old ones. Storage
+failures reject capture and expose `storage_available: false`; observed business
+results and exceptions continue unchanged. Fix storage and reopen the client.
+
+On restart, the worker resumes without a new application call. It retains the
+exact payload, IDs, original expiry, attempt count and retry delay. Retry delays
+grow from one second to at most a minute; numeric HTTP `Retry-After` is respected
+up to the one-hour maximum lifetime. Outcomes wait for queued parent traces and
+queued predecessor outcomes. A missing-parent 404 may retry within these limits;
+other 4xx responses except 429 are terminal. Existing server idempotency prevents
+an identical resend from creating another trace or outcome. No model, ERP or tool
+call is replayed. This is bounded recovery, not guaranteed delivery.
+
+The directory is pinned to the normalized HTTP origin, application credential,
+optional Cloudflare service identity/secret and storage approval reference.
+Only a hash of this binding is stored. Changed credentials or destination fail
+closed even when the queue is empty. Drain under the original configuration or
+stop the client, discard the old local copy under its retention policy and use a
+fresh directory. Never silently migrate pending content to new credentials or a
+new destination. Custom transports additionally require a stable `destination_id`;
+the caller is responsible for keeping that declared sink and its permissions
+unchanged, including its optional outcome transport.
+
+`close()` bounds its delivery-drain wait. Local filesystem stalls can still delay
+lock acquisition or storage operations. Pending records remain for restart instead
+of being dropped. An in-flight send may finish afterward; the file lock remains
+held until that worker exits. Reopening too early fails instead of starting a
+second sender. Abrupt process exit releases the lock. An uncertain last attempt
+can consume the remaining attempt budget even if it reached the server.
+
+`stats()["outbox"]` reports queue bytes/count, next expiry (Unix time), records
+recovered on this open, storage/worker health and persistent delivered, failed,
+expired and exhausted counts. After close it is the last snapshot. Top-level
+accepted/delivered/failed/dropped counts remain process-local, including replayed
+deliveries in this process. Monitor both; these counters are not a delivery audit
+or proof of complete workflow coverage. No payload or transport error text is
+included. Hosted inference continues using its existing memory-only queue; this
+SDK option does not enable a new disk copy in the hosted operator.
+
+Storage implementation references: [SQLite durability settings](https://www.sqlite.org/pragma.html#pragma_synchronous)
+and [POSIX file locking in Python](https://docs.python.org/3/library/fcntl.html#fcntl.flock).
 
 ## Hosted inference
 
