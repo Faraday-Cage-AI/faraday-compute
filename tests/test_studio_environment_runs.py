@@ -151,3 +151,92 @@ console.log('preview gates and diagnostic escaping verified');
     result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     assert "diagnostic escaping verified" in result.stdout
+
+
+def test_request_evidence_is_bounded_escaped_and_navigation_never_retries():
+    source = Path("src/faraday_compute/studio/environments.js").read_text()
+    budget = Path("src/faraday_compute/studio/inference-budget.js").read_text()
+    script = r"""
+const assert=require('node:assert/strict');
+const state={epoch:0}; const elements={}; const $=k=>elements[k] ||= {};
+const connected=()=>true, timestamp=String, short=s=>s.slice(0,10), json=JSON.stringify;
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;')
+ .replaceAll('>','&gt;').replaceAll('"','&quot;');
+const button=(label,action,attrs='')=>`<button data-action="${action}" ${attrs}>${label}</button>`;
+const kv=rows=>rows.map(row=>row.join(':')).join(';');
+const rawDetails=()=>''; let html='', resolveRead, writes=0;
+const showDetail=(title,label,content)=>{stopEnvironmentPolling();html=content;};
+const api=()=>new Promise(resolve=>resolveRead=resolve);
+const post=()=>{writes++;throw Error('Navigation must not write');};
+"""
+    script += (
+        budget
+        + source
+        + r"""
+(async()=>{
+ const entry={id:'r',endpoint:'<img>',task_id:'<bad>',step:2,
+  status:'blocked',ledger_recorded:false,review_budget:'approved',budget:null};
+ const report={id:'run-a',evidence_checked_at:'now',request_costs:{
+  held_usd:'0',recorded_charges_usd:'0',awaiting_charge_review:0,unrecorded_accounting:1},
+  request_evidence:Array.from({length:12},(_,i)=>({...entry,id:'r'+i}))};
+ const log=comparisonRequestLog(report);
+ assert.equal((log.match(/Inspect request/g)||[]).length,10);
+ assert.match(log,/Latest 10 of 12/); assert.match(log,/incomplete ledger/);
+ assert.ok(!log.includes('<img>') && !log.includes('<bad>'));
+ assert.match(comparisonRequestExplanation(entry),/rejected before/);
+ assert.match(comparisonRequestExplanation({...entry,status:'not_recorded'}),/does not prove/);
+ let read=showComparisonRequest('run-a','r11');
+ stopEnvironmentPolling();html='A different record';resolveRead(report);await read;
+ assert.equal(html,'A different record');
+ read=showComparisonRequest('run-a','r11');resolveRead(report);await read;
+ assert.match(html,/Back to comparison/); assert.match(html,/Review budget/);
+ assert.ok(!html.includes('Reconcile charge'));
+ const pending={...entry,status:'pending',ledger_recorded:true,
+  budget:{name:'approved',held_usd:'0.1',recorded_charge_usd:null,estimated_usd:null}};
+ report.request_evidence=[pending];read=showComparisonRequest('run-a','r');
+ resolveRead(report);await read;
+ assert.match(html,/Pending requests cannot be reconciled/);
+ assert.ok(!html.includes('data-action="inference-charge"'));
+ pending.status='failed';read=showComparisonRequest('run-a','r');resolveRead(report);await read;
+ assert.match(html,/data-action="inference-charge" data-id="r" data-run-id="run-a"/);
+ assert.equal(writes,0);
+ console.log('request evidence and navigation verified');
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+    )
+    result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert "navigation verified" in result.stdout
+
+
+def test_charge_review_keeps_explicit_submit_and_return_to_comparison():
+    source = Path("src/faraday_compute/studio/inference-budget.js").read_text()
+    script = r"""
+const assert=require('node:assert/strict');const esc=String,short=String;
+const button=(label,action,attrs='')=>`[${label}:${action}:${attrs}]`,kv=()=>'',rawDetails=()=>'';
+const $=()=>({close(){}}),render=()=>{},refreshInference=async()=>{};
+const record={id:'request',status:'failed',
+ budget:{name:'approved',held_usd:'.1',recorded_charge_usd:null,revision:3}};
+const api=async()=>record;let submit,writes=[],html='';
+const openForm=(title,description,fields,label,callback)=>{submit=callback;};
+const post=async(path,body)=>{writes.push({path,body});return record;};
+const confirmation=label=>({label});
+const showDetail=(title,label,content)=>{html=content;};
+"""
+    script += (
+        source
+        + r"""
+(async()=>{
+ await reconcileInferenceCharge('request','run-a');assert.equal(writes.length,0);
+ await submit({charge_usd:'0.02',evidence_ref:'Reviewed synthetic invoice'});
+ assert.deepEqual(writes,[{path:'/v1/inference/requests/request/charge',
+  body:{charge_usd:'0.02',evidence_ref:'Reviewed synthetic invoice',expected_revision:3}}]);
+ assert.match(html,/Back to comparison:env-report:data-id="run-a"/);
+ assert.match(html,/data-run-id="run-a"/);
+ console.log('explicit reconciliation and return path verified');
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+    )
+    result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert "return path verified" in result.stdout

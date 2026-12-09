@@ -59,9 +59,9 @@ function comparisonWorkerCard(worker, compact = false) {
   return `<section class="comparison-readiness ${available ? "" : "needs-attention"}" data-worker-state="${status}"><div><strong>${title}</strong><p>${esc(detail)}</p><small>Checked ${worker?.checked_at ? esc(timestamp(worker.checked_at)) : "status unavailable"}. One comparison runs at a time. Availability can change.</small></div>${compact ? "" : button("Refresh status", "env-worker-refresh", "", "text-button")}</section>`;
 }
 
-function comparisonIssues(issues = []) {
+function comparisonIssues(issues = [], title = "What needs attention") {
   if (!Array.isArray(issues)) return "";
-  return issues.length ? `<div class="comparison-issues" role="note"><h3>What needs attention</h3>${issues.map((i) => `<div><strong>${i.endpoint || i.budget ? `${esc(i.endpoint || i.budget)} · ` : ""}${esc(i.message)}</strong><p>${esc(i.next_step)}</p></div>`).join("")}</div>` : "";
+  return issues.length ? `<div class="comparison-issues" role="note"><h3>${esc(title)}</h3>${issues.map((i) => `<div><strong>${i.endpoint || i.budget ? `${esc(i.endpoint || i.budget)} · ` : ""}${esc(i.message)}</strong><p>${esc(i.next_step)}</p></div>`).join("")}</div>` : "";
 }
 
 async function refreshEnvironmentWorker() {
@@ -356,10 +356,12 @@ function showEnvironmentPreview(id, plan) {
 }
 
 let environmentPoll = null;
+let environmentRequestView = null;
 
 function stopEnvironmentPolling() {
   if (environmentPoll) clearTimeout(environmentPoll.timer);
   environmentPoll = null;
+  environmentRequestView = null;
 }
 
 function environmentRunActive(r) {
@@ -387,20 +389,70 @@ function environmentRunMessage(r) {
   return messages[status] || "Inspect the saved report for this run.";
 }
 
+function comparisonRequestStatus(entry) {
+  return ({blocked: "Blocked before reservation", not_recorded: "No reservation record",
+    pending: "Pending · outcome unknown", failed: "Response failed", unknown: "Outcome unknown",
+    completed: "Response received"})[entry.status] || "Inspect request";
+}
+
+function comparisonRequestExplanation(entry) {
+  if (!entry.ledger_recorded)
+    return entry.status === "blocked"
+      ? "This attempt was rejected before a new request or money hold was reserved. Earlier requests keep their holds."
+      : "An attempt ID exists, but no inference reservation is recorded. This does not prove whether an older runner finished. Inspect the original runner before trying again.";
+  if (entry.status === "completed")
+    return "The inference ledger recorded a response. A response alone does not establish task success or a final charge.";
+  return "A request reservation exists. Its outcome or usage may be unknown. The hold remains until an operator records a charge using evidence; nothing was retried automatically.";
+}
+
+function comparisonRequestLog(r) {
+  const entries = r.request_evidence || [], costs = r.request_costs;
+  if (!costs) return "";
+  return `<div class="comparison-costs">${kv([
+    ["Recorded holds", budgetMoney(costs.held_usd)],
+    ["Recorded charges", budgetMoney(costs.recorded_charges_usd)],
+    ["Awaiting charge review", costs.awaiting_charge_review],
+  ])}</div><p class="hint">Charges are recorded by your operator, not verified against a provider bill. Estimates never release holds. Ledger checked ${esc(timestamp(r.evidence_checked_at))}.</p>${costs.unrecorded_accounting ? `<p class="method-note">${costs.unrecorded_accounting} attempt(s) have incomplete ledger or budget evidence. The recorded totals above do not establish their cost.</p>` : ""}
+  <h3 id="environment-request-log" tabindex="-1">Request log</h3>${entries.length ? `<div class="table-wrap"><table><thead><tr><th>Endpoint / step</th><th>Request state</th><th>Held</th><th></th></tr></thead><tbody>${entries.slice(-10).reverse().map(e => `<tr><td>${esc(e.endpoint || "Not recorded")}<small>${e.step ? `Step ${esc(e.step)} · ` : ""}${e.task_id ? esc(short(e.task_id)) : "Task not recorded"}</small></td><td>${esc(comparisonRequestStatus(e))}</td><td>${e.budget ? budgetMoney(e.budget.held_usd) : e.status === "blocked" ? "None reserved" : "Unknown"}</td><td>${button("Inspect request", "env-request", `data-id="${esc(e.id)}" data-run-id="${esc(r.id)}"`, "text-button")}</td></tr>`).join("")}</tbody></table></div><p class="hint">Latest ${Math.min(10, entries.length)} of ${entries.length} recorded attempts. Download the report for the full log. An attempt ID alone does not prove a model call or charge.</p>` : '<p class="hint">No request attempts recorded.</p>'}`;
+}
+
+async function showComparisonRequest(runId, requestId) {
+  stopEnvironmentPolling();
+  const view = {epoch: state.epoch};
+  environmentRequestView = view;
+  const report = await api(`/v1/environments/reports/${runId}`);
+  if (environmentRequestView !== view || state.epoch !== view.epoch || !connected()) return;
+  const entry = (report.request_evidence || []).find(e => e.id === requestId);
+  if (!entry) throw new Error("This attempt is not in the saved comparison report.");
+  showDetail(
+    "Request evidence", "Comparison request",
+    `<div class="button-row">${button("Back to comparison", "env-report", `data-id="${esc(runId)}"`)}${entry.review_budget ? button("Review budget", "inference-budget-detail", `data-name="${esc(entry.review_budget)}" data-run-id="${esc(runId)}"`) : ""}</div><h3>${esc(comparisonRequestStatus(entry))}</h3><p class="method-note">${esc(comparisonRequestExplanation(entry))}</p>${entry.failure ? comparisonIssues([entry.failure], "Recorded stop reason") : ""}${kv([
+      ["Endpoint", esc(entry.endpoint || "Not recorded")],
+      ["Task", `<span class="mono">${esc(entry.task_id || "Not recorded")}</span>`],
+      ["Step", esc(entry.step || "Not recorded")],
+      ["Attempted", entry.attempted_at ? esc(timestamp(entry.attempted_at)) : "Not recorded"],
+      ["Attempt ID", `<span class="mono">${esc(entry.id)}</span>`],
+      ["Ledger checked", esc(timestamp(report.evidence_checked_at))],
+    ])}${entry.ledger_recorded ? inferenceChargeDetails(entry, runId) : '<p class="hint">There is no recorded reservation to reconcile for this attempt.</p>'}${rawDetails(entry, "Request metadata")}`,
+  );
+  $("#detail-dialog").scrollTop = 0;
+}
+
 function environmentReportContent(r) {
   const status = r.execution?.state || r.status;
   const finished = r.summary.reduce((n, s) => n + s.completed_cases, 0);
   const planned = r.plan.cases_per_model * r.plan.spec.models.length;
   const current = r.cases.find((c) => ["pending", "running"].includes(c.status));
   return `<div class="comparison-progress" data-run-state="${esc(status)}"><div class="button-row">${badge(status)}${badge(r.plan.evidence_kind)}</div><h3>${esc(environmentRunMessage(r))}</h3><div class="comparison-counts"><div><strong>${finished} <span>/ ${planned}</span></strong><small>Tasks finished</small></div><div><strong>${r.responses_received} <span>/ up to ${r.plan.maximum_model_requests}</span></strong><small>Responses received</small></div><div><strong>${r.request_accounting.pending}</strong><small>Requests pending</small></div></div><progress aria-label="Tasks finished" max="${Math.max(planned, 1)}" value="${finished}"></progress>${current && environmentRunActive(r) ? `<p class="hint">Current task: <strong>${esc(current.model)}</strong> · <span class="mono">${short(current.task_id)}</span></p>` : ""}<p class="hint">${r.execution?.started_at ? `Started ${esc(timestamp(r.execution.started_at))}. ` : ""}${r.execution?.finished_at ? `Finished ${esc(timestamp(r.execution.finished_at))}.` : ""}</p></div>
-    ${comparisonIssues(r.execution?.issues)}<div class="table-wrap"><table><thead><tr><th>Endpoint</th><th>Passed</th><th>Coverage gaps</th><th>Finished / planned</th></tr></thead><tbody>${r.summary.map((s) => `<tr><td>${esc(s.model)}</td><td>${s.passed}</td><td>${s.coverage_gaps}</td><td>${s.completed_cases} / ${s.planned_cases}</td></tr>`).join("")}</tbody></table></div><p class="hint">Coverage gaps mean an action was outside the recorded path. They do not show whether it would succeed in the live system.</p>
+    ${comparisonIssues([...(r.execution?.issues || []), ...(r.request_issues || [])], "Recorded stop reason")}<div class="table-wrap"><table><thead><tr><th>Endpoint</th><th>Passed</th><th>Coverage gaps</th><th>Finished / planned</th></tr></thead><tbody>${r.summary.map((s) => `<tr><td>${esc(s.model)}</td><td>${s.passed}</td><td>${s.coverage_gaps}</td><td>${s.completed_cases} / ${s.planned_cases}</td></tr>`).join("")}</tbody></table></div><p class="hint">Coverage gaps mean an action was outside the recorded path. They do not show whether it would succeed in the live system.</p>
     <h3>Requests and cost</h3>${kv([
       ["Reserved requests", r.request_accounting.reserved_attempts],
       ["Unknown outcomes", r.request_accounting.unknown],
       ["Failed requests", r.request_accounting.failed],
-      ["Not reserved", r.request_accounting.not_reserved],
+      ["No reservation record", r.request_accounting.not_reserved],
     ])}<p class="hint">Stopping does not release budget holds. Usage estimates are not final provider charges. Review holds in Inference.</p>
-    ${r.cases.length ? `<div class="table-wrap"><table><thead><tr><th>Endpoint / task</th><th>Outcome</th><th>Tokens</th><th>Token estimate</th></tr></thead><tbody>${r.cases.map((c) => `<tr><td>${esc(c.model)}<small>${short(c.task_id)}</small></td><td>${esc(labelStatus(c.status))}</td><td>${c.usage_complete ? c.tokens : "Unknown"}</td><td>${c.estimated_token_cost_usd === null ? "Unknown" : "$" + esc(c.estimated_token_cost_usd)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="method-note">No model response yet. Results appear here as the run progresses.</p>'}
+    ${comparisonRequestLog(r)}
+    ${r.cases.length ? `<div class="table-wrap"><table><thead><tr><th>Endpoint / task</th><th>Outcome</th><th>Tokens</th><th>Token estimate</th></tr></thead><tbody>${r.cases.map((c) => `<tr><td>${esc(c.model)}<small>${short(c.task_id)}</small></td><td>${esc(labelStatus(c.status))}</td><td>${c.usage_complete ? c.tokens : "Unknown"}</td><td>${c.estimated_token_cost_usd === null ? "Unknown" : "$" + esc(c.estimated_token_cost_usd)}</td></tr>`).join("")}</tbody></table></div>` : `<p class="method-note">${environmentRunActive(r) ? "No model response yet. Results appear here as the run progresses." : "No model responses were recorded for this run."}</p>`}
     ${!environmentRunActive(r) ? rawDetails(r, "Results, approval and request IDs") : ""}`;
 }
 
@@ -460,7 +512,7 @@ async function showEnvironmentReport(id) {
   showDetail(
     "Workflow comparison",
     "Recorded-path benchmark",
-    `<div id="environment-live-status" class="hint" role="status" aria-live="polite"></div><div class="button-row comparison-controls">${button("Stop after current request", "env-stop", `id="environment-stop" data-id="${esc(id)}"`)}${button("Refresh report", "env-report", `data-id="${esc(id)}"`)}${button("Download report", "env-export-report", `data-id="${esc(id)}"`)}${button("Review a new comparison", "env-review-again", `id="environment-review-again" data-id="${esc(id)}"`)}</div><div id="environment-results" data-id="${esc(id)}"></div>${kv([
+    `<div id="environment-live-status" class="hint" role="status" aria-live="polite"></div><div class="button-row comparison-controls">${button("Stop after current request", "env-stop", `id="environment-stop" data-id="${esc(id)}"`)}${button("Refresh report", "env-report", `data-id="${esc(id)}"`)}${button("Download report", "env-export-report", `data-id="${esc(id)}"`)}${button("Review requests", "env-request-log")}${button("Review a new comparison", "env-review-again", `id="environment-review-again" data-id="${esc(id)}"`)}</div><div id="environment-results" data-id="${esc(id)}"></div>${kv([
       ["Run ID", `<span class="mono">${esc(r.id)}</span>`],
       ["Partition", esc(r.plan.spec.split)],
       ["Tool protocol", environmentProtocol(r.plan.spec.protocol)],
@@ -475,6 +527,11 @@ async function showEnvironmentReport(id) {
 }
 
 async function environmentAction(action, b) {
+  if (action === "env-request-log") {
+    $("#environment-request-log")?.scrollIntoView({block: "start"});
+    $("#environment-request-log")?.focus({preventScroll: true});
+  }
+  if (action === "env-request") await showComparisonRequest(b.dataset.runId, b.dataset.id);
   if (action === "env-worker-refresh") await refreshEnvironmentWorker();
   if (action === "env-recheck") {
     const preview = state.environmentPreview;

@@ -272,3 +272,10 @@ drafts, job plans and export receipts. **Withdraw trace** opens this view first.
 It labels an incomplete inventory and jobs that need a separate run/output
 review. Refresh for current status. Withdrawal does not cancel authorized work
 or erase external copies. See [source permissions](source-permissions.md).
+
+Comparison reports have a **Review requests** shortcut and a metadata-only request log. Inspect an
+attempt to see its task/step, reservation status, failure reason and hold; return directly to the
+comparison after reviewing or explicitly reconciling a charge. Missing historical ledger evidence
+is shown as unconfirmed, not as a free request. Reading or navigating these views never retries a
+model call or changes funds. Reports display current ledger holds and operator-recorded charges;
+those charges are not verified against provider invoices.

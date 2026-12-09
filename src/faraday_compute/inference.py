@@ -141,15 +141,15 @@ class InferenceService:
                 for row in rows
             ]
 
-    def request(self, request_id: str) -> dict:
-        with self.store.connection() as db:
-            db.execute("BEGIN")
-            row = db.execute(
-                "SELECT body FROM inference_requests WHERE id=?", (request_id,)
-            ).fetchone()
-            if row is None:
-                raise KeyError(request_id)
-            return {**json.loads(row["body"]), "budget": self.budgets.reservation(db, request_id)}
+    def request(self, request_id: str, db=None) -> dict:
+        if db is None:
+            with self.store.connection() as connection:
+                connection.execute("BEGIN")
+                return self.request(request_id, connection)
+        row = db.execute("SELECT body FROM inference_requests WHERE id=?", (request_id,)).fetchone()
+        if row is None:
+            raise KeyError(request_id)
+        return {**json.loads(row["body"]), "budget": self.budgets.reservation(db, request_id)}
 
     def acknowledge_unknown(self, request_id: str) -> dict:
         # Explicit operator recovery after checking that the old runner has stopped.
@@ -172,16 +172,18 @@ class InferenceService:
             ).fetchone()
             profile = self._describe(db, row)
             if not profile["enabled"]:
-                raise InferenceError(403, "This endpoint is disabled.")
+                raise InferenceError(403, "This endpoint is disabled.", code="endpoint_paused")
             if not profile["requests_remaining"]:
                 raise InferenceError(
                     429,
                     "This endpoint has used its request allowance. Review usage with the operator.",
+                    code="request_allowance",
                 )
             if profile["pending"] >= endpoint.limits.max_concurrency:
                 raise InferenceError(
                     429,
                     "This model already has its allowed requests in flight. Check recent requests.",
+                    code="endpoint_busy",
                 )
             budget = self.budgets.reserve(db, endpoint.name, request_id)
             body = {
@@ -222,16 +224,23 @@ class InferenceService:
         length = request.input_characters()
         if request.tools and endpoint.tool_calling != "native":
             raise InferenceError(
-                422, "Register native tool support and a template reference for this endpoint."
+                422,
+                "Register native tool support and a template reference for this endpoint.",
+                code="native_tools",
             )
         tokens = request.max_tokens or endpoint.limits.max_output_tokens
         if length > endpoint.limits.max_input_chars:
             raise InferenceError(
                 422,
                 "The conversation is too long for this endpoint. Start a new chat or shorten it.",
+                code="context_limit",
             )
         if tokens > endpoint.limits.max_output_tokens:
-            raise InferenceError(422, "Reduce the output token limit to this endpoint's maximum.")
+            raise InferenceError(
+                422,
+                "Reduce the output token limit to this endpoint's maximum.",
+                code="output_limit",
+            )
         return {
             "endpoint": profile,
             "input_characters": length,
@@ -241,19 +250,27 @@ class InferenceService:
 
     def complete(self, request: ChatRequest, request_id: str | None = None, *, parent=None) -> dict:
         request_id = str(uuid.UUID(request_id)) if request_id else str(uuid.uuid4())
-        preview = self.preview(request)
-        endpoint = InferenceEndpoint.model_validate(preview["endpoint"]["config"])
         try:
-            complete = (AwsCompleter if endpoint.aws else HTTPCompleter)(
-                CompletionSettings(
-                    (endpoint,), preview["max_output_tokens"], endpoint.limits.timeout_seconds
+            preview = self.preview(request)
+            endpoint = InferenceEndpoint.model_validate(preview["endpoint"]["config"])
+            try:
+                complete = (AwsCompleter if endpoint.aws else HTTPCompleter)(
+                    CompletionSettings(
+                        (endpoint,), preview["max_output_tokens"], endpoint.limits.timeout_seconds
+                    )
                 )
-            )
-        except ValueError:
-            raise InferenceError(
-                503, "The endpoint credential is missing or invalid on the operator host."
-            ) from None
-        self._reserve(endpoint, request_id, preview["max_output_tokens"])
+            except ValueError:
+                raise InferenceError(
+                    503,
+                    "The endpoint credential is missing or invalid on the operator host.",
+                    code="credential_missing",
+                ) from None
+            self._reserve(endpoint, request_id, preview["max_output_tokens"])
+        except InferenceError as error:
+            # This invocation did not acquire a new reservation. An existing ID
+            # can still have a ledger record; readers must prefer that evidence.
+            error.before_reservation = True
+            raise
         with self.traces.capture(endpoint, request, request_id, parent=parent) as trace:
             return self._dispatch(endpoint, request, request_id, complete, trace)
 
@@ -273,10 +290,12 @@ class InferenceService:
             TypeError,
             RecursionError,
         ) as exc:
+            failure_code = "aws_" + exc.code if isinstance(exc, AwsFailure) else "response_failed"
             self._settle(
                 request_id,
                 status="failed",
                 error=type(exc).__name__,
+                failure_code=failure_code,
                 elapsed_ms=round((time.perf_counter() - started) * 1000, 3),
             )
             raise InferenceError(
@@ -288,6 +307,7 @@ class InferenceService:
                     "Usage may be unknown; no automatic retry was made."
                 ),
                 request_id,
+                code=failure_code,
             ) from None
         self.traces.response(trace, response)
         usage = (

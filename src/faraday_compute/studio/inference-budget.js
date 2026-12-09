@@ -82,7 +82,11 @@ function createInferenceBudget() {
   );
 }
 
-async function showInferenceBudget(name, after = 0) {
+function comparisonReturn(runId) {
+  return runId ? button("Back to comparison", "env-report", `data-id="${esc(runId)}"`) : "";
+}
+
+async function showInferenceBudget(name, after = 0, runId = "") {
   const [b, events, holds] = await Promise.all([
     api(`/v1/inference/budgets/${name}`),
     api(`/v1/inference/budgets/${name}/events`),
@@ -92,7 +96,7 @@ async function showInferenceBudget(name, after = 0) {
   showDetail(
     b.config.name,
     "Inference budget",
-    `${inferenceBudgetCard({ budget: b }, false)}<p>Calls that fail, time out or return no usage keep their hold. Token estimates do not release funds. Pause stops new requests; reserved calls may finish.</p><div class="button-row">${button(b.enabled ? "Pause budget" : "Resume budget", "inference-budget-state", `data-name="${esc(name)}" data-enabled="${!b.enabled}"`)}${endpoint && !endpoint.budget ? button(`Attach to ${endpoint.config.name}`, "inference-budget-attach", `data-name="${esc(name)}" data-endpoint="${esc(endpoint.config.name)}"`, "primary") : ""}</div>${b.review_required ? `<p class="budget-warning">${b.review_required} request(s) exceeded their reserve. Reconcile their charges before resuming.</p>` : ""}<p class="hint">Approval: ${esc(b.config.approval_ref)}. This ledger covers requests made through this installation after attachment. Earlier requests and other cloud costs are excluded. Recorded charges are entered by your operator and are not verified against AWS invoices.</p>${inferenceBudgetHolds(name, holds, after)}<details><summary>Audit trail · first ${events.length} events</summary><pre class="code">${esc(json(events))}</pre><p class="hint">Read additional events with the API or CLI using the last sequence number.</p></details>`,
+    `${comparisonReturn(runId)}${inferenceBudgetCard({ budget: b }, false)}<p>Calls that fail, time out or return no usage keep their hold. Token estimates do not release funds. Pause stops new requests; reserved calls may finish.</p><div class="button-row">${button(b.enabled ? "Pause budget" : "Resume budget", "inference-budget-state", `data-name="${esc(name)}" data-enabled="${!b.enabled}" data-run-id="${esc(runId)}"`)}${endpoint && !endpoint.budget ? button(`Attach to ${endpoint.config.name}`, "inference-budget-attach", `data-name="${esc(name)}" data-endpoint="${esc(endpoint.config.name)}"`, "primary") : ""}</div>${b.review_required ? `<p class="budget-warning">${b.review_required} request(s) exceeded their reserve. Reconcile their charges before resuming.</p>` : ""}<p class="hint">Approval: ${esc(b.config.approval_ref)}. This ledger covers requests made through this installation after attachment. Earlier requests and other cloud costs are excluded. Recorded charges are entered by your operator and are not verified against AWS invoices.</p>${inferenceBudgetHolds(name, holds, after, runId)}<details><summary>Audit trail · first ${events.length} events</summary><pre class="code">${esc(json(events))}</pre><p class="hint">Read additional events with the API or CLI using the last sequence number.</p></details>`,
   );
 }
 
@@ -119,7 +123,7 @@ async function attachInferenceBudget(name, endpoint) {
   );
 }
 
-function changeInferenceBudget(name, enabled) {
+function changeInferenceBudget(name, enabled, runId = "") {
   $("#detail-dialog").close();
   openForm(
     enabled ? "Resume budget" : "Pause budget",
@@ -137,12 +141,12 @@ function changeInferenceBudget(name, enabled) {
       await post(`/v1/inference/budgets/${name}/state`, { ...v, enabled });
       await refreshInference();
       render();
-      await showInferenceBudget(name);
+      await showInferenceBudget(name, 0, runId);
     },
   );
 }
 
-function inferenceChargeDetails(record) {
+function inferenceChargeDetails(record, runId = "") {
   const b = record.budget;
   if (!b) return '<p class="hint">This request predates budget accounting.</p>';
   return `<h3>Charge review</h3>${kv([
@@ -150,10 +154,10 @@ function inferenceChargeDetails(record) {
     ["Held", budgetMoney(b.held_usd)],
     ["Recorded charge", budgetMoney(b.recorded_charge_usd)],
     ["Token estimate", budgetMoney(b.estimated_usd)],
-  ])}${record.status === "pending" ? "<p>Pending requests cannot be reconciled. If the runner stopped, use the CLI to acknowledge the unknown outcome first. The money hold will remain.</p>" : button(b.recorded_charge_usd == null ? "Reconcile charge" : "Correct recorded charge", "inference-charge", `data-id="${record.id}"`)}<p class="hint">Use provider billing evidence or an internal reconciliation record. Estimates alone do not establish a charge.</p>`;
+  ])}${record.status === "pending" ? "<p>Pending requests cannot be reconciled. If the runner stopped, use the CLI to acknowledge the unknown outcome first. The money hold will remain.</p>" : button(b.recorded_charge_usd == null ? "Reconcile charge" : "Correct recorded charge", "inference-charge", `data-id="${record.id}"${runId ? ` data-run-id="${esc(runId)}"` : ""}`)}<p class="hint">Use provider billing evidence or an internal reconciliation record. Estimates alone do not establish a charge.</p>`;
 }
 
-async function reconcileInferenceCharge(id) {
+async function reconcileInferenceCharge(id, runId = "") {
   const record = await api(`/v1/inference/requests/${id}`);
   if (!record.budget || record.status === "pending")
     throw new Error("This request cannot be reconciled yet.");
@@ -194,7 +198,7 @@ async function reconcileInferenceCharge(id) {
       showDetail(
         `Request ${short(id)}`,
         "Charge recorded",
-        `${inferenceChargeDetails(result)}${rawDetails(result, "Request metadata")}`,
+        `${comparisonReturn(runId)}${inferenceChargeDetails(result, runId)}${rawDetails(result, "Request metadata")}`,
       );
     },
   );
@@ -207,6 +211,7 @@ async function inferenceBudgetAction(action, element) {
     await showInferenceBudget(
       element.dataset.name,
       Number(element.dataset.after || 0),
+      element.dataset.runId || "",
     );
   if (action === "inference-budget-attach")
     await attachInferenceBudget(element.dataset.name, element.dataset.endpoint);
@@ -214,11 +219,12 @@ async function inferenceBudgetAction(action, element) {
     changeInferenceBudget(
       element.dataset.name,
       element.dataset.enabled === "true",
+      element.dataset.runId || "",
     );
   if (action === "inference-charge")
-    await reconcileInferenceCharge(element.dataset.id);
+    await reconcileInferenceCharge(element.dataset.id, element.dataset.runId || "");
 }
 
-function inferenceBudgetHolds(name, holds, after) {
-  return `<h3>Requests with held funds</h3>${holds.items.length ? `<div class="table-wrap"><table><thead><tr><th>Request</th><th>Status</th><th>Held</th></tr></thead><tbody>${holds.items.map((r) => `<tr><td><button class="row-button mono" data-action="inference-record" data-id="${r.id}">${short(r.id)}</button><small>${esc(r.endpoint)}</small></td><td>${badge(r.status)}</td><td>${budgetMoney(r.budget.held_usd)}</td></tr>`).join("")}</tbody></table></div>` : "<p>No unreconciled requests on this page.</p>"}<div class="button-row">${after ? button("First page", "inference-budget-detail", `data-name="${esc(name)}"`) : ""}${holds.next_cursor ? button("Next holds", "inference-budget-detail", `data-name="${esc(name)}" data-after="${holds.next_cursor}"`) : ""}</div>`;
+function inferenceBudgetHolds(name, holds, after, runId = "") {
+  return `<h3>Requests with held funds</h3>${holds.items.length ? `<div class="table-wrap"><table><thead><tr><th>Request</th><th>Status</th><th>Held</th></tr></thead><tbody>${holds.items.map((r) => `<tr><td><button class="row-button mono" data-action="inference-record" data-id="${r.id}" data-run-id="${esc(runId)}">${short(r.id)}</button><small>${esc(r.endpoint)}</small></td><td>${badge(r.status)}</td><td>${budgetMoney(r.budget.held_usd)}</td></tr>`).join("")}</tbody></table></div>` : "<p>No unreconciled requests on this page.</p>"}<div class="button-row">${after ? button("First page", "inference-budget-detail", `data-name="${esc(name)}" data-run-id="${esc(runId)}"`) : ""}${holds.next_cursor ? button("Next holds", "inference-budget-detail", `data-name="${esc(name)}" data-after="${holds.next_cursor}" data-run-id="${esc(runId)}"`) : ""}</div>`;
 }
