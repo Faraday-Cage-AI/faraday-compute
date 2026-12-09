@@ -173,6 +173,7 @@ class SourceEligibility:
                     if manifest["files"].get(match[2]) != plan["spec"]["dataset_sha256"]:
                         raise SourceBlocked("Training file differs from the managed data version.")
                     return manifest
+            raise SourceBlocked("Managed data version is unavailable; restore its source lineage.")
         return None
 
     def require_plan(self, plan, db=None):

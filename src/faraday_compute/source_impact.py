@@ -1,6 +1,7 @@
 """Bounded inventory of managed copies; never an erasure or cancellation receipt."""
 
 import json
+import re
 from itertools import islice
 
 from .store import now
@@ -55,12 +56,27 @@ def trace_impact(eligibility, identifier, limit=200):
         directory = eligibility.artifacts.directory / "environments"
         entries = list(islice(directory.iterdir(), limit + 1)) if directory.exists() else []
         result["truncated"] |= len(entries) > limit
-        known = set()
+        built = db.execute(
+            "SELECT detail FROM trace_events WHERE trace_id=? AND action='environment_built' "
+            "ORDER BY seq DESC LIMIT ?",
+            (identifier, limit + 1),
+        ).fetchall()
+        result["truncated"] |= len(built) > limit
+        known, found = set(), set()
+        for event in built[:limit]:
+            try:
+                key = json.loads(event["detail"])["environment_id"]
+                if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", key):
+                    raise ValueError()
+                known.add(key)
+            except (ValueError, KeyError, TypeError):
+                result["errors"].append("A build receipt could not be inspected.")
         for entry in entries[:limit]:
             try:
                 manifest = eligibility.artifacts.load("environments", entry.name)
                 if linked(manifest.get("trace_source")):
                     known.add(manifest["id"])
+                    found.add(manifest["id"])
                     result["environments"].append(
                         {
                             "id": manifest["id"],
@@ -70,6 +86,9 @@ def trace_impact(eligibility, identifier, limit=200):
                     )
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 result["errors"].append("An environment could not be inspected.")
+
+        if known - found:
+            result["errors"].append("An audited environment could not be inspected.")
 
         def matches(source, path=""):
             return (

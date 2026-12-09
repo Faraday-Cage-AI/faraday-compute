@@ -309,3 +309,23 @@ def test_impact_reports_unreadable_packages_and_receipts(environment, inbox):
     assert len(result["errors"]) == 2
     assert result["environments"][0]["id"] == manifest["id"]
     assert not result["environments"][0]["source_eligibility"]["usable"]
+
+
+def test_missing_managed_package_cannot_turn_an_approved_direct_job_into_unlinked_data(
+    pipeline, inbox, service, training, driver
+):
+    env, manifest, _, _, original = pipeline
+    direct = service.create(type(training).model_validate(original["spec"]))
+    service.approve(direct["id"], direct["digest"])
+    revoke(inbox)
+    folder = env.artifacts._folder("environments", manifest["id"])
+    folder.rename(folder.with_name("offline-copy"))
+    with pytest.raises(SourceBlocked, match="unavailable"):
+        service.apply(direct["id"])
+    with pytest.raises(SourceBlocked, match="unavailable"):
+        service.approve(direct["id"], direct["digest"])
+    assert driver.applies == 0 and service.get(direct["id"])["status"] == "approved"
+
+    impact = trace_impact(env.eligibility, inbox[2][0]["id"])
+    assert impact["errors"] and not impact["environments"]
+    assert direct["id"] in {p["id"] for p in impact["job_plans"]}
