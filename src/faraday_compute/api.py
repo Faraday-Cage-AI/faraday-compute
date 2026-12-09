@@ -16,6 +16,7 @@ from .cluster import ClusterProfile, ClusterSetup, check_cluster
 from .config import Settings
 from .decision_api import decision_router
 from .decisions import DecisionService
+from .environment_activity import EnvironmentActivity
 from .environment_api import environment_router
 from .environment_checks import ComparisonBlocked
 from .environment_models import EnvironmentImport
@@ -61,6 +62,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     authentication = OperatorAuthentication(settings, traces.credentials, inference.credentials)
     environments = EnvironmentService(settings, inference)
     comparisons = ComparisonRuns(environments)
+    training_drafts = TrainingDrafts(settings, service)
 
     @asynccontextmanager
     async def lifespan(_):
@@ -245,14 +247,18 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
 
     api.include_router(learning_router(LearningService(settings)))
     api.include_router(inference_router(inference))
-    api.include_router(environment_router(environments, comparisons))
+    api.include_router(
+        environment_router(
+            environments, comparisons, EnvironmentActivity(environments, training_drafts)
+        )
+    )
     api.include_router(
         trace_router(traces, retention, TraceEnvironments(traces, environments.artifacts))
     )
     api.include_router(trace_credential_router(traces.credentials))
     api.include_router(inference_credential_router(inference.credentials))
     api.include_router(trace_outcome_router(traces.outcomes))
-    api.include_router(training_draft_router(TrainingDrafts(settings, service)))
+    api.include_router(training_draft_router(training_drafts))
     api.include_router(training_input_router(service))
     api.include_router(data_router(settings))
     api.include_router(decision_router(DecisionService(settings)))

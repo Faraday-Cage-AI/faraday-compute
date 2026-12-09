@@ -126,6 +126,7 @@ on narrow screens. The logo and favicon use the existing Faraday website's `logo
 | ERP import, dataset build, integrity verification, artifact export | Data forms and artifact detail | Browser imports up to 1 MiB; full request up to 2 MiB |
 | Multiple source selection, field projection, split fractions/seed | Import and build forms | Server enforces project, evidence and permission compatibility |
 | Save and resume learning choices | Training → New learning draft; Edit choices; Revision history | No cloud setup needed; edits cannot overwrite a newer revision |
+| Resume one workflow | Environments → Open environment; Back to workflow from reports/drafts | Exact data version with recent comparisons, drafts and job plans; refresh reads saved state without starting work or checking the cluster |
 | Connect compute to a learning draft | Draft detail → Connect compute | Requires reviewed data, a model choice, target context and explicit compute budget; no workload submitted |
 | Create model/training/evaluation plans | Dedicated page forms generated from the API schema | Creating a plan does not start a workload |
 | Read plans, manifests and audit events | Plan detail; full or foundation YAML download | Foundation export omits Job, Deployment and Service |

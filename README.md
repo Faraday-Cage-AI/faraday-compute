@@ -1,10 +1,12 @@
 # Faraday Compute
 
-**Build useful custom models. Own the data and expertise. Run privately in your cloud.**
+**Post-train your models. Evaluate them. Run them through one API.**
 
-Faraday Compute is an open foundation for company-specific models, evaluations and private deployment.
-The platform connects ERP exports, code and documents to versioned data, then uses evaluations to decide
-whether a custom model is worth training. [Delivery priorities](docs/platform-plan.md) · [Model quality and cost](docs/model-decisions.md) · [Product position](docs/product-position.md).
+Faraday Compute is an open foundation for API-driven post-training and inference. The product target is
+simple: send approved training data, train and evaluate a model, then use a managed inference endpoint.
+Managed hosting is the default product path. Data preparation, system integrations and customer-VPC
+deployment are optional paid services. [Product contract and current limits](docs/product-contract.md) ·
+[Delivery priorities](docs/platform-plan.md) · [Model quality and cost](docs/model-decisions.md).
 
 Its existing learning workflow is:
 
@@ -15,10 +17,10 @@ lessons across model endpoints, and export the knowledge and a standalone runtim
 uses Python's standard library and works without a Faraday server. Lessons are authored and
 reviewed by people; automatic lesson discovery and learning from business outcomes are future work.
 
-The underlying stack also provides TRL/PEFT post-training, vLLM serving and Kubernetes plans.
-AWS is the first deployment target: start inference with Bedrock, then qualify private models on EKS.
-Broader cloud setup is deferred. The operator-hosted API calls explicitly registered destinations;
-there is no Faraday-hosted inference service.
+The underlying stack provides SFT, preference tuning and reward-based RLHF through TRL/PEFT with
+LoRA, vLLM serving plans and compatible inference routing. Harbor is the required evaluation/rollout
+integration; it is not integrated yet. AWS is the first compute target. The current operator API calls
+explicitly registered destinations; the complete Faraday-managed training-to-hosting path is not live.
 Apache 2.0.
 
 **Status: working developer foundation.** The bundled quoting demo uses deterministic fixtures;
@@ -34,6 +36,8 @@ compare registered models under inference budgets, then teach native tool calls 
 before trying workflow RL. RL runs without within-task reward contrast save diagnostics and export
 no candidate. Successful training still requires held-out evaluation.
 No cloud setup is needed to prepare data. [Workflow environments and limits](docs/workflow-environments.md).
+Open an environment to resume its comparisons, SFT/RL drafts and job plans in one view.
+Results, budget holds and missing setup remain visible; saving a draft does not start training.
 
 Use **Trace inbox** to capture an example with explicit permission, correct its answer,
 and export approved work for environment build. Metadata is the default; inference

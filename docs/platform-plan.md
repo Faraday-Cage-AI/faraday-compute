@@ -4,6 +4,13 @@ Goal: make useful custom models easy to build, inexpensive to operate and owned 
 including private training and inference in customer infrastructure. The initial scope is one bounded
 workflow through the complete lifecycle, with ERP, code and documents as its inputs.
 
+**Scope update, 9 December 2026, per Datta in Compute build chat:** the core product accepts prepared
+data through an API, post-trains and evaluates a model, hosts it on managed compute, and routes inference
+through one API. Bespoke data services and customer-VPC deployment are optional paid services. LoRA,
+SFT and RLHF are required; Harbor is the required task/evaluation/rollout integration. This supersedes
+earlier customer-VPC-first onboarding. See the [product contract](product-contract.md) for the core,
+optional services, terminology and current implementation gaps.
+
 Per Datta, product chat, 7 December 2026, AWS is now the first cloud target. Inference onboarding
 starts with Bedrock; private owned-model training/serving targets AWS VPC/EKS. Keep reusable endpoint
 and Kubernetes contracts, but defer GCP/Azure/on-premises setup and compatibility qualification.
@@ -38,7 +45,7 @@ and dependencies. This document describes planned scope, not completed competito
 | P0, data foundation | FC-2 | Local ERP/Git/docs snapshots and approved, group-separated train/dev/test data |
 | P0 | FC-3 | Fair quality, latency and total-cost comparison before choosing to tune |
 | P0 | FC-4 | Bounded SFT/DPO LoRA runs, checkpoints and portable model artifacts |
-| P0, alongside model work | FC-5 | Tested AWS customer-VPC/EKS install and private network profile |
+| P1, optional service | FC-5 | Tested AWS customer-VPC/EKS install and private network profile |
 | P0 | FC-6–FC-7 | Private serving, explicit release gates, shadow/canary and rollback |
 | P0 | FC-8–FC-9 | Guided onboarding and one authorized workflow with measured results and export/restore |
 | P1 | FC-10–FC-13 | Live connectors, permission-aware context/tools, consented traces, expert review/graders |
@@ -60,6 +67,7 @@ component is integrated. Upstream software licenses do not establish rights to e
 
 | Component | Decision | Upstream |
 | --- | --- | --- |
+| Harbor | Required next integration for task environments, evals and rollouts; not integrated yet. Keep permissions, splits and budget gates through the adapter. | [Harbor](https://github.com/harbor-framework/harbor), [documentation](https://docs.harborframework.com/) |
 | TRL + PEFT | Keep existing SFT/DPO and LoRA path. Extend run control and small-model recipes; avoid another trainer in the MVP. | [TRL, Apache-2.0](https://github.com/huggingface/trl), [PEFT, Apache-2.0](https://github.com/huggingface/peft) |
 | vLLM | Keep private inference backend; benchmark batching, caching, adapters and quantization against eval gates. | [vLLM, Apache-2.0](https://github.com/vllm-project/vllm) |
 | Tinker Cookbook | Assess recipe/data/eval patterns for SFT, preferences and distillation; retain notices for any adapted code. No dependency added in FC-2. | [Cookbook](https://github.com/thinking-machines-lab/tinker-cookbook), [Apache-2.0 license](https://github.com/thinking-machines-lab/tinker-cookbook/blob/main/LICENSE) |

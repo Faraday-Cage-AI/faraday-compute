@@ -23,7 +23,7 @@ from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
 
 
-def environment_router(service: EnvironmentService, comparisons: ComparisonRuns):
+def environment_router(service: EnvironmentService, comparisons: ComparisonRuns, activity):
     router = APIRouter(prefix="/v1/environments", tags=["Workflow environments"])
 
     @router.get("")
@@ -97,6 +97,11 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns)
     @router.get("/{identifier}")
     def detail(identifier: str):
         return service.detail(identifier)
+
+    @router.get("/{identifier}/activity")
+    def workflow_activity(identifier: str):
+        """Recent comparisons, learning drafts and job plans for this exact data version."""
+        return activity.get(identifier)
 
     @router.post("/{identifier}/verify")
     def verify(identifier: str):

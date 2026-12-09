@@ -24,11 +24,39 @@ The package lives in the configured tenant's local source store. It includes fil
 data-use declarations, original source IDs, review references, group splits and a portable
 standard-library `environment.py` runtime. Files are immutable and verified before use/download.
 
-After checking a baseline, use **Teach this workflow** to draft native tool-call SFT. It teaches each
+After checking a baseline, use **New SFT draft** to draft native tool-call SFT. It teaches each
 reviewed action and final answer, rather than only answering from prefilled tool results. Compare the
-exported model before trying **Create workflow RL plan**. Both use `train.grpo.jsonl` from the training
+exported model before trying **New RL draft**. Both use `train.grpo.jsonl` from the training
 partition. Cloud setup and its approved budget can be added when the plan is ready to run. See
 [training](training.md#workflow-rl) for loss masking, sequence limits and the no-reward-signal gate.
+
+## Resume a workflow
+
+Per Datta, Compute build chat, 9 December 2026: keep the workflow easy to resume and make cost,
+data permissions and unfinished setup clear. **Open environment** now brings its comparisons,
+learning drafts and training job plans together. **Back to workflow** returns from a comparison,
+learning draft or linked job plan. The overview uses the exact environment ID and training-file
+hashes, never a shared display name. An older job plan remains visible after its draft is revised
+or moved to another environment; a draft's current revision appears with its current data version.
+
+The next action opens a saved running comparison, reviews the latest report, or prepares a first
+baseline. It does not recommend training based on a completed-run badge. Reports show evaluated
+and planned task counts, recorded tool coverage, conservative budget holds and manually recorded
+charges. Synthetic evidence stays labeled. These figures do not prove production quality or
+total operating cost. Saved drafts, approvals and submitted plans do not establish completed
+training, exported weights or private serving.
+
+`GET /v1/environments/{id}/activity` supplies up to 50 recent comparisons, 50 current learning drafts
+and 50 training plans for that version. Filtering occurs before the limit. Each collection reports
+truncation, unreadable rows and load errors; unavailable data is not represented as an empty successful
+read. Source permission status is rechecked. A read never contacts a model or cluster, reserves funds,
+submits work or replays a request. The response contains summaries, not task/trace content, weights
+or credentials. It requires operator access; application-scoped credentials cannot use it.
+
+Reopening or **Refresh workflow** fetches new activity. The page is a bounded view of recent saved
+records, not an atomic cross-service audit or automatic cluster monitor. Current source permissions
+gate each subsequent operation separately. No serving lineage is inferred from model names: model
+export, quality/cost qualification, private serving and recovery still need their own evidence.
 
 ## Import reviewed work
 

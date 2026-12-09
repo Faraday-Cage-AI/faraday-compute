@@ -1,8 +1,11 @@
 # Architecture
 
 Faraday Compute is a single-customer operator service with three workload types: training,
-model serving, and evaluation. It runs where the customer chooses, with access to that customer's
-Kubernetes API. Inference and training data are not proxied through a vendor service.
+model serving, and evaluation. The current implementation uses one tenant/state directory per
+installation and an explicitly configured Kubernetes API. It can route inference to registered
+model destinations under an approved data policy. The [product contract](product-contract.md)
+targets API-first managed training/hosting, with customer-VPC installation as an optional service;
+that complete managed lifecycle and Harbor integration remain unfinished.
 
 ## Company learning
 
@@ -75,8 +78,9 @@ it does not approve a release, switch production traffic, or implement canary ro
 
 ## Trust and deployment boundaries
 
-- One installation and state directory per customer. The token identifies a trusted operator,
-  not an end user or a separate approver. There is no SSO or role-based approval separation yet.
+- One installation and state directory per customer. Operator tokens or configured company Access
+  sign-in identify trusted operators. Scoped application credentials have narrower routes. End-user
+  role separation and multi-tenant authorization within one installation are not implemented.
 - Kubernetes credentials stay on the operator host. No kubeconfig upload endpoint exists.
 - Model and dataset PVCs are customer provisioned. Cross-namespace artifact copying or snapshot
   restoration is an explicit storage operation, not hidden in the training worker.

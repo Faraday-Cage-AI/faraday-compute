@@ -119,7 +119,19 @@ function environmentReportList(reports) {
 }
 
 async function inspectEnvironment(id) {
-  const e = await api(`/v1/environments/${id}`);
+  const epoch = state.epoch;
+  showDetail("Workflow environment", "Loading saved work", '<div id="environment-opening" role="status">Loading this data version and its saved work…</div>');
+  const opening = $("#environment-opening");
+  const [detail, saved] = await Promise.allSettled([
+    api(`/v1/environments/${id}`), api(`/v1/environments/${id}/activity`),
+  ]);
+  if (state.epoch !== epoch || $("#environment-opening") !== opening || !$("#detail-dialog").open) return;
+  if (detail.status === "rejected") {
+    showDetail("Workflow unavailable", "Try again", `<p class="alert-box">This data version could not be loaded. Refresh to check its availability.</p>${button("Try again", "env-open", `data-id="${esc(id)}"`)}`);
+    return;
+  }
+  const e = detail.value;
+  const activity = saved.status === "fulfilled" ? saved.value : null;
   state.selected = { type: "artifact", kind: "environments", id, record: e };
   const disabled = sourceUseDisabled(e.source_eligibility);
   const info = [
@@ -133,7 +145,7 @@ async function inspectEnvironment(id) {
   showDetail(
     e.spec.name,
     "Workflow environment",
-    `<div class="button-row">${badge(e.evidence_kind)}${badge("Group-separated")}</div>${sourcePermissionNote(e.source_eligibility)}${kv(info)}<div class="detail-actions">${button("Compare models", "env-compare", `data-id="${id}" ${disabled}`, "primary")}${button("Check recorded paths", "env-verify", `data-id="${id}" ${disabled}`)}</div><div id="environment-output" aria-live="polite"></div><div class="detail-section"><h3>Train on this workflow</h3><p class="muted">Start by teaching the recorded tool calls and final answers. Then compare the model before trying workflow RL. Both methods use only the training partition.</p><div class="button-row">${button("Teach this workflow", "new-plan", `data-kind="training" data-method="sft_env" data-dataset="${id}" ${disabled}`)}${button("Start workflow RL draft", "new-plan", `data-kind="training" data-method="grpo_env" data-dataset="${id}" ${disabled}`)}</div><p class="hint">Save your learning choices now. Connect compute and review a budget when ready. If RL produces no reward variation within a task, the run stops without exporting a model. Review the baseline or start with workflow SFT.</p></div><details><summary>Download training and eval files</summary>${Object.entries(
+    `<div class="button-row">${badge(e.evidence_kind)}${badge("Group-separated")}</div>${environmentWorkflow(e, activity)}<details><summary>Data, tools and training files</summary>${sourcePermissionNote(e.source_eligibility)}${kv(info)}<div class="detail-actions">${button("Compare models", "env-compare", `data-id="${id}" ${disabled}`, "primary")}${button("Check recorded paths", "env-verify", `data-id="${id}" ${disabled}`)}</div><div id="environment-output" aria-live="polite"></div><div class="detail-section"><h3>Train on this workflow</h3><p class="muted">Start by teaching the recorded tool calls and final answers. Then compare the model before trying workflow RL. Both methods use only the training partition.</p><div class="button-row">${button("Teach this workflow", "new-plan", `data-kind="training" data-method="sft_env" data-dataset="${id}" ${disabled}`)}${button("Start workflow RL draft", "new-plan", `data-kind="training" data-method="grpo_env" data-dataset="${id}" ${disabled}`)}</div><p class="hint">Save your learning choices now. Connect compute and review a budget when ready. If RL produces no reward variation within a task, the run stops without exporting a model. Review the baseline or start with workflow SFT.</p></div><details><summary>Download training and eval files</summary>${Object.entries(
       e.files,
     )
       .map(
@@ -150,8 +162,9 @@ async function inspectEnvironment(id) {
         ["Principals", esc(e.policy.principals.join(", "))],
         ["Allowed uses", esc(e.policy.allowed_uses.join(", "))],
       ],
-    )}${e.trace_source ? `<p>Built from ${e.trace_source.reviews.length} reviewed inbox examples. Capture and review hashes are preserved in the manifest.</p><p class="mono">Export: ${esc(e.trace_source.export_id)}</p><p class="hint">Files are retained separately. Source expiry or withdrawal blocks new downloads, benchmarks and managed training from this copy. Already-authorized work and external copies need separate review.</p>` : ""}<p class="hint">These are operator declarations. Redact sensitive fields before import. Per-user enterprise access control is not enabled.</p></details><p class="inline-note">${esc(e.boundary)}</p>${rawDetails(e, "Package manifest and hashes")}`,
+    )}${e.trace_source ? `<p>Built from ${e.trace_source.reviews.length} reviewed inbox examples. Capture and review hashes are preserved in the manifest.</p><p class="mono">Export: ${esc(e.trace_source.export_id)}</p><p class="hint">Files are retained separately. Source expiry or withdrawal blocks new downloads, benchmarks and managed training from this copy. Already-authorized work and external copies need separate review.</p>` : ""}<p class="hint">These are operator declarations. Redact sensitive fields before import. Per-user enterprise access control is not enabled.</p></details><p class="inline-note">${esc(e.boundary)}</p>${rawDetails(e, "Package manifest and hashes")}</details>`,
   );
+  $("#detail-dialog").scrollTop = 0;
 }
 
 function importEnvironment() {
@@ -530,7 +543,7 @@ async function showEnvironmentReport(id) {
   showDetail(
     "Workflow comparison",
     "Recorded-path benchmark",
-    `<div id="environment-live-status" class="hint" role="status" aria-live="polite"></div><div class="button-row comparison-controls">${button("Stop after current request", "env-stop", `id="environment-stop" data-id="${esc(id)}"`)}${button("Refresh report", "env-report", `data-id="${esc(id)}"`)}${button("Download report", "env-export-report", `data-id="${esc(id)}"`)}${button("Review requests", "env-request-log")}${button("Review a new comparison", "env-review-again", `id="environment-review-again" data-id="${esc(id)}"`)}</div><div id="environment-results" data-id="${esc(id)}"></div>${kv([
+    `<div class="button-row">${button("Back to workflow", "env-open", `data-id="${esc(r.plan.environment_id)}"`, "text-button")}</div><div id="environment-live-status" class="hint" role="status" aria-live="polite"></div><div class="button-row comparison-controls">${button("Stop after current request", "env-stop", `id="environment-stop" data-id="${esc(id)}"`)}${button("Refresh report", "env-report", `data-id="${esc(id)}"`)}${button("Download report", "env-export-report", `data-id="${esc(id)}"`)}${button("Review requests", "env-request-log")}${button("Review a new comparison", "env-review-again", `id="environment-review-again" data-id="${esc(id)}"`)}</div><div id="environment-results" data-id="${esc(id)}"></div>${kv([
       ["Run ID", `<span class="mono">${esc(r.id)}</span>`],
       ["Partition", esc(r.plan.spec.split)],
       ["Tool protocol", environmentProtocol(r.plan.spec.protocol)],
@@ -571,7 +584,10 @@ async function environmentAction(action, b) {
     notify("Synthetic environment ready. No model or live system was called.");
   }
   if (action === "env-import") importEnvironment();
-  if (action === "env-open") await inspectEnvironment(b.dataset.id);
+  if (action === "env-open") {
+    if (state.page !== "environments") navigate("environments");
+    await inspectEnvironment(b.dataset.id);
+  }
   if (action === "env-template") {
     const e = await api("/v1/environments/example-file");
     saveBlob(
