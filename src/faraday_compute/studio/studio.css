@@ -2447,3 +2447,22 @@ label[hidden] {
     gap: 20px;
   }
 }
+
+.input-progress h3 {
+  margin: 12px 0 8px;
+}
+.input-progress p {
+  margin: 0 0 12px;
+}
+.input-progress small {
+  color: var(--muted);
+  line-height: 1.5;
+}
+.input-volumes td:last-child,
+.input-volumes th:last-child {
+  text-align: left;
+}
+.input-volumes td:last-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

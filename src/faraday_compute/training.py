@@ -18,6 +18,7 @@ from .environment_runtime import (
     native_rollout_reward,
     protocol_metadata,
 )
+from .model_snapshot import inspect_model
 from .reward_artifact import verify_reward, write_manifest
 from .workflow_training import (
     NoRewardSignalError,
@@ -30,6 +31,12 @@ from .workflow_training import (
 def train(config: dict) -> dict:
     if config.get("method") not in ("sft", "sft_env", "dpo", "reward", "grpo", "grpo_env"):
         raise ValueError("Training method must be sft, sft_env, dpo, reward, grpo or grpo_env")
+    # Verify pinned inputs before importing the training runtime or allocating model memory.
+    model_snapshot = (
+        inspect_model(Path(config["base_model_path"]), config["base_model_sha256"])
+        if config.get("base_model_sha256")
+        else None
+    )
     for key, value in {
         "HF_HUB_OFFLINE": "1",
         "HF_DATASETS_OFFLINE": "1",
@@ -180,6 +187,7 @@ def train(config: dict) -> dict:
         local_files_only=True,
         trust_remote_code=False,
         attn_implementation="eager",
+        **({"use_safetensors": True} if model_snapshot else {}),
         dtype=torch.bfloat16
         if torch.cuda.is_available() and torch.cuda.is_bf16_supported()
         else torch.float32,
@@ -311,6 +319,8 @@ def train(config: dict) -> dict:
         "training_loss": result.training_loss,
         "status": "completed_pending_evaluation",
     }
+    if model_snapshot:
+        report["base_model_sha256"] = model_snapshot["sha256"]
     if provenance:
         report.update(
             reward_model_sha256=config["reward_model_sha256"],

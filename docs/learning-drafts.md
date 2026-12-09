@@ -5,6 +5,10 @@ setup easy and let private compute be connected later. A **learning draft** save
 the learning decision. A **compute job plan** contains a concrete training
 configuration, budget and cluster target. Saving either does not start training.
 
+After creating a job plan, use **Stage inputs** to download its training partition and
+commands for mounted private volumes. [Pin and stage model/data inputs](training-inputs.md)
+before submitting the job.
+
 In Studio, choose **New learning draft** in Training, **Teach this workflow** in
 an environment, or **Train with these examples** in a dataset. Name the draft and
 choose SFT, workflow SFT, DPO, reward training, GRPO or workflow RL. Data and the
