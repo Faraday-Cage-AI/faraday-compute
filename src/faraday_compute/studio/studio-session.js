@@ -1,6 +1,41 @@
 "use strict";
 
 let companyConnection = null;
+let activeStudioWrites = 0;
+
+function workspaceGate() {
+  const opening = state.checkingSession || state.reopeningSession;
+  const title = state.reopeningSession ? "Reconnecting your workspace" : opening
+    ? "Opening your workspace" : state.sessionIssue ? "Sign in to continue"
+      : state.connectionIssue ? "Workspace unavailable" : "Open your workspace";
+  const description = state.reopeningSession ? "Checking your company sign-in. Your saved work stays here."
+    : state.connectionIssue || (opening ? "Loading your saved data and runs."
+      : state.sessionIssue || "Connect to this instance to load your data, training runs and models.");
+  const actions = opening ? '<span class="session-loader" aria-hidden="true"></span>'
+    : state.sessionIssue ? button("Continue with company sign-in", "connection-reload", "", "primary")
+      : state.connectionIssue ? button("Retry connection", "connection-retry", "", "primary") + button("Check company sign-in", "connection-reload")
+        : button("Connect to instance", "connect", "", "primary");
+  return `<section class="workspace-gate" aria-labelledby="workspace-gate-title" aria-busy="${Boolean(opening)}"><span class="workspace-gate-icon">${icon("models")}</span><h1 id="workspace-gate-title">${title}</h1><p role="status">${esc(description)}</p><div class="button-row">${actions}</div></section>`;
+}
+
+function canReopenCompanySession() {
+  // Never navigate away from a write, stream, or open form. No request is replayed.
+  if (!state.session || activeStudioWrites || state.inference.pending ||
+      document.querySelector("dialog[open] form")) return false;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
+  try {
+    const key = "faraday.studio.signin-at";
+    const previous = Number(sessionStorage.getItem(key));
+    const now = Date.now();
+    if (previous && now - previous < 60000) return false;
+    // Only a timestamp is persisted. Keep the page in the URL, never private data.
+    sessionStorage.setItem(key, String(now));
+    return true;
+  } catch {
+    // Storage can be disabled. A manual sign-in is safer than a redirect loop.
+    return false;
+  }
+}
 
 function transportError(read) {
   const error = new Error(read
@@ -20,11 +55,16 @@ function companyConnectionCurrent(view) {
   return companyConnection === view && view.epoch === state.epoch;
 }
 
-function expireSession(message) {
+function expireSession(message, recover = false) {
+  const reopening = recover && !message && canReopenCompanySession();
+  const pending = activeStudioWrites || state.inference.pending;
   disconnect(false);
-  state.sessionIssue = message ||
-    "Your company session ended. Sign in again to reopen your workspace.";
+  state.reopeningSession = reopening;
+  state.sessionIssue = message || (pending
+    ? "Your session ended during a request. Sign in, then check its saved status before trying again."
+    : "Your company session ended. Sign in to return to your saved work.");
   render();
+  if (reopening) location.reload();
 }
 
 async function connectCompanySession(view) {
@@ -54,7 +94,7 @@ async function connectCompanySession(view) {
     if (!companyConnectionCurrent(view)) return;
     if (response.status === 401) {
       if (state.session || response.headers.get("X-Faraday-Authentication") === "company") {
-        expireSession();
+        expireSession(undefined, true);
       } else {
         // A local token-only instance has no cookie session to restore.
         state.connectionIssue = "";
@@ -92,12 +132,12 @@ async function connectCompanySession(view) {
     }
     const remaining = session.expires_at * 1000 - Date.now();
     if (remaining <= 0) {
-      expireSession();
+      expireSession(undefined, true);
       return;
     }
     state.session = session;
     clearTimeout(sessionTimer);
-    sessionTimer = setTimeout(expireSession, Math.min(remaining, 2147483647));
+    sessionTimer = setTimeout(() => expireSession(undefined, true), Math.min(remaining, 2147483647));
     state.connectionIssue = "";
     await refresh();
     if (!companyConnectionCurrent(view)) return;

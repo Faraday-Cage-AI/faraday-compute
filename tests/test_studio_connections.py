@@ -26,11 +26,17 @@ const state={epoch:0,token:'',session:null,sessionIssue:'',connectionIssue:'',ch
  workspace:null,schemas:{},traceRetention:null,
  inference:{controller:{abort(){controllerAborts++;}}}};
 let sessionTimer,submitAction,rendered=0,nextTimer=0,controllerAborts=0;
+let reloads=0,openForm=false;
 const timers=new Map(),calls=[],elements={};
+const storage=new Map();
+const sessionStorage={getItem:key=>storage.get(key)||null,
+ setItem:(key,value)=>storage.set(key,value)};
+const location={reload(){reloads++;}};
+const navigator={onLine:true};
 const setTimeout=(fn,delay)=>{const id=++nextTimer;timers.set(id,{fn,delay});return id;};
 const clearTimeout=id=>timers.delete(id);
 const $=key=>elements[key] ||= {textContent:'',value:''};
-const document={querySelectorAll:()=>[]};
+const document={querySelectorAll:()=>[],querySelector:()=>openForm?{}:null};
 const render=()=>rendered++,notify=()=>{};
 const stopEnvironmentPolling=()=>{},stopInferenceRecovery=()=>{};
 const newInferenceState=()=>({draft:''}),validationLabel=String;
@@ -134,9 +140,50 @@ def test_expiry_during_workspace_load_clears_records_and_rejects_late_reads():
  while(!resolveWorkspace)await Promise.resolve();
  const expiry=timers.get(sessionTimer).fn;expiry();
  assert.equal(state.session,null);assert.match(state.sessionIssue,/session ended/);
+ assert.equal(reloads,1);assert.equal(state.reopeningSession,true);
  resolveWorkspace(normal('/v1/data/workspace'));await opening;
  assert.equal(state.workspace,null);assert.equal(state.session,null);
  assert.equal(state.checkingSession,false);assert.equal(readTimers().length,0);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+
+
+def test_session_handoff_is_bounded_and_never_redirects_a_write_or_open_form():
+    run(r"""
+(async()=>{
+ state.session=session;state.workspace={tenant:'private'};
+ expireSession(undefined,true);
+ assert.equal(reloads,1);assert.equal(state.workspace,null);
+ assert.equal(storage.size,1);assert.match([...storage.values()][0],/^\d+$/);
+ state.session=session;expireSession(undefined,true);
+ assert.equal(reloads,1);assert.equal(state.reopeningSession,false);
+ storage.clear();openForm=true;state.session=session;
+ expireSession(undefined,true);assert.equal(reloads,1);assert.equal(storage.size,0);
+ openForm=false;state.session=session;state.inference.pending=true;
+ expireSession(undefined,true);assert.equal(reloads,1);
+ assert.match(state.sessionIssue,/during a request/);
+ state.session=session;route=async()=>response(401,{},true);
+ await assert.rejects(api('/v1/write',{method:'POST',body:'{}'}));
+ assert.equal(reloads,1);assert.equal(activeStudioWrites,0);
+ assert.equal(calls.length,1);assert.equal(state.workspace,null);
+ // A separate read failing while a write is outstanding must not navigate either.
+ state.session=session;let finish;
+ route=async(path)=>path==='/v1/write'?new Promise(resolve=>finish=resolve):response(401,{},true);
+ const writing=api('/v1/write',{method:'POST',body:'{}'}).catch(e=>e);
+ await assert.rejects(api('/v1/read'));assert.equal(reloads,1);
+ finish(response(200,{}));await writing;assert.equal(activeStudioWrites,0);
+ // Denied access and changed identity are never automatically handed off.
+ state.session=session;route=async()=>response(403,{},true);
+ await connectCompanySession();assert.equal(reloads,1);
+ state.session=session;route=async()=>response(200,{...session,tenant:'other'});
+ await connectCompanySession();assert.equal(reloads,1);
+ navigator.onLine=false;state.session=session;expireSession(undefined,true);
+ assert.equal(reloads,1);assert.equal(state.reopeningSession,false);navigator.onLine=true;
+ // Privacy mode without browser storage keeps a usable manual recovery screen.
+ sessionStorage.setItem=()=>{throw Error('storage disabled');};
+ state.session=session;expireSession(undefined,true);assert.equal(reloads,1);
+ assert.equal(state.reopeningSession,false);assert.ok(state.sessionIssue);
+ assert.ok(!calls.some(c=>c.options.method==='POST'&&c.path!=='/v1/write'));
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """)
 
