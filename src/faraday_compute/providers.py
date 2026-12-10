@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field, ValidationError
 
 from .learning_models import ComparisonSpec, Contract, Name, Target
-from .provider_config import PROVIDERS, Provider, provider_url
+from .provider_config import FRONTIER_TEXT_PROVIDERS, PROVIDERS, Provider, provider_url
 from .validation import ValidationIssues
 
 
@@ -19,6 +19,9 @@ class ProviderSelection(Contract):
     api_key_env: Annotated[str | None, Field(pattern=r"^[A-Z][A-Z0-9_]{0,100}$")] = None
     completion_limit_parameter: Literal["max_tokens", "max_completion_tokens"] | None = None
     temperature: Annotated[float | None, Field(ge=0, le=2, allow_inf_nan=False)] = 0.0
+    reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = (
+        None
+    )
 
     def target(self) -> Target:
         preset = PROVIDERS[self.provider]
@@ -44,7 +47,13 @@ class ProviderSelection(Contract):
             completion_limit_parameter=(
                 self.completion_limit_parameter or preset["completion_limit_parameter"]
             ),
-            temperature=self.temperature,
+            temperature=(
+                None
+                if self.provider in FRONTIER_TEXT_PROVIDERS
+                and "temperature" not in self.model_fields_set
+                else self.temperature
+            ),
+            reasoning_effort=self.reasoning_effort,
         )
 
 

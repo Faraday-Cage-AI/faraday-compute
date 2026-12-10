@@ -46,10 +46,16 @@ class LocalQualification:
     def observe(self, identifier, role, receipt):
         folder = self.runs.files.folder(identifier)
         status = folder / f"{role}.status.json"
-        if status.exists():
+
+        def recorded():
+            if not status.exists():
+                return None
             result = json.loads(read_file(status))
             if result["role"] != role or result["deadline"] != receipt["deadline"]:
                 raise Conflict("Local worker receipt changed")
+            return result
+
+        if (result := recorded()) is not None:
             return result
         lock = os.open(folder / f"{role}.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
@@ -57,9 +63,13 @@ class LocalQualification:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return {"phase": "running"}
+            # The supervisor may publish its receipt and release the lock after
+            # our first read. Recheck while holding it before declaring unknown.
+            return recorded() or {
+                "phase": "unknown" if (folder / f"{role}.started").exists() else "absent"
+            }
         finally:
             os.close(lock)
-        return {"phase": "unknown" if (folder / f"{role}.started").exists() else "absent"}
 
     def ensure(self, contract, *, allow_create, uid=None):
         identifier, role = contract["run_id"], contract["name"]

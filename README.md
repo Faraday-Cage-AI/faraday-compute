@@ -8,7 +8,8 @@ Managed hosting is the default product path. Data preparation, system integratio
 deployment are optional paid services. [Product contract and current limits](docs/product-contract.md) ·
 [Delivery priorities](docs/platform-plan.md) · [Model quality and cost](docs/model-decisions.md) ·
 [Saved models and downloads](docs/model-inventory.md) · [Workflow cost plans](docs/workflow-costs.md) ·
-[Compare with a baseline](docs/paired-workflow-comparisons.md).
+[Compare with a baseline](docs/paired-workflow-comparisons.md) ·
+[Benchmark frontier models on tasks](docs/frontier-task-benchmarks.md).
 
 Its existing learning workflow is:
 

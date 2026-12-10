@@ -148,6 +148,37 @@ def test_compute_budget_remains_reserved_after_unknown_outcome(managed):
     assert sum(Decimal(h["held_usd"]) for h in runs.get(run["id"])["compute"]) == 10
 
 
+@pytest.mark.parametrize("outcome", ["finished", "missing", "changed"])
+def test_local_cleanup_rechecks_receipt_after_acquiring_worker_lock(managed, monkeypatch, outcome):
+    import fcntl
+
+    runs, request = managed
+    run = runs.submit(request, "tester")
+    folder = runs.files.folder(run["id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "candidate.started").touch()
+    receipt = {"deadline": 100}
+    finished = {"role": "candidate", "deadline": 100, "phase": "failed", "reason": "stopped"}
+    flock = fcntl.flock
+
+    def finish_before_lock(fd, flags):
+        # The initial status read saw no receipt. The supervisor publishes its
+        # final receipt and releases its lock before the observer takes it.
+        if outcome != "missing":
+            (folder / "candidate.status.json").write_text(
+                json.dumps(finished | ({"deadline": 200} if outcome == "changed" else {}))
+            )
+        return flock(fd, flags)
+
+    monkeypatch.setattr(fcntl, "flock", finish_before_lock)
+    if outcome == "changed":
+        with pytest.raises(Conflict, match="receipt changed"):
+            runs.controller.backend.observe(run["id"], "candidate", receipt)
+    else:
+        observed = runs.controller.backend.observe(run["id"], "candidate", receipt)
+        assert observed == (finished if outcome == "finished" else {"phase": "unknown"})
+
+
 def test_tampered_operation_receipt_fails_closed(managed):
     runs, request = managed
     run = runs.submit(request, "tester")
@@ -215,7 +246,7 @@ def tiny_base(folder):
     return inspect_model(folder)["sha256"]
 
 
-def wait_phase(client, identifier, expected, seconds=60):
+def wait_phase(client, identifier, expected, seconds=60, *, stopping=False):
     deadline = time.monotonic() + seconds
     last = None
     while time.monotonic() < deadline:
@@ -224,7 +255,12 @@ def wait_phase(client, identifier, expected, seconds=60):
         last = response.json()
         if last["phase"] in expected:
             return last
-        assert last["phase"] not in {"attention", "failed", "evaluation_failed"}, last
+        # A stop requested while the source check needs attention is reconciled
+        # on the next controller tick. It still must finish before the deadline.
+        pending_stop = stopping and last["stop_requested"] and last["phase"] == "attention"
+        assert pending_stop or last["phase"] not in {"attention", "failed", "evaluation_failed"}, (
+            last
+        )
         time.sleep(0.1)
     pytest.fail(f"Managed run did not reach {expected}: {last}")
 
@@ -475,8 +511,16 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(
                     ).status_code
                     == 403
                 )
-                wait_phase(client, identifier, {"stopped"}, seconds=15)
+                # Revocation may win the race with the explicit stop. Preserve
+                # that failure reason rather than requiring it to be relabelled.
+                final = wait_phase(
+                    client, identifier, {"stopped", "failed"}, seconds=15, stopping=True
+                )
                 raw = app.state.managed_runs.journal.get(identifier)
+                if final["phase"] == "failed":
+                    assert raw["result"]["reason"] == (
+                        "Run permissions changed or the source is no longer available"
+                    )
                 assert raw["result"]["cleanup_complete"]
                 assert not (target / "test.eval.jsonl").exists()
                 assert (

@@ -206,9 +206,13 @@ class EnvironmentService:
                     for k in (
                         "model",
                         "model_revision",
+                        "provider",
+                        "base_url",
                         "chat_template_ref",
                         "chat_template_sha256",
                         "temperature",
+                        "reasoning_effort",
+                        "pricing",
                         "completion_limit_parameter",
                         "limits",
                     )

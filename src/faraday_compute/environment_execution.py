@@ -112,6 +112,7 @@ class ComparisonCase:
         self.execution, self.model, self.task = execution, model, task
         self.session = execution.service.session(task, execution.spec)
         self.started, self.steps, self.finished = time.monotonic(), 0, False
+        self.finish_reason = None
         self.row = {
             "model": model,
             "task_id": task["id"],
@@ -234,7 +235,10 @@ class ComparisonCase:
                 Decimal(row["estimated_token_cost_usd"]) + Decimal(str(cost))
             )
         message = result["choices"][0]["message"]
+        self.finish_reason = result["choices"][0].get("finish_reason")
         try:
+            if self.finish_reason in {"length", "content_filter", "error"}:
+                raise ValueError("Incomplete model response cannot complete a task")
             self.session.step(
                 message
                 if execution.spec.protocol == "native_tools"

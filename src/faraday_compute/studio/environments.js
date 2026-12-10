@@ -251,7 +251,7 @@ function compareEnvironment(id, previous = {}) {
   }
   openForm(
     "Compare models on this workflow",
-    "Preview destinations and the maximum request allowance first. Nothing is sent during the preview.",
+    "Compare your model with frontier models on the same tasks. Review quality, time and cost per passing task.",
     [
       {
         name: "models",
@@ -278,7 +278,7 @@ function compareEnvironment(id, previous = {}) {
             label: "JSON actions · text-only endpoints",
           },
         ],
-        hint: "Use the same protocol for baseline and trained models. Native calls need an endpoint registered with tool support.",
+        hint: "Use JSON actions for the OpenAI, Anthropic and Gemini presets. Every model gets the same protocol and recorded tool results. Native calls need registered tool support.",
       },
       {
         name: "split",
@@ -458,16 +458,17 @@ function comparisonMeasurements(r) {
   const metrics = r.comparison_metrics;
   if (!metrics?.rows) return `<div class="table-wrap"><table><thead><tr><th>Endpoint</th><th>Passed</th><th>Coverage gaps</th><th>Finished / planned</th></tr></thead><tbody>${r.summary.map(s => `<tr><td>${esc(s.model)}</td><td>${s.passed}</td><td>${s.coverage_gaps}</td><td>${s.completed_cases} / ${s.planned_cases}</td></tr>`).join("")}</tbody></table></div>`;
   const load = environmentLoadTest(r.plan?.spec);
-  const cost = value => value === null || value === undefined ? "Unknown" : "$" + esc(String(value).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, ""));
+  const cost = value => value === null || value === undefined ? "Unknown" : Number(value) > 0 && Number(value) < 0.000001 ? "< $0.000001" : "$" + esc(Number(value).toLocaleString(undefined, {maximumFractionDigits: 6}));
   const timing = (row, percentile) => row.rollout_ms.complete ? `${Number(row.rollout_ms[percentile]).toLocaleString(undefined, {maximumFractionDigits: 1})} ms` : row.complete ? "Not measured" : "Incomplete";
   const price = row => !row.complete ? "Incomplete run" : !metrics.attribution_known ? "Check request records" : !row.model_cost.complete ? "Review charges" : !row.passed ? "No passing tasks" : cost(row.model_cost.usd_per_passed_task);
+  const estimate = row => !row.complete ? "Incomplete run" : !row.token_estimate?.complete ? "Unknown" : !row.passed ? "No passing tasks" : cost(row.token_estimate.usd_per_passed_task);
   const throughput = row => row.throughput?.complete ? Number(row.throughput.trials_per_second).toLocaleString(undefined, {maximumFractionDigits: 3}) : row.complete ? "Not measured" : "Incomplete";
   return `<section class="comparison-measurements"><div class="section-title"><h3>Compare results</h3>${metrics.rows.length > 1 && r.id ? button("Compare with baseline", "env-paired-open", `data-id="${esc(r.id)}"`, "text-button") : ""}</div>
     ${load ? `<p class="hint">${esc(r.plan.unique_tasks_per_model)} independent tasks · ${esc(r.plan.spec.repetitions)} repeats · ${esc(r.plan.spec.concurrency)} concurrent · ${esc(r.plan.cases_per_model - r.plan.measured_cases_per_model)} warm-up / model</p>` : ""}
-    <div class="table-wrap"><table><thead><tr><th>Model</th><th>${load ? "Trials" : "Tasks"} passed</th><th>Rollout p50</th><th>Rollout p95</th>${load ? "<th>Trials / s</th>" : ""}<th>Model cost / pass</th></tr></thead><tbody>${metrics.rows.map(row => `<tr><td><strong>${esc(row.model)}</strong><small>${row.complete ? "Complete" : `${esc(row.completed_cases)} / ${esc(row.planned_cases)} finished`}</small></td><td>${esc(row.passed)} / ${esc(row.planned_cases)}${row.pass_rate === null ? "" : `<small>${(row.pass_rate * 100).toFixed(1)}%</small>`}${row.coverage_gaps ? `<small>${esc(row.coverage_gaps)} outside recorded path</small>` : ""}</td><td>${timing(row, "p50")}</td><td>${timing(row, "p95")}</td>${load ? `<td>${throughput(row)}</td>` : ""}<td><strong>${price(row)}</strong><small>Recorded ${cost(row.model_cost.recorded_charges_usd)} · held ${cost(row.model_cost.held_usd)}</small></td></tr>`).join("")}</tbody></table></div>
+    <div class="table-wrap"><table><thead><tr><th>Model</th><th>${load ? "Trials" : "Tasks"} passed</th><th>Rollout p50</th><th>Rollout p95</th>${load ? "<th>Trials / s</th>" : ""}<th>Token estimate / pass</th><th>Model cost / pass</th></tr></thead><tbody>${metrics.rows.map(row => `<tr><td><strong>${esc(row.model)}</strong><small>${row.complete ? "Complete" : `${esc(row.completed_cases)} / ${esc(row.planned_cases)} finished`}</small></td><td>${esc(row.passed)} / ${esc(row.planned_cases)}${row.pass_rate === null ? "" : `<small>${(row.pass_rate * 100).toFixed(1)}%</small>`}${row.coverage_gaps ? `<small>${esc(row.coverage_gaps)} outside recorded path</small>` : ""}</td><td>${timing(row, "p50")}</td><td>${timing(row, "p95")}</td>${load ? `<td>${throughput(row)}</td>` : ""}<td><strong>${estimate(row)}</strong><small>Estimate, not a charge</small></td><td><strong>${price(row)}</strong><small>Recorded ${cost(row.model_cost.recorded_charges_usd)} · held ${cost(row.model_cost.held_usd)}</small></td></tr>`).join("")}</tbody></table></div>
     <details class="comparison-method"><summary>What these numbers include</summary><p>Rollout time covers model calls and recorded tool results. It excludes queueing, Harbor verification and live-system work. Percentiles appear only when every planned measured task has a finished timing.</p>
     ${load ? "<p>Each endpoint runs in separate batches at the selected concurrency. Throughput includes batch setup and verification time. Warm-up is excluded from quality, latency and throughput; caches are not cleared or independently verified. Repeated trials do not increase the number of independent test examples.</p>" : ""}
-    <p>Model cost per pass includes recorded charges for failed tasks too. Warm-up charges also count. It stays unavailable until the run is complete and all request holds and outcomes are resolved. Charges are operator-reviewed, not provider-verified. Training, review, hosting, storage and other operating costs are excluded.</p><p>These are observations from this run, not proof that a model is faster, cheaper or ready for production.</p></details></section>`;
+    <p>Token estimates use provider-reported usage and the reviewed rates, including reasoning once. They include failed attempts and warm-up, stay unknown when any usage or needed cache detail is missing, and do not release budget holds. They exclude other operating costs.</p><p>Model cost per pass includes recorded charges for failed tasks too. Warm-up charges also count. It stays unavailable until the run is complete and all request holds and outcomes are resolved. Charges are operator-reviewed, not provider-verified. Training, review, hosting, storage and other operating costs are excluded.</p><p>These are observations from this run, not proof that a model is faster, cheaper or ready for production.</p></details></section>`;
 }
 
 function workflowRulesPreview(plan) {

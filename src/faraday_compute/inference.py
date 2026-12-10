@@ -426,17 +426,38 @@ class InferenceService:
             else None
         )
         cost = None
+        cost_basis = "unknown_usage_or_rates"
+        if usage is not None:
+            if response.cached_prompt_tokens is not None:
+                usage["prompt_tokens_details"] = {"cached_tokens": response.cached_prompt_tokens}
+            if response.reasoning_tokens is not None:
+                usage["completion_tokens_details"] = {"reasoning_tokens": response.reasoning_tokens}
         if usage is not None and endpoint.pricing is not None:
-            cost = (
-                response.prompt_tokens * Decimal(str(endpoint.pricing.input_usd_per_million))
-                + response.completion_tokens * Decimal(str(endpoint.pricing.output_usd_per_million))
-            ) / 1_000_000
+            prices = endpoint.pricing
+            cached = response.cached_prompt_tokens
+            if prices.cached_input_usd_per_million is not None and cached is None:
+                cost_basis = "unknown_cached_usage"
+            else:
+                discounted = cached if prices.cached_input_usd_per_million is not None else 0
+                # Completion tokens already include reasoning; never add them twice.
+                cost = (
+                    (response.prompt_tokens - discounted)
+                    * Decimal(str(prices.input_usd_per_million))
+                    + discounted * Decimal(str(prices.cached_input_usd_per_million or 0))
+                    + response.completion_tokens * Decimal(str(prices.output_usd_per_million))
+                ) / 1_000_000
+                cost_basis = (
+                    "reported_cache_split"
+                    if prices.cached_input_usd_per_million is not None
+                    else "all_input_at_standard_rate"
+                )
         self._settle(
             request_id,
             status="completed",
             usage=usage,
             estimated_cost=cost,
             estimated_token_cost_usd=float(cost) if cost is not None else None,
+            token_cost_basis=cost_basis,
             elapsed_ms=round((time.perf_counter() - started) * 1000, 3),
             finish_reason=response.finish_reason,
             provider_request_id=response.request_id,

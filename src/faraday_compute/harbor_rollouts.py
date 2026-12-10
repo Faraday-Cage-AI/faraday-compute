@@ -21,7 +21,7 @@ from .environment_execution import synchronized
 from .source_data import encode, sha
 from .source_eligibility import SourceBlocked
 
-ADAPTER_VERSION = "faraday-harbor-rollout-v2"
+ADAPTER_VERSION = "faraday-harbor-rollout-v3"
 
 
 def execution_contract(settings):
@@ -215,8 +215,14 @@ def _run(execution, dispatch):
                     response = dispatch(message, slot)
                     if execution.stopped:
                         return
+                    case = dispatch.active[slot]
                     harbor_channel.send(
-                        parent, {"message": response, "finished": dispatch.active[slot].finished}
+                        parent,
+                        {
+                            "message": response,
+                            "finished": case.finished,
+                            "finish_reason": case.finish_reason,
+                        },
                     )
 
             try:

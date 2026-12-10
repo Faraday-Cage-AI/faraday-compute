@@ -80,7 +80,7 @@ def test_configuration_cli_and_api_do_not_touch_providers(settings, monkeypatch,
         assert client.get("/v1/providers").status_code == 401
         assert client.post("/v1/providers/configuration", json=request).status_code == 401
         client.headers["Authorization"] = f"Bearer {settings.token}"
-        assert len(client.get("/v1/providers").json()["providers"]) == 5
+        assert len(client.get("/v1/providers").json()["providers"]) == 8
         response = client.post("/v1/providers/configuration", json=request)
         assert response.headers["Cache-Control"] == "no-store"
         assert response.json() == config.model_dump()
@@ -123,6 +123,13 @@ def test_provider_selection_requires_explicit_region_revision_and_unique_names()
 @pytest.mark.parametrize(
     ("provider", "url", "limit_key"),
     [
+        ("openai", "https://api.openai.com/v1", "max_completion_tokens"),
+        ("anthropic", "https://api.anthropic.com/v1", "max_tokens"),
+        (
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "max_completion_tokens",
+        ),
         ("together", "https://api.together.ai/v1", "max_tokens"),
         ("fireworks", "https://api.fireworks.ai/inference/v1", "max_tokens"),
         ("baseten", "https://inference.baseten.co/v1", "max_tokens"),
@@ -187,7 +194,10 @@ def test_provider_wire_contracts_and_bounded_metadata(monkeypatch, provider, url
     assert result.cached_prompt_tokens == 25 and result.reasoning_tokens == 5
     assert result.usage_reported and result.finish_reason == "stop"
     assert requests[0][limit_key] == spec.max_tokens
-    assert requests[0]["temperature"] == 0
+    if provider in {"openai", "anthropic", "gemini"}:
+        assert "temperature" not in requests[0]
+    else:
+        assert requests[0]["temperature"] == 0
     assert ("context_length_exceeded_behavior" in requests[0]) == (provider == "fireworks")
     if provider == "fireworks":
         assert requests[0]["context_length_exceeded_behavior"] == "error"

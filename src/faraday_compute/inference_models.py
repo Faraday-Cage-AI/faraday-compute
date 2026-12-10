@@ -9,7 +9,7 @@ from pydantic import Field, model_validator
 from .chat_contract import ChatMessage as ChatMessage
 from .chat_contract import ChatRequest as ChatRequest
 from .learning_models import Contract, Name, Target
-from .provider_config import provider_url
+from .provider_config import FRONTIER_TEXT_PROVIDERS, provider_url
 from .providers import ProviderSelection
 from .trace_models import TracePolicy
 
@@ -50,6 +50,9 @@ class InferenceLimits(Contract):
 class TokenPricing(Contract):
     input_usd_per_million: Annotated[float, Field(ge=0, le=10000, allow_inf_nan=False)]
     output_usd_per_million: Annotated[float, Field(ge=0, le=10000, allow_inf_nan=False)]
+    cached_input_usd_per_million: Annotated[
+        float | None, Field(ge=0, le=10000, allow_inf_nan=False)
+    ] = None
     reviewed_on: date
     source: Annotated[str, Field(min_length=1, max_length=1000)]
 
@@ -69,6 +72,11 @@ class InferenceEndpoint(Target):
 
     @model_validator(mode="after")
     def authentication(self):
+        if self.tool_calling == "native" and self.provider in FRONTIER_TEXT_PROVIDERS:
+            raise ValueError(
+                "This frontier preset supports JSON-action workflows; "
+                "choose json_actions for every model in the comparison"
+            )
         if self.tool_calling == "native" and not self.chat_template_ref:
             raise ValueError("Native tools require a template or provider-contract reference")
         if self.aws:

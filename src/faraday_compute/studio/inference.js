@@ -413,10 +413,9 @@ async function inferenceSetup() {
       required: true,
       value: "bedrock",
       options: catalog.providers
-        .filter((p) => ["bedrock", "custom"].includes(p.id))
         .map((p) => ({
           value: p.id,
-          label: p.id === "custom" ? "Private endpoint on AWS" : p.name,
+          label: p.name,
         })),
     },
     slugField("name", "Endpoint name", "my-model"),
@@ -658,6 +657,14 @@ async function inferenceSetup() {
       advanced: true,
     },
     {
+      name: "reasoning_effort",
+      label: "Reasoning effort",
+      value: "",
+      options: [{value: "", label: "Model default"}, "none", "minimal", "low", "medium", "high", "xhigh", "max"],
+      hint: "Use a value supported by the exact model. Reasoning counts toward output tokens and cost.",
+      advanced: true,
+    },
+    {
       name: "pricing.input_usd_per_million",
       label: "Input USD per million tokens",
       type: "number",
@@ -676,6 +683,16 @@ async function inferenceSetup() {
       advanced: true,
     },
     {
+      name: "pricing.cached_input_usd_per_million",
+      label: "Cached input USD per million tokens",
+      type: "number",
+      min: 0,
+      max: 10000,
+      step: "any",
+      advanced: true,
+      hint: "Optional. If set, a response must report cached-token usage for a cost estimate.",
+    },
+    {
       name: "pricing.reviewed_on",
       label: "Prices reviewed on",
       type: "date",
@@ -686,7 +703,7 @@ async function inferenceSetup() {
       label: "Price source",
       maxLength: 1000,
       advanced: true,
-      hint: "Fill all four price fields for token estimates. Otherwise cost stays unknown.",
+      hint: "Input and output rates, review date and source are required. Cached input is optional. Estimates are not invoices.",
     },
   ];
   for (const f of fields)
@@ -734,12 +751,26 @@ async function inferenceSetup() {
     },
   );
   $("#action-form").dataset.inferenceSetup = "true";
+  $("#action-form").inferenceProviderCatalog = catalog.providers;
   updateInferenceFields();
 }
 function updateInferenceFields() {
   const form = $("#action-form");
   if (form.dataset.inferenceSetup !== "true") return;
   const provider = form.elements.provider.value;
+  const preset = form.inferenceProviderCatalog?.find(p => p.id === provider);
+  const frontier = preset?.workflow_protocol === "json_actions";
+  if (form.dataset.lastProvider && form.dataset.lastProvider !== provider) {
+    form.elements.sampling.value = frontier ? "default" : "zero";
+    form.elements.completion_limit_parameter.value = "";
+    form.elements.reasoning_effort.value = "";
+  }
+  form.dataset.lastProvider = provider;
+  if (frontier) form.elements.tool_calling.value = "disabled";
+  form.elements.tool_calling.disabled = frontier;
+  const reasoning = form.elements.reasoning_effort;
+  reasoning.disabled = !["openai", "gemini", "custom"].includes(provider);
+  reasoning.closest("label").hidden = reasoning.disabled;
   const iam = provider === "bedrock" && form.elements.auth_mode.value === "iam";
   const privateRoute = iam && form.elements.network_mode.value === "private";
   for (const name of [
@@ -781,11 +812,14 @@ function updateInferenceFields() {
     field.closest("label").hidden = field.disabled;
   }
   const key = form.elements.api_key_env;
-  if (["PRIVATE_MODEL_API_KEY", "AWS_BEARER_TOKEN_BEDROCK"].includes(key.value))
-    key.value =
-      provider === "bedrock"
-        ? "AWS_BEARER_TOKEN_BEDROCK"
-        : "PRIVATE_MODEL_API_KEY";
+  const defaults = ["PRIVATE_MODEL_API_KEY", ...(form.inferenceProviderCatalog || []).map(p => p.api_key_env)];
+  if (defaults.includes(key.value)) key.value = preset?.api_key_env || "PRIVATE_MODEL_API_KEY";
+  let note = form.querySelector("[data-provider-note]");
+  if (!note) {
+    note = document.createElement("p"); note.className = "hint"; note.dataset.providerNote = "true";
+    form.elements.provider.closest("label").append(note);
+  }
+  note.textContent = iam ? "Uses the host's AWS identity and regional Bedrock access. Review the account and data region before approval." : preset?.note || "";
 }
 document.addEventListener("input", (event) => {
   if (event.target.id === "inference-prompt")

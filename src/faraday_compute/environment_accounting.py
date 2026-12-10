@@ -53,6 +53,10 @@ def project_requests(inference, report, db):
                 finished_at=request.get("finished_at"),
                 usage=request.get("usage"),
                 estimated_token_cost_usd=request.get("estimated_token_cost_usd"),
+                token_cost_basis=request.get("token_cost_basis"),
+                provider_request_id=request.get("provider_request_id"),
+                response_model=request.get("response_model"),
+                finish_reason=request.get("finish_reason"),
                 unknown_review=request.get("unknown_review"),
             )
             accounting["reserved_attempts"] += 1
