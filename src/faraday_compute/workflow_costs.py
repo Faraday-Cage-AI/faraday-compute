@@ -37,7 +37,14 @@ def cost_basis(report, source):
         entries = [r for r in requests if r["endpoint"] == name and r["phase"] == "measured"]
         known = measured["complete"] and measured["model_cost"]["complete"]
         charges = (
-            sum((Decimal(r["budget"]["recorded_charge_usd"]) for r in entries), Decimal(0))
+            sum(
+                (
+                    Decimal(r["budget"]["recorded_charge_usd"])
+                    for r in entries
+                    if r["budget"] is not None
+                ),
+                Decimal(0),
+            )
             if known
             else None
         )

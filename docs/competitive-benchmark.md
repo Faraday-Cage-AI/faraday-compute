@@ -70,6 +70,12 @@ pass rate and reviewed request charges, distinguish unknown amounts from zero, a
 retain versioned assumptions. These operator-entered plans do not reconcile invoices,
 verify provider prices, model capacity scaling or prove a competitive advantage.
 
+[Paired workflow comparisons](paired-workflow-comparisons.md) now show exploratory
+baseline differences in pass rate, recorded rollout p95 and estimated full cost per
+passing task, with paired business-group bootstrap intervals when supported by the
+sample. These are retrospective estimates, not frozen relative decision gates or
+evidence of a live provider advantage. Small samples and missing costs stay explicit.
+
 ## Priority engineering work remaining
 
 [Endpoint load tests](load-tests.md) now support bounded concurrency, seeded batch order,
@@ -85,8 +91,9 @@ endpoints. Their timings do not establish real provider throughput or competitiv
    verified cache/cold-start states and retrieval/tool/retry timing. Qualify representative
    workloads and record variation across independent runs. Endpoint batches alone cannot
    establish production workflow throughput or p95.
-3. Reconcile invoices and workload volumes, model caching and batch discounts explicitly, add
-   confidence estimates for relative quality/cost/latency, and make win/loss/inconclusive visible.
+3. Reconcile invoices and workload volumes, model caching and batch discounts explicitly.
+   Freeze relative quality/cost/latency decision margins before a representative final test.
+   Exploratory paired intervals are available; a qualified relative decision remains open.
 4. Optimize only the measured bottleneck. First test a smaller model, reduced context, fewer
    calls, batching or quantization; then consider distillation or more complex RL. Preserve the
    held-out set and compare again. Reuse established training and serving runtimes.

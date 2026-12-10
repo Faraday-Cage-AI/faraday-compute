@@ -31,6 +31,7 @@ def test_every_bundled_asset_uses_its_content_version(settings):
             "environments.js",
             "workflow-costs.js",
             "workflow-evaluations.js",
+            "workflow-comparisons.js",
             "environment-workflow.js",
             "traces.js",
             "trace-live.js",

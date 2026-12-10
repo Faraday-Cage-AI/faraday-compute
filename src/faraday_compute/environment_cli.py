@@ -245,6 +245,19 @@ def costs(
         svc.inference.close()
 
 
+@environments.command("compare-results")
+@handled
+def compare_results(identifier: UUID, baseline: str | None = None):
+    """Compare saved results with paired group uncertainty. No model calls."""
+    from .workflow_comparisons import WorkflowComparisons
+
+    svc = service()
+    try:
+        output(WorkflowComparisons(svc).get(str(identifier), baseline))
+    finally:
+        svc.inference.close()
+
+
 @environments.command("stop")
 @handled
 def stop(identifier: UUID):

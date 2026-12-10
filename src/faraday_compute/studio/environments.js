@@ -462,7 +462,7 @@ function comparisonMeasurements(r) {
   const timing = (row, percentile) => row.rollout_ms.complete ? `${Number(row.rollout_ms[percentile]).toLocaleString(undefined, {maximumFractionDigits: 1})} ms` : row.complete ? "Not measured" : "Incomplete";
   const price = row => !row.complete ? "Incomplete run" : !metrics.attribution_known ? "Check request records" : !row.model_cost.complete ? "Review charges" : !row.passed ? "No passing tasks" : cost(row.model_cost.usd_per_passed_task);
   const throughput = row => row.throughput?.complete ? Number(row.throughput.trials_per_second).toLocaleString(undefined, {maximumFractionDigits: 3}) : row.complete ? "Not measured" : "Incomplete";
-  return `<section class="comparison-measurements"><h3>Compare results</h3>
+  return `<section class="comparison-measurements"><div class="section-title"><h3>Compare results</h3>${metrics.rows.length > 1 && r.id ? button("Compare with baseline", "env-paired-open", `data-id="${esc(r.id)}"`, "text-button") : ""}</div>
     ${load ? `<p class="hint">${esc(r.plan.unique_tasks_per_model)} independent tasks · ${esc(r.plan.spec.repetitions)} repeats · ${esc(r.plan.spec.concurrency)} concurrent · ${esc(r.plan.cases_per_model - r.plan.measured_cases_per_model)} warm-up / model</p>` : ""}
     <div class="table-wrap"><table><thead><tr><th>Model</th><th>${load ? "Trials" : "Tasks"} passed</th><th>Rollout p50</th><th>Rollout p95</th>${load ? "<th>Trials / s</th>" : ""}<th>Model cost / pass</th></tr></thead><tbody>${metrics.rows.map(row => `<tr><td><strong>${esc(row.model)}</strong><small>${row.complete ? "Complete" : `${esc(row.completed_cases)} / ${esc(row.planned_cases)} finished`}</small></td><td>${esc(row.passed)} / ${esc(row.planned_cases)}${row.pass_rate === null ? "" : `<small>${(row.pass_rate * 100).toFixed(1)}%</small>`}${row.coverage_gaps ? `<small>${esc(row.coverage_gaps)} outside recorded path</small>` : ""}</td><td>${timing(row, "p50")}</td><td>${timing(row, "p95")}</td>${load ? `<td>${throughput(row)}</td>` : ""}<td><strong>${price(row)}</strong><small>Recorded ${cost(row.model_cost.recorded_charges_usd)} · held ${cost(row.model_cost.held_usd)}</small></td></tr>`).join("")}</tbody></table></div>
     <details class="comparison-method"><summary>What these numbers include</summary><p>Rollout time covers model calls and recorded tool results. It excludes queueing, Harbor verification and live-system work. Percentiles appear only when every planned measured task has a finished timing.</p>
@@ -594,6 +594,7 @@ async function showEnvironmentReport(id) {
 }
 
 async function environmentAction(action, b) {
+  if (action.startsWith("env-paired-")) return workflowComparisonAction(action, b);
   if (action.startsWith("env-rules-")) return workflowEvaluationAction(action, b);
   if (action.startsWith("env-cost-")) return workflowCostAction(action, b);
   if (action === "env-request-log") {
