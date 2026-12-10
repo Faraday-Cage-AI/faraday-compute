@@ -8,11 +8,12 @@ def run(script):
     folder = Path("src/faraday_compute/studio")
     source = (folder / "managed-runs.js").read_text()
     source += (folder / "managed-run-form.js").read_text()
+    source += (folder / "model-inventory.js").read_text()
     prelude = r"""
 const assert=require('node:assert/strict');
 const crypto=require('node:crypto').webcrypto;
 const state={epoch:1,workspace:{},page:'training',managed:newManagedState(),selected:null};
-const elements={},$=s=>elements[s]||={innerHTML:'',textContent:'',open:false};
+const elements={},$=s=>elements[s]||={innerHTML:'',textContent:'',open:false,dataset:{}};
 const document={hidden:false,addEventListener(){},querySelectorAll:()=>[],querySelector:()=>null};
 const timers=new Map();let timerId=0,online=true,reads=[],writes=[],saved=[];
 const setTimeout=(fn,ms)=>{timers.set(++timerId,fn);return timerId;};
@@ -28,6 +29,7 @@ const esc=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll
 const labelStatus=String,short=s=>s.slice(0,10),timestamp=String,date=String;
 const badge=(v,k)=>`<b>${esc(v)}</b>`;
 const button=(text,action,attrs='')=>`<button data-action="${action}" ${attrs}>${text}</button>`;
+const empty=(title,body)=>title+' '+body;
 const saveBlob=(blob,name)=>saved.push({blob,name});
 const filtered=(items,fn)=>items.filter(r=>fn(r).includes(state.filter||''));
 const json=JSON.stringify;
@@ -161,4 +163,57 @@ const failed={...r,phase:'evaluation_failed',progress:{artifact:{},evaluation:{s
 const result=managedProgressHTML(failed);
 assert.match(result,/Model files/);assert.ok(!result.includes('Try model'));
 assert.match(result,/0.0%/);assert.match(result,/90.0%/);
+""")
+
+
+def test_run_filters_combine_and_clear_without_losing_current_results():
+    run(r"""
+(async()=>{
+ const first=record('training'),second=record('stopped'),third=record('serving');
+ second.id='b'.repeat(32);second.request={...second.request,name:'support-v2',model:'other'};
+ third.id='c'.repeat(32);third.request={...third.request,name:'support-v3'};
+ state.managed.items=[first,second,third];
+ state.managed.filter='active';state.managed.model='tiny';state.filter='support';
+ assert.deepEqual(matchingManagedRuns().map(r=>r.id),[third.id]);
+ assert.match(managedListSummary(),/1 run of 3/);
+ state.managed.filter='inactive';assert.equal(matchingManagedRuns().length,0);
+ assert.match(managedRunTable(),/No matching runs/);
+ // New rows from polling use the same filters; they never reset a selected model.
+ const next={...second,id:'d'.repeat(32),request:{...second.request,model:'tiny'}};
+ upsertManagedRun(next);assert.equal(matchingManagedRuns()[0].id,next.id);
+ await managedRunAction('managed-clear-filters',{dataset:{}});
+ assert.equal(state.filter,'');assert.equal(state.managed.model,'');
+ assert.equal(state.managed.filter,'all');assert.equal(matchingManagedRuns().length,4);
+ const hostile={...first,request:{...first.request,model:'<img src=x>'}};
+ state.managed.items=[hostile];assert.doesNotMatch(managedModelFilter(),/<img/);
+ assert.match(managedModelFilter(),/&lt;img/);
+ state.managed.items=Array(100).fill(first);assert.match(managedListSummary(),/Latest 100 loaded/);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+
+
+def test_try_model_from_training_rechecks_current_serving_eligibility():
+    run(r"""
+let navigated=[],selectedModel=null;
+const refreshInference=async()=>{};
+const resetInferenceConversation=model=>selectedModel=model;
+const navigate=page=>navigated.push(page);
+(async()=>{
+ state.inference={pending:false,stream:true};state.selected={type:'managed-run',id:record().id};
+ const model={id:record().id,name:'model',source:{},access:{allowed:true},
+   serving:{available:false,model:'managed-model'}};
+ responder=async path=>{assert.equal(path,`/v1/trained-models/${record().id}`);return model;};
+ const target={dataset:{id:record().id}};
+ await assert.rejects(managedRunAction('managed-inference',target),/not available/);
+ assert.deepEqual(navigated,[]);
+ model.serving.available=true;
+ await managedRunAction('managed-inference',target);
+ assert.deepEqual(navigated,['inference']);assert.equal(selectedModel,'managed-model');
+ assert.equal(state.inference.stream,false);
+ let resolve;responder=()=>new Promise(r=>resolve=r);
+ const pending=managedRunAction('managed-inference',target);
+ state.selected=null;resolve(model);await pending;
+ assert.equal(navigated.length,1);
+ assert.equal(writes.length,0);
+})().catch(e=>{console.error(e);process.exitCode=1;});
 """)

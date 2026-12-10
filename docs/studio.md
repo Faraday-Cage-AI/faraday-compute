@@ -82,6 +82,17 @@ See [Porter networking and deployment](porter-hosting.md#add-company-sign-in-wit
 
 ## Interface
 
+Training, Models and Inference stay at the top of the sidebar. Collapse the sidebar for
+more working space; this layout preference is the only value it saves in local storage.
+On phones, navigation opens from the header and training rows become cards.
+
+**Training** combines status, base-model and text filters. Clear filters restores the loaded
+list without reloading the workspace. Live updates preserve those choices, and the list
+shows when its last read succeeded. The API loads the latest 100 runs; the console labels
+that limit when reached. Setup details and advanced plans stay behind disclosures.
+**Try model** checks the model's current source permission, serving lease and budget before
+opening Inference, from either Training or Models. Opening it never sends a prompt.
+
 **Developer tools → Start with a working request** reads examples and request limits from
 this operator's OpenAPI document. Choose a trace (timing only or request/tool content), a later
 outcome, a JSONL/CSV source import, or reviewed environment tasks. Download the JSON and copy
