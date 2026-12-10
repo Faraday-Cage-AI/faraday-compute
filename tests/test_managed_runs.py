@@ -148,6 +148,37 @@ def test_compute_budget_remains_reserved_after_unknown_outcome(managed):
     assert sum(Decimal(h["held_usd"]) for h in runs.get(run["id"])["compute"]) == 10
 
 
+@pytest.mark.parametrize("outcome", ["finished", "missing", "changed"])
+def test_local_cleanup_rechecks_receipt_after_acquiring_worker_lock(managed, monkeypatch, outcome):
+    import fcntl
+
+    runs, request = managed
+    run = runs.submit(request, "tester")
+    folder = runs.files.folder(run["id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "candidate.started").touch()
+    receipt = {"deadline": 100}
+    finished = {"role": "candidate", "deadline": 100, "phase": "failed", "reason": "stopped"}
+    flock = fcntl.flock
+
+    def finish_before_lock(fd, flags):
+        # The initial status read saw no receipt. The supervisor publishes its
+        # final receipt and releases its lock before the observer takes it.
+        if outcome != "missing":
+            (folder / "candidate.status.json").write_text(
+                json.dumps(finished | ({"deadline": 200} if outcome == "changed" else {}))
+            )
+        return flock(fd, flags)
+
+    monkeypatch.setattr(fcntl, "flock", finish_before_lock)
+    if outcome == "changed":
+        with pytest.raises(Conflict, match="receipt changed"):
+            runs.controller.backend.observe(run["id"], "candidate", receipt)
+    else:
+        observed = runs.controller.backend.observe(run["id"], "candidate", receipt)
+        assert observed == (finished if outcome == "finished" else {"phase": "unknown"})
+
+
 def test_tampered_operation_receipt_fails_closed(managed):
     runs, request = managed
     run = runs.submit(request, "tester")
