@@ -23,14 +23,14 @@ branches of an ERP or arbitrary program behavior. An unknown action is a coverag
 
 ## Run a local scaffolding check
 
-Use a separate Python 3.12+ worker environment with the pinned dependency. The standard
-operator does not need Harbor installed to ingest data or run the existing APIs.
+The standard operator image includes the locked Harbor runtime and enables it with
+`FARADAY_WORKFLOW_ENGINE=harbor`. No separate Harbor service or customer configuration is
+needed. For a source install, use Python 3.12+ on a POSIX host:
 
 ```bash
-uv venv --python 3.12 .venv-harbor
-uv pip install --python .venv-harbor/bin/python -e . -r deploy/harbor/requirements.txt
+uv sync --python 3.12 --locked --extra harbor
 # Use the same FARADAY_DATA_DIR and FARADAY_TENANT as your local operator.
-.venv-harbor/bin/faraday env harbor-check ENVIRONMENT_ID --split dev --max-cases 3
+.venv/bin/faraday env harbor-check ENVIRONMENT_ID --split dev --max-cases 3
 ```
 
 The check permits 1–10 tasks, one trial at a time and no retries. The Harbor job has a 60-second
@@ -46,17 +46,17 @@ guards against accidentally running these internal task folders with Harbor's de
 
 ## Model-driven comparisons through the existing API and Studio
 
-An operator with the pinned runtime installed can enable Harbor underneath the normal workflow.
+The operator image uses Harbor underneath the normal workflow.
 Customers keep using **Compare models**, the comparison API or `env benchmark`. They do not
 configure Harbor jobs or copy datasets into another service.
 
 ```bash
-# Operator-host configuration, after installing the separate environment above.
+# Source installs: enable the runtime installed above. The image already sets this.
 export FARADAY_WORKFLOW_ENGINE=harbor
-.venv-harbor/bin/faraday host run
+.venv/bin/faraday host run
 
 # The CLI uses the same engine and saved request/report ledger.
-.venv-harbor/bin/faraday env benchmark ENVIRONMENT_ID --model APPROVED_ENDPOINT
+.venv/bin/faraday env benchmark ENVIRONMENT_ID --model APPROVED_ENDPOINT
 # After reviewing the preview, add --run to authorize bounded model requests.
 ```
 
@@ -81,11 +81,17 @@ Worker timeouts/crashes stop the run; they do not retry or release holds. Result
 passed only after a complete Harbor job returns matching verifier rewards and the source is
 still eligible. Comparison traces retain their held-out split and cannot become training data.
 
-The standard operator image still uses the dependency-free recorded engine. Opting into
-Harbor requires Python 3.12+, the pinned runtime and a POSIX host; an unavailable configured
-runtime blocks the preview rather than silently falling back. Model-driven jobs are qualified
-with synthetic loopback HTTP and the actual Harbor runtime. Production Harbor activation,
-paid-provider performance and managed GPU-to-serving qualification are separate release gates.
+Bare package installs retain the dependency-free recorded engine unless explicitly configured.
+An unavailable configured Harbor runtime blocks the preview rather than silently falling back.
+Upgrading an operator from the recorded engine requires a new comparison preview; approvals
+for the previous engine cannot authorize a Harbor run. Saved sources, drafts and reports remain.
+
+CI runs real reference and model jobs inside the final operator image with one CPU, 1 GiB
+memory, a read-only root, a 64 MiB temporary filesystem and networking disabled. The smoke
+check uses synthetic loopback HTTP responses for both native tools and JSON actions. It verifies
+saved reports, request accounting and duplicate-submission protection. This proves packaged
+runtime behavior, not trained-model quality or paid-provider performance. Harbor's dependencies
+do not provision GPUs or enable cluster writes; those remain separate operator capabilities.
 
 ## Training boundary
 

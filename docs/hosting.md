@@ -6,7 +6,11 @@ and one persistent local block volume. The API supports a host operator token,
 configured company sign-in and scoped trace credentials. Human role separation
 and retention across exported artifacts and backups remain separate work.
 
-`deploy/operator.Dockerfile` installs the locked runtime without training extras.
+`deploy/operator.Dockerfile` installs the locked Harbor runtime without training extras.
+Harbor runs environment checks and model comparisons inside the operator; model compute
+remains at separately authorized endpoints. It does not require a second service or GPU
+in the operator. Source installs need the `harbor` extra and
+`FARADAY_WORKFLOW_ENGINE=harbor` to match the image. See [runtime details](harbor.md).
 `faraday host run` requires a mounted data directory, holds an exclusive process
 lock and checks that writes can be flushed before serving. The container runs as
 uid/gid 10000, with a read-only root filesystem, no Linux capabilities and bounded

@@ -19,9 +19,9 @@ reviewed by people; automatic lesson discovery and learning from business outcom
 
 The underlying stack provides SFT, preference tuning and reward-based RLHF through TRL/PEFT with
 LoRA, vLLM serving plans and compatible inference routing. The [Harbor adapter](docs/harbor.md)
-checks workflow scaffolding and runs model-driven comparisons through the existing API on an
-enabled host. Request limits, budget holds and trace permissions stay in Faraday. Production Harbor
-activation is a separate release gate. AWS is the first compute target. The current operator API calls
+checks workflow scaffolding and runs model-driven comparisons through the existing API. The operator
+image includes and enables its pinned runtime. Request limits, budget holds and trace permissions
+stay in Faraday. AWS is the first compute target. The current operator API calls
 explicitly registered destinations; the complete Faraday-managed training-to-hosting path is not live.
 Apache 2.0.
 
