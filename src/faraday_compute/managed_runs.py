@@ -181,12 +181,60 @@ class ManagedRuns:
         return self.public(self.journal.get(identifier))
 
     def artifact(self, identifier):
+        return self.export(identifier)[0]
+
+    def saved_profile(self, run, db=None):
+        """Read the run's immutable placement without activating compute or credentials."""
+        if db is None:
+            with self.store.connection() as connection:
+                connection.execute("BEGIN")
+                return self.saved_profile(run, connection)
+        row = db.execute(
+            "SELECT * FROM managed_profiles WHERE name=? AND tenant=?",
+            (run["profile"], self.settings.tenant),
+        ).fetchone()
+        if row is None:
+            raise Conflict("The saved model's storage configuration is unavailable")
+        body = json.loads(row["body"])
+        if row["digest"] != run["profile_digest"] or sha(encode(body)) != row["digest"]:
+            raise Conflict("Stored compute profile integrity check failed")
+        profile = ManagedProfile.model_validate(body)
+        if profile.tenant != self.settings.tenant or profile.name != run["profile"]:
+            raise Conflict("Saved model storage belongs to another workspace")
+        return profile
+
+    def artifact_access(self, run, *, verify_files=False, db=None):
+        """Recheck source consent even when this model's compute profile is no longer active."""
+        profile = self.saved_profile(run, db)
+        request = ManagedRunCreate.model_validate(run["request"])
+        source = self.drafts._source(
+            TrainingDraftSpec(
+                name=request.name,
+                source=request.source,
+                method=request.recipe.method,
+                model_choice=request.model,
+                max_steps=request.recipe.max_steps,
+            ),
+            db,
+            verify_files=verify_files,
+        )
+        if source != run["source"] or any(
+            policy["project"] != profile.project for policy in source["policies"]
+        ):
+            raise Conflict("Source permissions or the approved data version changed")
+        return profile
+
+    def export(self, identifier):
         run = self.journal.get(identifier)
-        self.profile_matches(run)
-        self.current_source(run)
-        if not self.files or "artifact" not in run["result"]:
+        if "artifact" not in run["result"]:
             raise Conflict("This run has no verified exported model yet")
-        return self.files.artifact(run, run["result"]["artifact"]["sha256"])
+        profile = self.artifact_access(run, verify_files=True)
+        files = ManagedFiles(self.settings, profile)
+        manifest = files.artifact(run, run["result"]["artifact"]["sha256"])
+        # File hashing can be long. A withdrawal/expiry during verification must
+        # take effect before a manifest or any bytes are returned.
+        self.artifact_access(self.journal.get(identifier))
+        return manifest, files.folder(identifier) / "output"
 
     def list(self):
         return {"items": [self.public(run) for run in self.journal.list()]}

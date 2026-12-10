@@ -30,6 +30,15 @@
 .managed-setup > div { flex: 1 1 260px; }
 .managed-setup p { margin: 6px 0 0; color: var(--muted); }
 .managed-local { color: #6c5a96; font-size: 12px; margin-bottom: 24px; }
+.model-filter { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.model-filter .filter-input { width: 240px; max-width: 100%; }
+.model-section-title { margin: 0; font-size: 15px; font-weight: 550; }
+.model-base { display: block; color: var(--muted); margin-top: 7px; overflow-wrap: anywhere; }
+.model-inventory-table .table-name { padding: 0; border: 0; background: none; color: var(--accent); text-align: left; font-weight: 550; overflow-wrap: anywhere; }
+.model-inventory-table td:first-child { min-width: 180px; }
+.model-inventory-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 16px; color: var(--muted); font-size: 12px; }
+.model-actions { margin: 24px 0; }
+.model-empty { padding: 48px 24px; color: var(--muted); text-align: center; }
 .managed-advanced { margin-top: 32px; }
 .managed-advanced > .button-row { margin: 20px 0; }
 .managed-status { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -56,6 +65,13 @@
 #action-form[data-managed-run="true"] #action-fields > details[open] { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
 #action-form[data-managed-run="true"] #action-fields > details > summary { grid-column: 1 / -1; }
 @media (max-width: 600px) {
+  .model-inventory-table, .model-inventory-table tbody { display: block; }
+  .model-inventory-table thead { display: none; }
+  .model-inventory-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 16px; gap: 16px 12px; border-bottom: 1px solid var(--border); }
+  .model-inventory-table tr:last-child { border: 0; }
+  .model-inventory-table td { display: block; padding: 0; border: 0; white-space: normal; min-width: 0; }
+  .model-inventory-table td:first-child { grid-column: 1 / -1; min-width: 0; }
+  .model-inventory-table td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); font-size: 10px; margin-bottom: 6px; }
   #action-form[data-managed-run="true"] #action-fields,
   #action-form[data-managed-run="true"] #action-fields > details[open] { grid-template-columns: minmax(0, 1fr); }
   .managed-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }

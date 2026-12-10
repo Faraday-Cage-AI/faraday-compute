@@ -142,6 +142,13 @@ def test_application_can_call_only_its_models_and_get_only_its_receipts(setup):
         ("POST", "/v1/inference/credentials"),
         ("POST", "/v1/inference/credentials/00000000-0000-0000-0000-000000000000/revoke"),
         ("GET", "/v1/inference/endpoints"),
+        ("GET", "/v1/trained-models"),
+        ("GET", "/v1/trained-models/00000000-0000-0000-0000-000000000000"),
+        ("GET", "/v1/managed-runs/00000000-0000-0000-0000-000000000000/artifact"),
+        (
+            "GET",
+            "/v1/managed-runs/00000000-0000-0000-0000-000000000000/files/merged/model.safetensors",
+        ),
         ("GET", "/v1/inference/budgets"),
         ("POST", "/v1/inference/budgets"),
         ("GET", "/v1/inference/requests"),

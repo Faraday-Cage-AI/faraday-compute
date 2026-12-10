@@ -34,6 +34,7 @@ from .managed_controller import ManagedController
 from .managed_files import read_file
 from .managed_models import ManagedProfile
 from .managed_runs import ManagedRuns
+from .model_inventory import model_inventory_router
 from .models import Approval, EvaluationSpec, ModelSpec, TrainingSpec
 from .provider_config import provider_catalog
 from .providers import ProviderComparison
@@ -279,6 +280,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     api.include_router(trace_outcome_router(traces.outcomes))
     api.include_router(training_draft_router(training_drafts))
     api.include_router(managed_router(managed))
+    api.include_router(model_inventory_router(managed))
     api.include_router(training_input_router(service))
     api.include_router(data_router(settings))
     api.include_router(decision_router(DecisionService(settings)))

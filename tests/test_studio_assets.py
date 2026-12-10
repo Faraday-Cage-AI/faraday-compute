@@ -35,6 +35,7 @@ def test_every_bundled_asset_uses_its_content_version(settings):
             "training-drafts.js",
             "managed-runs.js",
             "managed-run-form.js",
+            "model-inventory.js",
             "api-examples.js",
             "faraday-logo.svg",
         }

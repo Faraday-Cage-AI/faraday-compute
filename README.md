@@ -6,7 +6,8 @@ Faraday Compute is an open foundation for API-driven post-training and inference
 simple: send approved training data, train and evaluate a model, then use a managed inference endpoint.
 Managed hosting is the default product path. Data preparation, system integrations and customer-VPC
 deployment are optional paid services. [Product contract and current limits](docs/product-contract.md) ·
-[Delivery priorities](docs/platform-plan.md) · [Model quality and cost](docs/model-decisions.md).
+[Delivery priorities](docs/platform-plan.md) · [Model quality and cost](docs/model-decisions.md) ·
+[Saved models and downloads](docs/model-inventory.md).
 
 Its existing learning workflow is:
 

@@ -59,7 +59,7 @@ def managed_router(runs):
 
     @router.get("/{identifier}/files/{filename:path}")
     def weights(identifier: UUID, filename: str):
-        manifest = call(runs.artifact, identifier.hex)
+        manifest, folder = call(runs.export, identifier.hex)
         allowed = {
             f"{prefix}/{name}": info
             for prefix, key in (("merged", "model"), ("adapter", "adapter"))
@@ -67,7 +67,7 @@ def managed_router(runs):
         }
         if filename not in allowed:
             raise HTTPException(404, "Model file not found")
-        path = plain_path(runs.files.folder(identifier.hex) / "output" / filename)
+        path = plain_path(folder / filename)
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         stream = os.fdopen(fd, "rb")
         try:
@@ -80,6 +80,7 @@ def managed_router(runs):
             if digest != expected["sha256"] or before.st_mtime_ns != after.st_mtime_ns:
                 raise ValueError("Exported model file changed")
             stream.seek(0)
+            runs.artifact_access(runs.journal.get(identifier.hex))
         except BaseException:
             stream.close()
             raise
@@ -87,6 +88,7 @@ def managed_router(runs):
         def chunks():
             try:
                 while chunk := stream.read(1024 * 1024):
+                    runs.artifact_access(runs.journal.get(identifier.hex))
                     yield chunk
             finally:
                 stream.close()

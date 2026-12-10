@@ -62,6 +62,7 @@ const state = {
   plans: [],
   trainingDrafts: { items: [], errors: [], truncated: false },
   managed: newManagedState(),
+  modelInventory: newModelInventory(),
   corrections: [],
   capabilities: [],
   reports: [],
@@ -643,7 +644,7 @@ function render() {
       traces: tracesPage,
       training: () => workloadPage("training"),
       evals: () => workloadPage("evaluation"),
-      models: () => workloadPage("model"),
+      models: modelInventoryPage,
       inference: inferencePage,
       reviews: reviewsPage,
       deployment: deploymentPage,
@@ -651,6 +652,7 @@ function render() {
     }[state.page]();
   syncTraceWatch();
   syncManagedPolling();
+  syncModelInventory();
 }
 async function refresh() {
   const epoch = state.epoch;
@@ -737,6 +739,7 @@ async function refresh() {
     state.apiPaths = schema.paths;
   }
   render();
+  if (state.page === "models" && !state.modelInventory.loading) await refreshModelInventory();
 }
 function navigate(page, updateHistory = true) {
   managedOpening++;
@@ -2598,6 +2601,8 @@ document.addEventListener("click", async (event) => {
     if (action.startsWith("env-")) await environmentAction(action, b);
     if (action.startsWith("training-draft-"))
       return await trainingDraftAction(action, b);
+    if (action.startsWith("owned-"))
+      return await modelInventoryAction(action, b);
     if (action.startsWith("managed-"))
       return await managedRunAction(action, b);
     if (action === "import") {
@@ -2797,6 +2802,7 @@ function disconnect(announce = true) {
     plans: [],
     trainingDrafts: { items: [], errors: [], truncated: false },
     managed: newManagedState(),
+    modelInventory: newModelInventory(),
     corrections: [],
     capabilities: [],
     reports: [],
