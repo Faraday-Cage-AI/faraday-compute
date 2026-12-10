@@ -246,7 +246,7 @@ def tiny_base(folder):
     return inspect_model(folder)["sha256"]
 
 
-def wait_phase(client, identifier, expected, seconds=60):
+def wait_phase(client, identifier, expected, seconds=60, *, stopping=False):
     deadline = time.monotonic() + seconds
     last = None
     while time.monotonic() < deadline:
@@ -255,7 +255,12 @@ def wait_phase(client, identifier, expected, seconds=60):
         last = response.json()
         if last["phase"] in expected:
             return last
-        assert last["phase"] not in {"attention", "failed", "evaluation_failed"}, last
+        # A stop requested while the source check needs attention is reconciled
+        # on the next controller tick. It still must finish before the deadline.
+        pending_stop = stopping and last["stop_requested"] and last["phase"] == "attention"
+        assert pending_stop or last["phase"] not in {"attention", "failed", "evaluation_failed"}, (
+            last
+        )
         time.sleep(0.1)
     pytest.fail(f"Managed run did not reach {expected}: {last}")
 
@@ -506,8 +511,16 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(
                     ).status_code
                     == 403
                 )
-                wait_phase(client, identifier, {"stopped"}, seconds=15)
+                # Revocation may win the race with the explicit stop. Preserve
+                # that failure reason rather than requiring it to be relabelled.
+                final = wait_phase(
+                    client, identifier, {"stopped", "failed"}, seconds=15, stopping=True
+                )
                 raw = app.state.managed_runs.journal.get(identifier)
+                if final["phase"] == "failed":
+                    assert raw["result"]["reason"] == (
+                        "Run permissions changed or the source is no longer available"
+                    )
                 assert raw["result"]["cleanup_complete"]
                 assert not (target / "test.eval.jsonl").exists()
                 assert (
