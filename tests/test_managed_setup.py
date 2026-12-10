@@ -267,6 +267,23 @@ def test_context_mismatch_does_not_touch_a_cluster(settings):
     assert report["blocked"] and not reader.calls
 
 
+def test_doctor_accepts_api_storage_defaults_but_not_a_different_class(settings, monkeypatch):
+    settings, profile, setup, reader = diagnostic(settings, monkeypatch)
+    setup = setup.model_copy(update={"storage_gib": 1024})
+    reader = Reader(profile, setup)
+    for resource in reader.resources:
+        if resource["kind"] == "PersistentVolume":
+            resource["spec"].pop("storageClassName")
+            resource["spec"]["capacity"]["storage"] = "1Ti"
+        if resource["kind"] == "PersistentVolumeClaim":
+            resource["spec"]["resources"]["requests"]["storage"] = "1Ti"
+    assert not check_managed_aws(settings, profile, setup, driver=reader)["blocked"]
+    next(r for r in reader.resources if r["kind"] == "PersistentVolume")["spec"][
+        "storageClassName"
+    ] = "unreviewed-class"
+    assert check_managed_aws(settings, profile, setup, driver=reader)["blocked"]
+
+
 def test_controller_refuses_unmounted_local_artifacts_before_any_cluster_operation(settings):
     backend, driver, _ = kube_setup(settings)
     backend.settings = replace(backend.settings, context=backend.compute.context)

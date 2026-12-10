@@ -34,7 +34,7 @@ def matches_contract(expected, actual, key=""):
             and len(expected) == len(actual)
             and all(matches_contract(a, b, key) for a, b in zip(expected, actual, strict=True))
         )
-    if key in {"cpu", "memory", "ephemeral-storage", "sizeLimit"}:
+    if key in {"cpu", "memory", "storage", "ephemeral-storage", "sizeLimit"}:
 
         def quantity(value):
             number, suffix = re.fullmatch(r"([0-9.]+)(m|Ki|Mi|Gi|Ti|k|M|G|T)?", str(value)).groups()

@@ -84,13 +84,18 @@ def check_managed_aws(settings, profile, setup, *, driver=None, verify_models=Fa
         try:
             pvc = read("get", "pvc", storage["claim"], "-n", storage["namespace"])
             pv = read("get", "pv", storage["volume"])
+            expected_pv = expected[("PersistentVolume", None, storage["volume"])]
+            # PV.storageClassName is an optional string and the API may omit "".
+            # PVC.storageClassName is a pointer: keep its explicit opt-out intact.
+            if "storageClassName" not in pv.get("spec", {}):
+                expected_pv["spec"].pop("storageClassName")
             if not (
                 pvc.get("status", {}).get("phase") == "Bound"
                 and pv.get("status", {}).get("phase") == "Bound"
                 and matches_contract(
                     expected[("PersistentVolumeClaim", storage["namespace"], storage["claim"])], pvc
                 )
-                and matches_contract(expected[("PersistentVolume", None, storage["volume"])], pv)
+                and matches_contract(expected_pv, pv)
                 and pv["spec"]["claimRef"].get("uid") == pvc["metadata"].get("uid")
                 and pvc["metadata"].get("uid")
             ):
