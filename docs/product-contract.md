@@ -7,7 +7,10 @@ Datta also requires Harbor under the hood and support for LoRA, SFT and RLHF.
 
 ## Core product
 
-**Bring training data. Post-train a model. Evaluate it. Run it through one inference API.**
+**Send us your data. We train and host your model, with inference through one API.**
+
+For reinforcement learning, Faraday builds task environments and evaluation scaffolding
+with Harbor. Training starts with adapting existing base models using SFT, LoRA and RLHF.
 
 The standard path targets Faraday-managed AWS compute and hosting. A customer should not need
 to provision a VPC, choose Kubernetes resources or buy a data integration engagement to use it.
@@ -61,7 +64,9 @@ licenses. Neither data services nor the VPC option should be required to export 
 This is the required product direction, not a claim that managed post-training is live. The current
 code has API ingestion, trace review, recorded-path environments, budgeted comparisons, resumable
 SFT/RL drafts, TRL/PEFT adapters, exports, inference routing and Kubernetes plans. Tiny local CPU
-training checks are distinct from qualified managed GPU operation. Harbor is not integrated yet.
+training checks are distinct from qualified managed GPU operation. The first [Harbor adapter](harbor.md)
+runs local reference checks against governed workflow tasks; managed model-driven Harbor rollouts
+are not integrated yet.
 
 The next core gate is one API-submitted, approved dataset proceeding through a bounded managed
 training run, independent evaluation, exported model, hosted inference and rollback, with resumable

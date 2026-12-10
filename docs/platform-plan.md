@@ -67,7 +67,7 @@ component is integrated. Upstream software licenses do not establish rights to e
 
 | Component | Decision | Upstream |
 | --- | --- | --- |
-| Harbor | Required next integration for task environments, evals and rollouts; not integrated yet. Keep permissions, splits and budget gates through the adapter. | [Harbor](https://github.com/harbor-framework/harbor), [documentation](https://docs.harborframework.com/) |
+| Harbor | Local governed reference-check adapter implemented; managed model-driven evals/rollouts remain unfinished. Preserve permissions, splits and budgets. | [Adapter](harbor.md), [Harbor](https://github.com/harbor-framework/harbor), [documentation](https://docs.harborframework.com/) |
 | TRL + PEFT | Keep existing SFT/DPO and LoRA path. Extend run control and small-model recipes; avoid another trainer in the MVP. | [TRL, Apache-2.0](https://github.com/huggingface/trl), [PEFT, Apache-2.0](https://github.com/huggingface/peft) |
 | vLLM | Keep private inference backend; benchmark batching, caching, adapters and quantization against eval gates. | [vLLM, Apache-2.0](https://github.com/vllm-project/vllm) |
 | Tinker Cookbook | Assess recipe/data/eval patterns for SFT, preferences and distillation; retain notices for any adapted code. No dependency added in FC-2. | [Cookbook](https://github.com/thinking-machines-lab/tinker-cookbook), [Apache-2.0 license](https://github.com/thinking-machines-lab/tinker-cookbook/blob/main/LICENSE) |
