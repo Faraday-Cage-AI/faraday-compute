@@ -16,6 +16,6 @@ ENV PATH="/app/.venv/bin:$PATH" \
 USER 10000:10000
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD ["faraday", "host", "check"]
+    CMD ["python", "-m", "faraday_compute.health_probe"]
 ENTRYPOINT ["faraday"]
 CMD ["host", "run"]
