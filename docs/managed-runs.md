@@ -62,8 +62,24 @@ need qualification. These are tracked in Roma FC-39; they do not block independe
 ## Product reference: River
 
 Per Datta, Compute build chat, 9 December 2026: use River's training console as a
-reference. Its authenticated screens still require sign-in; the mapping below comes
-from River's public documentation, not an inspected private console or copied UI.
+reference. The signed-in training list, overview, checkpoints and inference deployment
+screens were inspected on 9 December, alongside the public documentation below.
+Populated run detail and metric charts were not directly verified in this inspection.
+
+Observed UI patterns to carry into Faraday:
+
+- A compact Training Runs page with status, base-model, tag and initiator filters,
+  a refresh control and a short empty state. Training starts through the API.
+- Separate Checkpoints navigation, with Training and Inference filters. Keep saved
+  model weights distinct from the complete state needed to resume optimization.
+- Separate base-model inference from dedicated deployments. Explain a stable endpoint
+  and model alias independently of the underlying GPU deployment.
+- Overview offers an explicit initial API setup sequence. Faraday should show the
+  next actionable step for the current run, with only the data, model, method and
+  budget choices needed to proceed. Keep cloud setup in operator settings.
+
+Use these interaction patterns with Faraday's own branding and source/release controls.
+Do not infer a working run or deployment from an empty console or documentation.
 
 | Documented River behavior | Faraday implementation target | Current gap |
 | --- | --- | --- |
