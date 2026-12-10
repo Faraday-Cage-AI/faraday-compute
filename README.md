@@ -7,7 +7,8 @@ simple: send approved training data, train and evaluate a model, then use a mana
 Managed hosting is the default product path. Data preparation, system integrations and customer-VPC
 deployment are optional paid services. [Product contract and current limits](docs/product-contract.md) ·
 [Delivery priorities](docs/platform-plan.md) · [Model quality and cost](docs/model-decisions.md) ·
-[Saved models and downloads](docs/model-inventory.md) · [Workflow cost plans](docs/workflow-costs.md).
+[Saved models and downloads](docs/model-inventory.md) · [Workflow cost plans](docs/workflow-costs.md) ·
+[Compare with a baseline](docs/paired-workflow-comparisons.md).
 
 Its existing learning workflow is:
 

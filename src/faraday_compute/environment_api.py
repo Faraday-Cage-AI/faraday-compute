@@ -21,6 +21,8 @@ from .environment_models import (
 )
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
+from .learning_models import Name
+from .workflow_comparisons import WorkflowComparisons
 
 
 def environment_router(service: EnvironmentService, comparisons: ComparisonRuns, activity):
@@ -37,6 +39,11 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
     @router.get("/reports/{run_id}")
     def report(run_id: UUID):
         return service.report(str(run_id))
+
+    @router.get("/reports/{run_id}/paired-comparison")
+    def paired_comparison(run_id: UUID, baseline: Name | None = None):
+        """Explore paired differences in saved evidence. No model requests or release decision."""
+        return WorkflowComparisons(service).get(str(run_id), baseline)
 
     @router.get("/worker")
     def worker():
