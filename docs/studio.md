@@ -86,6 +86,18 @@ Training, Models and Inference stay at the top of the sidebar. Collapse the side
 more working space; this layout preference is the only value it saves in local storage.
 On phones, navigation opens from the header and training rows become cards.
 
+**Data**, **Environments** and **Evaluations** share the compact tab and list layout.
+Data has project and text filters. Environments has data-origin and text filters, with
+comparisons on a separate tab and active/finished filters. Evaluation tabs separate workflow
+runs, paired model comparisons and job plans; cost assumptions, load tests and release checks
+remain under **Quality, cost and load tests**. Filtering searches the loaded records only,
+never sends a model request, and **Clear filters** restores the loaded list. Source-blocked
+environments remain inspectable, but their Compare action is disabled. Synthetic labels,
+partial-run statuses, source warnings and truncated-list notices remain visible.
+
+**New comparison** opens the existing model-selection and approval flow. With multiple eligible
+environments, choose one first. Opening this flow does not run the comparison or incur a charge.
+
 **Training** combines status, base-model and text filters. Clear filters restores the loaded
 list without reloading the workspace. Live updates preserve those choices, and the list
 shows when its last read succeeded. The API loads the latest 100 runs; the console labels

@@ -90,6 +90,7 @@ const state = {
   apiPaths: {},
   apiExample: null,
   selected: null,
+  consoleLists: newConsoleLists(),
   dataTab: "snapshots",
   reviewTab: "corrections",
   filter: "",
@@ -354,7 +355,7 @@ function artifactTable(items) {
           ),
       "data",
     );
-  return `<div class="table-wrap"><table><thead><tr><th>Name</th><th>${state.dataTab === "datasets" ? "Train / dev / test" : "Type"}</th><th>${state.dataTab === "datasets" ? "Metric" : "Records"}</th><th>Origin</th><th></th></tr></thead><tbody>${items.map((a) => `<tr><td><button class="row-button" data-action="artifact" data-kind="${a.kind}" data-id="${a.id}">${esc(a.name)}</button><small>${esc(a.project)} · <span class="mono">${short(a.id)}</span></small></td><td>${a.kind === "datasets" ? `${a.counts.train} / ${a.counts.dev} / ${a.counts.test}` : esc(a.source_kind?.replace("erp_", "").toUpperCase())}</td><td>${a.kind === "datasets" ? esc(labelStatus(a.metric)) : esc(Object.values(a.counts || {}).reduce((n, v) => n + v, 0))}</td><td>${badge(a.evidence_kind)}</td><td>${button("Open", "artifact", `data-kind="${a.kind}" data-id="${a.id}"`, "text-button")}</td></tr>`).join("")}</tbody></table></div>`;
+  return `<div class="table-wrap"><table class="console-record-table"><thead><tr><th>Name</th><th>${state.dataTab === "datasets" ? "Train / dev / test" : "Type"}</th><th>${state.dataTab === "datasets" ? "Metric" : "Records"}</th><th>Origin</th><th></th></tr></thead><tbody>${items.map((a) => `<tr><td><button class="row-button" data-action="artifact" data-kind="${a.kind}" data-id="${a.id}">${esc(a.name)}</button><small>${esc(a.project)} · <span class="mono">${short(a.id)}</span></small></td><td data-label="${state.dataTab === "datasets" ? "Train / dev / test" : "Type"}">${a.kind === "datasets" ? `${a.counts.train} / ${a.counts.dev} / ${a.counts.test}` : esc(a.source_kind?.replace("erp_", "").toUpperCase())}</td><td data-label="${state.dataTab === "datasets" ? "Metric" : "Records"}">${a.kind === "datasets" ? esc(labelStatus(a.metric)) : esc(Object.values(a.counts || {}).reduce((n, v) => n + v, 0))}</td><td data-label="Origin">${badge(a.evidence_kind)}</td><td class="record-actions">${button("Open", "artifact", `data-kind="${a.kind}" data-id="${a.id}"`, "text-button")}</td></tr>`).join("")}</tbody></table></div>`;
 }
 function readiness() {
   const w = state.workspace;
@@ -413,66 +414,15 @@ function overview() {
     )}${panel("Deployment", `<div class="panel-body">${readiness()}<p class="inline-note">Configuration only. Open a submitted plan to check live status.</p></div>`, '<button class="text-button" data-page="deployment">Details</button>')}</div></div>`
   );
 }
-function dataPage() {
-  return (
-    heading(
-      "Data",
-      "",
-      button("Load sample", "demo") +
-        button("Build dataset", "build") +
-        button(`${icon("plus")} Import source`, "import", "", "primary"),
-    ) +
-    `<div class="toolbar"><div class="tabs" aria-label="Data view"><button data-data-tab="snapshots" class="${state.dataTab === "snapshots" ? "active" : ""}" aria-pressed="${state.dataTab === "snapshots"}">Sources <span class="count">${art("snapshots").length}</span></button><button data-data-tab="datasets" class="${state.dataTab === "datasets" ? "active" : ""}" aria-pressed="${state.dataTab === "datasets"}">Datasets <span class="count">${art("datasets").length}</span></button></div>${filterControl("Filter by name, project or ID")}</div><div class="panel" id="filtered-table">${artifactTable(filtered(art(state.dataTab), (a) => `${a.name} ${a.project} ${a.id}`))}</div><p class="inline-note">Git repositories and document folders use the local CLI. <button class="text-button" data-page="developer">View connector commands</button></p>`
-  );
-}
+function dataPage() { return consoleDataPage(); }
+
 function workloadPage(kind) {
   if (kind === "training") return managedTrainingPage();
-  const title = {
-    training: "Training",
-    evaluation: "Evaluations",
-    model: "Models",
-  }[kind];
-  const descriptions = {
-    training: "",
-    evaluation: "",
-    model: "Serving plans",
-  };
-  const filteredPlans = filtered(
-    plansOf(kind),
-    (p) => `${p.spec.name} ${p.id} ${p.status}`,
-  );
-  return (
-    heading(
-      title,
-      descriptions[kind],
-      (kind === "evaluation" ? button("Release check", "release-check") : "") +
-        button(
-          `${icon("plus")} ${kind === "model" ? "New serving plan" : kind === "training" ? "New learning draft" : "New evaluation"}`,
-          "new-plan",
-          `data-kind="${kind}"`,
-          "primary",
-        ) +
-        (kind === "training"
-          ? button("Advanced job plan", "new-job-plan", 'data-kind="training"')
-          : ""),
-    ) +
-    `<div class="toolbar"><span class="muted">${plansOf(kind).length} ${plansOf(kind).length === 1 ? "job plan" : "job plans"}</span>${filterControl("Filter by name, model or ID")}</div><div class="${kind === "training" ? "" : "panel"}" id="filtered-table">${kind === "training" ? trainingTables() : planTable(filteredPlans)}</div>` +
-    (kind === "training"
-      ? `<details class="detail-section"><summary>Explore training methods</summary>${trainingMethods()}</details>`
-      : "") +
-    (kind === "evaluation"
-      ? panel(
-          "Model comparisons",
-          reportTable(state.reports),
-          button("Set cost assumptions", "new-policy") +
-            button("Compare models", "compare-help"),
-          state.reports.length,
-        ) +
-        decisionPanel() +
-        loadPanel()
-      : "")
-  );
+  if (kind === "evaluation") return consoleEvaluationPage();
+  return heading("Models", "Serving plans", button(`${icon("plus")} New serving plan`, "new-plan", 'data-kind="model"', "primary")) +
+    `<div class="toolbar"><span class="muted">${plansOf("model").length} serving plans</span>${filterControl("Filter by name, model or ID")}</div><div class="panel" id="filtered-table">${planTable(filtered(plansOf("model"), p => `${p.spec.name} ${p.id} ${p.status}`))}</div>`;
 }
+
 function reviewTable() {
   if (state.reviewTab === "capabilities") {
     const items = filtered(
@@ -539,7 +489,7 @@ function deploymentPage() {
       "Compute setups",
       `<div class="panel-body"><p>Configure images and storage once. Reuse them when creating a training, evaluation or serving plan.</p>${state.profiles.length ? state.profiles.map((p) => `<div class="file-row"><div><strong>${esc(p.content.name)}</strong><small>${esc(p.content.context)} · ${esc(p.content.storage_class)}</small></div>${badge("not verified")}</div>`).join("") : '<p class="hint">Set FARADAY_KUBE_CONTEXT on your operator host, then add a setup. Credentials stay on that host.</p>'}<div id="cluster-output" aria-live="polite"></div></div>`,
     ) +
-    `<div class="two-col equal">${panel("Instance configuration", `<div class="panel-body">${readiness()}<p class="inline-note">These settings do not verify GPU availability, storage, TLS or network isolation.</p></div>`)}${panel("Workload controls", '<div class="panel-body"><h3>Review → approve → submit</h3><p class="muted">Open a plan to inspect its manifest, approve its digest and submit it to the configured cluster. Status and results are fetched on request.</p><p class="muted">Release checks report eligibility. They do not switch production traffic.</p><a class="text-button" href="https://github.com/Faraday-Cage-AI/faraday-compute/blob/main/docs/customer-cluster.md" target="_blank" rel="noreferrer">Cluster setup guide ↗</a></div>')}</div>${panel("All plans", planTable(state.plans, true), "", state.plans.length)}`
+    `<div class="two-col equal">${panel("Instance configuration", `<div class="panel-body">${readiness()}<p class="inline-note">These settings do not verify GPU availability, storage, TLS or network isolation.</p></div>`)}${panel("Workload controls", '<div class="panel-body"><h3>Review → approve → submit</h3><p class="muted">Open a plan to inspect its manifest, approve its digest and submit it to the configured cluster. Status and results are fetched on request.</p><p class="muted">Release checks report eligibility. They do not switch production traffic.</p><button class="text-button" data-page="developer">Setup commands</button></div>')}</div>${panel("All plans", planTable(state.plans, true), "", state.plans.length)}`
   );
 }
 const snippets = {
@@ -2568,6 +2518,10 @@ document.addEventListener("click", async (event) => {
   if (!action) return;
   if (b.hasAttribute("data-search-result")) $("#search-dialog").close();
   try {
+    if (action.startsWith("console-")) {
+      if (state.workspace) consoleListAction(action, b);
+      return;
+    }
     if (action.startsWith("api-example-")) {
       await apiExampleAction(action, b);
       return;
@@ -2805,6 +2759,8 @@ function disconnect(announce = true) {
     sessionIssue: "",
     connectionIssue: "",
     workspace: null,
+    consoleLists: newConsoleLists(),
+    filter: "",
     plans: [],
     trainingDrafts: { items: [], errors: [], truncated: false },
     managed: newManagedState(),
@@ -2984,10 +2940,7 @@ document.addEventListener("input", (event) => {
   if (event.target.id !== "table-filter") return;
   state.filter = event.target.value;
   const table = $("#filtered-table");
-  if (state.page === "data")
-    table.innerHTML = artifactTable(
-      filtered(art(state.dataTab), (a) => `${a.name} ${a.project} ${a.id}`),
-    );
+  if (["data", "environments", "evals"].includes(state.page)) paintConsoleList();
   else if (state.page === "reviews") table.innerHTML = reviewTable();
   else if (state.page === "traces") table.innerHTML = traceTable();
   else if (state.page === "training") paintManagedList();
@@ -2999,6 +2952,13 @@ document.addEventListener("input", (event) => {
       filtered(plansOf(kind), (p) => `${p.spec.name} ${p.id} ${p.status}`),
     );
   }
+});
+document.addEventListener("change", event => {
+  const key = event.target.dataset.consoleFilter;
+  const view = state.consoleLists[state.page];
+  if (!state.workspace || !key || !view || !Object.hasOwn(view, key) || key === "tab") return;
+  view[key] = event.target.value;
+  paintConsoleList();
 });
 $("#search").addEventListener("click", showSearch);
 $("#search-input").addEventListener("input", renderSearch);

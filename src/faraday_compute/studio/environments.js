@@ -75,44 +75,23 @@ async function refreshEnvironmentWorker() {
 }
 
 function environmentsPage() {
-  const items = state.environments.items;
-  const total = (split) => items.reduce((n, e) => n + e.counts[split], 0);
-  return (
-    heading(
-      "Environments",
-      "",
-      button("Use reviewed traces", "trace-env-plan", "", "primary") +
-        button("Import JSONL", "env-import"),
-    ) +
-    (items.length ? `<div class="env-summary"><span><strong>${items.length}</strong> ${items.length === 1 ? "environment" : "environments"}</span><span><strong>${total("train")}</strong> training tasks</span><span><strong>${total("dev") + total("test")}</strong> held-out tasks</span><span><strong>${state.environmentReports.length}</strong> comparisons</span></div>` : "") +
-    (state.environments.errors.length
-      ? '<p class="alert-box">Some environments failed integrity checks and are unavailable.</p>'
-      : "") +
-    (state.environments.truncated
-      ? '<p class="hint">Showing the first 200 packages. Use the CLI to inspect more versions.</p>'
-      : "") +
-    panel(
-      items.length ? "Saved environments" : "Create an environment",
-      items.length
-        ? `<div class="env-grid">${items.map((e) => `<article class="env-card"><div class="button-row">${badge(e.evidence_kind)}${e.source_eligibility?.usable === false ? badge("Source blocked", "warn") : ""}<span class="mono muted">${short(e.id)}</span></div><h3>${esc(e.name)}</h3><p>${esc(e.tool_names.length ? e.tool_names.join(" · ") : "Answer-only tasks")}</p><div class="env-splits"><span><strong>${e.counts.train}</strong> train</span><span><strong>${e.counts.dev}</strong> dev</span><span><strong>${e.counts.test}</strong> test</span></div>${button("Open environment", "env-open", `data-id="${e.id}"`, "primary")}</article>`).join("")}</div>`
-        : empty(
-            "No environments yet",
-            "Import reviewed traces or try the sample ERP and code tasks.",
-            button("Try an example", "env-example", "", "primary"),
-          ),
-    ) +
-    (state.environmentReports.length ? panel(
-      "Recent comparisons",
-      environmentReportList(state.environmentReports),
-    ) : "") +
-    `<details class="env-help"><summary>Import help and runner status</summary><div class="button-row">${button("Get example JSONL", "env-template", "", "text-button")}${button("CLI commands", "env-cli", "", "text-button")}${items.length ? button("Try an example", "env-example", "", "text-button") : ""}</div><p>Tools use recorded results. Unrecorded actions are coverage gaps; live systems are not called.</p>${comparisonWorkerCard(state.environmentWorker)}</details>`
-  );
+  const items = state.environments.items, view = state.consoleLists.environments;
+  const comparisons = view.tab === "comparisons";
+  const actions = comparisons ? button(`${icon("plus")} New comparison`, "console-compare", "", "primary")
+    : `<details class="console-menu"><summary>Import</summary><div>${button("Import JSONL", "env-import")}${button("Try an example", "env-example")}${button("Get example JSONL", "env-template")}</div></details>` +
+      button(`${icon("plus")} Use reviewed traces`, "trace-env-plan", "", "primary");
+  const filters = comparisons
+    ? consoleSelect("status", "Filter by comparison status", [["", "All statuses"], ["active", "Active"], ["finished", "Finished"]], view.status)
+    : consoleSelect("origin", "Filter by data origin", [["", "All data"], ["customer", "Company data"], ["synthetic", "Synthetic examples"]], view.origin);
+  return consoleHeader("Environment views", [["environments", "Environments", items.length], ["comparisons", "Comparisons", state.environmentReports.length]], view.tab, actions) +
+    (state.environments.errors.length ? '<p class="alert-box">Some environments failed integrity checks and are unavailable.</p>' : "") +
+    (state.environments.truncated ? '<p class="hint">Showing the first 200 packages. Use the CLI to inspect more versions.</p>' : "") +
+    `<div class="run-toolbar">${filterControl(comparisons ? "Search comparisons" : "Search environments")}${filters}</div><div class="panel" id="filtered-table">${comparisons ? consoleWorkflowTable() : environmentTable(matchingEnvironments())}</div><div class="run-summary" id="console-list-summary" role="status">${consoleEnvironmentSummary()}</div>` +
+    `<details class="env-help"><summary>Import help and runner status</summary><div class="button-row">${button("Get example JSONL", "env-template", "", "text-button")}${button("CLI commands", "env-cli", "", "text-button")}</div><p>Tools use recorded results. Unrecorded actions are coverage gaps; live systems are not called.</p>${comparisonWorkerCard(state.environmentWorker)}</details>`;
 }
 
 function environmentReportList(reports) {
-  return reports.length
-    ? `<div class="table-wrap"><table><thead><tr><th>Run</th><th>State</th><th>Partition</th><th>Responses</th><th></th></tr></thead><tbody>${reports.map((r) => `<tr><td>${esc(timestamp(r.created_at))}<small>${esc(r.plan.spec.models.join(" · "))}</small></td><td>${badge(r.execution?.state || r.status)}</td><td>${esc(r.plan.spec.split)}</td><td>${r.responses_received} / up to ${r.plan.maximum_model_requests}</td><td>${button("View report", "env-report", `data-id="${r.id}"`, "text-button")}</td></tr>`).join("")}</tbody></table></div>`
-    : '<p class="panel-body muted">No model comparison yet. Open an environment to preview a bounded run.</p>';
+  return `<div class="table-wrap"><table class="console-record-table"><thead><tr><th>Environment</th><th>Status</th><th>Models</th><th>Responses</th><th>Created</th></tr></thead><tbody>${reports.map(r => `<tr><td><button class="row-button" data-action="env-report" data-id="${esc(r.id)}">${esc(environmentName(r.plan.environment_id))}</button><small>${esc(r.plan.spec.split)} · ${esc(short(r.id))}</small></td><td data-label="Status">${badge(comparisonState(r))}<small>${badge(r.plan.evidence_kind)}</small></td><td data-label="Models">${esc(r.plan.spec.models.join(" · "))}</td><td data-label="Responses">${r.responses_received} / up to ${r.plan.maximum_model_requests}</td><td data-label="Created">${esc(date(r.created_at))}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
 async function inspectEnvironment(id) {
