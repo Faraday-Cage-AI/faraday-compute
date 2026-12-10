@@ -277,13 +277,13 @@ function button(text, action, attrs = "", style = "secondary") {
   return `<button class="${style}" data-action="${action}" ${attrs}>${text}</button>`;
 }
 function heading(title, description, actions = "") {
-  return `<div class="page-heading"><div><h1>${title}</h1><p>${description}</p></div><div class="button-row">${actions}</div></div>`;
+  return `<div class="page-heading"><div><h1>${title}</h1>${description ? `<p>${description}</p>` : ""}</div><div class="button-row">${actions}</div></div>`;
 }
 function stat(title, value, note, name) {
   return `<div class="stat"><div class="stat-top"><span class="stat-label">${title}</span>${icon(name)}</div><div class="stat-value">${state.workspace ? esc(value) : "—"}</div><div class="stat-note">${note}</div></div>`;
 }
 function empty(title, copy, action = "", name = "models") {
-  return `<div class="empty"><span class="empty-icon">${icon(name)}</span><h3>${title}</h3><p>${copy}</p>${action}</div>`;
+  return `<div class="empty"><span class="empty-icon">${icon(name)}</span><h3>${title}</h3>${copy ? `<p>${copy}</p>` : ""}${action}</div>`;
 }
 function panel(title, content, action = "", count) {
   return `<section class="panel"><div class="panel-head"><h3>${title}${count === undefined ? "" : `<span class="count">${count}</span>`}</h3>${action}</div>${content}</section>`;
@@ -359,11 +359,10 @@ function overview() {
   return (
     heading(
       "Overview",
-      "Bring training data. Post-train, evaluate and run your model.",
+      "",
       button("Workflow environments", "page", 'data-id="environments"') +
         button(`${icon("plus")} Add training data`, "import", "", "primary"),
     ) +
-    workflowSteps() +
     `<div class="stats">${stat("Datasets", art("datasets").length, `${art("snapshots").length} source snapshots`, "data")}${stat("Training plans", plansOf("training").length, `${plansOf("training").filter((p) => p.status === "submitted").length} submitted to cluster`, "training")}${stat("Evaluation plans", plansOf("evaluation").length, `${state.reports.length} saved comparison ${state.reports.length === 1 ? "report" : "reports"}`, "evals")}${stat("Pending reviews", pending.length, `${state.capabilities.filter((c) => c.status === "active").length} active lesson sets`, "reviews")}</div>` +
     `<div class="quick-actions">${[
       ["data", "Build a dataset", "Map fields and split examples", "build", ""],
@@ -399,7 +398,7 @@ function overview() {
             .join("")
         : empty(
             "No pending corrections",
-            "New corrections will appear here for review.",
+            "",
             button("Record correction", "new-correction"),
             "reviews",
           ),
@@ -412,7 +411,7 @@ function dataPage() {
   return (
     heading(
       "Data",
-      "Source snapshots and datasets stored on this instance.",
+      "",
       button("Load sample", "demo") +
         button("Build dataset", "build") +
         button(`${icon("plus")} Import source`, "import", "", "primary"),
@@ -427,10 +426,9 @@ function workloadPage(kind) {
     model: "Models",
   }[kind];
   const descriptions = {
-    training:
-      "Save your learning choices. Connect compute and review a budget when ready.",
-    evaluation: "Evaluation plans and saved model comparisons.",
-    model: "Model serving plans and their deployment state.",
+    training: "",
+    evaluation: "",
+    model: "Serving plans",
   };
   const filteredPlans = filtered(
     plansOf(kind),
@@ -565,16 +563,16 @@ function developerPage() {
   return (
     heading(
       "Developer tools",
-      "Working requests, application access and tools for your own stack.",
+      "",
       button("Try inference", "page", 'data-id="inference"') +
         button("Connect an application", "trace-key-create") +
         button("Set up model providers", "provider-setup") +
         '<a class="secondary" href="/docs" target="_blank" rel="noreferrer">API reference ↗</a>',
     ) +
     apiExamplesPanel() +
-    `<section class="trace-link-card"><div><span class="eyebrow">CONNECTED CAPTURES</span><h3>One request. Every recorded step.</h3><p>Follow work across application code, services and opt-in inference.</p></div><div class="button-row">${button("Connect services", "trace-linked-help")}${button("Use OpenTelemetry", "trace-otel-help")}</div></section>` +
+    `<section class="trace-link-card"><div><h3>Trace integrations</h3></div><div class="button-row">${button("Connect services", "trace-linked-help")}${button("Use OpenTelemetry", "trace-otel-help")}</div></section>` +
     traceCredentialsPanel() +
-    `<div class="two-col equal"><div>${codeCard("Start Studio", "quickstart", "Set FARADAY_API_TOKEN before starting the server.")}${codeCard("Import local sources", "sources", "Use a source config for committed Git content, document folders or larger ERP exports.")}${codeCard("Save learning choices", "learningDraft", "Save without a cluster. Resume the same draft from Studio or the API. Add a reviewed compute setup and budget when ready; planning does not submit a job.")}${codeCard("Check local datasets", "checks", "Validate records, detect prompt overlap and prepare approved feedback.")}</div><div>${codeCard("Run inference", "inference", "Register a reviewed endpoint, then preview or send a prompt. The same limits apply in Studio and the API.")}${codeCard("Compare model endpoints", "compare", "Set credentials on the CLI host. Preview destinations and request limits before approving the comparison.")}${codeCard("Export a lesson set", "export", "The export includes a standalone runtime, reviewed examples and file hashes.")}${codeCard("Use the API", "api", "The CLI and Studio share the same plan store. CLI requests use the instance token; Studio can use configured company sign-in.")}</div></div><p class="inline-note">Local file access, batch evaluations and offline demos use the CLI. Studio and the operator API also support bounded text inference.</p>`
+    `<div class="two-col equal"><div>${codeCard("Start Studio", "quickstart", "Set FARADAY_API_TOKEN before starting the server.")}${codeCard("Import local sources", "sources", "Git, documents and ERP exports.")}${codeCard("Save learning choices", "learningDraft", "Save and resume a draft from Studio, the CLI or API.")}${codeCard("Check local datasets", "checks", "Validate records, detect prompt overlap and prepare approved feedback.")}</div><div>${codeCard("Run inference", "inference", "Preview and send requests to a registered endpoint.")}${codeCard("Compare model endpoints", "compare", "Set credentials on the CLI host. Preview destinations and request limits before approving the comparison.")}${codeCard("Export a lesson set", "export", "The export includes a standalone runtime, reviewed examples and file hashes.")}${codeCard("Use the API", "api", "Use an instance token for API requests.")}</div></div>`
   );
 }
 function render() {
@@ -585,11 +583,8 @@ function render() {
     (c) => c.status === "pending",
   ).length : "";
   $("#workspace-name").textContent = state.workspace?.tenant || "Workspace";
-  $("#workspace-mode").textContent = state.workspace
-    ? state.workspace.apply_enabled
-      ? "Cluster writes enabled"
-      : "Cluster writes disabled"
-    : "Not connected";
+  $("#workspace-mode").textContent = state.workspace ? "" : "Not connected";
+  $("#workspace-mode").hidden = !!state.workspace;
   $("#connection").textContent = state.workspace
     ? state.session?.email || "Connected"
     : state.checkingSession || state.reopeningSession
@@ -1081,38 +1076,6 @@ const trainingOptions = {
     file: "train.grpo.jsonl",
   },
 };
-function workflowSteps() {
-  return `<div class="workflow-strip" aria-label="Build workflow">${[
-    [
-      "01",
-      "Add examples",
-      art("snapshots").length
-        ? `${art("snapshots").length} sources ready`
-        : "CSV, JSONL, code or documents",
-      "data",
-    ],
-    [
-      "02",
-      "Compare models",
-      state.reports.length
-        ? `${state.reports.length} reports to review`
-        : "Measure quality and cost first",
-      "evals",
-    ],
-    ["03", "Improve if needed", "Examples, preferences or rewards", "training"],
-    [
-      "04",
-      "Deploy privately",
-      "Optional · connect compute later",
-      "deployment",
-    ],
-  ]
-    .map(
-      ([n, title, description, page]) =>
-        `<button data-page="${page}" class="workflow-step"><span class="step-number">${n}</span><strong>${title}</strong><small>${esc(description)}</small>${icon("arrow")}</button>`,
-    )
-    .join("")}</div>`;
-}
 function trainingMethods() {
   return `<div class="method-grid">${Object.entries(trainingOptions)
     .map(

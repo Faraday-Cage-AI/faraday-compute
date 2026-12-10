@@ -107,7 +107,7 @@ function inferencePage() {
     blocked = inferenceBlocked(endpoint);
   const config = endpoint?.config;
   const selector = `<label class="inference-selector">Model<select id="inference-model" ${chat.pending ? "disabled" : ""}><option value="" ${endpoint ? "disabled" : "selected"}>Choose an endpoint</option>${state.endpoints.map((e) => `<option value="${esc(e.config.name)}" ${e.config.name === chat.model ? "selected" : ""}>${esc(e.config.name)}${e.enabled ? "" : " · Disabled"}</option>`).join("")}</select></label>`;
-  const welcome = `<div class="chat-welcome"><span class="chat-mark">${icon("inference")}</span><h2>${endpoint ? "What do you want to try?" : "Your model. One place to use it."}</h2><p>${endpoint ? "Send a prompt, refine the answer, then use the same endpoint in your application." : "Start with Amazon Bedrock or a model endpoint in your AWS VPC."}</p><div class="button-row">${endpoint ? button("Summarize a work order", "inference-prompt", 'data-prompt="work"') + button("Explain a function", "inference-prompt", 'data-prompt="code"') : button("Add endpoint", "inference-setup", "", "primary") + button("See a sample", "inference-sample")}</div></div>`;
+  const welcome = `<div class="chat-welcome"><span class="chat-mark">${icon("inference")}</span><h2>${endpoint ? "Try a prompt" : "Connect a model"}</h2>${endpoint ? "" : "<p>Add a Bedrock model or an existing endpoint.</p>"}<div class="button-row">${endpoint ? button("Summarize a work order", "inference-prompt", 'data-prompt="work"') + button("Explain a function", "inference-prompt", 'data-prompt="code"') : button("Add endpoint", "inference-setup", "", "primary") + button("See a sample", "inference-sample")}</div></div>`;
   const sample = `<div class="sample-note">${badge("Simulated", "purple")} Fixed text preview. No model was called.</div>${inferenceMessage({ role: "user", content: "Summarize this work order: Replace the worn belt on line 2. Parts arrive Friday. Keep the line stopped until maintenance clears it." })}${inferenceMessage({ role: "assistant", content: "Line 2 is stopped pending a belt replacement. Parts arrive Friday. Maintenance must clear the line before it restarts." })}<div class="panel-body">${button("Use an endpoint", "inference-new", "", "primary")}</div>`;
   const composer = `<form id="inference-form" class="chat-composer"><label for="inference-prompt" class="sr-only">Message</label><textarea id="inference-prompt" name="prompt" rows="3" required maxlength="${config?.limits.max_input_chars || 16000}" placeholder="Write a message…" ${chat.pending || !endpoint ? "disabled" : ""}>${esc(chat.draft)}</textarea><div class="composer-bottom"><span class="hint">${chat.pending ? "No automatic retries" : "⌘ / Ctrl + Enter to send"}</span>${chat.pending && chat.stream ? button("Stop stream", "inference-stop", `type="button" ${chat.stopRequested ? "disabled" : ""}`, "secondary") : `<button class="primary" type="submit" ${chat.pending || blocked ? "disabled" : ""}>${chat.pending ? "Sending…" : `${chat.interrupted?.reviewed ? "Send new request" : "Send"} ${icon("arrow")}`}</button>`}</div>${blocked ? `<p class="hint">${esc(blocked)}</p>` : ""}</form>`;
   const interrupted = chat.interrupted
@@ -126,7 +126,7 @@ function inferencePage() {
   return (
     heading(
       "Inference",
-      "Talk to your model. See what each request uses.",
+      "",
       button("Budgets", "inference-budgets") +
         button("Applications", "inference-access-list") +
         button("API & CLI", "inference-code") +

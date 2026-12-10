@@ -80,7 +80,7 @@ function environmentsPage() {
   return (
     heading(
       "Environments",
-      "Training tasks and tests built from your reviewed work.",
+      "",
       button("Use reviewed traces", "trace-env-plan", "", "primary") +
         button("Import JSONL", "env-import"),
     ) +
@@ -92,12 +92,12 @@ function environmentsPage() {
       ? '<p class="hint">Showing the first 200 packages. Use the CLI to inspect more versions.</p>'
       : "") +
     panel(
-      items.length ? "Continue your work" : "Create an environment",
+      items.length ? "Saved environments" : "Create an environment",
       items.length
         ? `<div class="env-grid">${items.map((e) => `<article class="env-card"><div class="button-row">${badge(e.evidence_kind)}${e.source_eligibility?.usable === false ? badge("Source blocked", "warn") : ""}<span class="mono muted">${short(e.id)}</span></div><h3>${esc(e.name)}</h3><p>${esc(e.tool_names.length ? e.tool_names.join(" · ") : "Answer-only tasks")}</p><div class="env-splits"><span><strong>${e.counts.train}</strong> train</span><span><strong>${e.counts.dev}</strong> dev</span><span><strong>${e.counts.test}</strong> test</span></div>${button("Open environment", "env-open", `data-id="${e.id}"`, "primary")}</article>`).join("")}</div>`
         : empty(
-            "Start with a task your model should do",
-            "Use reviewed traces or import an approved export. To explore first, try the synthetic ERP and code example.",
+            "No environments yet",
+            "Import reviewed traces or try the sample ERP and code tasks.",
             button("Try an example", "env-example", "", "primary"),
           ),
     ) +
@@ -105,8 +105,7 @@ function environmentsPage() {
       "Recent comparisons",
       environmentReportList(state.environmentReports),
     ) : "") +
-    `<details class="env-help"><summary>Import formats and comparison status</summary><div class="button-row">${button("Get example JSONL", "env-template", "", "text-button")}${button("CLI commands", "env-cli", "", "text-button")}${items.length ? button("Try an example", "env-example", "", "text-button") : ""}</div>${comparisonWorkerCard(state.environmentWorker)}</details>` +
-    '<p class="inline-note">Tools replay approved recorded results. An unrecorded action is a coverage gap. No live systems are called or changed by the environment.</p>'
+    `<details class="env-help"><summary>Import help and runner status</summary><div class="button-row">${button("Get example JSONL", "env-template", "", "text-button")}${button("CLI commands", "env-cli", "", "text-button")}${items.length ? button("Try an example", "env-example", "", "text-button") : ""}</div><p>Tools use recorded results. Unrecorded actions are coverage gaps; live systems are not called.</p>${comparisonWorkerCard(state.environmentWorker)}</details>`
   );
 }
 

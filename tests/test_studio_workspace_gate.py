@@ -48,7 +48,7 @@ state.environments.items=[{id:'a'.repeat(64),name:'private-example',evidence_kin
  counts:{train:32,dev:12,test:16},tool_names:['erp.lookup']}];
 render();const html=$('#main').innerHTML;
 assert.match(html,/private-example/);assert.match(html,/Open environment/);
-assert.ok(html.indexOf('private-example')<html.indexOf('Import formats'));
+assert.ok(html.indexOf('private-example')<html.indexOf('class="env-help"'));
 assert.doesNotMatch(html,/POST-TRAINING|env-intro|class="stats"|Continue with company sign-in/);
 assert.match(html,/<details class="env-help">/);assert.doesNotMatch(html,/<details[^>]* open/);
 assert.equal($('#refresh').disabled,false);

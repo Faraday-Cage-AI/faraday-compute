@@ -113,7 +113,7 @@ function apiExamplesPanel() {
 }
 
 function apiExamplesContent() {
-  const header = `<div class="api-examples-heading"><div><span class="eyebrow">BUILD YOUR INTEGRATION</span><h2 id="api-examples-title">Start with a working request.</h2><p>Choose a task. Download the JSON, then copy the command.</p></div><span class="api-example-tag">Synthetic examples</span></div>`;
+  const header = `<div class="api-examples-heading"><h2 id="api-examples-title">API examples</h2><span class="api-example-tag">Synthetic examples</span></div>`;
   const item = apiRequestExample();
   if (!item)
     return `${header}<p class="method-note">${state.workspace ? "Refresh this workspace to load request examples from the API." : "Connect to load this instance’s API examples."}</p>${state.workspace ? '<a class="secondary" href="/docs" target="_blank" rel="noreferrer">Open API reference ↗</a>' : button("Connect", "connect")}`;
@@ -149,7 +149,7 @@ function apiExamplesContent() {
     ${application ? '<p class="hint">IDs and observation time stay fixed in this tab for safe retries. Use new IDs for new evidence. Disconnecting or reloading starts a new example.</p>' : ""}</div>
     <div class="api-example-request"><div class="code-header"><h3>${route.file}</h3><div class="api-example-actions">${button("Copy JSON", "api-example-json", "", "text-button")}${button("Download JSON", "api-example-download", "", "secondary small")}</div></div><pre class="code" id="api-example-json">${esc(json(payload))}</pre>
     <div class="code-header"><h3>Send from your terminal</h3>${button("Copy cURL", "api-example-curl", "", "text-button")}</div><button id="api-example-access" class="secondary small" data-action="api-example-access" aria-pressed="${session.access}">Cloudflare service headers: ${session.access ? "on" : "off"}</button><p class="hint">Use an approved HTTPS machine route. For Cloudflare Access, enable these headers only with an approved Service Auth policy and service token.</p><pre class="code api-example-curl" id="api-example-curl">${esc(curl)}</pre></div></div>
-    <p class="api-example-footer">Copying or downloading does not submit a request. Permission fields describe the synthetic fixture; review rights and retention before using company data.</p>`;
+    <p class="api-example-footer">Review permissions and retention before using company data.</p>`;
 }
 
 async function apiExampleAction(action, buttonElement) {

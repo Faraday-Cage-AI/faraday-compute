@@ -69,7 +69,7 @@ function tracesPage() {
   return (
     heading(
       "Trace inbox",
-      "Keep useful examples. Decide what your models should learn.",
+      "",
       button("Record a trace", "trace-record", "", "primary") +
         button("Try an example", "trace-example"),
     ) + traceLivePanel() +
@@ -81,7 +81,6 @@ function tracesPage() {
     (state.traces.errors?.length
       ? `<p class="alert-box">${state.traces.errors.length} traces failed integrity checks and were excluded. Ask the operator to inspect the store.</p>`
       : "") +
-    `<section class="trace-intro"><div><span class="eyebrow">FROM WORK TO TRAINING DATA</span><h2>A recorded answer is a starting point.</h2><p>Review the request and tool results, write the right answer, then build a training and evaluation environment.</p></div><ol><li><strong>Capture</strong><span>Metadata first. Content needs permission.</span></li><li><strong>Review</strong><span>Approve a specific answer and business group.</span></li><li><strong>Build</strong><span>Prepare separate training and test sets.</span></li></ol></section>` +
     `<div class="stats trace-stats">${stat("Needs review", state.traces.items.filter((r) => r.status === "pending" && !r.comparison).length, "Captured, not approved", "reviews")}${stat("Approved", state.traces.items.filter((r) => r.status === "approved" && !r.comparison).length, "Reviewed answers", "evals")}${stat("Metadata only", state.traces.items.filter((r) => r.status === "metadata_only").length, "No request or response content", "data")}</div>` +
     panel(
       "Recorded work",
@@ -95,7 +94,7 @@ function tracesPage() {
     traceRetentionPanel() +
     traceDeliverySummary() +
     traceCredentialsPanel() +
-    `<p class="method-note">Capture is opt-in per workload or endpoint. Metadata is the default; prompts, replies and tool results need explicit permission. Downloaded copies and backups need their own retention controls.</p>` +
+    `<details class="detail-section"><summary>Capture and retention</summary><p>Content capture requires permission for each workload or endpoint. Downloaded copies and backups have separate retention controls.</p></details>` +
     `<div class="button-row">${button("Capture from code or the CLI", "trace-help", "", "text-button")}${button("Connect services", "trace-linked-help", "", "text-button")}${button("Use OpenTelemetry", "trace-otel-help", "", "text-button")}</div>`
   );
 }
