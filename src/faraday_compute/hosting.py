@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import fcntl
 import os
-import tempfile
-import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -18,6 +16,7 @@ import uvicorn
 
 from .cli_support import handled
 from .config import Settings
+from .health_probe import check_ready, check_storage
 
 hosting = typer.Typer(help="Run a single operator on persistent local storage.")
 
@@ -36,16 +35,6 @@ def operator_lock(directory: Path):
         yield
     finally:
         os.close(fd)
-
-
-def check_storage(directory: Path):
-    """Fail before serving if the mounted data directory cannot commit a write."""
-    if (directory / ".restore-in-progress").exists():
-        raise ValueError("An incomplete restore must be resolved before starting the operator")
-    with tempfile.TemporaryFile(dir=directory) as stream:
-        stream.write(b"faraday-storage-check\n")
-        stream.flush()
-        os.fsync(stream.fileno())
 
 
 def require_volume(directory: Path):
@@ -92,15 +81,7 @@ def run(host: str = "0.0.0.0", port: int = 8080):
 @handled
 def check(port: int = 8080):
     """Probe authenticated readiness over loopback, without printing credentials."""
-    settings = Settings.from_env()
-    request = urllib.request.Request(
-        f"http://127.0.0.1:{port}/healthz",
-        headers={"Authorization": f"Bearer {settings.token}"},
-    )
-    with urllib.request.urlopen(request, timeout=3) as response:
-        if response.status != 200:
-            raise ValueError("Operator is not ready")
-    check_storage(settings.data_dir)
+    check_ready(Settings.from_env(), port)
     typer.echo("ready")
 
 

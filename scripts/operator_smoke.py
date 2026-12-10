@@ -89,7 +89,9 @@ def main(image: str):
             ][0]["HostPort"]
             origin = f"http://127.0.0.1:{port}"
             for _ in range(45):
-                probe = docker("exec", container, "faraday", "host", "check", ok=False)
+                probe = docker(
+                    "exec", container, "python", "-m", "faraday_compute.health_probe", ok=False
+                )
                 if probe.returncode == 0:
                     return
                 time.sleep(1)
@@ -108,6 +110,38 @@ def main(image: str):
             )
             assert temporary.returncode != 0 and "local block filesystem" in temporary.stderr
             start(volumes[0])
+            timing = docker(
+                "exec",
+                container,
+                "python",
+                "-c",
+                "import json,subprocess,time; samples=[]\n"
+                "for _ in range(10):\n"
+                " start=time.monotonic()\n"
+                " r=subprocess.run(['python','-m','faraday_compute.health_probe'],"
+                "capture_output=True,text=True,timeout=4)\n"
+                " assert r.returncode==0 and r.stdout.strip()=='ready'\n"
+                " samples.append(round(time.monotonic()-start,4))\n"
+                "print(json.dumps(samples))",
+            )
+            probe_seconds = json.loads(timing.stdout)
+            assert len(probe_seconds) == 10 and max(probe_seconds) < 4
+            probe_config = json.loads(docker("inspect", container).stdout)[0]["Config"][
+                "Healthcheck"
+            ]
+            assert probe_config["Test"] == ["CMD", "python", "-m", "faraday_compute.health_probe"]
+            assert probe_config["Timeout"] == 5_000_000_000
+            bad_probe = docker(
+                "exec",
+                "-e",
+                "FARADAY_API_TOKEN_FILE=/run/missing-test-token",
+                container,
+                "python",
+                "-m",
+                "faraday_compute.health_probe",
+                ok=False,
+            )
+            assert bad_probe.returncode == 1 and bad_probe.stderr.strip() == "not ready"
             request("/v1/environments", authenticated=False, expected=401)
             request("/healthz", authenticated=False, expected=401)
             assert b"Faraday" in request("/studio/", authenticated=False)
@@ -203,6 +237,9 @@ def main(image: str):
                         "learning_draft_and_audit_restored": True,
                         "synthetic_environment_id": environment_id,
                         "paid_model_calls": 0,
+                        "probe_seconds": probe_seconds,
+                        "probe_deadline_seconds": 5,
+                        "missing_probe_credential_rejected": True,
                     },
                     indent=2,
                 )

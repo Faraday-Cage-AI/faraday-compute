@@ -45,14 +45,14 @@
       "overrides": {
         "probes": {
           "readinessProbe": {
-            "exec": {"command": ["faraday", "host", "check"]},
+            "exec": {"command": ["python", "-m", "faraday_compute.health_probe"]},
             "initialDelaySeconds": 5,
             "periodSeconds": 10,
             "timeoutSeconds": 5,
             "failureThreshold": 3
           },
           "livenessProbe": {
-            "exec": {"command": ["faraday", "host", "check"]},
+            "exec": {"command": ["python", "-m", "faraday_compute.health_probe"]},
             "initialDelaySeconds": 30,
             "periodSeconds": 30,
             "timeoutSeconds": 5,

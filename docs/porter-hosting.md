@@ -65,7 +65,7 @@ displaying or sharing it. Confirm:
   and the only writable mounts are the persistent `/data` and bounded `/tmp`.
 - `/data` is a ReadWriteOnce block-backed claim. The template uses the cluster's
   default StorageClass; verify that class before admitting any customer data.
-- Readiness and liveness execute `faraday host check`. HTTP `/healthz` requires
+- Readiness and liveness execute `python -m faraday_compute.health_probe`. HTTP `/healthz` requires
   authentication and is not an anonymous Kubernetes probe.
 - NetworkPolicy denies ingress and egress. Verify that the cluster enforces it.
 
@@ -82,8 +82,17 @@ context and bound claim after rollout. Keep the whole override object on updates
 
 ```sh
 porter app run faraday-compute --existing_pod \
-  --container faraday-compute-web --wait -- faraday host check
+  --container faraday-compute-web --wait -- python -m faraday_compute.health_probe
 ```
+
+The probe uses only Python's standard library and the configuration reader. It sends the
+operator credential to loopback, checks the health response, rejects incomplete restores
+and commits a temporary write to the mounted data directory. It ignores proxy environment
+variables and rejects redirects. Failure prints only `not ready`, without response bodies
+or credential-file paths. The five-second Kubernetes timeout remains unchanged.
+`faraday host check` calls the same checks, but loads the CLI first; use the small module
+for scheduled probes. Existing installations must update both the image and the **full**
+Helm override object, retaining their private networking, storage and sign-in settings.
 
 Inspect available pod slots as well as CPU and RAM before rollout. The first live
 deployment needed another small application node even though CPU was available:
