@@ -25,7 +25,8 @@ jobs:
         run: |
           .venv/bin/python -c 'from importlib.metadata import version; assert version("harbor") == "0.28.0"'
           .venv/bin/python -m pytest -q --junitxml="$RUNNER_TEMP/harbor-results.xml" \
-            tests/test_harbor_bridge.py tests/test_harbor_rollouts.py tests/test_studio_inference_sdk.py
+            tests/test_harbor_bridge.py tests/test_harbor_rollouts.py \
+            tests/test_environment_workloads.py tests/test_studio_inference_sdk.py
           python - <<'PY'
           import os
           import xml.etree.ElementTree as ET

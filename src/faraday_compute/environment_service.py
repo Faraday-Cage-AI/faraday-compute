@@ -18,6 +18,7 @@ from .environment_runtime import (
     native_action,
     protocol_metadata,
 )
+from .environment_schedule import batches
 from .inference import InferenceService
 from .inference_models import ChatRequest
 from .source_data import encode, sha
@@ -94,7 +95,8 @@ class EnvironmentService:
         self.eligibility.require(manifest)
         engine = execution_contract(self.settings)
         tasks = self.artifacts.tasks(identifier, spec.split)[: spec.max_cases]
-        per_model = sum(len(task["calls"]) + 1 for task in tasks)
+        schedule = batches(tasks, spec)
+        per_model = sum(b["maximum_requests"] for b in schedule if b["model"] == spec.models[0])
         maximum = per_model * len(spec.models)
         if maximum > spec.max_requests:
             raise ComparisonBlocked([issue("comparison_allowance")])
@@ -105,6 +107,8 @@ class EnvironmentService:
             except (KeyError, ValueError):
                 raise ComparisonBlocked([issue("endpoint_unavailable", endpoint=name)]) from None
         reservations, issues, capture_contracts = {}, [], {}
+        if len(tasks) < spec.concurrency:
+            issues.append(issue("comparison_tasks"))
         for endpoint in endpoints:
             name, budget = endpoint["config"]["name"], endpoint["budget"]
             capture_contracts[name], compatible = comparison_traces.capture_contract(
@@ -121,6 +125,8 @@ class EnvironmentService:
                 issues.append(issue("endpoint_paused", endpoint=name))
             if endpoint["requests_remaining"] < per_model:
                 issues.append(issue("request_allowance", endpoint=name))
+            if endpoint["config"]["limits"]["max_concurrency"] < spec.concurrency:
+                issues.append(issue("comparison_concurrency", endpoint=name))
             if not budget:
                 issues.append(issue("missing_budget", endpoint=name))
             else:
@@ -131,6 +137,7 @@ class EnvironmentService:
                         "reserved_usd": Decimal(0),
                         "available_usd": budget["available_usd"],
                         "enabled": budget["enabled"],
+                        "max_concurrency": budget["config"]["max_concurrency"],
                     },
                 )
                 item["reserved_usd"] += per_model * Decimal(
@@ -159,6 +166,8 @@ class EnvironmentService:
                     issues.append(issue("context_limit", endpoint=name))
                     break
         for name, item in reservations.items():
+            if item["max_concurrency"] < spec.concurrency:
+                issues.append(issue("comparison_budget_concurrency", budget=name))
             if not item["enabled"]:
                 issues.append(issue("budget_paused", budget=name))
             if item["reserved_usd"] > Decimal(item["available_usd"]):
@@ -168,7 +177,12 @@ class EnvironmentService:
             "environment_id": identifier,
             "evidence_kind": manifest["evidence_kind"],
             "spec": spec.model_dump(mode="json"),
-            "cases_per_model": len(tasks),
+            "cases_per_model": sum(
+                len(b["task_ids"]) for b in schedule if b["model"] == spec.models[0]
+            ),
+            "unique_tasks_per_model": len(tasks),
+            "measured_cases_per_model": len(tasks) * spec.repetitions,
+            "batches": schedule,
             "maximum_model_requests": maximum,
             "budgets": reservations,
             "endpoint_digests": {e["config"]["name"]: e["digest"] for e in endpoints},
@@ -220,6 +234,9 @@ class EnvironmentService:
                         "evidence_kind",
                         "spec",
                         "cases_per_model",
+                        "unique_tasks_per_model",
+                        "measured_cases_per_model",
+                        "batches",
                         "maximum_model_requests",
                         "endpoint_digests",
                         "budget_contracts",
@@ -291,6 +308,7 @@ class EnvironmentService:
             "status": "incomplete",
             "plan": plan,
             "cases": [],
+            "batches": [],
             "request_ids": [],
             "request_attempts": [],
             "responses_received": 0,

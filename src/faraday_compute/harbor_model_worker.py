@@ -13,7 +13,7 @@ from .harbor_bridge import HARBOR_VERSION
 from .harbor_rollouts import ADAPTER_VERSION
 
 
-async def run(root, channel_fd):
+async def run(root, channel_fds):
     os.environ["HARBOR_TELEMETRY"] = "off"
     os.environ["DO_NOT_TRACK"] = "1"
     if sys.version_info < (3, 12) or importlib.metadata.version("harbor") != HARBOR_VERSION:
@@ -50,7 +50,7 @@ async def run(root, channel_fd):
     config = JobConfig(
         job_name="model-comparison",
         jobs_dir=root / "jobs",
-        n_concurrent_trials=1,
+        n_concurrent_trials=request["concurrency"],
         n_samples=1,
         quiet=True,
         retry={"max_retries": 0},
@@ -59,7 +59,7 @@ async def run(root, channel_fd):
             {
                 "import_path": "faraday_compute.harbor_model_agent:ModelAgent",
                 "model_name": model,
-                "kwargs": {"channel_fd": channel_fd},
+                "kwargs": {"channel_fds": channel_fds},
                 "override_timeout_sec": 600,
                 "override_setup_timeout_sec": 5,
             }
@@ -91,11 +91,12 @@ async def run(root, channel_fd):
 
 
 if __name__ == "__main__":
-    root, channel_fd = Path(sys.argv[1]), int(sys.argv[2])
+    root, channel_fds = Path(sys.argv[1]), json.loads(sys.argv[2])
     try:
-        result = asyncio.run(run(root, channel_fd))
+        result = asyncio.run(run(root, channel_fds))
     except Exception:
         result = {"error": "source_or_runtime_unavailable"}
     (root / "result.json").write_text(json.dumps(result))
-    with socket.socket(fileno=channel_fd) as channel:
-        harbor_channel.send(channel, {"done": True})
+    for descriptor in channel_fds:
+        with socket.socket(fileno=descriptor) as channel:
+            harbor_channel.send(channel, {"done": True})

@@ -100,6 +100,11 @@ def benchmark(
     protocol: str = "native_tools",
     max_cases: int = 3,
     max_requests: int = 24,
+    repetitions: int = 1,
+    concurrency: int = 1,
+    warmup_cases: int = 0,
+    seed: int = 0,
+    deadline_seconds: int = 600,
     run: bool = False,
     run_id: str | None = None,
 ):
@@ -111,6 +116,11 @@ def benchmark(
             protocol=protocol,
             max_cases=max_cases,
             max_requests=max_requests,
+            repetitions=repetitions,
+            concurrency=concurrency,
+            warmup_cases=warmup_cases,
+            seed=seed,
+            deadline_seconds=deadline_seconds,
         )
     except ValidationError:
         raise ValueError(

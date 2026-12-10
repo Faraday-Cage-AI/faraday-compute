@@ -128,14 +128,22 @@ def test_approval_contract_and_changed_availability_are_checked_before_dispatch(
     plan = worker.service.plan(manifest["id"], spec)
     with pytest.raises(Conflict, match="choices changed"):
         worker.submit(manifest["id"], spec, "0" * 64, str(uuid.uuid4()), "operator")
-    with pytest.raises(Conflict, match="choices changed"):
-        worker.submit(
-            manifest["id"],
-            spec.model_copy(update={"max_cases": 1}),
-            plan["approval_digest"],
-            str(uuid.uuid4()),
-            "operator",
-        )
+    for key, value in {
+        "max_cases": 1,
+        "repetitions": 2,
+        "concurrency": 2,
+        "warmup_cases": 1,
+        "seed": 4,
+        "deadline_seconds": 30,
+    }.items():
+        with pytest.raises(Conflict, match="choices changed"):
+            worker.submit(
+                manifest["id"],
+                spec.model_copy(update={key: value}),
+                plan["approval_digest"],
+                str(uuid.uuid4()),
+                "operator",
+            )
     assert not worker.service.reports() and not calls
     first = submit(worker, manifest)
     assert entered.wait(3)

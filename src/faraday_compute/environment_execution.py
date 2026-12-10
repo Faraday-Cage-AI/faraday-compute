@@ -2,13 +2,27 @@
 
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from decimal import Decimal
+from functools import wraps
+from threading import RLock
 
 from .environment_accounting import failure_code
 from .environment_runtime import parse_action
 from .inference import InferenceError
 from .source_eligibility import SourceBlocked
 from .store import now
+
+
+def synchronized(method):
+    """Serialize report transitions, never network requests."""
+
+    @wraps(method)
+    def call(self, *args, **kwargs):
+        with getattr(self, "execution", self).guard:
+            return method(self, *args, **kwargs)
+
+    return call
 
 
 class ComparisonExecution:
@@ -19,28 +33,72 @@ class ComparisonExecution:
         self.cases = {}
         self.stopped = False
         self.verify_externally = False
+        self.guard = RLock()
 
-    def case(self, model, task):
-        key = (model, task["id"])
+    @synchronized
+    def case(self, model, task, batch=None):
+        key = (model, task["id"], batch["id"] if batch else None)
         if key in self.cases:
             raise ValueError("This comparison case has already started")
-        case = ComparisonCase(self, model, task)
+        case = ComparisonCase(self, model, task, batch)
         self.cases[key] = case
         return case
 
+    @synchronized
     def abort(self, reason):
+        if self.stopped:
+            return
         self.stopped = True
         self.report["stop_reason"] = reason
 
-    def run(self):
-        for name in self.spec.models:
-            for task in self.tasks:
-                case = self.case(name, task)
-                while not case.finished and not self.stopped:
-                    case.advance()
-                if self.stopped:
-                    return
+    @synchronized
+    def begin_batch(self, batch):
+        row = {**batch, "status": "running", "started_at": now()}
+        self.report.setdefault("batches", []).append(row)
+        self.service._save(self.report)
+        return row, time.monotonic()
 
+    @synchronized
+    def end_batch(self, row, started):
+        row.update(
+            status="stopped" if self.stopped else "completed",
+            finished_at=now(),
+            elapsed_ms=round((time.monotonic() - started) * 1000, 3),
+        )
+        self.service._save(self.report)
+
+    def _recorded_case(self, batch, task):
+        with self.guard:
+            if self.stopped:
+                return
+            case = self.case(batch["model"], task, batch)
+        try:
+            while not case.finished and not self.stopped:
+                case.advance()
+            if not case.finished:
+                case.end("cancelled")
+        except BaseException:
+            self.abort("runner_error")
+            raise
+
+    def run(self):
+        tasks = {task["id"]: task for task in self.tasks}
+        for batch in self.report["plan"]["batches"]:
+            if self.stopped:
+                break
+            row, started = self.begin_batch(batch)
+            try:
+                with ThreadPoolExecutor(max_workers=self.spec.concurrency) as pool:
+                    futures = [
+                        pool.submit(self._recorded_case, batch, tasks[key])
+                        for key in batch["task_ids"]
+                    ]
+                    for future in as_completed(futures):
+                        future.result()
+            finally:
+                self.end_batch(row, started)
+
+    @synchronized
     def finish(self):
         self.report["status"] = "stopped" if self.stopped else "completed"
         self.report["finished_at"] = now()
@@ -50,7 +108,7 @@ class ComparisonExecution:
 
 
 class ComparisonCase:
-    def __init__(self, execution, model, task):
+    def __init__(self, execution, model, task, batch=None):
         self.execution, self.model, self.task = execution, model, task
         self.session = execution.service.session(task, execution.spec)
         self.started, self.steps, self.finished = time.monotonic(), 0, False
@@ -64,11 +122,16 @@ class ComparisonCase:
             "tokens": 0,
             "estimated_token_cost_usd": "0",
         }
+        if batch:
+            self.row.update(
+                batch_id=batch["id"], phase=batch["phase"], repetition=batch["repetition"]
+            )
         execution.report["cases"].append(self.row)
         if execution.verify_externally:
             self.row["harbor_verified"] = False
         execution.service._save(execution.report)
 
+    @synchronized
     def end(self, status, *, stop_reason=None):
         waiting = (
             self.execution.verify_externally and not stop_reason and not self.execution.stopped
@@ -81,13 +144,19 @@ class ComparisonCase:
             self.execution.abort(stop_reason)
         self.execution.service._save(self.execution.report)
 
-    def advance(self):
+    @synchronized
+    def prepare(self):
         execution = self.execution
         service, report, row = execution.service, execution.report, self.row
-        if self.finished or execution.stopped or self.steps >= len(self.task["calls"]) + 1:
+        if execution.stopped:
+            return None
+        if self.finished or self.steps >= len(self.task["calls"]) + 1:
             raise ValueError("This comparison case cannot dispatch another request")
-        if time.monotonic() - execution.started > 600:
+        if time.monotonic() - execution.started > execution.spec.deadline_seconds:
             self.end("run_deadline", stop_reason="run_deadline")
+            return None
+        if len(report["request_ids"]) >= report["plan"]["maximum_model_requests"]:
+            self.end("request_allowance", stop_reason="request_allowance")
             return None
         request_id = str(uuid.uuid4())
         self.steps += 1
@@ -110,6 +179,9 @@ class ComparisonCase:
                         "step": self.steps,
                         "at": now(),
                     }
+                    for key in ("batch_id", "phase", "repetition"):
+                        if key in row:
+                            attempt[key] = row[key]
                     report.setdefault("request_attempts", []).append(attempt)
                     service._save(report, db)
         except SourceBlocked:
@@ -118,20 +190,36 @@ class ComparisonCase:
         if cancelled:
             self.end("cancelled", stop_reason="stop_requested")
             return None
+        return request_id, attempt
+
+    def advance(self):
+        prepared = self.prepare()
+        if prepared is None:
+            return None
+        request_id, attempt = prepared
+        execution = self.execution
+        service, row = execution.service, self.row
         try:
             result = service.inference.complete(
                 service.chat_request(self.model, self.session, execution.spec), request_id
             )
         except (InferenceError, ValueError, OSError) as error:
-            attempt["failure_code"] = failure_code(getattr(error, "code", None))
-            attempt["before_reservation"] = (
-                isinstance(error, InferenceError) and error.before_reservation
-            )
-            row["usage_complete"], row["estimated_token_cost_usd"] = False, None
-            self.end(
-                "model_request_failed_or_blocked", stop_reason="model_request_failed_or_blocked"
-            )
+            with execution.guard:
+                attempt["failure_code"] = failure_code(getattr(error, "code", None))
+                attempt["before_reservation"] = (
+                    isinstance(error, InferenceError) and error.before_reservation
+                )
+                row["usage_complete"], row["estimated_token_cost_usd"] = False, None
+                self.end(
+                    "model_request_failed_or_blocked", stop_reason="model_request_failed_or_blocked"
+                )
             return None
+        return self.accept(result)
+
+    @synchronized
+    def accept(self, result):
+        execution = self.execution
+        service, report, row = execution.service, execution.report, self.row
         row["requests"] += 1
         report["responses_received"] += 1
         if result["usage"] is None:

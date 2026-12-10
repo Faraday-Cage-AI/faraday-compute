@@ -1002,7 +1002,7 @@ function openForm(
   fields,
   label,
   onSubmit,
-  { danger = false, extra = "" } = {},
+  { danger = false, extra = "", advancedLabel = "Advanced settings", advancedOpen = false } = {},
 ) {
   if (!requireConnection()) return;
   managedOpening++;
@@ -1026,7 +1026,7 @@ function openForm(
     extra +
     regular.map(field).join("") +
     (advanced.length
-      ? `<details><summary>Advanced settings</summary>${advanced.map(field).join("")}</details>`
+      ? `<details${advancedOpen ? " open" : ""}><summary>${esc(advancedLabel)}</summary>${advanced.map(field).join("")}</details>`
       : "");
   $("#action-submit").textContent = label;
   $("#action-submit").className = danger ? "danger" : "primary";

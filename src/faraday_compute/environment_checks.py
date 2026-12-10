@@ -24,6 +24,18 @@ MESSAGES = {
         "The endpoint has insufficient request allowance.",
         "Reduce tasks or use a reviewed endpoint with enough remaining requests.",
     ),
+    "comparison_concurrency": (
+        "The requested concurrency exceeds this endpoint's approved limit.",
+        "Reduce concurrent tasks or use an endpoint with a reviewed higher limit.",
+    ),
+    "comparison_tasks": (
+        "There are fewer evaluation tasks than requested concurrent tasks.",
+        "Choose more tasks or reduce concurrency before comparing throughput.",
+    ),
+    "comparison_budget_concurrency": (
+        "The requested concurrency exceeds this budget's shared limit.",
+        "Reduce concurrent tasks or use a budget with a reviewed higher limit.",
+    ),
     "missing_budget": (
         "No inference budget is attached.",
         "Attach an approved budget in Inference.",

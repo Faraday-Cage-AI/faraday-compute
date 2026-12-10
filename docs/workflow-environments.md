@@ -161,13 +161,49 @@ uv run faraday env benchmark ENV_ID --model baseline --model candidate --max-cas
 uv run faraday env report RUN_ID
 ```
 
-The request bound is the sum of `(recorded calls + final answer)` across selected tasks and models.
-It is checked against endpoint allowances and shared budget availability before dispatch. Each call
-then reserves funds atomically through the existing inference service. Requests are sequential, never
-retried automatically, and stop on a provider error, exhausted limit or a ten-minute run deadline
-(checked between calls; an in-flight call may take up to its configured timeout). At most four models,
-20 cases per model and 256 requests are allowed. Use development tasks while iterating; reserve test
+The request bound sums `(recorded calls + final answer)` across every scheduled trial, including
+repeats and warm-up. It is checked against endpoint allowances and shared budget availability before
+dispatch. Each call then reserves funds atomically through the existing inference service. Requests
+are never retried automatically. A provider error, exhausted limit, stop or dispatch deadline stops
+new calls; already-authorized requests may finish and incur charges. Their ledger outcomes are
+retained before the worker finalizes the report. Use development tasks while iterating; reserve test
 tasks for the final comparison.
+
+### Repeated and concurrent workflow trials
+
+In Studio, expand **Repeat and load-test** when choosing models. The defaults remain one pass and
+one concurrent task. Both the recorded runner and Harbor use the same approved schedule and guarded
+dispatch. Each model runs in its own batch at the same configured concurrency. The seed fixes task
+and model batch order; completion order depends on response times. Changing the schedule, concurrency,
+warm-up or deadline changes the approval digest and requires a new review.
+
+| Setting | Default | Limit |
+| --- | --- | --- |
+| Independent tasks per model | 3 | 1–20 from the selected held-out partition |
+| Repeats per task | 1 | 1–10 measured rounds |
+| Concurrent tasks | 1 | 1–4; cannot exceed the endpoint/budget limits or selected task count |
+| Warm-up tasks per model | 0 | 0–5, capped at the selected task count |
+| Order seed | 0 | 0–4,294,967,295 |
+| Dispatch deadline | 600 seconds | 1–600 seconds across the full run, including orchestration |
+| Model requests | 24 | At most 256 across all models, warm-up and measured trials |
+
+```bash
+# Preview only. Review the exact request/hold allowance before permitting a run.
+uv run faraday env benchmark ENV_ID --model baseline --model candidate \
+  --max-cases 3 --repetitions 3 --concurrency 2 --warmup-cases 1 \
+  --seed 7 --max-requests 64 --deadline-seconds 300
+```
+
+Warm-up is separate from measured quality, latency and throughput, but its requests and recorded
+charges still count. Provider caches are not cleared or independently verified. Repeated trials
+measure variation, not additional independent quality examples. Reports retain batch, phase and
+round identity for each case and request. Comparison trace captures remain evaluation-only.
+
+The results table shows completed measured trials per second using the sum of that endpoint's
+measured batch wall times, including Harbor startup and verification. Per-trial rollout p50/p95
+exclude that orchestration time. Both include recorded tool-result replay, not live ERP/tool calls.
+This is a closed-loop recorded-workflow load test, not a fixed-arrival-rate capacity test or a
+vendor performance claim. Throughput stays unavailable for interrupted work or missing batch timing.
 
 The endpoint receives task instructions, available tool names/descriptions/argument names, and tool
 results only as it requests the correct recorded actions. It never receives the reference answer.
@@ -195,11 +231,11 @@ represent total operating costs. No result automatically promotes a model or cha
 
 Studio comparisons run in the background. The report updates once a second while open; closing
 the panel or reloading does not stop the run. One worker executes one comparison at a time, with
-at most four active or queued runs. Each run keeps the ten-minute execution limit checked between
-requests. The queue does not reserve funds in advance. Source permissions, endpoint availability,
+at most four active or queued runs. Each run keeps its approved dispatch deadline (600 seconds by
+default). The queue does not reserve funds in advance. Source permissions, endpoint availability,
 credentials and budget are checked again when work starts, and before each request as applicable.
 
-**Stop after current request** saves a stop request. Queued work is cancelled without dispatch.
+**Stop after current requests** saves a stop request. Queued work is cancelled without dispatch.
 For running work, stop and request authorization serialize through the same database transaction:
 an already-authorized call may finish, but no next call is authorized. Stopping is idempotent and
 does not release budget holds or retry requests. A stop arriving after the final authorization can
@@ -253,15 +289,15 @@ downloaded report include the same versioned `comparison_metrics` projection.
 Reopening a report uses one current execution/request/charge ledger snapshot; reading
 the table never invokes a model or changes a charge.
 
-Percentiles use the nearest-rank method over all completed cases, including failed
+Percentiles use the nearest-rank method over measured cases, including failed
 answers and coverage gaps. They appear only after the whole run finishes and every
 planned case has a finite timing. These are case-start-to-recorded-rollout-end times:
 they exclude queueing, Harbor setup/verification and live ERP/tool execution. Missing
 historical timings, unverified Harbor cases and interrupted runs remain unavailable.
 This is not a load test or an independently controlled host-performance comparison.
 
-Model cost per passed task divides **all** that endpoint's recorded request charges
-by its passed tasks, so failed work is not discarded. It stays unavailable while the
+Model cost per passed trial divides **all** that endpoint's recorded request charges,
+including warm-up, by its passed measured trials, so failed work is not discarded. It stays unavailable while the
 run, attribution, request outcomes, holds or charge reviews are incomplete, or when
 there are no passing tasks. An explicitly reviewed zero charge is distinct from an
 unknown charge. Holds and token-price estimates never stand in for final charges.
