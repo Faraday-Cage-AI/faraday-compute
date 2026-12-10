@@ -962,6 +962,7 @@ function openForm(
   delete form.dataset.trainingMethod;
   delete form.dataset.learningDraft;
   delete form.dataset.managedRun;
+  delete form.dataset.managedDraftMethod;
   delete form.dataset.workflowCost;
   delete form.dataset.workflowEvaluation;
   stopManagedPolling();

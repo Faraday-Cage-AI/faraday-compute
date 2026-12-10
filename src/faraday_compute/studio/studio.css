@@ -3085,3 +3085,10 @@ label[hidden] {
   .workflow-title h3 { font-size: 22px; }
   .workflow-next button, .workflow-record > button { white-space: normal; }
 }
+
+.managed-draft-summary { grid-column: 1 / -1; padding: 18px; border: 1px solid var(--border); border-radius: var(--radius); }
+.managed-draft-summary > span, .managed-draft-link > span { color: var(--muted); font-size: 12px; margin-left: 12px; }
+.managed-draft-summary .detail-kv { margin-bottom: 0; }
+.managed-draft-link { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-bottom: 16px; }
+.managed-draft-blockers { padding: 12px 16px; background: #f6f8fc; border-radius: var(--radius); margin: 16px 0; }
+.managed-draft-blockers p { margin: 4px 0; font-size: 13px; color: var(--muted); }

@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
-from .managed_models import ManagedRunCreate
+from .managed_models import ManagedDraftRunCreate, ManagedRunCreate
 from .model_snapshot import plain_path
 
 
@@ -40,6 +40,14 @@ def managed_router(runs):
     @router.post("", status_code=202)
     def create(body: ManagedRunCreate, request: Request):
         return call(runs.submit, body, actor(request))
+
+    @router.get("/drafts/{identifier}")
+    def draft(identifier: UUID):
+        return call(runs.draft, str(identifier))
+
+    @router.post("/drafts/{identifier}", status_code=202)
+    def submit_draft(identifier: UUID, body: ManagedDraftRunCreate, request: Request):
+        return call(runs.submit_draft, str(identifier), body, actor(request))
 
     @router.get("/{identifier}")
     def detail(identifier: UUID):

@@ -10,6 +10,7 @@ def run(script):
     source += (folder / "managed-metrics.js").read_text()
     source += (folder / "managed-run-form.js").read_text()
     source += (folder / "model-inventory.js").read_text()
+    source += (folder / "training-drafts.js").read_text()
     prelude = r"""
 const assert=require('node:assert/strict');
 const crypto=require('node:crypto').webcrypto;
@@ -226,7 +227,7 @@ def test_training_tabs_keep_drafts_reachable_without_compute_or_model_requests()
     run(r"""
 const icon=()=>'<svg></svg>',plansOf=()=>[],planTable=()=>'',trainingMethods=()=>'';
 const filterControl=label=>`<input placeholder="${label}">`;
-const trainingDraftTable=()=>'<button data-action="training-draft-open">saved-draft</button>';
+trainingDraftTable=()=>'<button data-action="training-draft-open">saved-draft</button>';
 state.trainingDrafts={items:[{id:'saved'}]};
 let renders=0;const render=()=>{renders++;stopManagedPolling();};
 (async()=>{
@@ -271,5 +272,102 @@ def test_late_run_list_cannot_replace_drafts_and_run_polling_resumes_on_return()
  state.managed.tab='runs';syncManagedPolling();assert.ok(managedPoll);
  assert.equal(timers.size,1);assert.equal(writes.length,0);
  stopManagedPolling();
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+
+
+def test_draft_submission_keeps_exact_route_and_never_sends_bound_fields():
+    run(r"""
+(async()=>{
+ const draft={id:'draft-id',digest:'reviewed',spec:{method:'reward',max_steps:42}};
+ const values={name:'injected',source:'wrong',model:'other','recipe.method':'sft',
+   'recipe.max_steps':99,'recipe.max_length':2048,feedback_origin:'human',feedback_ref:'review',
+   max_training_usd:'1',max_serving_usd:'2'};
+ const body=managedRunRequest(values,record().id,draft);
+ assert.equal(body.expected_digest,'reviewed');
+ assert.deepEqual(body.recipe,{max_length:2048});
+ assert.equal(body.feedback_origin,'human');
+ for (const key of ['name','source','model']) assert.ok(!(key in body));
+ responder=async()=>{throw Error('lost reply')};
+ const path='/v1/managed-runs/drafts/draft-id';
+ await submitManagedRun(body,false,path);
+ const saved=state.managed.pending.body;
+ body.expected_digest='changed';
+ responder=async()=>record('queued');
+ await submitManagedRun(null,true,'/wrong-route');
+ assert.equal(writes[1].path,path);assert.equal(writes[1].options.body,saved);
+ assert.equal(state.managed.pending,null);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+
+
+def test_draft_history_has_linked_runs_and_never_enables_stale_or_blocked_review():
+    run(r"""
+const d={id:'draft',digest:'current'},r=record();r.learning_draft={digest:'old',revision:1};
+const ready={digest:'current',ready:true,blockers:[],items:[r]};
+let html=draftManagedHTML(d,ready);
+assert.match(html,/managed-open/);assert.match(html,/Earlier choices/);
+assert.ok(!html.includes('disabled'));
+html=draftManagedHTML(d,{...ready,digest:'old'});
+assert.match(html,/disabled/);assert.match(html,/draft changed/);
+html=draftManagedHTML(d,{...ready,ready:false,blockers:['<script>unsafe']});
+assert.match(html,/disabled/);assert.ok(!html.includes('<script>'));assert.match(html,/&lt;script>/);
+state.managed.pending={id:'pending'};
+assert.match(draftManagedHTML(d,ready),/disabled/);
+""")
+
+
+def test_draft_availability_can_fail_without_hiding_saved_choices_and_stale_loads_are_ignored():
+    run(r"""
+(async()=>{
+ const trainingOptions={sft:{short:'SFT'}};
+ globalThis.trainingOptions=trainingOptions;
+ const d={id:'draft',digest:'saved',revision:1,
+   spec:{name:'draft',method:'sft',model_choice:'tiny',max_steps:42},
+   source:null,missing:['Choose data'],ready_for_setup:false};
+ let shown=[];globalThis.showDetail=(...v)=>shown.push(v);
+ globalThis.rawDetails=()=>'';$('#action-dialog').close=()=>{};
+ responder=async path=>{if(path.includes('/managed-runs/')) throw Error('offline');return d;};
+ await inspectLearningDraft(d.id);
+ assert.equal(shown.length,1);assert.match(shown[0][2],/Could not load training availability/);
+ assert.match(shown[0][2],/42/);assert.match(shown[0][2],/Edit choices/);
+ let pending=[];responder=()=>new Promise(r=>pending.push(r));
+ const old=inspectLearningDraft(d.id);state.epoch++;
+ pending[0](d);pending[1]({digest:'saved',items:[],blockers:[]});await old;
+ assert.equal(shown.length,1);
+ pending=[];
+ const newer=inspectLearningDraft(d.id);managedOpening++;
+ pending[0](d);pending[1]({digest:'saved',items:[],blockers:[]});await newer;
+ assert.equal(shown.length,1);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+
+
+def test_bound_form_shows_reviewed_choices_and_no_infrastructure_or_retyping_fields():
+    run(r"""
+(async()=>{
+ globalThis.requireConnection=()=>true;globalThis.art=()=>[];
+ const d={id:'draft',digest:'saved',revision:3,source:{name:'Reviewed records'},
+   spec:{name:'inventory',method:'sft',model_choice:'tiny',max_steps:42}};
+ const catalog={available:true,execution:'local-qualification',project:'inventory',
+   compute_rate:{hourly_usd:'0',run_overhead_usd:'0'},models:[{name:'tiny',kind:'causal-lm',methods:['sft']}]};
+ responder=async path=>path.endsWith('/catalog')?catalog:{digest:'saved',ready:true,blockers:[]};
+ let displayed;
+ globalThis.openForm=(title,description,fields,label,submit,options)=>{
+   displayed={title,fields,options};const entries={};
+   for(const f of fields) entries[f.name]={value:f.value||'',closest:()=>({hidden:false})};
+   $('#action-form').elements={namedItem:name=>entries[name]};
+ };
+ await openManagedRun(d);
+ assert.equal(displayed.title,'Review training run');
+ for (const name of ['name','source','model','recipe.method','recipe.max_steps',
+                     'context','namespace'])
+   assert.ok(!displayed.fields.some(f=>f.name===name));
+ assert.match(displayed.options.extra,/Revision 3/);assert.match(displayed.options.extra,/42/);
+ assert.match(displayed.options.extra,/Reviewed records/);
+ assert.match(displayed.options.extra,/tiny/);
+ responder=async path=>path.endsWith('/catalog')?catalog:{digest:'newer',ready:true};
+ await assert.rejects(openManagedRun(d),/draft changed/);
+ assert.equal(writes.length,0);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """)

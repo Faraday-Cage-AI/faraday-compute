@@ -117,7 +117,7 @@ jobs:
 
           report = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "training-results.xml")
           cases = report.findall(".//testcase")
-          assert len(cases) >= 9, "Expected all nine training integration cases"
+          assert len(cases) >= 11, "Expected all eleven training integration cases"
           assert not report.findall(".//skipped"), "Training integration checks cannot be skipped"
           print(f"Verified {len(cases)} training integration cases with no skips")
           PY
