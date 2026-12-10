@@ -15,13 +15,16 @@ let private compute come later, and prioritize cost and data governance.
 
 | Product | Documented overlap | Implication for Faraday |
 | --- | --- | --- |
+| River | Managed SFT/RL and inference, downloadable weights, deployment on customer GPUs, custom Python tools and stateful environments | API training, ownership, private infrastructure and environment support already overlap. Prove lower customer engineering effort and better task economics. |
 | Baseten | Managed training, SFT/RL SDKs, owned artifacts, inference, self-host/VPC options | Private hosting and a train-to-deploy flow alone are insufficient differentiation. |
 | Fireworks | SFT/preference tuning/RL, held-out evaluations, inference and downloadable weights | Even eval-first model ownership substantially overlaps. |
 | Together AI | LoRA/full fine-tuning, configurable SFT/RL, downloadable weights, serverless/dedicated inference and enterprise VPC/on-prem options | Model ownership, hidden infrastructure and private deployment are already part of its offering. |
 | Amazon Bedrock | SFT, reinforcement fine-tuning, distillation and VPC-connected customization | Enterprise privacy and customization are established capabilities, especially within AWS. |
 | Palantir AIP | Governed enterprise data, model choice, tool execution, evaluations and auditability | Company workflows, governance and model agnosticism alone are not unique. |
 
-Primary sources: [Baseten training](https://www.baseten.co/products/training/),
+Primary sources: [River platform](https://river.ai/),
+[River tools and environments](https://docs.river.ai/guides/rl-tools/) (checked 10 December 2026),
+[Baseten training](https://www.baseten.co/products/training/),
 [Baseten deployment options](https://www.baseten.co/pricing/),
 [Fireworks fine-tuning/evaluation](https://fireworks.ai/solutions/fine-tuning-evaluation),
 [Together post-training](https://www.together.ai/post-training),
@@ -54,6 +57,36 @@ as interchangeable execution backends where that helps; do not compete on unmeas
 
 ## Faster and cheaper than the alternatives
 
+### Competing with River
+
+Per Datta, Compute build chat, 10 December 2026: compete with River while making the
+product simple and supplying reusable primitives. River already documents the core
+train/host/own flow and custom tools/environments. A similar console, Harbor integration
+or support for SFT/LoRA/RLHF is not sufficient differentiation.
+
+The hypothesis to validate is less customer engineering between approved work and a
+useful model: reviewed examples or traces, reusable tasks and graders, independent
+evaluations, a bounded training recipe and a serving result with clear evidence.
+Prepared data through the API remains the core; ERP integration and VPC operation
+remain optional services. Start by proving one repeatable workflow, rather than making
+bespoke integration a requirement for every user.
+
+Compare against the customer's strongest eligible baseline, including River tuning
+where appropriate. Count data preparation, review, training, evaluation, serving,
+idle capacity, retries, fallback and Faraday's fee. Success means meeting the agreed
+quality/privacy gates with less setup effort and lower full cost per successful task;
+an unsupported per-token price claim is not a substitute. Keep the existing model
+when specialization does not win. No such production win has been established here.
+
+Potential defensibility is repeatable domain task design, reliable grading and
+recovery, and customer distribution. Portable examples, tests and corrections should
+compound across base models. Harbor is reusable infrastructure, not an exclusive
+moat, and customer data must not be pooled without authorization. River may also be
+an optional execution backend if its terms, economics and data boundary fit; no
+River backend integration or provider-data transfer is implied by this strategy.
+
+### Measurement
+
 Per Datta, 7 December 2026: Faraday should be faster and cheaper than Fireworks, Baseten and
 Bedrock; Together AI belongs in the comparison too. This is a product objective, not an achieved
 result. The first release gate is a [reproducible comparison](competitive-benchmark.md) at the
@@ -85,7 +118,8 @@ cannot support the same workflow, and it still needs evidence of customer value.
 - **Quality:** hold out entities/tasks, test failure slices and measure real operational outcomes.
   Synthetic smoke tests do not establish customer value.
 
-The present repository is a trusted-operator starter with local imports, immutable artifacts,
-reviewed lessons, comparison scorecards, training adapters and Kubernetes preparation. Enterprise
-identity/retention, managed artifact staging, live customer GPU qualification and unattended rollout
-remain required before claiming the complete product described here.
+The present repository includes governed imports/traces, immutable artifacts, retention controls,
+Harbor comparisons, training adapters and a managed-run controller qualified on synthetic CPU data.
+The private Studio uses company sign-in. These are not evidence of complete enterprise RBAC,
+qualified customer GPU operation, online Harbor policy optimization or a competitive production
+win. Those limits remain explicit in the [product contract](product-contract.md).

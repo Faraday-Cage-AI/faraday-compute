@@ -371,3 +371,73 @@ def test_bound_form_shows_reviewed_choices_and_no_infrastructure_or_retyping_fie
  assert.equal(writes.length,0);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """)
+
+
+def test_draft_model_choices_support_native_methods_and_preserve_unavailable_selections():
+    run(r"""
+const catalog={models:[
+ {name:'base',kind:'causal-lm',methods:['sft','dpo']},
+ {name:'tools',kind:'causal-lm',methods:['sft_env','grpo_env']},
+ {name:'scorer',kind:'reward-model',methods:['reward']}]};
+assert.deepEqual(learningDraftModelChoices(catalog,'sft').map(o=>o.value),['','base',manualDraftModel]);
+assert.deepEqual(learningDraftModelChoices(catalog,'sft_env').map(o=>o.value),['','tools',manualDraftModel]);
+assert.deepEqual(learningDraftModelChoices(catalog,'reward').map(o=>o.value),['',manualDraftModel]);
+const changed=learningDraftModelChoices(catalog,'grpo_env','base');
+assert.equal(changed.find(o=>o.value==='base').label,'base · Saved choice');
+const unknown=learningDraftModelChoices(null,'sft','org/model@revision');
+assert.equal(unknown[1].value,'org/model@revision');
+assert.equal(learningDraftModelValue({model_choice:'base',custom_model_choice:'ignored'}),'base');
+assert.equal(learningDraftModelValue({model_choice:'',custom_model_choice:'ignored'}),null);
+assert.equal(learningDraftModelValue({model_choice:manualDraftModel,
+ custom_model_choice:' org/model@revision '}),'org/model@revision');
+assert.throws(()=>learningDraftModelValue({model_choice:manualDraftModel,
+ custom_model_choice:'  '}),/Choose later/);
+""")
+
+
+def test_draft_model_refresh_preserves_edits_and_is_safe_when_offline_or_superseded():
+    run(r"""
+(async()=>{
+ const manualLabel={hidden:false},hint={textContent:''};
+ const select={value:'base',innerHTML:''};
+ const form=$('#action-form');form.dataset.learningDraft='true';
+ form.elements={model_choice:select,method:{value:'sft'},
+   custom_model_choice:{value:'org/model@revision',closest:()=>manualLabel}};
+ $('#action-dialog').open=true;
+ const catalog={available:false,models:[{name:'base',kind:'causal-lm',methods:['sft']}]};
+ const view={select,hint,epoch:state.epoch,catalog:null,loading:true,failed:false};
+ learningDraftModels=view;
+ let resolve;responder=()=>new Promise(r=>resolve=r);
+ const refresh=loadLearningDraftModels(view);
+ // A pending catalog response must not replace the user's newer manual choice.
+ select.value=manualDraftModel;
+ updateLearningDraftModels();
+ assert.equal(manualLabel.hidden,false);assert.equal(form.elements.custom_model_choice.required,true);
+ resolve(catalog);await refresh;
+ assert.equal(select.value,manualDraftModel);
+ assert.equal(form.elements.custom_model_choice.value,'org/model@revision');
+ assert.match(hint.textContent,/Registration is checked/);
+ select.value='base';updateLearningDraftModels();
+ assert.equal(manualLabel.hidden,true);assert.equal(form.elements.custom_model_choice.disabled,true);
+ assert.match(hint.textContent,/Compute is offline/);
+ form.elements.method.value='dpo';updateLearningDraftModels();
+ assert.match(select.innerHTML,/value="base" selected/);
+ assert.match(hint.textContent,/isn’t registered for this method/);
+ // Failed refreshes still permit a draft and never erase an existing selection.
+ responder=async()=>{throw Error('offline')};
+ await loadLearningDraftModels(view);
+ assert.equal(select.value,'base');assert.match(hint.textContent,/still save your draft/);
+ // The next response cannot mutate a new form, session, or closed dialog.
+ for(const change of [()=>{form.elements.model_choice={value:'another'};},
+                     ()=>{state.epoch++;},()=>{$('#action-dialog').open=false;},
+                     ()=>{form.dataset.learningDraft='';},()=>{online=false;}]){
+   form.elements.model_choice=select;form.dataset.learningDraft='true';
+   $('#action-dialog').open=true;online=true;view.epoch=state.epoch;
+   hint.textContent='keep';state.managed.catalog=null;
+   responder=()=>new Promise(r=>resolve=r);
+   const pending=loadLearningDraftModels(view);change();resolve(catalog);await pending;
+   assert.equal(hint.textContent,'keep');assert.equal(state.managed.catalog,null);
+ }
+ assert.equal(writes.length,0);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")

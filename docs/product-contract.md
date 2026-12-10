@@ -30,6 +30,37 @@ reserved budget and reconciled charges. Existing models can be used for a permit
 
 ## Training and execution
 
+### Reusable primitives, one guided path
+
+Per Datta, Compute build chat, 10 December 2026: make the product dead simple and
+provide the primitives developers can build on. Studio must compose the same public
+contracts an API client uses. Do not require customers to configure GPU jobs, Harbor
+internals or cloud networking to complete the standard managed path.
+
+| Primitive | Customer supplies | Existing contract and boundary |
+| --- | --- | --- |
+| Data | Approved examples or reviewed traces, permitted uses and grouping keys | Data imports/datasets and trace review retain source identity and separate train/dev/test groups. Source connection services are optional. |
+| Task | A workflow's inputs, tool contract and success criteria | Trace-to-environment preparation and Harbor evaluation/rollout contracts. Recorded paths are supported; arbitrary enterprise tools and online policy optimization are not yet qualified. |
+| Training draft | Data, method and an optional base model | `POST /v1/training-drafts`; a draft can be saved before a model or compute is ready. Read available model names and supported methods from `GET /v1/managed-runs/catalog`. |
+| Run | Saved choices, explicit budget/time limits and an evaluation gate | `GET /v1/managed-runs/drafts/{id}` checks readiness; `POST` to the same path starts the reviewed revision. One submission UUID supports safe retry. SFT/DPO/reward/GRPO are supported by the managed controller; native workflow methods remain gated. |
+| Model | A run that passes its held-out evaluation | A durable run record, verified artifact receipt and downloadable weights. Training success alone cannot publish a serving endpoint. Exported weights are not resumable optimizer state. |
+| Inference | Model identity, messages and request limits | `POST /v1/chat/completions`; registered destinations, usage and governed traces. A managed model is available only during its admitted serving window. |
+
+The UI should expose one next action at each stage and preserve work through missing
+compute, failed requests and model changes. Compatible registered models should be
+selectable without typing names; unavailable saved choices must remain visible until
+the customer changes them. Advanced recipes remain available without occupying the
+default flow. Creating a draft or reading readiness must never start billable work.
+
+The first release proof remains the complete approved-data-to-inference loop on AWS.
+After that, prioritize reusable task/grade definitions and a governed Harbor rollout
+to policy-training loop. Measure engineering effort and full cost per successful task
+against the customer's strongest eligible existing setup. This is a product focus,
+not a claim that these APIs or Harbor alone create a competitive advantage.
+
+See [managed API examples](managed-runs.md), [trace capture](trace-sdk.md) and
+[Harbor integration](harbor.md) for the concrete contracts and current limits.
+
 | Capability | Role |
 | --- | --- |
 | SFT | Learn from approved examples and completions, including tool-use examples |
