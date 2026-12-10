@@ -451,6 +451,8 @@ class InferenceCredentials:
             for key in (
                 "id",
                 "endpoint",
+                "model",
+                "alias_revision",
                 "status",
                 "started_at",
                 "finished_at",

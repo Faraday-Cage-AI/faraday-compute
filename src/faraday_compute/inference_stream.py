@@ -28,10 +28,13 @@ class InferenceStreams:
         self.lock = threading.Lock()
         self.closed = False
 
-    def start(self, request, request_id=None, *, parent=None, application=None):
+    def start(
+        self, request, request_id=None, *, parent=None, application=None, expected_alias_digest=None
+    ):
         identifier = str(uuid.UUID(request_id)) if request_id else str(uuid.uuid4())
         if not request.stream:
             raise InferenceError(422, "Set stream=true for a streaming request", identifier)
+        request, alias = self.service.route_request(request, expected_alias_digest)
         if application:
             request = self.service.credentials.prepare(application, request)
         with self.lock:
@@ -46,7 +49,7 @@ class InferenceStreams:
             reserved = False
             try:
                 stack.enter_context(self.service.recovery.guard(identifier))
-                endpoint, complete = self.service._prepare(request, identifier, application)
+                endpoint, complete = self.service._prepare(request, identifier, application, alias)
                 reserved = True
                 session = InferenceStream(
                     self, request, identifier, endpoint, complete, stack, parent, application
@@ -102,6 +105,7 @@ class InferenceStream:
             target=self.run, name="faraday-inference-stream", daemon=True
         )
         self.created = int(time.time())
+        self.model = self.service.request(identifier).get("model", endpoint.name)
         self.first_token_ms = None
 
     def cancel(self, reason="client_disconnected"):
@@ -113,7 +117,7 @@ class InferenceStream:
             "id": self.id,
             "object": "chat.completion.chunk",
             "created": self.created,
-            "model": self.endpoint.name,
+            "model": self.model,
             "choices": [{"index": 0, "delta": delta or {}, "finish_reason": finish}],
             **extra,
         }

@@ -9,6 +9,7 @@ from decimal import Decimal
 
 from .aws_inference import AwsCompleter, AwsFailure, access_plan, readiness
 from .config import Settings
+from .inference_aliases import InferenceAliases
 from .inference_budget import BudgetLedger
 from .inference_credentials import InferenceCredentials
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceError
@@ -48,6 +49,7 @@ class InferenceService:
         self.streams = InferenceStreams(self)
         self.setups = InferenceSetups(self, settings)
         self.managed_guard = None
+        self.aliases = InferenceAliases(self)
 
     def close(self):
         self.streams.close()
@@ -66,7 +68,9 @@ class InferenceService:
         config = endpoint.model_dump(mode="json")
         body = {"config": config, "digest": content_digest(config), "created_at": now()}
         if db.execute(
-            "SELECT 1 FROM inference_endpoints WHERE name=?", (endpoint.name,)
+            "SELECT 1 FROM inference_endpoints WHERE name=? UNION ALL "
+            "SELECT 1 FROM inference_aliases WHERE name=?",
+            (endpoint.name, endpoint.name),
         ).fetchone():
             raise Conflict("Endpoint names are immutable. Use a new name for a new configuration.")
         db.execute(
@@ -179,6 +183,7 @@ class InferenceService:
         guarded=False,
         application=None,
         request=None,
+        alias=None,
     ):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -188,6 +193,8 @@ class InferenceService:
                     "This request ID was already used. Inspect its outcome before sending again.",
                     request_id,
                 )
+            if alias:
+                self.aliases.check_binding(db, alias)
             row = db.execute(
                 "SELECT * FROM inference_endpoints WHERE name=?", (endpoint.name,)
             ).fetchone()
@@ -219,6 +226,7 @@ class InferenceService:
             body = {
                 "id": request_id,
                 "endpoint": endpoint.name,
+                "model": alias["name"] if alias else endpoint.name,
                 "endpoint_digest": profile["digest"],
                 "budget_snapshot": budget,
                 "status": "pending",
@@ -230,6 +238,9 @@ class InferenceService:
             }
             if guarded:
                 body["runner_tracking"] = "file-lock-v1"
+            if alias:
+                body["alias_revision"] = alias["revision"]
+                body["alias_digest"] = alias["digest"]
             if application:
                 body["application_credential_id"] = application
             db.execute(
@@ -252,7 +263,24 @@ class InferenceService:
             )
             self.budgets.estimate(db, request_id, estimated_cost)
 
+    def route_request(self, request, expected_alias_digest=None):
+        alias = self.aliases.resolve(request.model)
+        if expected_alias_digest is not None and (
+            not alias or alias["digest"] != expected_alias_digest
+        ):
+            error = InferenceError(
+                409,
+                "The model name changed. Refresh its target before sending.",
+                code="model_changed",
+            )
+            error.before_reservation = True
+            raise error
+        return (
+            request.model_copy(update={"model": alias["endpoint"]}) if alias else request
+        ), alias
+
     def preview(self, request: ChatRequest) -> dict:
+        request, alias = self.route_request(request)
         profile = self.endpoint(request.model)
         endpoint = InferenceEndpoint.model_validate(profile["config"])
         length = request.input_characters()
@@ -277,22 +305,30 @@ class InferenceService:
             )
         return {
             "endpoint": profile,
+            "alias": alias,
             "input_characters": length,
             "max_output_tokens": tokens,
             "provider_requests_made": 0,
         }
 
     def complete(
-        self, request: ChatRequest, request_id: str | None = None, *, parent=None, application=None
+        self,
+        request: ChatRequest,
+        request_id: str | None = None,
+        *,
+        parent=None,
+        application=None,
+        expected_alias_digest=None,
     ) -> dict:
         if request.stream:
             raise InferenceError(422, "Use the streaming response path for this request")
         request_id = str(uuid.UUID(request_id)) if request_id else str(uuid.uuid4())
+        request, alias = self.route_request(request, expected_alias_digest)
         if application:
             request = self.credentials.prepare(application, request)
         try:
             with self.recovery.guard(request_id):
-                return self._complete_guarded(request, request_id, parent, application)
+                return self._complete_guarded(request, request_id, parent, application, alias)
         except RunnerActive:
             raise InferenceError(
                 409, "This request still has an active local runner. Wait and refresh.", request_id
@@ -304,12 +340,12 @@ class InferenceService:
                 request_id,
             ) from None
 
-    def _complete_guarded(self, request, request_id, parent, application=None):
-        endpoint, complete = self._prepare(request, request_id, application)
+    def _complete_guarded(self, request, request_id, parent, application=None, alias=None):
+        endpoint, complete = self._prepare(request, request_id, application, alias)
         with self.traces.capture(endpoint, request, request_id, parent=parent) as trace:
             return self._dispatch(endpoint, request, request_id, complete, trace)
 
-    def _prepare(self, request, request_id, application=None):
+    def _prepare(self, request, request_id, application=None, alias=None):
         try:
             preview = self.preview(request)
             endpoint = InferenceEndpoint.model_validate(preview["endpoint"]["config"])
@@ -332,6 +368,7 @@ class InferenceService:
                 guarded=True,
                 application=application,
                 request=request,
+                alias=alias,
             )
         except InferenceError as error:
             # This invocation did not acquire a new reservation. An existing ID
@@ -406,11 +443,12 @@ class InferenceService:
             response_model=response.response_model,
             **extra,
         )
+        record = self.request(request_id)
         return {
             "id": request_id,
             "object": "chat.completion",
             "created": int(time.time()),
-            "model": endpoint.name,
+            "model": record.get("model", endpoint.name),
             "choices": [
                 {
                     "index": 0,
@@ -425,5 +463,5 @@ class InferenceService:
                 }
             ],
             "usage": usage,
-            "faraday": self.request(request_id),
+            "faraday": record,
         }

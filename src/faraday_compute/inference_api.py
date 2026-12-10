@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 
 from .aws_inference import access_plan as aws_access_plan
 from .inference import InferenceService
+from .inference_aliases import AliasCreate, AliasPromote, AliasRollback, AliasState
 from .inference_budget import BudgetBinding, BudgetState, InferenceBudget, ReconcileCharge
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceSetup
 from .inference_recovery import UnknownOutcomeReview
@@ -45,6 +46,7 @@ class InferenceBodyLimit:
                     "/v1/training-drafts",
                     "/v1/inference/credentials",
                     "/v1/inference/setups",
+                    "/v1/inference/aliases",
                 )
             )
             else 2_097_152
@@ -90,6 +92,42 @@ def inference_router(service: InferenceService) -> APIRouter:
 
     def actor(request):
         return request.state.principal.get("email") or "operator-token"
+
+    def alias_call(fn, *args):
+        try:
+            return fn(*args)
+        except (sqlite3.Error, OSError):
+            raise HTTPException(
+                503, "Could not confirm the change. Reopen the model name before retrying"
+            ) from None
+
+    @router.get("/inference/aliases")
+    def aliases(after: Annotated[str, Query(max_length=100)] = ""):
+        return alias_call(service.aliases.list, after)
+
+    @router.post("/inference/aliases", status_code=201)
+    def create_alias(body: AliasCreate, request: Request):
+        return alias_call(service.aliases.create, body, actor(request))
+
+    @router.get("/inference/aliases/{name}")
+    def alias(name: str):
+        return alias_call(service.aliases.get, name)
+
+    @router.get("/inference/aliases/{name}/events")
+    def alias_events(name: str, after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0):
+        return alias_call(service.aliases.history, name, after)
+
+    @router.post("/inference/aliases/{name}/promote")
+    def promote_alias(name: str, body: AliasPromote, request: Request):
+        return alias_call(service.aliases.change, name, body, actor(request))
+
+    @router.post("/inference/aliases/{name}/rollback")
+    def rollback_alias(name: str, body: AliasRollback, request: Request):
+        return alias_call(service.aliases.change, name, body, actor(request))
+
+    @router.post("/inference/aliases/{name}/state")
+    def alias_state(name: str, body: AliasState, request: Request):
+        return alias_call(service.aliases.change, name, body, actor(request))
 
     @router.get("/inference/setups")
     def setups():
@@ -160,6 +198,10 @@ def inference_router(service: InferenceService) -> APIRouter:
     def endpoints():
         return service.endpoints()
 
+    @router.get("/inference/endpoints/{name}")
+    def endpoint(name: str):
+        return service.endpoint(name)
+
     @router.post("/inference/endpoints/{name}/budget")
     def attach_budget(name: str, body: BudgetBinding):
         return service.bind_budget(name, body.budget)
@@ -195,13 +237,24 @@ def inference_router(service: InferenceService) -> APIRouter:
 
     @router.get("/models")
     def models(request: Request):
+        aliases = service.aliases.list()["items"]
         if request.state.principal["method"] == "inference_credential":
             access = service.credentials.own_access(request.state.principal["credential_id"])
+            grants = {item["endpoint"]: item for item in access["models"]}
             return {
                 "object": "list",
                 "data": [
                     {"id": model["endpoint"], "object": "model", "owned_by": "application"}
                     for model in access["models"]
+                ]
+                + [
+                    {"id": alias["name"], "object": "model", "owned_by": "application"}
+                    for alias in aliases
+                    if alias["enabled"]
+                    and not alias["blocker"]
+                    and (grant := grants.get(alias["endpoint"]))
+                    and grant["digest"] == alias["endpoint_digest"]
+                    and grant["budget_digest"] == alias["budget_digest"]
                 ],
             }
         return {
@@ -215,6 +268,11 @@ def inference_router(service: InferenceService) -> APIRouter:
                 }
                 for endpoint in service.endpoints()
                 if endpoint["enabled"]
+            ]
+            + [
+                {"id": alias["name"], "object": "model", "owned_by": "operator", "faraday": alias}
+                for alias in aliases
+                if alias["enabled"] and not alias["blocker"]
             ],
         }
 
@@ -241,6 +299,7 @@ def inference_router(service: InferenceService) -> APIRouter:
         request: Request,
         response: Response,
         idempotency_key: Annotated[UUID | None, Header()] = None,
+        x_faraday_alias_digest: Annotated[str | None, Header(pattern=r"^[a-f0-9]{64}$")] = None,
     ):
         application = (
             request.state.principal.get("credential_id")
@@ -254,6 +313,7 @@ def inference_router(service: InferenceService) -> APIRouter:
                     str(idempotency_key) if idempotency_key else None,
                     parent=TraceContext.from_headers(request.headers),
                     application=application,
+                    expected_alias_digest=x_faraday_alias_digest,
                 )
             )
         result = service.complete(
@@ -261,6 +321,7 @@ def inference_router(service: InferenceService) -> APIRouter:
             str(idempotency_key) if idempotency_key else None,
             parent=TraceContext.from_headers(request.headers),
             application=application,
+            expected_alias_digest=x_faraday_alias_digest,
         )
         if application:
             result["faraday"] = service.credentials.receipt(result["faraday"])

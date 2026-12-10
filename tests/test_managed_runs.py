@@ -358,10 +358,22 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(settings, rej
             )
             assert result.status_code == 200, result.text
             assert result.json()["choices"][0]["message"]["content"] == "good"
+            target_profile = app.state.managed_runs.inference.endpoint(endpoint)
+            named = client.post(
+                "/v1/inference/aliases",
+                json={
+                    "name": "records",
+                    "endpoint": endpoint,
+                    "endpoint_digest": target_profile["digest"],
+                    "budget_digest": target_profile["budget"]["digest"],
+                    "reason": "Actual synthetic CPU model passed its held-out evaluation",
+                },
+            )
+            assert named.status_code == 201, named.text
             streamed = client.post(
                 "/v1/chat/completions",
                 json={
-                    "model": endpoint,
+                    "model": "records",
                     "messages": [{"role": "user", "content": "record 70 result"}],
                     "stream": True,
                 },
@@ -377,12 +389,16 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(settings, rej
                 result = client.post(
                     "/v1/chat/completions",
                     json={
-                        "model": endpoint,
+                        "model": "records",
                         "messages": [{"role": "user", "content": "record 71 result"}],
                         "max_tokens": 1,
                     },
                 )
                 assert result.status_code == 200, result.text
+                assert result.json()["model"] == "records"
+                assert result.json()["faraday"]["endpoint"] == endpoint
+                assert result.json()["faraday"]["alias_revision"] == 1
+                assert result.json()["choices"][0]["message"]["content"] == "good"
                 before = len(app.state.managed_runs.inference.requests())
                 # Removing the approved version blocks inference without admitting a new hold.
                 source_folder = app.state.managed_runs.files.sources._folder(
@@ -391,15 +407,16 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(settings, rej
                 unavailable = source_folder.with_name(source_folder.name + "-unavailable")
                 source_folder.rename(unavailable)
                 try:
-                    denied = client.post(
-                        "/v1/chat/completions",
-                        json={
-                            "model": endpoint,
-                            "messages": [{"role": "user", "content": "record 70 result"}],
-                            "max_tokens": 1,
-                        },
-                    )
-                    assert denied.status_code == 403, denied.text
+                    for model in [endpoint, "records"]:
+                        denied = client.post(
+                            "/v1/chat/completions",
+                            json={
+                                "model": model,
+                                "messages": [{"role": "user", "content": "record 70 result"}],
+                                "max_tokens": 1,
+                            },
+                        )
+                        assert denied.status_code == 403, denied.text
                     assert len(app.state.managed_runs.inference.requests()) == before
                 finally:
                     unavailable.rename(source_folder)
@@ -409,7 +426,7 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(settings, rej
                     client.post(
                         "/v1/chat/completions",
                         json={
-                            "model": endpoint,
+                            "model": "records",
                             "messages": [{"role": "user", "content": "record 72 result"}],
                         },
                     ).status_code
@@ -436,6 +453,8 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(settings, rej
         reopened.headers["Authorization"] = "Bearer " + settings.token
         inventory = reopened.get("/v1/trained-models").json()
         model = next(item for item in inventory["items"] if item["id"] == identifier)
+        name = reopened.get("/v1/inference/aliases/records").json()
+        assert name["endpoint"] == endpoint and name["revision"] == 1 and name["blocker"]
         assert model["evaluation"]["gate_passed"]
         assert model["access"]["allowed"] and not model["serving"]["available"]
         retained = reopened.get(f"/v1/managed-runs/{identifier}/files/merged/model.safetensors")

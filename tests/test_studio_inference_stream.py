@@ -85,6 +85,7 @@ const api=async(path,opts)=>{
  }
  if(path==='/v1/inference/endpoints')return [endpoint];
  if(path==='/v1/inference/requests')return [];
+ if(path==='/v1/inference/aliases')return {items:[],errors:[],next_cursor:null};
  return {id:state.inference.requestId,status:requestStatus};
 };
 (async()=>{

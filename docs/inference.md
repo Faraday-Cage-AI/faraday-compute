@@ -247,6 +247,12 @@ and `GET /v1/inference/endpoints` for up to 200 configurations and current allow
 
 ## Limits, cost and recovery
 
+Applications can use a [stable model name](model-names.md) over an already
+registered endpoint. Studio supports explicit target switches, version history,
+rollback and pause. A switch keeps application grants and target budgets enforced;
+each admitted request records its actual target. New destinations still require
+the existing host registration or managed-model publication process.
+
 The operator registers an immutable destination, AWS identity scope or credential-variable name, data-policy reference and
 limits. API clients cannot alter them. Disable or enable the existing record with
 `faraday inference disable NAME` / `enable NAME`. Disabling stops new reservations; existing calls may
