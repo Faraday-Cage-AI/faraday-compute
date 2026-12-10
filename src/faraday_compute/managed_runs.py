@@ -6,7 +6,7 @@ from decimal import ROUND_CEILING, Decimal
 
 from .inference import InferenceService
 from .managed_files import ManagedFiles
-from .managed_models import ManagedProfile, ManagedRunCreate
+from .managed_models import ManagedDraftRunCreate, ManagedProfile, ManagedRunCreate
 from .managed_store import TERMINAL, ManagedStore
 from .source_data import encode, sha
 from .store import Conflict, Store
@@ -95,38 +95,50 @@ class ManagedRuns:
         result = run["result"]
         # Host paths, pod names, credentials and operation contracts do not belong
         # in the customer flow. The operator still has their durable local journal.
-        return {
-            key: run[key]
-            for key in (
-                "id",
-                "tenant",
-                "created_at",
-                "updated_at",
-                "phase",
-                "revision",
-                "request",
-                "stop_requested",
-                "compute",
-            )
-        } | {
-            "progress": {
-                k: result[k]
-                for k in (
-                    "training",
-                    "artifact",
-                    "evaluation",
-                    "endpoint",
-                    "reason",
-                    "lease_expires_at",
+        return (
+            {
+                key: run[key]
+                for key in (
+                    "id",
+                    "tenant",
+                    "created_at",
+                    "updated_at",
+                    "phase",
+                    "revision",
+                    "request",
+                    "stop_requested",
+                    "compute",
                 )
-                if k in result
             }
             | (
-                {"training_metrics": metrics_summary(result["training_metrics"])}
-                if "training_metrics" in result
+                {
+                    "learning_draft": {
+                        k: run["learning_draft"][k] for k in ("id", "digest", "revision", "name")
+                    }
+                }
+                if "learning_draft" in run
                 else {}
             )
-        }
+            | {
+                "progress": {
+                    k: result[k]
+                    for k in (
+                        "training",
+                        "artifact",
+                        "evaluation",
+                        "endpoint",
+                        "reason",
+                        "lease_expires_at",
+                    )
+                    if k in result
+                }
+                | (
+                    {"training_metrics": metrics_summary(result["training_metrics"])}
+                    if "training_metrics" in result
+                    else {}
+                )
+            }
+        )
 
     def submit(self, request: ManagedRunCreate, actor):
         with self.store.connection() as db:
@@ -136,50 +148,160 @@ class ManagedRuns:
             )
             if existing:
                 return self.public(existing)
-            if self.profile is None or self.files is None:
-                raise Conflict(
-                    "Managed compute is not configured; the operator must connect it first"
-                )
-            if not self.controller or not self.controller.accepting():
-                raise Conflict("Managed run controller is unavailable; no work was submitted")
-            model = next((m for m in self.profile.models if m.name == request.model), None)
-            if (
-                model is None
-                or model.kind != "causal-lm"
-                or request.recipe.method not in model.methods
+            run = self._admit(db, request, actor)
+        self.controller.wake()
+        return self.public(run)
+
+    def _admit(self, db, request, actor, *, draft=None, link=None):
+        if self.profile is None or self.files is None:
+            raise Conflict("Managed compute is not configured; the operator must connect it first")
+        if not self.controller or not self.controller.accepting():
+            raise Conflict("Managed run controller is unavailable; no work was submitted")
+        model = next((m for m in self.profile.models if m.name == request.model), None)
+        if model is None or model.kind != "causal-lm" or request.recipe.method not in model.methods:
+            raise Conflict("Choose a registered base model with this training method enabled")
+        if request.reward_model:
+            reward = next((m for m in self.profile.models if m.name == request.reward_model), None)
+            if reward is None or reward.kind != "reward-model":
+                raise Conflict("Choose a registered, verified reward model")
+        self.controller.require_capabilities(request)
+        source = self.source(request, db)
+        if (
+            self.profile.compute.backend == "local-qualification"
+            and source["evidence_kind"] != "synthetic"
+        ):
+            raise Conflict("Local qualification accepts synthetic data only")
+        budget = self.inference.budgets.summary(db, self.profile.inference_budget)
+        if not budget["enabled"] or budget["config"]["project"] != self.profile.project:
+            raise Conflict("The managed inference budget is paused or belongs to another project")
+        rate = self.profile.compute.full_hourly_usd
+        amounts = {
+            "training": Decimal(request.training_timeout_seconds) * rate / 3600
+            + self.profile.compute.per_run_overhead_usd,
+            "serving": Decimal(request.serving_seconds) * rate / 3600,
+        }
+        for stage, required in amounts.items():
+            required = required.quantize(Decimal("0.000001"), rounding=ROUND_CEILING)
+            if required > getattr(request, f"max_{stage}_usd"):
+                raise Conflict(f"The {stage} deadline exceeds its declared full compute allowance")
+        if draft is not None and source != draft["source"]:
+            raise Conflict(
+                "Source permissions or the approved data version changed; review the draft"
+            )
+        return self.journal.insert(
+            db, request, self.profile, source, model, actor, learning_draft=link
+        )
+
+    def draft(self, identifier):
+        """Readiness is advisory. Submission repeats every gate before reserving funds."""
+        with self.store.connection() as db:
+            db.execute("BEGIN")
+            draft, _ = self.drafts._row(db, identifier)
+            items, truncated = self.journal.draft_runs(db, identifier)
+            spec = TrainingDraftSpec.model_validate(draft["spec"])
+            blockers = []
+            if spec.source is None:
+                blockers.append("Choose reviewed data")
+            else:
+                try:
+                    source = self.drafts._source(spec, db)
+                    if source != draft["source"]:
+                        raise Conflict("Source permissions or the approved data version changed")
+                    if self.profile and any(
+                        p["project"] != self.profile.project for p in source["policies"]
+                    ):
+                        raise Conflict("The data project does not match managed compute")
+                    if self.profile and self.profile.compute.backend == "local-qualification":
+                        if source["evidence_kind"] != "synthetic":
+                            raise Conflict("Local qualification accepts synthetic data only")
+                except (OSError, KeyError):
+                    blockers.append("Restore or replace the unavailable data version")
+                except ValueError as error:
+                    blockers.append(str(error))
+            if not spec.model_choice:
+                blockers.append("Choose a base model")
+            elif self.profile and not any(
+                m.name == spec.model_choice and m.kind == "causal-lm" and spec.method in m.methods
+                for m in self.profile.models
             ):
-                raise Conflict("Choose a registered base model with this training method enabled")
-            if request.reward_model:
-                reward = next(
-                    (m for m in self.profile.models if m.name == request.reward_model), None
+                blockers.append("Choose a registered base model with this method enabled")
+            if spec.method in {"sft_env", "grpo_env"}:
+                blockers.append(
+                    "Managed workflow training is not available yet; use a Harbor job plan"
                 )
-                if reward is None or reward.kind != "reward-model":
-                    raise Conflict("Choose a registered, verified reward model")
-            self.controller.require_capabilities(request)
-            source = self.source(request, db)
-            if (
-                self.profile.compute.backend == "local-qualification"
-                and source["evidence_kind"] != "synthetic"
-            ):
-                raise Conflict("Local qualification accepts synthetic data only")
-            budget = self.inference.budgets.summary(db, self.profile.inference_budget)
-            if not budget["enabled"] or budget["config"]["project"] != self.profile.project:
-                raise Conflict(
-                    "The managed inference budget is paused or belongs to another project"
-                )
-            rate = self.profile.compute.full_hourly_usd
-            amounts = {
-                "training": Decimal(request.training_timeout_seconds) * rate / 3600
-                + self.profile.compute.per_run_overhead_usd,
-                "serving": Decimal(request.serving_seconds) * rate / 3600,
+            if not self.profile:
+                blockers.append("Connect managed compute in Deployment")
+            elif not self.controller or not self.controller.accepting():
+                blockers.append("Managed run controller is unavailable")
+            else:
+                try:
+                    budget = self.inference.budgets.summary(db, self.profile.inference_budget)
+                    if not budget["enabled"] or budget["config"]["project"] != self.profile.project:
+                        raise Conflict(
+                            "The managed inference budget is paused or belongs to another project"
+                        )
+                except KeyError:
+                    blockers.append("Set up the managed inference budget")
+                except Conflict as error:
+                    blockers.append(str(error))
+            return {
+                "id": draft["id"],
+                "digest": draft["digest"],
+                "revision": draft["revision"],
+                "ready": not blockers,
+                "blockers": blockers,
+                "items": [self.public(run) for run in items],
+                "truncated": truncated,
             }
-            for stage, required in amounts.items():
-                required = required.quantize(Decimal("0.000001"), rounding=ROUND_CEILING)
-                if required > getattr(request, f"max_{stage}_usd"):
+
+    def submit_draft(self, identifier, body: ManagedDraftRunCreate, actor):
+        # Per Datta, Compute build chat, 10 December 2026: resume saved learning
+        # choices without requiring the customer to rebuild infrastructure setup.
+        launch_digest = sha(
+            encode({"draft_id": identifier, "request": body.model_dump(mode="json")})
+        )
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM managed_runs WHERE id=?", (body.id.hex,)).fetchone():
+                existing = self.journal.get(body.id.hex, db)
+                if existing.get("learning_draft", {}).get("submission_sha256") != launch_digest:
                     raise Conflict(
-                        f"The {stage} deadline exceeds its declared full compute allowance"
+                        "This request ID already submitted different choices; use a new ID"
                     )
-            run = self.journal.insert(db, request, self.profile, source, model, actor)
+                return self.public(existing)
+            draft, _ = self.drafts._row(db, identifier)
+            if draft["digest"] != body.expected_digest:
+                raise Conflict("This draft changed. Reopen it before starting a run")
+            spec = draft["spec"]
+            if not spec["source"] or not spec["model_choice"]:
+                raise Conflict("Choose reviewed data and a base model before starting a run")
+            request = ManagedRunCreate.model_validate(
+                {
+                    **body.model_dump(mode="json", exclude={"expected_digest", "recipe"}),
+                    "name": spec["name"],
+                    "source": spec["source"],
+                    "model": spec["model_choice"],
+                    "recipe": {
+                        **body.recipe.model_dump(),
+                        "method": spec["method"],
+                        "max_steps": spec["max_steps"],
+                    },
+                }
+            )
+            link = {k: draft[k] for k in ("id", "digest", "revision")}
+            link.update(name=spec["name"], submission_sha256=launch_digest)
+            run = self._admit(db, request, actor, draft=draft, link=link)
+            self.drafts._event(
+                db,
+                identifier,
+                "managed_run_submitted",
+                actor,
+                {
+                    "run_id": run["id"],
+                    "revision": draft["revision"],
+                    "digest": draft["digest"],
+                },
+            )
         self.controller.wake()
         return self.public(run)
 

@@ -230,7 +230,10 @@ def wait_phase(client, identifier, expected, seconds=60):
 
 
 @pytest.mark.parametrize("reject_quality", [False, True])
-def test_actual_managed_api_training_eval_serving_restart_and_stop(settings, reject_quality):
+@pytest.mark.parametrize("from_draft", [False, True])
+def test_actual_managed_api_training_eval_serving_restart_and_stop(
+    settings, reject_quality, from_draft
+):
     base = settings.data_dir / "tiny"
     digest = tiny_base(base)
     registered = profile(
@@ -318,13 +321,40 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(settings, rej
             training_timeout_seconds=120,
             serving_seconds=120,
         ).model_dump(mode="json")
-        created = client.post("/v1/managed-runs", json=body)
+        launch_path = "/v1/managed-runs"
+        if from_draft:
+            response = client.post(
+                "/v1/training-drafts",
+                json={
+                    "spec": {
+                        "name": body["name"],
+                        "source": body["source"],
+                        "model_choice": body["model"],
+                        "method": body["recipe"]["method"],
+                        "max_steps": body["recipe"]["max_steps"],
+                    }
+                },
+            )
+            assert response.status_code == 201, response.text
+            draft = response.json()
+            launch_path += "/drafts/" + draft["id"]
+            assert client.get(launch_path).json()["ready"]
+            body = {k: v for k, v in body.items() if k not in {"name", "source", "model"}}
+            body["recipe"] = {
+                k: v for k, v in body["recipe"].items() if k not in {"method", "max_steps"}
+            }
+            body["expected_digest"] = draft["digest"]
+        created = client.post(launch_path, json=body)
         assert created.status_code == 202, created.text
         identifier = created.json()["id"]
         try:
             run = wait_phase(
                 client, identifier, {"evaluation_failed"} if reject_quality else {"serving"}
             )
+            if from_draft:
+                assert run["learning_draft"]["digest"] == draft["digest"]
+                assert client.get(launch_path).json()["items"][0]["id"] == identifier
+                assert client.post(launch_path, json=body).json()["id"] == identifier
             assert run["progress"]["training"]["steps"] == 80
             metrics = client.get(f"/v1/managed-runs/{identifier}/metrics").json()
             assert metrics["state"] == "reported"
@@ -397,6 +427,8 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(settings, rej
                     client.get(f"/v1/managed-runs/{identifier}/metrics").json()["snapshot"]
                     == metrics["snapshot"]
                 )
+                if from_draft:
+                    assert client.get(launch_path).json()["items"][0]["id"] == identifier
                 result = client.post(
                     "/v1/chat/completions",
                     json={

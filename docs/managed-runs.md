@@ -77,6 +77,45 @@ listed model/adapter files from `GET /v1/managed-runs/{id}/files/merged/{filenam
 or `/files/adapter/{filename}`. Verify file hashes against the receipt. These are
 portable weights, not resumable optimizer checkpoints.
 
+### Start from a saved learning draft
+
+In Studio, open **Training → Drafts → Resume → Review training run**. The saved
+name, data version, model, method and step count appear together; review budget,
+evaluation and optional tuning settings before selecting **Start run**. No cluster,
+image, mount or credentials belong in this form. Managed compute must already be
+connected by the operator. Advanced Harbor job plans remain available separately.
+
+API clients can read `GET /v1/managed-runs/drafts/{draft_id}` for readiness and the
+latest 100 linked runs, including runs from earlier revisions. This read never
+reserves money or dispatches work. Readiness is advisory: admission checks the
+current source permissions, profile, capabilities, budget and capacity again.
+
+Submit to `POST /v1/managed-runs/drafts/{draft_id}` with a fresh run UUID, the saved
+draft's `expected_digest`, and the normal run budget/evaluation/timing fields.
+Omit `name`, `source`, `model`, `recipe.method` and `recipe.max_steps`; the server
+binds these from the reviewed draft in the admission transaction. Those overrides
+are rejected, including nested recipe overrides. For example:
+
+```json
+{
+  "id": "6f567ad2-e533-4f3c-a189-5a4335c780f1",
+  "expected_digest": "REVIEWED_DRAFT_SHA256",
+  "max_training_usd": "5.00",
+  "max_serving_usd": "2.00",
+  "training_timeout_seconds": 3600,
+  "serving_seconds": 1800,
+  "evaluation": {"metric": "exact_match", "min_score": 0.9}
+}
+```
+
+Amounts are illustrative, not approved spending. Reuse the exact POST URL, run ID
+and body after an interrupted reply. A matching retry returns the recorded run even
+if the draft was subsequently edited or compute disconnected. Changed choices or a
+changed draft digest require review and a new submission ID. The run's
+`learning_draft` records its original ID, digest, name and revision; editing a draft
+never rewrites that provenance. Source withdrawal continues to block execution and
+inference, including for a run recovered by idempotent retry.
+
 SFT, DPO, reward-model training and reward-based GRPO use the existing training
 adapters. `reward` requires `feedback_origin` and `feedback_ref`; `grpo` requires a
 registered `reward_model` whose receipt verifies its provenance. A reward classifier

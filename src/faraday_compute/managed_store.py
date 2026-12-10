@@ -43,6 +43,12 @@ class ManagedStore:
                     run_id TEXT NOT NULL, name TEXT NOT NULL,
                     body TEXT NOT NULL, PRIMARY KEY(run_id,name)
                 );
+                CREATE TABLE IF NOT EXISTS managed_draft_runs (
+                    run_id TEXT PRIMARY KEY, draft_id TEXT NOT NULL,
+                    draft_digest TEXT NOT NULL, draft_revision INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS managed_draft_runs_by_draft
+                    ON managed_draft_runs(draft_id);
                 CREATE TABLE IF NOT EXISTS managed_compute_holds (
                     run_id TEXT NOT NULL, stage TEXT NOT NULL,
                     reserved_micro INTEGER NOT NULL, held_micro INTEGER NOT NULL,
@@ -138,7 +144,26 @@ class ManagedStore:
             raise Conflict("This request ID already submitted different choices; use a new ID")
         return self.get(identifier, db)
 
-    def insert(self, db, request, profile, source, model, actor):
+    def draft_runs(self, db, identifier):
+        rows = db.execute(
+            "SELECT d.* FROM managed_draft_runs d JOIN managed_runs r ON r.id=d.run_id "
+            "WHERE d.draft_id=? AND r.tenant=? ORDER BY r.rowid DESC LIMIT 101",
+            (identifier, self.tenant),
+        ).fetchall()
+        items = []
+        for row in rows[:100]:
+            run = self.get(row["run_id"], db)
+            link = run.get("learning_draft", {})
+            if (
+                link.get("id") != identifier
+                or link.get("digest") != row["draft_digest"]
+                or link.get("revision") != row["draft_revision"]
+            ):
+                raise Conflict("Managed draft link integrity check failed")
+            items.append(run)
+        return items, len(rows) > 100
+
+    def insert(self, db, request, profile, source, model, actor, *, learning_draft=None):
         identifier = request.id.hex
         config = request.model_dump(mode="json")
         create_digest = sha(encode(config))
@@ -181,11 +206,23 @@ class ManagedStore:
             "stop_requested": False,
             "result": {},
         }
+        if learning_draft:
+            body["learning_draft"] = learning_draft
         body["digest"] = sha(encode(body))
         db.execute(
             "INSERT INTO managed_runs VALUES(?,?,?,?,?,?,?)",
             (identifier, self.tenant, profile.name, create_digest, "queued", 1, json.dumps(body)),
         )
+        if learning_draft:
+            db.execute(
+                "INSERT INTO managed_draft_runs VALUES(?,?,?,?)",
+                (
+                    identifier,
+                    learning_draft["id"],
+                    learning_draft["digest"],
+                    learning_draft["revision"],
+                ),
+            )
         for stage, amount in (
             ("training", request.max_training_usd),
             ("serving", request.max_serving_usd),

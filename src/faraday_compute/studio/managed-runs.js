@@ -162,6 +162,7 @@ async function inspectManagedRun(id) {
   upsertManagedRun(r);
   state.selected = {type: "managed-run", id: r.id, record: r};
   showDetail(r.request.name, `${r.request.model} · ${managedMethods[r.request.recipe.method] || r.request.recipe.method}`,
+    (r.learning_draft ? `<div class="managed-draft-link">${button("From draft: " + esc(r.learning_draft.name), "training-draft-open", `data-id="${esc(r.learning_draft.id)}"`, "text-button")}<span>Revision ${esc(r.learning_draft.revision)}</span></div>` : "") +
     `<div id="managed-run-progress">${managedProgressHTML(r)}</div><section id="managed-metrics" class="detail-section"></section><p id="managed-live-status" class="hint" role="status"></p><div id="managed-run-files"></div><div id="managed-run-events"></div><details class="detail-section"><summary>Compute and request details</summary><div id="managed-run-compute">${managedComputeHTML(r)}</div>${rawDetails(r.request, "Run configuration")}<p class="mono">${esc(r.id)}</p></details>`);
   syncManagedPolling();
   await beginManagedMetrics(r);
@@ -227,13 +228,13 @@ async function pollManagedRuns(view) {
     if (managedViewCurrent(view)) view.timer = setTimeout(() => pollManagedRuns(view), 3000);
   }
 }
-async function submitManagedRun(body, retry = false) {
+async function submitManagedRun(body, retry = false, path = "/v1/managed-runs") {
   const epoch = state.epoch;
-  const pending = retry ? state.managed.pending : {id: body.id, body: JSON.stringify(body), epoch};
+  const pending = retry ? state.managed.pending : {id: body.id, body: JSON.stringify(body), path, epoch};
   if (!pending || pending.epoch !== epoch || (state.managed.pending && !retry)) throw Error("Check the previous submission first.");
   state.managed.pending = pending;
   try {
-    const run = await api("/v1/managed-runs", {method: "POST", body: pending.body});
+    const run = await api(pending.path, {method: "POST", body: pending.body});
     if (epoch !== state.epoch || !connected()) return null;
     if (run?.id !== pending.id.replaceAll("-", "").toLowerCase()) throw Error("Run identity was not confirmed.");
     upsertManagedRun(run);
@@ -353,7 +354,7 @@ async function managedRunAction(action, b) {
   if (action === "managed-events") {
     const events = await api(`/v1/managed-runs/${id}/events`);
     if (epoch !== state.epoch || state.selected?.type !== "managed-run" || state.selected.id !== id || !$("#detail-dialog").open) return;
-    $("#managed-run-events").innerHTML = `<section class="detail-section"><h3>Recorded activity</h3><ol class="managed-events">${events.filter(e => e.actor !== "training-metrics").slice(-30).reverse().map(e => `<li><strong>${esc(labelStatus(e.detail.phase || e.action))}</strong><small>${esc(timestamp(e.at))}</small></li>`).join("")}</ol></section>`;
+    $("#managed-run-events").innerHTML = `<section class="detail-section"><h3>Recorded activity</h3><ol class="managed-events">${events.filter(e => e.actor !== "training-metrics").slice(-30).reverse().map(e => `<li><strong>${esc(labelStatus(e.detail?.phase || e.action))}</strong><small>${esc(timestamp(e.at))}</small></li>`).join("")}</ol></section>`;
   }
   if (action === "managed-inference") {
     // Use the same current source, lease and budget checks as the Models page.

@@ -7,7 +7,8 @@ function managedAllowedMethods(catalog, model) {
   return (managedModelOptions(catalog).find(m => m.name === model)?.methods || [])
     .filter(method => managedMethods[method]);
 }
-function managedRunRequest(values, id) {
+function managedRunRequest(values, id, draft = null) {
+  if (draft) values = {...values, "recipe.method": draft.spec.method};
   const recipe = {}, evaluation = {};
   for (const [key, value] of Object.entries(values)) {
     if (key.startsWith("recipe.")) recipe[key.slice(7)] = value;
@@ -23,20 +24,33 @@ function managedRunRequest(values, id) {
     result.feedback_origin = values.feedback_origin;
     result.feedback_ref = values.feedback_ref;
   }
+  if (draft) {
+    delete result.name;
+    delete result.source;
+    delete result.model;
+    delete result.recipe.method;
+    delete result.recipe.max_steps;
+    result.expected_digest = draft.digest;
+  }
   return result;
 }
-async function openManagedRun() {
+async function openManagedRun(draft = null) {
   if (!requireConnection()) return;
   if (state.managed.pending) { navigate("training"); return; }
   const epoch = state.epoch, opening = ++managedOpening;
-  const catalog = await api("/v1/managed-runs/catalog");
+  const [catalog, readiness] = await Promise.all([
+    api("/v1/managed-runs/catalog"),
+    draft ? api(`/v1/managed-runs/drafts/${encodeURIComponent(draft.id)}`) : null,
+  ]);
   if (epoch !== state.epoch || opening !== managedOpening || !connected()) return;
+  if (draft && readiness.digest !== draft.digest) throw Error("This draft changed. Reopen it before starting a run.");
+  if (draft && !readiness.ready) throw Error(readiness.blockers.join(". "));
   state.managed.catalog = catalog;
   if (!catalog.available) { render(); throw Error(catalog.reason || "Managed compute is unavailable. Save a learning draft while your operator connects it."); }
   const models = managedModelOptions(catalog);
   if (!models.length) throw Error("No base models have a supported managed training method. Ask your operator to register one.");
   const datasets = art("datasets").filter(a => !a.project || a.project === catalog.project);
-  if (!datasets.length) { navigate("data"); notify("Prepare a dataset before starting training."); return; }
+  if (!draft && !datasets.length) { navigate("data"); notify("Prepare a dataset before starting training."); return; }
   const id = crypto.randomUUID(), rate = catalog.compute_rate;
   const number = (name, label, value, min, max, step = 1) => ({name, label, value, type: "number", min, max, step, required: true, advanced: true});
   const fields = [
@@ -67,9 +81,16 @@ async function openManagedRun() {
     number("serving_seconds", "Evaluation + serving time limit (seconds)", 3600, 1, 86400),
     number("serving_requests", "Inference request allowance", 100, 1, 10000),
   ];
-  openForm("New training run", "Train on your examples, evaluate, then serve.", fields, "Start run", async values => {
+  const bound = new Set(["name", "source", "model", "recipe.method", "recipe.max_steps"]);
+  const summary = draft ? `<section class="managed-draft-summary"><strong>${esc(draft.spec.name)}</strong><span>Revision ${esc(draft.revision)}</span>${kv([
+    ["Data", esc(draft.source.name)], ["Base model", esc(draft.spec.model_choice)],
+    ["Method", esc(managedMethods[draft.spec.method])], ["Training steps", esc(draft.spec.max_steps)],
+  ])}</section>` : "";
+  openForm(draft ? "Review training run" : "New training run", draft ? "Set the budget, then start training." : "Train on your examples, evaluate, then serve.",
+    draft ? fields.filter(f => !bound.has(f.name)) : fields, "Start run", async values => {
     if (epoch !== state.epoch || !connected()) throw Error("The connection changed. Reopen the run form.");
-    const run = await submitManagedRun(managedRunRequest(values, id));
+    const path = draft ? `/v1/managed-runs/drafts/${encodeURIComponent(draft.id)}` : "/v1/managed-runs";
+    const run = await submitManagedRun(managedRunRequest(values, id, draft), false, path);
     if (epoch !== state.epoch || !connected()) return;
     $("#action-dialog").close();
     render();
@@ -77,25 +98,30 @@ async function openManagedRun() {
       try { await inspectManagedRun(run.id); }
       catch { notify("Run saved. Open it from Training runs to check progress.", true); }
     } else notify("Submission interrupted. Check its status before starting another run.", true);
-  }, {extra: `<div class="managed-form-summary"><span>${catalog.execution === "local-qualification" ? "Local CPU · Synthetic data only" : `${managedMoney(rate.hourly_usd)} / compute hour`}</span><p id="managed-cost-summary"></p><small>Compute only. Storage and shared infrastructure are separate.</small></div>`});
+  }, {extra: summary + `<div class="managed-form-summary"><span>${catalog.execution === "local-qualification" ? "Local CPU · Synthetic data only" : `${managedMoney(rate.hourly_usd)} / compute hour`}</span><p id="managed-cost-summary"></p><small>Compute only. Storage and shared infrastructure are separate.</small></div>`});
   $("#action-form").dataset.managedRun = "true";
+  $("#action-form").dataset.managedDraftMethod = draft?.spec.method || "";
   updateManagedRunFields();
 }
 function updateManagedRunFields() {
   const form = $("#action-form");
   if (form.dataset.managedRun !== "true") return;
   const item = name => form.elements.namedItem(name), catalog = state.managed.catalog;
-  const allowed = managedAllowedMethods(catalog, item("model").value);
-  const method = item("recipe.method"), previous = method.value;
-  method.innerHTML = allowed.map(value => `<option value="${value}">${esc(managedMethods[value])}</option>`).join("");
-  method.value = allowed.includes(previous) ? previous : allowed[0] || "";
+  let method = form.dataset.managedDraftMethod;
+  if (!method) {
+    const allowed = managedAllowedMethods(catalog, item("model").value);
+    const select = item("recipe.method"), previous = select.value;
+    select.innerHTML = allowed.map(value => `<option value="${value}">${esc(managedMethods[value])}</option>`).join("");
+    select.value = allowed.includes(previous) ? previous : allowed[0] || "";
+    method = select.value;
+  }
   const show = (names, visible) => names.forEach(name => {
     const input = item(name);
     input.disabled = !visible;
     input.closest("label").hidden = !visible;
   });
-  show(["reward_model", "recipe.num_generations", "recipe.max_completion_length", "recipe.kl_beta"], method.value === "grpo");
-  show(["feedback_origin", "feedback_ref"], method.value === "reward");
+  show(["reward_model", "recipe.num_generations", "recipe.max_completion_length", "recipe.kl_beta"], method === "grpo");
+  show(["feedback_origin", "feedback_ref"], method === "reward");
   // Reward models have no chat evaluation or serving stage. The backend still
   // validates a bounded lease, but its compute allowance can be zero only at a zero rate.
   const rate = catalog.compute_rate;

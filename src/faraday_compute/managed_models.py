@@ -5,12 +5,13 @@ model, method and budget. Cluster names, images, credentials and paths are opera
 configuration, never customer request fields.
 """
 
+from copy import deepcopy
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from pydantic import Field, model_validator
+from pydantic import Field, create_model, model_validator
 
 from .inference_budget import USD
 from .learning_models import Digest, Name
@@ -83,6 +84,31 @@ class ManagedRunCreate(StrictModel):
                 "The combined evaluation and serving allowance exceeds 10,000 requests"
             )
         return self
+
+
+# Draft launches cannot replace the reviewed data, model, method or step count.
+# Reuse field constraints; the bound ManagedRunCreate also runs all cross-field
+# validators once the saved choices have been loaded inside admission.
+ManagedDraftRecipe = create_model(
+    "ManagedDraftRecipe",
+    __base__=StrictModel,
+    **{
+        name: (field.annotation, deepcopy(field))
+        for name, field in ManagedRecipe.model_fields.items()
+        if name not in {"method", "max_steps"}
+    },
+)
+ManagedDraftRunCreate = create_model(
+    "ManagedDraftRunCreate",
+    __base__=StrictModel,
+    expected_digest=(Digest, ...),
+    recipe=(ManagedDraftRecipe, Field(default_factory=ManagedDraftRecipe)),
+    **{
+        name: (field.annotation, deepcopy(field))
+        for name, field in ManagedRunCreate.model_fields.items()
+        if name not in {"name", "source", "model", "recipe"}
+    },
+)
 
 
 class ManagedModel(StrictModel):
