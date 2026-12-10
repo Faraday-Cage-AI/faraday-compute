@@ -349,9 +349,9 @@ function overview() {
   return (
     heading(
       "Overview",
-      "Build a model for your work. Start with a few good examples.",
+      "Bring training data. Post-train, evaluate and run your model.",
       button("Workflow environments", "page", 'data-id="environments"') +
-        button(`${icon("plus")} Add examples`, "import", "", "primary"),
+        button(`${icon("plus")} Add training data`, "import", "", "primary"),
     ) +
     workflowSteps() +
     `<div class="stats">${stat("Datasets", art("datasets").length, `${art("snapshots").length} source snapshots`, "data")}${stat("Training plans", plansOf("training").length, `${plansOf("training").filter((p) => p.status === "submitted").length} submitted to cluster`, "training")}${stat("Evaluation plans", plansOf("evaluation").length, `${state.reports.length} saved comparison ${state.reports.length === 1 ? "report" : "reports"}`, "evals")}${stat("Pending reviews", pending.length, `${state.capabilities.filter((c) => c.status === "active").length} active lesson sets`, "reviews")}</div>` +

@@ -1,5 +1,12 @@
 # Where Faraday can be different
 
+**Current scope, per Datta, Compute build chat, 9 December 2026:** API-first post-training and
+managed inference are the core. Data services and customer-VPC deployment are optional paid
+services. Harbor belongs under the hood; LoRA, SFT and RLHF are required capabilities. The
+[product contract](product-contract.md) supersedes earlier positioning that makes bespoke
+enterprise integration or customer infrastructure a prerequisite. The comparisons below inform
+the market, but are not evidence of a speed, price or quality advantage.
+
 Product direction, reviewed 7 December 2026. This is a strategy to validate, not a claim of
 competitive superiority or customer results. Per Datta's product requests: make setup simple,
 let private compute come later, and prioritize cost and data governance.

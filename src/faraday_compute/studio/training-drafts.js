@@ -3,7 +3,7 @@
 function learningDraftPlanProvenance(plan) {
   const p = plan.provenance;
   if (!p?.learning_draft_id) return "";
-  return `<div class="method-note"><strong>From learning draft, revision ${p.revision}</strong><p>${esc(p.model_choice)} · ${esc(p.source.name)} · ${esc(p.source.file)}</p><p class="hint">${esc(p.verification)}</p>${button("Open learning draft", "training-draft-open", `data-id="${p.learning_draft_id}"`, "text-button")}</div>${rawDetails(p, "Learning draft provenance")}`;
+  return `<div class="button-row">${p.source.kind === "environments" ? button("Back to workflow", "env-open", `data-id="${esc(p.source.id)}"`, "text-button") : ""}</div><div class="method-note"><strong>From learning draft, revision ${p.revision}</strong><p>${esc(p.model_choice)} · ${esc(p.source.name)} · ${esc(p.source.file)}</p><p class="hint">${esc(p.verification)}</p>${button("Open learning draft", "training-draft-open", `data-id="${p.learning_draft_id}"`, "text-button")}</div>${rawDetails(p, "Learning draft provenance")}`;
 }
 
 function trainingDraftTable() {
@@ -59,6 +59,9 @@ function learningDraftForm(method = "sft", datasetId = "", previous = null) {
   const epoch = state.epoch;
   const id = previous?.id || crypto.randomUUID();
   const prepared = [...art("datasets"), ...state.environments.items];
+  const opened = state.selected?.record;
+  if (state.selected?.kind === "environments" && opened?.id === datasetId && !prepared.some(a => a.id === datasetId))
+    prepared.push({...opened, name: opened.spec.name, kind: "environments"});
   const selected = prepared.find((a) => a.id === datasetId);
   const spec = previous?.spec || {
     name: selected ? selected.name.slice(0, 20).replace(/-+$/, "") : "",
@@ -190,7 +193,7 @@ async function inspectLearningDraft(id) {
   showDetail(
     d.spec.name,
     "Learning draft",
-    `<div class="button-row">${badge("Saved", "good")}${badge(`Revision ${d.revision}`)}${data ? badge(data.evidence_kind) : ""}</div><p class="muted">Saved in this workspace. Saving a learning draft does not start training.</p>` +
+    `<div class="button-row">${data?.kind === "environments" ? button("Back to workflow", "env-open", `data-id="${esc(data.id)}"`, "text-button") : ""}${badge("Saved", "good")}${badge(`Revision ${d.revision}`)}${data ? badge(data.evidence_kind) : ""}</div><p class="muted">Saved in this workspace. Saving a learning draft does not start training.</p>` +
       `<div class="learning-progress"><div><small>01 · Reviewed data</small><strong>${esc(data?.name || "Choose later")}</strong><span>${data ? `${data.counts.train} train · ${data.counts.dev} dev · ${data.counts.test} test` : "Add examples when ready"}</span></div><div><small>02 · Model & method</small><strong>${esc(trainingOptions[d.spec.method].short)}</strong><span>${esc(d.spec.model_choice || "Model can be chosen later")}</span></div><div><small>03 · Compute</small><strong>${d.plan_id ? "Job plan saved" : "Connect later"}</strong><span>${d.plan_id ? "Open the job for its approval and execution status" : "Add a compute setup and budget when ready"}</span></div></div>` +
       `${d.missing.length ? `<div class="alert-box"><strong>Before connecting compute</strong><ul>${d.missing.map((m) => `<li>${esc(m)}</li>`).join("")}</ul></div>` : '<p class="hint">Local data hashes checked. Your model choice is a planning note; verify model identity and staged files before running.</p>'}` +
       `<div class="detail-actions">${button("Edit choices", "training-draft-edit", `data-id="${id}"`)}${d.plan_id ? button("Review job plan", "plan", `data-id="${d.plan_id}"`, "primary") : button("Connect compute", "training-draft-compute", `data-id="${id}" ${d.ready_for_setup ? "" : "disabled"}`, "primary")}${data?.kind === "environments" ? button("Compare models first", "env-compare", `data-id="${data.id}"`) : ""}</div>` +
