@@ -81,6 +81,7 @@ def evaluate(
     max_samples: int = 100,
     max_tokens: int = 256,
     request_timeout_seconds: int = 60,
+    before_request=None,
 ) -> dict:
     if not api_key:
         raise ValueError("Set FARADAY_INFERENCE_API_KEY")
@@ -98,6 +99,8 @@ def evaluate(
     # Ignore environment proxies so a customer's payload is not sent to a proxy unexpectedly.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     for case in cases:
+        if before_request is not None:
+            before_request()
         body = json.dumps(
             {
                 "model": model,

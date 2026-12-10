@@ -1,0 +1,105 @@
+"""Authenticated managed runs. The destination and compute catalog are host-owned."""
+
+import hashlib
+import os
+import sqlite3
+import stat
+from pathlib import Path
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
+
+from .managed_models import ManagedRunCreate
+from .model_snapshot import plain_path
+
+
+def managed_router(runs):
+    router = APIRouter(prefix="/v1/managed-runs", tags=["Managed training"])
+
+    def actor(request):
+        return request.state.principal.get("email") or "operator-token"
+
+    def call(fn, *args):
+        try:
+            return fn(*args)
+        except (sqlite3.Error, OSError):
+            raise HTTPException(
+                503, "Could not confirm the operation. Check this run before retrying"
+            ) from None
+
+    @router.get("/catalog")
+    def catalog():
+        return call(runs.catalog)
+
+    @router.get("")
+    def listing():
+        return call(runs.list)
+
+    @router.post("", status_code=202)
+    def create(body: ManagedRunCreate, request: Request):
+        return call(runs.submit, body, actor(request))
+
+    @router.get("/{identifier}")
+    def detail(identifier: UUID):
+        return call(runs.get, identifier.hex)
+
+    @router.post("/{identifier}/stop")
+    def stop(identifier: UUID, request: Request):
+        return call(runs.stop, identifier.hex, actor(request))
+
+    @router.get("/{identifier}/events")
+    def events(identifier: UUID):
+        return call(runs.events, identifier.hex)
+
+    @router.get("/{identifier}/artifact")
+    def artifact(identifier: UUID):
+        return call(runs.artifact, identifier.hex)
+
+    @router.get("/{identifier}/files/{filename:path}")
+    def weights(identifier: UUID, filename: str):
+        manifest = call(runs.artifact, identifier.hex)
+        allowed = {
+            f"{prefix}/{name}": info
+            for prefix, key in (("merged", "model"), ("adapter", "adapter"))
+            for name, info in manifest[key]["files"].items()
+        }
+        if filename not in allowed:
+            raise HTTPException(404, "Model file not found")
+        path = plain_path(runs.files.folder(identifier.hex) / "output" / filename)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        stream = os.fdopen(fd, "rb")
+        try:
+            before = os.fstat(stream.fileno())
+            expected = allowed[filename]
+            if not stat.S_ISREG(before.st_mode) or before.st_size != expected["bytes"]:
+                raise ValueError("Exported model file changed")
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            after = os.fstat(stream.fileno())
+            if digest != expected["sha256"] or before.st_mtime_ns != after.st_mtime_ns:
+                raise ValueError("Exported model file changed")
+            stream.seek(0)
+        except BaseException:
+            stream.close()
+            raise
+
+        def chunks():
+            try:
+                while chunk := stream.read(1024 * 1024):
+                    yield chunk
+            finally:
+                stream.close()
+
+        return StreamingResponse(
+            chunks(),
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": f'attachment; filename="{Path(filename).name}"',
+                "Content-Length": str(after.st_size),
+                "X-Faraday-SHA256": digest,
+            },
+            background=BackgroundTask(stream.close),
+        )
+
+    return router

@@ -29,6 +29,11 @@ from .inference_credentials import InferenceCredentialError
 from .kubernetes import ClusterError
 from .learning import LearningService
 from .learning_api import learning_router
+from .managed_api import managed_router
+from .managed_controller import ManagedController
+from .managed_files import read_file
+from .managed_models import ManagedProfile
+from .managed_runs import ManagedRuns
 from .models import Approval, EvaluationSpec, ModelSpec, TrainingSpec
 from .provider_config import provider_catalog
 from .providers import ProviderComparison
@@ -63,21 +68,34 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     environments = EnvironmentService(settings, inference)
     comparisons = ComparisonRuns(environments)
     training_drafts = TrainingDrafts(settings, service)
+    managed_profile = (
+        ManagedProfile.model_validate_json(read_file(settings.managed_profile))
+        if settings.managed_profile
+        else None
+    )
+    if managed_profile and managed_profile.tenant != settings.tenant:
+        raise ValueError("Managed compute profile must belong to this workspace")
+    managed = ManagedRuns(settings, managed_profile, inference)
+    controller = ManagedController(managed)
 
     @asynccontextmanager
     async def lifespan(_):
         await run_in_threadpool(comparisons.start)
         try:
+            await run_in_threadpool(controller.start)
             retention.start()
             yield
         finally:
             try:
-                await run_in_threadpool(comparisons.close)
+                await run_in_threadpool(controller.close)
             finally:
                 try:
-                    await run_in_threadpool(inference.close)
+                    await run_in_threadpool(comparisons.close)
                 finally:
-                    await run_in_threadpool(retention.close)
+                    try:
+                        await run_in_threadpool(inference.close)
+                    finally:
+                        await run_in_threadpool(retention.close)
 
     def authenticate(
         request: Request,
@@ -98,6 +116,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         lifespan=lifespan,
     )
     api.add_middleware(InferenceBodyLimit)
+    api.state.managed_runs = managed
 
     @api.get("/v1/session")
     def session(request: Request):
@@ -259,6 +278,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     api.include_router(inference_credential_router(inference.credentials))
     api.include_router(trace_outcome_router(traces.outcomes))
     api.include_router(training_draft_router(training_drafts))
+    api.include_router(managed_router(managed))
     api.include_router(training_input_router(service))
     api.include_router(data_router(settings))
     api.include_router(decision_router(DecisionService(settings)))

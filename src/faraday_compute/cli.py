@@ -14,6 +14,7 @@ from .environment_cli import environments
 from .hosting import hosting
 from .inference_cli import inference
 from .learning_cli import learn
+from .managed_cli import managed
 from .models import spec_adapter
 from .provider_cli import providers
 from .service import Service
@@ -35,6 +36,7 @@ app.add_typer(environments, name="env")
 app.add_typer(hosting, name="host")
 app.add_typer(traces, name="trace")
 app.add_typer(train, name="train")
+app.add_typer(managed, name="managed")
 
 
 def service() -> Service:

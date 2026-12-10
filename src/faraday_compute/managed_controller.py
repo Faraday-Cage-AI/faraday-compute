@@ -1,0 +1,466 @@
+"""One durable lifecycle from approved data to a bounded, evaluated endpoint."""
+
+import fcntl
+import json
+import os
+import secrets
+import threading
+import time
+import urllib.error
+import urllib.request
+
+from .evaluator import NoRedirect, evaluate
+from .inference_models import InferenceEndpoint
+from .managed_backend import KubernetesBackend, LocalQualification
+from .managed_files import read_file, write_once
+from .managed_store import TERMINAL
+from .source_data import encode
+from .store import Conflict
+from .trained_serving import ServingLimits, validate_token
+
+
+class ManagedController:
+    def __init__(self, runs, backend=None, interval=1):
+        self.runs = runs
+        self.journal, self.store = runs.journal, runs.store
+        self.backend = backend or (
+            LocalQualification(runs)
+            if runs.profile and runs.profile.compute.backend == "local-qualification"
+            else KubernetesBackend(runs)
+            if runs.profile
+            else None
+        )
+        self.interval = interval
+        self._stop, self._wake = threading.Event(), threading.Event()
+        self.thread, self.lock = None, None
+        self.ready = False
+        runs.controller = self
+
+    def start(self):
+        if not self.backend or self.thread is not None:
+            return
+        path = self.runs.settings.data_dir / "managed-controller.lock"
+        self.lock = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.backend.preflight()
+            self._stop.clear()
+            for run in self.journal.list(active=True):
+                if run["phase"] == "serving":
+                    self.runs.profile_matches(run)
+                    os.environ[self.credential_name(run["id"])] = self.token(run["id"])
+            self.ready = True
+            self.thread = threading.Thread(target=self._work, daemon=True, name="managed-runs")
+            self.thread.start()
+        except BaseException:
+            os.close(self.lock)
+            self.lock = None
+            raise
+
+    def close(self):
+        self.ready = False
+        self._stop.set()
+        self.wake()
+        if self.thread:
+            self.thread.join(130)
+            if self.thread.is_alive():
+                raise RuntimeError("Managed controller is still reconciling; retain its lock")
+            self.thread = None
+        if self.lock is not None:
+            os.close(self.lock)
+            self.lock = None
+        # Workers have independent deadlines and are reconciled on restart. Do not
+        # kill or redispatch an optimizer simply because the API process restarts.
+
+    def wake(self):
+        self._wake.set()
+
+    def accepting(self):
+        return bool(self.ready and self.thread and self.thread.is_alive())
+
+    @staticmethod
+    def require_capabilities(request):
+        if request.recipe.method in {"sft_env", "grpo_env"}:
+            raise Conflict(
+                "Managed native-tool hosting is not qualified yet; use the Harbor workflow path"
+            )
+
+    def token_path(self, identifier):
+        # Validate IDs without joining an untrusted request path to the secret root.
+        self.runs.files.folder(identifier)
+        root = self.runs.settings.data_dir / "managed-credentials"
+        root.mkdir(mode=0o700, exist_ok=True)
+        return root / identifier
+
+    def token(self, identifier, *, create=False):
+        path = self.token_path(identifier)
+        if create and not path.exists():
+            write_once(path, secrets.token_urlsafe(48).encode())
+        token = read_file(path, 4096).decode("ascii")
+        validate_token(token)
+        return token
+
+    def check(self, identifier, db=None):
+        run = self.journal.get(identifier, db)
+        self.runs.profile_matches(run, db)
+        if run["stop_requested"] or run["phase"] in TERMINAL | {"stopping", "attention"}:
+            raise Conflict("Run is no longer authorized for new work")
+        self.runs.current_source(run, db)
+        if self._stop.is_set():
+            raise Conflict("Controller is shutting down")
+        return run
+
+    def save(self, identifier, **changes):
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            return self.journal.save(db, self.journal.get(identifier, db), **changes)
+
+    def stopping(self, identifier, reason, final="failed"):
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            run = self.journal.get(identifier, db)
+            if run["phase"] in TERMINAL:
+                return
+            endpoint = run["result"].get("endpoint", {}).get("model")
+            if endpoint:
+                db.execute("UPDATE inference_endpoints SET enabled=0 WHERE name=?", (endpoint,))
+            self.journal.save(
+                db, run, phase="stopping", result={"reason": reason, "final_phase": final}
+            )
+
+    def _work(self):
+        while not self._stop.is_set():
+            try:
+                for run in self.journal.list(active=True):
+                    if self._stop.is_set():
+                        break
+                    self.tick(run["id"])
+            except Exception:
+                # Corrupt/unreadable state cannot be interpreted as completed work.
+                self.ready = False
+            self._wake.wait(self.interval)
+            self._wake.clear()
+
+    def tick(self, identifier):
+        try:
+            run = self.journal.get(identifier)
+            if run["phase"] in TERMINAL:
+                return
+            self.runs.profile_matches(run)
+            if run["stop_requested"] and run["phase"] != "stopping":
+                self.stopping(identifier, "Stopped by request", "stopped")
+                run = self.journal.get(identifier)
+            if run["phase"] == "attention":
+                return
+            if run["phase"] == "stopping":
+                if self.cleanup(run):
+                    self.save(
+                        identifier,
+                        phase=run["result"]["final_phase"],
+                        result={"cleanup_complete": True},
+                    )
+                return
+            try:
+                run = self.check(identifier)
+            except Conflict:
+                if self._stop.is_set():
+                    return
+                self.stopping(
+                    identifier, "Run permissions changed or the source is no longer available"
+                )
+                return
+            phase = run["phase"]
+            if phase == "queued":
+                self.save(identifier, phase="staging")
+            elif phase == "staging":
+                staged = self.runs.files.stage(run)
+                self.save(
+                    identifier,
+                    phase="training",
+                    result={
+                        "training_input": staged,
+                        "training_deadline": int(time.time())
+                        + run["request"]["training_timeout_seconds"],
+                    },
+                )
+            elif phase == "training":
+                if time.time() >= run["result"]["training_deadline"]:
+                    self.stopping(identifier, "Training deadline reached")
+                    return
+                receipt = self.dispatch(run, "training", run["result"]["training_deadline"])
+                state = self.backend.observe(identifier, "training", receipt)
+                if state["phase"] == "succeeded":
+                    self.save(identifier, phase="verifying")
+                elif state["phase"] in {"failed", "absent", "unknown"}:
+                    self.stopping(identifier, "Training ended without a successful job receipt")
+            elif phase == "verifying":
+                folder = self.runs.files.folder(identifier)
+                digest = json.loads(read_file(folder / "output/training-artifact.json"))["sha256"]
+                artifact = self.runs.files.artifact(run, digest)
+                if not self.cleanup(run, roles=("training",)):
+                    return
+                summary = {
+                    "sha256": artifact["sha256"],
+                    "model_sha256": artifact["model"]["sha256"],
+                    "kind": artifact["kind"],
+                    "state": "requires_evaluation",
+                }
+                if artifact["kind"] == "reward-model":
+                    self.save(
+                        identifier,
+                        phase="artifact_ready",
+                        result={
+                            "artifact": summary,
+                            "training": artifact["training"],
+                            "cleanup_complete": True,
+                        },
+                    )
+                else:
+                    self.save(
+                        identifier,
+                        phase="candidate",
+                        result={
+                            "artifact": summary,
+                            "training": artifact["training"],
+                            "candidate_url": self.backend.candidate_url(run),
+                            "lease_expires_at": int(time.time())
+                            + run["request"]["serving_seconds"],
+                        },
+                    )
+            elif phase in {"candidate", "evaluating", "serving"}:
+                if time.time() >= run["result"]["lease_expires_at"]:
+                    self.stopping(identifier, "Serving lease expired", "stopped")
+                    return
+                if phase == "candidate":
+                    self.prepare_candidate(run)
+                    receipt = self.dispatch(run, "candidate", run["result"]["lease_expires_at"])
+                    state = self.backend.observe(identifier, "candidate", receipt)
+                    if state["phase"] not in {"running", "pending"}:
+                        self.stopping(identifier, "Candidate worker is unavailable")
+                    elif self.candidate_ready(run):
+                        self.save(identifier, phase="evaluating")
+                elif phase == "evaluating":
+                    self.evaluate_and_publish(run)
+                else:
+                    os.environ[self.credential_name(identifier)] = self.token(identifier)
+                    operation = self.job_operation(run, "candidate")
+                    if (
+                        not operation
+                        or self.backend.observe(identifier, "candidate", operation["receipt"])[
+                            "phase"
+                        ]
+                        != "running"
+                    ):
+                        self.stopping(identifier, "Serving worker is unavailable")
+        except Exception:
+            if self._stop.is_set():
+                return
+            # Provider errors, subprocess output and host paths never become UI copy.
+            # Preserve uncertain operation holds and allow an explicit stop/inspection.
+            with self.store.connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                run = self.journal.get(identifier, db)
+                endpoint = run["result"].get("endpoint", {}).get("model")
+                if endpoint:
+                    db.execute("UPDATE inference_endpoints SET enabled=0 WHERE name=?", (endpoint,))
+                if run["phase"] not in TERMINAL | {"attention"}:
+                    target = "stopping" if run["phase"] == "queued" else "attention"
+                    self.journal.save(
+                        db,
+                        run,
+                        phase=target,
+                        result={
+                            "final_phase": "failed",
+                            "reason": "Run needs operator reconciliation. New work is blocked.",
+                        },
+                    )
+
+    @staticmethod
+    def operation_name(role, contract):
+        return f"{role}/{contract['kind']}"
+
+    def dispatch(self, run, role, deadline):
+        key = f"{role}_operations"
+        contracts = run["result"].get(key)
+        if contracts is None:
+            token = self.token(run["id"]) if role == "candidate" else None
+            contracts = self.backend.contracts(run, role, deadline, token)
+            run = self.save(run["id"], result={key: contracts})
+        final_receipt = None
+        for contract in contracts:
+            name = self.operation_name(role, contract)
+            with self.store.connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                current = self.check(run["id"], db)
+                previous = self.journal.operation(db, run["id"], name)
+                operation = self.journal.intent(db, current, name, contract)
+            self.check(run["id"])
+            receipt = self.backend.ensure(
+                contract, allow_create=previous is None, uid=(operation["receipt"] or {}).get("uid")
+            )
+            with self.store.connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                self.journal.receipt(db, run["id"], name, receipt)
+            if contract["kind"] in {"Job", "Process"}:
+                final_receipt = receipt
+        if final_receipt is None:
+            raise Conflict("Managed execution contract has no worker")
+        return final_receipt
+
+    def job_operation(self, run, role):
+        kind = "Process" if isinstance(self.backend, LocalQualification) else "Job"
+        with self.store.connection() as db:
+            return self.journal.operation(db, run["id"], f"{role}/{kind}")
+
+    def cleanup(self, run, roles=("candidate", "training")):
+        for role in roles:
+            # Delete/confirm jobs first, then their private service and credentials.
+            for contract in reversed(run["result"].get(f"{role}_operations", [])):
+                name = self.operation_name(role, contract)
+                with self.store.connection() as db:
+                    operation = self.journal.operation(db, run["id"], name)
+                if operation is None:
+                    continue
+                receipt = operation["receipt"]
+                if receipt is None:
+                    receipt = (
+                        contract
+                        if isinstance(self.backend, LocalQualification)
+                        else self.backend.discover(contract, run["id"], role)
+                    )
+                if receipt and not self.backend.remove(run["id"], role, receipt):
+                    return False
+        return True
+
+    def prepare_candidate(self, run):
+        self.token(run["id"], create=True)
+        request = run["request"]
+        limits = ServingLimits(
+            model=f"managed-{run['id']}",
+            expires_at=run["result"]["lease_expires_at"],
+            max_requests=request["serving_requests"] + request["evaluation"]["max_samples"],
+            max_input_tokens=request["recipe"]["max_length"],
+            max_output_tokens=request["evaluation"]["max_tokens"],
+            generation_timeout_seconds=request["evaluation"]["request_timeout_seconds"],
+        )
+        folder = self.runs.files.folder(run["id"])
+        write_once(folder / "control/limits.json", encode(limits.model_dump(mode="json")))
+        write_once(
+            folder / "control/candidate.json",
+            encode({"artifact_sha256": run["result"]["artifact"]["sha256"]}),
+        )
+
+    def candidate_ready(self, run):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        request = urllib.request.Request(
+            run["result"]["candidate_url"] + "/models",
+            headers={"Authorization": f"Bearer {self.token(run['id'])}"},
+        )
+        try:
+            with opener.open(request, timeout=2) as response:
+                data = response.read(65537)
+        except (urllib.error.URLError, TimeoutError):
+            return False
+        if len(data) > 65536:
+            raise Conflict("Candidate metadata exceeds its limit")
+        models = json.loads(data)["data"]
+        artifact = run["result"]["artifact"]
+        if len(models) != 1 or any(
+            models[0].get(key) != value
+            for key, value in {
+                "id": f"managed-{run['id']}",
+                "artifact_sha256": artifact["sha256"],
+                "model_sha256": artifact["model_sha256"],
+                "state": "candidate",
+            }.items()
+        ):
+            raise Conflict("Candidate identity does not match the verified training artifact")
+        return True
+
+    @staticmethod
+    def credential_name(identifier):
+        return "FARADAY_MANAGED_" + identifier.upper()
+
+    def evaluate_and_publish(self, run):
+        identifier = run["id"]
+        dataset, digest = self.runs.files.held_out(run)
+        name = "evaluation"
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = self.check(identifier, db)
+            previous = self.journal.operation(db, identifier, name)
+            self.journal.intent(
+                db,
+                current,
+                name,
+                {
+                    "dataset_sha256": digest,
+                    "artifact_sha256": run["result"]["artifact"]["sha256"],
+                    **run["request"]["evaluation"],
+                },
+            )
+        if previous and previous["receipt"] is None:
+            self.stopping(
+                identifier, "Evaluation was interrupted; its requests will not be repeated"
+            )
+            return
+
+        def authorized():
+            self.check(identifier)
+            if time.time() >= run["result"]["lease_expires_at"]:
+                raise Conflict("Candidate lease expired during evaluation")
+
+        report = (
+            previous["receipt"]
+            if previous
+            else evaluate(
+                dataset,
+                digest,
+                run["result"]["candidate_url"],
+                f"managed-{identifier}",
+                self.token(identifier),
+                **run["request"]["evaluation"],
+                before_request=authorized,
+            )
+        )
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.journal.receipt(db, identifier, name, report)
+        if not report["gate_passed"]:
+            self.save(identifier, result={"evaluation": report})
+            self.stopping(identifier, "Held-out evaluation did not pass", "evaluation_failed")
+            return
+        variable = self.credential_name(identifier)
+        os.environ[variable] = self.token(identifier)
+        endpoint = InferenceEndpoint(
+            name=f"managed-{identifier}",
+            provider="custom",
+            model=f"managed-{identifier}",
+            base_url=run["result"]["candidate_url"],
+            api_key_env=variable,
+            model_revision=run["result"]["artifact"]["model_sha256"],
+            data_policy_ref=self.runs.profile.approval_ref,
+            budget=self.runs.profile.inference_budget,
+            limits={
+                "max_requests": run["request"]["serving_requests"],
+                "max_concurrency": 1,
+                "max_output_tokens": run["request"]["evaluation"]["max_tokens"],
+                "timeout_seconds": run["request"]["evaluation"]["request_timeout_seconds"],
+            },
+        )
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = self.check(identifier, db)
+            if time.time() >= current["result"]["lease_expires_at"]:
+                raise Conflict("Candidate expired before release")
+            self.runs.inference._register(db, endpoint)
+            db.execute("INSERT INTO managed_endpoints VALUES(?,?)", (endpoint.name, identifier))
+            self.journal.save(
+                db,
+                current,
+                phase="serving",
+                result={
+                    "evaluation": report,
+                    "endpoint": {"model": endpoint.name, "path": "/v1/chat/completions"},
+                },
+            )

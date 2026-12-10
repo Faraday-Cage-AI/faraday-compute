@@ -1,0 +1,376 @@
+"""Durable managed-run transitions, operation intents and compute reservations.
+
+An external operation is recorded before dispatch. Uncertain work keeps its hold;
+neither an optimizer result nor a token estimate is billing reconciliation.
+"""
+
+import json
+from decimal import Decimal
+
+from .inference_budget import dollars, micro
+from .source_data import encode, sha
+from .store import Conflict, now
+
+TERMINAL = {"stopped", "failed", "evaluation_failed", "artifact_ready"}
+TRANSITIONS = {
+    "queued": {"staging", "stopping", "failed"},
+    "staging": {"training", "stopping", "failed", "attention"},
+    "training": {"verifying", "stopping", "failed", "attention"},
+    "verifying": {"candidate", "artifact_ready", "stopping", "failed", "attention"},
+    "candidate": {"evaluating", "stopping", "failed", "attention"},
+    "evaluating": {"serving", "stopping", "attention"},
+    "serving": {"stopping", "attention"},
+    "stopping": {"stopped", "failed", "evaluation_failed", "attention"},
+    "attention": {"stopping"},
+}
+
+
+class ManagedStore:
+    def __init__(self, store, tenant):
+        self.store, self.tenant = store, tenant
+        with store.connection() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS managed_profiles (
+                    name TEXT PRIMARY KEY, tenant TEXT NOT NULL,
+                    digest TEXT NOT NULL, body TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS managed_runs (
+                    id TEXT PRIMARY KEY, tenant TEXT NOT NULL, profile TEXT NOT NULL,
+                    create_digest TEXT NOT NULL, phase TEXT NOT NULL,
+                    revision INTEGER NOT NULL, body TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS managed_operations (
+                    run_id TEXT NOT NULL, name TEXT NOT NULL,
+                    body TEXT NOT NULL, PRIMARY KEY(run_id,name)
+                );
+                CREATE TABLE IF NOT EXISTS managed_compute_holds (
+                    run_id TEXT NOT NULL, stage TEXT NOT NULL,
+                    reserved_micro INTEGER NOT NULL, held_micro INTEGER NOT NULL,
+                    charge_micro INTEGER, revision INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(run_id,stage)
+                );
+                CREATE TABLE IF NOT EXISTS managed_events (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL,
+                    at TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL,
+                    detail TEXT NOT NULL
+                );
+            """)
+
+    @staticmethod
+    def event(db, identifier, action, actor, detail):
+        db.execute(
+            "INSERT INTO managed_events(run_id,at,action,actor,detail) VALUES(?,?,?,?,?)",
+            (identifier, now(), action, actor, json.dumps(detail)),
+        )
+
+    def profile(self, db, config):
+        body = config.model_dump(mode="json")
+        digest = sha(encode(body))
+        row = db.execute("SELECT * FROM managed_profiles WHERE name=?", (config.name,)).fetchone()
+        if row:
+            if (
+                row["tenant"] != self.tenant
+                or row["digest"] != digest
+                or sha(encode(json.loads(row["body"]))) != digest
+            ):
+                raise Conflict("Compute profile changed; review and register a new profile name")
+        else:
+            if config.tenant != self.tenant:
+                raise Conflict("Compute profile belongs to another workspace")
+            db.execute(
+                "INSERT INTO managed_profiles VALUES(?,?,?,?)",
+                (config.name, self.tenant, digest, json.dumps(body)),
+            )
+        return digest
+
+    def _row(self, db, identifier):
+        row = db.execute(
+            "SELECT * FROM managed_runs WHERE id=? AND tenant=?", (identifier, self.tenant)
+        ).fetchone()
+        if not row:
+            raise KeyError(identifier)
+        try:
+            body = json.loads(row["body"])
+            digest = body.pop("digest")
+            if (
+                sha(encode(body)) != digest
+                or body["id"] != identifier
+                or body["tenant"] != self.tenant
+                or body["phase"] != row["phase"]
+                or body["revision"] != row["revision"]
+                or body["profile"] != row["profile"]
+            ):
+                raise ValueError()
+        except (KeyError, ValueError, TypeError):
+            raise Conflict("Managed run integrity check failed") from None
+        return {**body, "digest": digest}, row["create_digest"]
+
+    def get(self, identifier, db=None):
+        if db is None:
+            with self.store.connection() as connection:
+                connection.execute("BEGIN")
+                return self.get(identifier, connection)
+        body, _ = self._row(db, identifier)
+        rows = db.execute(
+            "SELECT * FROM managed_compute_holds WHERE run_id=? ORDER BY stage", (identifier,)
+        ).fetchall()
+        return {
+            **body,
+            "compute": [
+                {
+                    "stage": r["stage"],
+                    "reserved_usd": dollars(r["reserved_micro"]),
+                    "held_usd": dollars(r["held_micro"]),
+                    "recorded_charge_usd": dollars(r["charge_micro"])
+                    if r["charge_micro"] is not None
+                    else None,
+                    "revision": r["revision"],
+                }
+                for r in rows
+            ],
+        }
+
+    def existing(self, db, identifier, create_digest):
+        if not db.execute("SELECT 1 FROM managed_runs WHERE id=?", (identifier,)).fetchone():
+            return None
+        _, original = self._row(db, identifier)
+        if original != create_digest:
+            raise Conflict("This request ID already submitted different choices; use a new ID")
+        return self.get(identifier, db)
+
+    def insert(self, db, request, profile, source, model, actor):
+        identifier = request.id.hex
+        config = request.model_dump(mode="json")
+        create_digest = sha(encode(config))
+        existing = self.existing(db, identifier, create_digest)
+        if existing:
+            return existing
+        profile_digest = self.profile(db, profile)
+        active = db.execute(
+            "SELECT phase FROM managed_runs WHERE tenant=? AND profile=?",
+            (self.tenant, profile.name),
+        ).fetchall()
+        if len(active) >= 10000:
+            raise Conflict("Managed run history limit reached; operator maintenance is required")
+        if sum(r["phase"] not in TERMINAL for r in active) >= profile.max_active_runs:
+            raise Conflict("Managed compute is at its concurrent run limit")
+        committed = sum(
+            r["held_micro"] + (r["charge_micro"] or 0)
+            for r in db.execute(
+                "SELECT h.* FROM managed_compute_holds h JOIN managed_runs r ON r.id=h.run_id "
+                "WHERE r.tenant=? AND r.profile=?",
+                (self.tenant, profile.name),
+            )
+        )
+        reserve = micro(request.max_training_usd + request.max_serving_usd)
+        if committed + reserve > micro(profile.max_reserved_usd):
+            raise Conflict("Compute budget has insufficient uncommitted funds")
+        at = now()
+        body = {
+            "id": identifier,
+            "tenant": self.tenant,
+            "profile": profile.name,
+            "profile_digest": profile_digest,
+            "created_at": at,
+            "updated_at": at,
+            "phase": "queued",
+            "revision": 1,
+            "request": config,
+            "source": source,
+            "model": model.model_dump(mode="json"),
+            "stop_requested": False,
+            "result": {},
+        }
+        body["digest"] = sha(encode(body))
+        db.execute(
+            "INSERT INTO managed_runs VALUES(?,?,?,?,?,?,?)",
+            (identifier, self.tenant, profile.name, create_digest, "queued", 1, json.dumps(body)),
+        )
+        for stage, amount in (
+            ("training", request.max_training_usd),
+            ("serving", request.max_serving_usd),
+        ):
+            db.execute(
+                "INSERT INTO managed_compute_holds VALUES(?,?,?,?,NULL,0)",
+                (identifier, stage, micro(amount), micro(amount)),
+            )
+        self.event(
+            db,
+            identifier,
+            "submitted",
+            actor,
+            {"digest": body["digest"], "reserved_usd": dollars(reserve)},
+        )
+        return self.get(identifier, db)
+
+    def save(self, db, current, *, phase=None, result=None, stop=False, actor="managed-controller"):
+        identifier = current["id"]
+        body, _ = self._row(db, identifier)
+        if body["revision"] != current["revision"]:
+            raise Conflict("Managed run changed; reconcile before proceeding")
+        target = phase or body["phase"]
+        if target != body["phase"] and target not in TRANSITIONS.get(body["phase"], set()):
+            raise Conflict("Invalid managed run transition")
+        if body["stop_requested"] and target not in {
+            body["phase"],
+            "stopping",
+            *TERMINAL,
+            "attention",
+        }:
+            raise Conflict("Managed run has a pending stop; no new work may be dispatched")
+        body.pop("digest")
+        body.update(
+            phase=target,
+            revision=body["revision"] + 1,
+            updated_at=now(),
+            stop_requested=body["stop_requested"] or stop,
+            result={**body["result"], **(result or {})},
+        )
+        body["digest"] = sha(encode(body))
+        db.execute(
+            "UPDATE managed_runs SET phase=?,revision=?,body=? WHERE id=?",
+            (target, body["revision"], json.dumps(body), identifier),
+        )
+        self.event(
+            db,
+            identifier,
+            "stop_requested" if stop else target,
+            actor,
+            {"revision": body["revision"], "digest": body["digest"]},
+        )
+        return self.get(identifier, db)
+
+    def operation(self, db, identifier, name):
+        self._row(db, identifier)
+        row = db.execute(
+            "SELECT body FROM managed_operations WHERE run_id=? AND name=?", (identifier, name)
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            operation = json.loads(row["body"])
+            digest = operation.pop("digest")
+            if (
+                sha(encode(operation)) != digest
+                or operation["name"] != name
+                or operation["run_id"] != identifier
+                or sha(encode(operation["contract"])) != operation["contract_sha256"]
+            ):
+                raise ValueError()
+            return {**operation, "digest": digest}
+        except (ValueError, KeyError, TypeError):
+            raise Conflict("Managed operation integrity check failed") from None
+
+    def intent(self, db, current, name, contract):
+        """No code may call the external create/launch before this commits."""
+        body, _ = self._row(db, current["id"])
+        if (
+            body["revision"] != current["revision"]
+            or body["stop_requested"]
+            or body["phase"] in TERMINAL
+            or body["phase"] in {"attention", "stopping"}
+        ):
+            raise Conflict("Run cannot begin this operation; reconcile its current state")
+        digest = sha(encode(contract))
+        previous = self.operation(db, current["id"], name)
+        if previous:
+            if previous["contract_sha256"] != digest:
+                raise Conflict("Managed operation contract changed")
+            return previous
+        operation = {
+            "run_id": current["id"],
+            "name": name,
+            "at": now(),
+            "contract_sha256": digest,
+            "contract": contract,
+            "state": "intent",
+            "receipt": None,
+        }
+        operation["digest"] = sha(encode(operation))
+        db.execute(
+            "INSERT INTO managed_operations VALUES(?,?,?)",
+            (current["id"], name, json.dumps(operation)),
+        )
+        self.event(db, current["id"], "operation_intent", "managed-controller", operation)
+        return operation
+
+    def receipt(self, db, identifier, name, receipt):
+        operation = self.operation(db, identifier, name)
+        if not operation:
+            raise Conflict("Managed operation has no committed intent")
+        if operation["receipt"] is not None:
+            if operation["receipt"] != receipt:
+                raise Conflict(
+                    "Managed operation receipt changed; operator reconciliation required"
+                )
+            return operation
+        operation.pop("digest")
+        operation.update(state="observed", receipt=receipt)
+        operation["digest"] = sha(encode(operation))
+        db.execute(
+            "UPDATE managed_operations SET body=? WHERE run_id=? AND name=?",
+            (json.dumps(operation), identifier, name),
+        )
+        self.event(db, identifier, "operation_observed", "managed-controller", operation)
+        return operation
+
+    def reconcile(self, identifier, stage, charge: Decimal, evidence, revision, actor):
+        if (
+            stage not in {"training", "serving"}
+            or not isinstance(evidence, str)
+            or not 1 <= len(evidence.strip()) <= 1000
+            or not isinstance(charge, Decimal)
+            or not charge.is_finite()
+            or not 0 <= charge <= 1000000
+            or charge != charge.quantize(Decimal("0.000001"))
+            or type(revision) is not int
+            or revision < 0
+        ):
+            raise ValueError("Use a nonnegative measured charge with billing evidence")
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            run, _ = self._row(db, identifier)
+            if not run["result"].get("cleanup_complete") or run["phase"] not in TERMINAL:
+                raise Conflict("Confirm resource cleanup before settling compute charges")
+            row = db.execute(
+                "SELECT * FROM managed_compute_holds WHERE run_id=? AND stage=?",
+                (identifier, stage),
+            ).fetchone()
+            if row is None or row["revision"] != revision:
+                raise Conflict("Compute charge changed; refresh its revision before reconciling")
+            db.execute(
+                "UPDATE managed_compute_holds SET held_micro=0,charge_micro=?,revision=revision+1 "
+                "WHERE run_id=? AND stage=?",
+                (micro(charge), identifier, stage),
+            )
+            self.event(
+                db,
+                identifier,
+                "charge_reconciled",
+                actor,
+                {"stage": stage, "charge_usd": str(charge), "evidence_ref": evidence},
+            )
+        return self.get(identifier)
+
+    def list(self, *, active=False):
+        with self.store.connection() as db:
+            db.execute("BEGIN")
+            rows = db.execute(
+                "SELECT id FROM managed_runs WHERE tenant=? "
+                + (
+                    "AND phase NOT IN ('stopped','failed','evaluation_failed','artifact_ready') "
+                    if active
+                    else ""
+                )
+                + "ORDER BY rowid DESC LIMIT 100",
+                (self.tenant,),
+            ).fetchall()
+            return [self.get(row["id"], db) for row in rows]
+
+    def events(self, identifier):
+        with self.store.connection() as db:
+            self._row(db, identifier)
+            rows = db.execute(
+                "SELECT * FROM managed_events WHERE run_id=? ORDER BY seq", (identifier,)
+            ).fetchall()
+        return [{**dict(r), "detail": json.loads(r["detail"])} for r in rows]

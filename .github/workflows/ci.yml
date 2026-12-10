@@ -98,7 +98,8 @@ jobs:
             tests/test_data_training.py::test_real_trl_training_on_tiny_local_model \
             tests/test_environments.py::test_real_trl_environment_training_on_local_tiny_model \
             tests/test_native_tools.py::test_tool_schema_matches_installed_training_adapter \
-            tests/test_trained_serving.py::test_real_training_export_evaluation_and_inference
+            tests/test_trained_serving.py::test_real_training_export_evaluation_and_inference \
+            tests/test_managed_runs.py::test_actual_managed_api_training_eval_serving_restart_and_stop
           .venv/bin/python - <<'PY'
           import os
           import xml.etree.ElementTree as ET
@@ -106,7 +107,7 @@ jobs:
 
           report = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "training-results.xml")
           cases = report.findall(".//testcase")
-          assert len(cases) >= 7, "Expected all seven training integration cases"
+          assert len(cases) >= 8, "Expected all eight training integration cases"
           assert not report.findall(".//skipped"), "Training integration checks cannot be skipped"
           print(f"Verified {len(cases)} training integration cases with no skips")
           PY
