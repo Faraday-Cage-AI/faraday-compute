@@ -282,19 +282,21 @@ class EnvironmentService:
             ).fetchall()
         return [self.report(json.loads(r["body"])["id"]) for r in rows]
 
-    def report(self, identifier: str):
+    def report(self, identifier: str, db=None):
         from .environment_runs import execution
 
-        with self.store.connection() as db:
-            db.execute("BEGIN")
-            row = db.execute(
-                "SELECT body FROM environment_benchmarks WHERE id=?", (identifier,)
-            ).fetchone()
-            control = execution(self.store, identifier, db)
-            if not row:
-                raise KeyError(identifier)
-            report = json.loads(row["body"])
-            report.update(project_requests(self.inference, report, db))
+        if db is None:
+            with self.store.connection() as connection:
+                connection.execute("BEGIN")
+                return self.report(identifier, connection)
+        row = db.execute(
+            "SELECT body FROM environment_benchmarks WHERE id=?", (identifier,)
+        ).fetchone()
+        control = execution(self.store, identifier, db)
+        if not row:
+            raise KeyError(identifier)
+        report = json.loads(row["body"])
+        report.update(project_requests(self.inference, report, db))
         report["summary"] = self.summarize(report)
         report["execution"] = control
         report["comparison_metrics"] = measurements(report)
