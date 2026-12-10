@@ -306,6 +306,11 @@ hosting, storage and other operating costs. No winner or release recommendation 
 derived from this table; retain the full-cost and independent-quality gates in the
 [competitive benchmark plan](competitive-benchmark.md).
 
+Choose **Cost plan** on a saved comparison to add training, hosting, review and other
+expenses at low, expected and peak volume. [Workflow cost plans](workflow-costs.md)
+keep missing inputs unknown, bind assumptions to reviewed charges, and retain each
+saved version. They are planning estimates, not a provider price or performance claim.
+
 From an environment choose **Teach this workflow** or **Create workflow RL plan**. The form selects
 the training partition and verified hash. Compute can be connected later; image, storage, model,
 limits and budget still need operator configuration before submission.

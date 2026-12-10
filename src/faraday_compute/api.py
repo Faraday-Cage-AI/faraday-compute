@@ -54,6 +54,9 @@ from .training_draft_api import training_draft_router
 from .training_drafts import TrainingDrafts
 from .training_input_api import training_input_router
 from .validation import ValidationIssues, schema_fields, validation_details
+from .workflow_cost_api import workflow_cost_router
+from .workflow_cost_models import WorkflowCostSubmission
+from .workflow_costs import WorkflowCosts
 
 
 def create_app(settings: Settings | None = None, service: Service | None = None) -> FastAPI:
@@ -272,6 +275,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
             environments, comparisons, EnvironmentActivity(environments, training_drafts)
         )
     )
+    api.include_router(workflow_cost_router(WorkflowCosts(environments)))
     api.include_router(
         trace_router(traces, retention, TraceEnvironments(traces, environments.artifacts))
     )
@@ -306,5 +310,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
 
     # Static UI is public, like /docs. Every operational API route still authenticates.
     api.mount("/studio", StudioFiles(directory=Path(__file__).parent / "studio"), name="studio")
-    register_json_models(api, [TraceCapture, TraceOutcome, EnvironmentImport, UploadSource])
+    register_json_models(
+        api, [TraceCapture, TraceOutcome, EnvironmentImport, UploadSource, WorkflowCostSubmission]
+    )
     return api

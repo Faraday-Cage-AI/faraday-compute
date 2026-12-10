@@ -139,6 +139,48 @@ def report(identifier: str):
     output(service().report(identifier))
 
 
+@environments.command("costs")
+@handled
+def costs(
+    identifier: UUID,
+    template: bool = False,
+    history: bool = False,
+    save: Annotated[Path | None, typer.Option(exists=True, dir_okay=False)] = None,
+):
+    """Inspect a cost plan, export --template JSON, or --save edited assumptions. No model calls."""
+    from .connectors import strict_json
+    from .workflow_cost_models import WorkflowCostSubmission
+    from .workflow_costs import WorkflowCosts
+
+    if sum((template, history, save is not None)) > 1:
+        raise ValueError("Choose one of --template, --history or --save")
+    svc = service()
+    try:
+        planner = WorkflowCosts(svc)
+        if save is not None:
+            with save.open("rb") as stream:
+                raw = stream.read(65537)
+            if len(raw) > 65536:
+                raise ValueError("Use a cost plan under 64 KiB")
+            body = WorkflowCostSubmission.model_validate(strict_json(raw.decode()))
+            output(planner.save(str(identifier), body))
+        elif history:
+            output(planner.history(str(identifier)))
+        else:
+            view = planner.get(str(identifier))
+            output(
+                {
+                    "basis_digest": view["basis"]["digest"],
+                    "expected_revision": view["revision"],
+                    "spec": view["spec"],
+                }
+                if template
+                else view
+            )
+    finally:
+        svc.inference.close()
+
+
 @environments.command("stop")
 @handled
 def stop(identifier: UUID):

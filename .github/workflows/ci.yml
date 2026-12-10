@@ -169,6 +169,7 @@ jobs:
       - run: node --check src/faraday_compute/studio/training-drafts.js
       - run: node --check src/faraday_compute/studio/api-examples.js
       - run: node --check src/faraday_compute/studio/environments.js
+      - run: node --check src/faraday_compute/studio/workflow-costs.js
       - run: node --check src/faraday_compute/studio/inference.js
       - run: node --check src/faraday_compute/studio/inference-budget.js
       - run: uv run pytest -q

@@ -64,6 +64,12 @@ policy not bound before the test. These are selection gates, not statistical pro
 superiority. The baseline/with-lessons arms measure prompt guidance, not weight changes; add a
 separate target for a tuned artifact.
 
+[Workflow cost plans](workflow-costs.md) add setup, monthly and per-task expenses to a
+saved workflow comparison at low, expected and peak volume. They use the measured
+pass rate and reviewed request charges, distinguish unknown amounts from zero, and
+retain versioned assumptions. These operator-entered plans do not reconcile invoices,
+verify provider prices, model capacity scaling or prove a competitive advantage.
+
 ## Priority engineering work remaining
 
 [Endpoint load tests](load-tests.md) now support bounded concurrency, seeded batch order,

@@ -576,7 +576,7 @@ async function showEnvironmentReport(id) {
   showDetail(
     "Workflow comparison",
     "Recorded-path benchmark",
-    `<div class="button-row">${button("Back to workflow", "env-open", `data-id="${esc(r.plan.environment_id)}"`, "text-button")}</div><div id="environment-live-status" class="hint" role="status" aria-live="polite"></div><div class="button-row comparison-controls">${button("Stop after current request", "env-stop", `id="environment-stop" data-id="${esc(id)}"`)}${button("Refresh report", "env-report", `data-id="${esc(id)}"`)}${button("Download report", "env-export-report", `data-id="${esc(id)}"`)}${button("Review requests", "env-request-log")}${button("Review a new comparison", "env-review-again", `id="environment-review-again" data-id="${esc(id)}"`)}</div><div id="environment-results" data-id="${esc(id)}"></div>${kv([
+    `<div class="button-row">${button("Back to workflow", "env-open", `data-id="${esc(r.plan.environment_id)}"`, "text-button")}</div><div id="environment-live-status" class="hint" role="status" aria-live="polite"></div><div class="button-row comparison-controls">${button("Stop after current request", "env-stop", `id="environment-stop" data-id="${esc(id)}"`)}${button("Refresh report", "env-report", `data-id="${esc(id)}"`)}${button("Download report", "env-export-report", `data-id="${esc(id)}"`)}${button("Review requests", "env-request-log")}${button("Cost plan", "env-cost-plan", `data-id="${esc(id)}"`)}${button("Review a new comparison", "env-review-again", `id="environment-review-again" data-id="${esc(id)}"`)}</div><div id="environment-results" data-id="${esc(id)}"></div>${kv([
       ["Run ID", `<span class="mono">${esc(r.id)}</span>`],
       ["Partition", esc(r.plan.spec.split)],
       ["Tool protocol", environmentProtocol(r.plan.spec.protocol)],
@@ -591,6 +591,7 @@ async function showEnvironmentReport(id) {
 }
 
 async function environmentAction(action, b) {
+  if (action.startsWith("env-cost-")) return workflowCostAction(action, b);
   if (action === "env-request-log") {
     $("#environment-request-log")?.scrollIntoView({block: "start"});
     $("#environment-request-log")?.focus({preventScroll: true});
