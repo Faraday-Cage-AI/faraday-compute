@@ -40,7 +40,7 @@ async function openManagedRun() {
   const id = crypto.randomUUID(), rate = catalog.compute_rate;
   const number = (name, label, value, min, max, step = 1) => ({name, label, value, type: "number", min, max, step, required: true, advanced: true});
   const fields = [
-    {name: "name", label: "Run name", required: true, maxLength: 20, pattern: "[a-z][a-z0-9]*(?:-[a-z0-9]+)*", placeholder: "support-v1"},
+    {name: "name", label: "Run name", required: true, maxLength: 20, pattern: "[a-z][a-z0-9]*(?:-[a-z0-9]+)*", placeholder: "support-v1", hint: "Up to 20 characters. Start with a letter; use lowercase letters, numbers and single hyphens."},
     {name: "source", label: "Dataset", required: true, options: [{value: "", label: "Choose prepared data"}, ...datasets.map(d => ({value: d.id, label: d.name}))]},
     {name: "model", label: "Base model", required: true, value: models[0].name, options: models.map(m => ({value: m.name, label: m.name}))},
     {name: "recipe.method", label: "Method", required: true, value: managedAllowedMethods(catalog, models[0].name)[0], options: managedAllowedMethods(catalog, models[0].name).map(value => ({value, label: managedMethods[value]}))},

@@ -81,6 +81,13 @@ def show(identifier: UUID):
     output(ManagedRuns(Settings.from_env()).get(identifier.hex))
 
 
+@managed.command("metrics")
+@handled
+def metrics(identifier: UUID):
+    """Read saved numeric training observations. Never starts or resumes an optimizer."""
+    output(ManagedRuns(Settings.from_env()).metrics(identifier.hex))
+
+
 @managed.command("models")
 @handled
 def models(

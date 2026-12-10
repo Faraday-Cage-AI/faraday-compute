@@ -210,9 +210,9 @@ Do not infer a working run or deployment from an empty console or documentation.
 | Documented River behavior | Faraday implementation target | Current gap |
 | --- | --- | --- |
 | Shared runs, checkpoints, deployments, usage and spend ([operations](https://docs.river.ai/guides/operations/)) | One run page linking data, training progress, saved weights, evaluation and endpoint | AWS GPU qualification and provider billing reconciliation |
-| Loss, reward and evaluation metrics associated with their training step ([metrics](https://docs.river.ai/guides/metrics/)) | Show measured progress and compare the exact evaluated artifact; hide unavailable charts | Persistent live training metrics |
+| Loss, reward and evaluation metrics associated with their training step ([metrics](https://docs.river.ai/guides/metrics/)) | [Persistent optimizer history](training-metrics.md), live charts and downloads; held-out evaluation stays separate | AWS GPU worker qualification |
 | Separate resumable training and inference checkpoints ([checkpoints](https://docs.river.ai/guides/checkpoints/)) | Clearly label downloadable model weights; only offer Resume when optimizer and training state are retained | Current exports contain weights, not resumable optimizer state |
-| Checkpoint deployment with a serving lifetime separate from training ([deployments](https://docs.river.ai/guides/deployments/)) | Evaluate exact saved weights, then deploy with a separate serving budget and stop control | Production placement qualification, aliases and rollback |
+| Checkpoint deployment with a serving lifetime separate from training ([deployments](https://docs.river.ai/guides/deployments/)) | Evaluate exact saved weights, then deploy with a separate serving budget and stop control | Production placement qualification |
 
 Use a short customer flow: **Data → Train → Evaluate → Deploy**. Start with data,
 model, method and budget; infrastructure settings belong in operator configuration.

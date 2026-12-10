@@ -21,6 +21,7 @@ from .environment_runtime import (
 from .model_snapshot import inspect_model
 from .reward_artifact import verify_reward, write_manifest
 from .training_artifact import TrainingBinding, binding_for, finalize
+from .training_metrics import MAX_POINTS, MetricsWriter, trainer_callback
 from .workflow_training import (
     NoRewardSignalError,
     WorkflowRewardSignal,
@@ -212,7 +213,9 @@ def train(config: dict) -> dict:
         max_length=config["max_length"],
         report_to="none",
         save_strategy="no",
-        logging_strategy="no",
+        logging_strategy="steps",
+        logging_steps=math.ceil(config["max_steps"] / MAX_POINTS),
+        logging_nan_inf_filter=False,
         disable_tqdm=True,
         seed=42,
         data_seed=42,
@@ -321,6 +324,7 @@ def train(config: dict) -> dict:
             reward_processing_classes=reward_tokenizer,
             peft_config=adapter,
         )
+    trainer.add_callback(trainer_callback(MetricsWriter(output, config, binding)))
     result = trainer.train()
     if result.global_step < 1 or not math.isfinite(result.training_loss):
         raise ValueError("Training produced no valid optimization result; no model exported")

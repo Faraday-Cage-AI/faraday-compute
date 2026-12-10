@@ -247,3 +247,18 @@ footer { padding: 14px 24px; }
   .paired-result-table td, .paired-result-table td:last-child { padding: 4px 0; border: 0; text-align: left; white-space: normal; }
   .paired-result-table td[data-label]::before { content: attr(data-label); display: block; font-size: 10px; color: var(--muted); }
 }
+/* Measured optimizer history. Geometry follows the available dialog width. */
+.metric-toolbar,.metric-summary{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.metric-toolbar h3{margin:0;margin-right:auto}
+.metric-toolbar select{width:auto;max-width:210px}
+.metric-summary{margin-top:18px;justify-content:space-between}
+.metric-latest{font-size:28px;font-weight:600;letter-spacing:-.04em;margin:8px 0}
+.training-metric-chart{display:block;width:100%;height:auto;max-height:230px;margin:8px 0 14px}
+.training-metric-chart text{font:11px system-ui,sans-serif;fill:#747b8a;stroke:none}
+.training-metric-chart .metric-grid{stroke:#e8eaf0;stroke-width:1}
+.training-metric-chart polyline{stroke:#4056ba;stroke-width:2;fill:none}
+.training-metric-chart circle{fill:#4056ba;stroke:none;r:2}
+.training-metric-chart circle:hover{r:4}
+.metric-values{max-height:240px;overflow:auto;margin-top:12px}
+.metric-help{margin-top:16px}
+@media(max-width:600px){.metric-toolbar h3{flex-basis:100%}.metric-toolbar select{max-width:160px}.metric-summary{align-items:flex-start;flex-direction:column;gap:4px}.training-metric-chart{min-height:150px}}

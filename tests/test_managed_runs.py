@@ -326,6 +326,13 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(settings, rej
                 client, identifier, {"evaluation_failed"} if reject_quality else {"serving"}
             )
             assert run["progress"]["training"]["steps"] == 80
+            metrics = client.get(f"/v1/managed-runs/{identifier}/metrics").json()
+            assert metrics["state"] == "reported"
+            assert metrics["snapshot"]["steps"] == 80
+            assert metrics["snapshot"]["optimizer_finished"]
+            assert len(metrics["snapshot"]["points"]) == 80
+            assert run["progress"]["training_metrics"]["points"] == 80
+            assert run["progress"]["training_metrics"]["steps"] == 80
             assert run["progress"]["evaluation"]["gate_passed"] is not reject_quality
             assert run["progress"]["evaluation"]["total"] == 4
             manifest = client.get(f"/v1/managed-runs/{identifier}/artifact")
@@ -386,6 +393,10 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(settings, rej
             resumed.start()
             try:
                 assert client.get(f"/v1/managed-runs/{identifier}").json()["phase"] == "serving"
+                assert (
+                    client.get(f"/v1/managed-runs/{identifier}/metrics").json()["snapshot"]
+                    == metrics["snapshot"]
+                )
                 result = client.post(
                     "/v1/chat/completions",
                     json={

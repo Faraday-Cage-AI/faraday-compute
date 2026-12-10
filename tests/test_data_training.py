@@ -103,6 +103,13 @@ def test_real_trl_training_on_tiny_local_model(tmp_path, method):
         config.update(feedback_origin="synthetic", feedback_ref="local randomized CPU smoke test")
     config = authorize(config)
     report = train(config)
+    from faraday_compute.training_metrics import collect_metrics
+
+    metrics = collect_metrics(tmp_path / "output", config["artifact_binding"])
+    assert metrics["state"] == "reported"
+    assert metrics["snapshot"]["steps"] == 2 and metrics["snapshot"]["optimizer_finished"]
+    assert [p["step"] for p in metrics["snapshot"]["points"]] == [1, 2]
+    assert all("loss" in p["values"] for p in metrics["snapshot"]["points"])
     assert report["steps"] == 2 and math.isfinite(report["training_loss"])
     assert report["base_model_sha256"] == config["base_model_sha256"]
     assert (tmp_path / "output/merged/config.json").exists()
@@ -154,6 +161,10 @@ def test_real_trl_training_on_tiny_local_model(tmp_path, method):
         }
         rl_config = authorize(rl_config)
         rl_report = train(rl_config)
+        rl_metrics = collect_metrics(tmp_path / "rl-output", rl_config["artifact_binding"])
+        assert rl_metrics["snapshot"]["steps"] == 2
+        assert rl_metrics["snapshot"]["optimizer_finished"]
+        assert all("reward" in p["values"] for p in rl_metrics["snapshot"]["points"])
         assert rl_report["steps"] == 2 and math.isfinite(rl_report["training_loss"])
         assert rl_report["learning_kind"] == "synthetic_reward_rl"
         assert (tmp_path / "rl-output/merged/model.safetensors").exists()

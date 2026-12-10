@@ -17,6 +17,7 @@ from .managed_store import TERMINAL
 from .source_data import encode, sha
 from .store import Conflict
 from .trained_serving import ServingLimits, validate_token
+from .training_metrics import collect_metrics
 
 
 class ManagedController:
@@ -141,12 +142,26 @@ class ManagedController:
             self._wake.wait(self.interval)
             self._wake.clear()
 
+    def capture_metrics(self, run):
+        binding = run["result"].get("training_input", {}).get("binding")
+        if not binding:
+            return run
+        previous = run["result"].get("training_metrics")
+        record = collect_metrics(self.runs.files.folder(run["id"]) / "output", binding, previous)
+        if record is not None and record != previous:
+            return self.save(
+                run["id"], result={"training_metrics": record}, actor="training-metrics"
+            )
+        return run
+
     def tick(self, identifier):
         try:
             run = self.journal.get(identifier)
             if run["phase"] in TERMINAL:
                 return
             self.runs.profile_matches(run)
+            if run["phase"] in {"training", "verifying", "stopping", "attention"}:
+                run = self.capture_metrics(run)
             if run["stop_requested"] and run["phase"] != "stopping":
                 self.stopping(identifier, "Stopped by request", "stopped")
                 run = self.journal.get(identifier)
@@ -154,6 +169,7 @@ class ManagedController:
                 return
             if run["phase"] == "stopping":
                 if self.cleanup(run):
+                    self.capture_metrics(run)
                     self.save(
                         identifier,
                         phase=run["result"]["final_phase"],

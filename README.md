@@ -294,7 +294,7 @@ uv run --extra training pytest -q
 
 - [Architecture and state boundaries](docs/architecture.md)
 - [Company learning and model portability](docs/company-learning.md)
-- [Training](docs/training.md) · [Stage training inputs](docs/training-inputs.md) · [Evaluations](docs/evaluations.md)
+- [Training](docs/training.md) · [Training metrics](docs/training-metrics.md) · [Stage training inputs](docs/training-inputs.md) · [Evaluations](docs/evaluations.md)
 - [Cluster setup](docs/customer-cluster.md) · [Security](SECURITY.md)
 - [Roadmap](docs/roadmap.md) · [Contributing](CONTRIBUTING.md)
 

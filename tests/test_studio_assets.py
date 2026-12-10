@@ -42,6 +42,7 @@ def test_every_bundled_asset_uses_its_content_version(settings):
             "trace-credentials.js",
             "training-drafts.js",
             "managed-runs.js",
+            "managed-metrics.js",
             "managed-run-form.js",
             "model-inventory.js",
             "api-examples.js",
