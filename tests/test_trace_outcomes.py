@@ -383,8 +383,10 @@ def test_validation_capacity_integrity_and_transaction_failure(inbox, settings, 
     assert service.get(parent["id"])["outcomes"]["items"] == []
 
 
-def test_trace_and_outcomes_share_quota_and_duplicate_is_free(inbox):
+def test_trace_and_outcomes_share_quota_and_duplicate_is_free(inbox, monkeypatch):
     service, data, _ = inbox
+    quota_time = datetime.now(UTC)
+    monkeypatch.setattr("faraday_compute.trace_credentials.now", lambda: quota_time.isoformat())
     key = credential(service, data, max_records=3, records_per_minute=2)
     data.trace_id = uuid4()
     parent = service.record(data, "producer", key["id"])
@@ -396,8 +398,9 @@ def test_trace_and_outcomes_share_quota_and_duplicate_is_free(inbox):
         service.outcomes.record(observation(data), "producer", key["id"])
     assert limited.value.status == 429
     assert len(service.get(parent["id"])["outcomes"]["items"]) == 1
-    with service.store.connection() as db:
-        db.execute("UPDATE trace_credentials SET window='' WHERE id=?", (key["id"],))
+    # Advance the quota clock explicitly so crossing a real minute cannot bypass
+    # the rejection above. Exercise the actual reset without editing stored usage.
+    quota_time += timedelta(minutes=1)
     service.outcomes.record(observation(data), "producer", key["id"])
     assert service.credentials.get(key["id"])["used"] == 3
     assert service.outcomes.record(event, "producer", key["id"]) == receipt
