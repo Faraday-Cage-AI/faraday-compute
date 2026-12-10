@@ -8,13 +8,16 @@ def test_every_page_waits_for_a_workspace_and_saved_environments_come_first():
     studio = Path("src/faraday_compute/studio/studio.js").read_text()
     source = Path("src/faraday_compute/studio/studio-session.js").read_text()
     source += Path("src/faraday_compute/studio/environments.js").read_text()
+    source += Path("src/faraday_compute/studio/console-lists.js").read_text()
+    source += studio[studio.index("function filtered(") : studio.index("function planTable(")]
     source += studio[studio.index("function render()") : studio.index("async function refresh()")]
     source += studio[studio.index("function heading(") : studio.index("function date(")]
     script = r"""
 const assert=require('node:assert/strict');
 const names=Object.fromEntries(['overview','data','environments','traces','training','evals',
  'models','inference','reviews','deployment','developer'].map(p=>[p,p]));
-const state={page:'environments',workspace:null,corrections:[],checkingSession:false,
+const state={consoleLists:newConsoleLists(),filter:'',page:'environments',
+ workspace:null,corrections:[],checkingSession:false,
  sessionIssue:'Your company session ended.',connectionIssue:'',session:null,
  environments:{items:[],errors:[]},environmentReports:[]};
 const elements={},$=s=>elements[s]||={};
@@ -48,7 +51,7 @@ state.session={email:'operator@example.com'};
 state.environments.items=[{id:'a'.repeat(64),name:'private-example',evidence_kind:'synthetic',
  counts:{train:32,dev:12,test:16},tool_names:['erp.lookup']}];
 render();const html=$('#main').innerHTML;
-assert.match(html,/private-example/);assert.match(html,/Open environment/);
+assert.match(html,/private-example/);assert.match(html,/data-action="env-open"/);
 assert.ok(html.indexOf('private-example')<html.indexOf('class="env-help"'));
 assert.doesNotMatch(html,/POST-TRAINING|env-intro|class="stats"|Continue with company sign-in/);
 assert.match(html,/<details class="env-help">/);assert.doesNotMatch(html,/<details[^>]* open/);

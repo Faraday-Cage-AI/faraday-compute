@@ -61,6 +61,25 @@ footer { padding: 14px 24px; }
 .training-header .console-tabs { border: 0; margin: 0; gap: 24px; }
 .training-header .console-tabs button { display: flex; align-items: center; gap: 8px; padding: 12px 0 15px; margin-bottom: -1px; }
 .training-header .primary { margin-top: 1px; }
+.console-list-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; border-bottom: 1px solid var(--border); margin: -6px 0 22px; }
+.console-list-header .console-tabs { min-width: 0; border: 0; margin: 0; gap: 24px; overflow-x: auto; }
+.console-list-header .console-tabs button { display: flex; align-items: center; gap: 8px; flex-shrink: 0; padding: 12px 0 15px; margin-bottom: -1px; }
+.console-list-header > .button-row { flex-shrink: 0; align-items: center; padding-bottom: 10px; }
+.console-list-header .console-menu > summary { padding: 9px 12px; }
+.console-list-header .console-menu > div { right: 0; left: auto; }
+.console-record-table td { font-size: 12px; font-variant-numeric: tabular-nums; }
+.console-record-table td:first-child { min-width: 160px; }
+.console-record-table .record-actions { white-space: nowrap; }
+.environment-table td[data-label="Tools"] { max-width: 260px; overflow-wrap: anywhere; }
+.console-tools { margin: 24px 0 0; border: 0; border-top: 1px solid var(--border); padding: 18px 0 0; }
+.console-tools > summary { color: var(--muted); font-size: 12px; cursor: pointer; }
+.console-tools > .panel { margin: 18px 0; }
+.console-choices { display: grid; gap: 10px; margin-top: 14px; }
+.console-choice { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; padding: 16px; text-align: left; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
+.console-choice:hover { border-color: var(--accent); background: #f8f9fc; }
+.console-choice strong { display: block; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.console-choice small { display: block; margin-top: 6px; color: var(--muted); }
+.console-choice svg { width: 18px; height: 18px; flex-shrink: 0; }
 .tab-count { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; padding: 1px 5px; background: #f2f3f6; border-radius: 4px; font-size: 10px; font-weight: 500; color: var(--muted); }
 .console-tabs [aria-pressed="true"] .tab-count { background: var(--accent-soft); color: var(--accent); }
 #filtered-table > .empty { padding: 62px 20px 70px; }
@@ -160,6 +179,8 @@ footer { padding: 14px 24px; }
   .top-actions { gap: 6px; }
   .run-list-meta { margin-left: 0; }
   .inference-catalog-grid { grid-template-columns: 1fr; }
+  .console-list-header { flex-wrap: wrap; gap: 8px; }
+  .console-list-header > .button-row { margin-left: auto; }
 }
 @media (max-width: 680px) {
   #action-form[data-workflow-cost] #action-fields { grid-template-columns: minmax(0, 1fr); }
@@ -175,6 +196,20 @@ footer { padding: 14px 24px; }
   .training-header { gap: 12px; }
   .training-header .console-tabs { gap: 16px; }
   .training-header .primary { padding: 8px 10px; }
+  .console-list-header { flex-direction: column; align-items: stretch; gap: 14px; padding-bottom: 14px; }
+  .console-list-header .console-tabs { width: 100%; gap: 12px; }
+  .console-list-header .console-tabs button { font-size: 12px; padding: 10px 0; gap: 5px; }
+  .console-list-header .tab-count { min-width: 18px; padding: 1px 3px; }
+  .console-list-header > .button-row { justify-content: flex-end; padding: 0; margin: 0; }
+  .console-list-header > .button-row button { padding: 9px 12px; font-size: 12px; }
+  .console-record-table, .console-record-table tbody { display: block; min-width: 0; }
+  .console-record-table thead { display: none; }
+  .console-record-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 12px; padding: 16px; border-bottom: 1px solid var(--border); }
+  .console-record-table tr:last-child { border: 0; }
+  .console-record-table td { display: block; padding: 0; border: 0; min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+  .console-record-table td:first-child, .console-record-table .record-actions, .environment-table td[data-label="Tools"] { grid-column: 1 / -1; min-width: 0; max-width: none; }
+  .console-record-table td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); font-size: 10px; margin-bottom: 6px; }
+  .console-record-table .record-actions { text-align: right; }
   #filtered-table > .empty { padding: 44px 12px; }
   .catalog-toolbar { gap: 8px; }
   .catalog-toolbar .filter-input { min-width: 0; flex: 1; }
