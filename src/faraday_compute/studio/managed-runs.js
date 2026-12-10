@@ -130,7 +130,7 @@ async function refreshManagedRuns() {
 function managedRunMessage(r) {
   if (r.stop_requested && managedActive(r)) return "Stop requested. Waiting for worker cleanup; compute holds remain until charges are confirmed.";
   return ({queued: "Waiting for a worker.", staging: "Checking permissions and preparing the training partition.",
-    training: "The optimizer is running. Measured results appear when training finishes.",
+    training: "The optimizer is running. Follow its recorded steps and metrics below.",
     verifying: "Verifying the exported model and adapter.", candidate: "Starting the model privately for evaluation.",
     evaluating: "Testing held-out examples before enabling inference.", serving: "Evaluation passed. Your model is accepting requests.",
     evaluation_failed: "The model missed the quality threshold. Weights are available; inference was not enabled.",
@@ -146,7 +146,7 @@ function managedProgressHTML(r) {
   const isServing = r.phase === "serving" && !r.stop_requested;
   return `<div class="managed-status">${managedBadge(r)}<span class="hint">${esc(timestamp(r.updated_at))}</span></div><p>${esc(managedRunMessage(r))}</p>` +
     (p.reason ? `<p class="alert-box">${esc(p.reason)}</p>` : "") +
-    `<div class="managed-stages">${[["Training", t ? `${t.steps} steps` : "Awaiting result", !!t], ["Weights", p.artifact ? "Verified export" : "Awaiting export", !!p.artifact], ["Evaluation", ev ? `${ev.passed} / ${ev.total} passed` : r.request.recipe.method === "reward" ? "Not a chat model" : "Awaiting result", !!ev?.gate_passed], ["Inference", isServing ? "Serving" : "Not serving", isServing]].map(([label, value, done]) => `<div class="${done ? "complete" : ""}"><small>${label}</small><strong>${esc(value)}</strong></div>`).join("")}</div>` +
+    `<div class="managed-stages">${[["Training", t ? `${t.steps} steps` : Number.isInteger(p.training_metrics?.steps) ? `${p.training_metrics.steps} steps reported` : "Awaiting result", !!t], ["Weights", p.artifact ? "Verified export" : "Awaiting export", !!p.artifact], ["Evaluation", ev ? `${ev.passed} / ${ev.total} passed` : r.request.recipe.method === "reward" ? "Not a chat model" : "Awaiting result", !!ev?.gate_passed], ["Inference", isServing ? "Serving" : "Not serving", isServing]].map(([label, value, done]) => `<div class="${done ? "complete" : ""}"><small>${label}</small><strong>${esc(value)}</strong></div>`).join("")}</div>` +
     `<div class="button-row">${isServing ? button("Try model", "managed-inference", `data-id="${r.id}"`, "primary") : ""}${p.artifact ? button("Model files", "managed-files", `data-id="${r.id}"`) : ""}${button("Activity", "managed-events", `data-id="${r.id}"`)}${managedActive(r) ? button(r.stop_requested ? "Stopping…" : "Stop run", "managed-stop", `data-id="${r.id}" ${r.stop_requested ? "disabled" : ""}`, "text-button") : ""}</div>` +
     (ev ? `<section class="managed-evaluation"><h3>Evaluation</h3>${kv([["Score", `${(ev.score * 100).toFixed(1)}%`], ["Required", `${(ev.min_score * 100).toFixed(1)}%`], ["Metric", esc(labelStatus(ev.metric))], ["Cases / errors", `${esc(ev.total)} / ${esc(ev.errors)}`]])}</section>` : "") +
     (t ? `<p class="hint">${esc(t.steps)} optimizer steps · Loss ${Number(t.training_loss).toPrecision(4)}${t.learning_kind ? ` · ${esc(labelStatus(t.learning_kind))}` : ""}</p>` : "") +
@@ -162,8 +162,9 @@ async function inspectManagedRun(id) {
   upsertManagedRun(r);
   state.selected = {type: "managed-run", id: r.id, record: r};
   showDetail(r.request.name, `${r.request.model} · ${managedMethods[r.request.recipe.method] || r.request.recipe.method}`,
-    `<div id="managed-run-progress">${managedProgressHTML(r)}</div><p id="managed-live-status" class="hint" role="status"></p><div id="managed-run-files"></div><div id="managed-run-events"></div><details class="detail-section"><summary>Compute and request details</summary><div id="managed-run-compute">${managedComputeHTML(r)}</div>${rawDetails(r.request, "Run configuration")}<p class="mono">${esc(r.id)}</p></details>`);
+    `<div id="managed-run-progress">${managedProgressHTML(r)}</div><section id="managed-metrics" class="detail-section"></section><p id="managed-live-status" class="hint" role="status"></p><div id="managed-run-files"></div><div id="managed-run-events"></div><details class="detail-section"><summary>Compute and request details</summary><div id="managed-run-compute">${managedComputeHTML(r)}</div>${rawDetails(r.request, "Run configuration")}<p class="mono">${esc(r.id)}</p></details>`);
   syncManagedPolling();
+  await beginManagedMetrics(r);
 }
 function stopManagedPolling() {
   if (managedPoll) clearTimeout(managedPoll.timer);
@@ -199,6 +200,7 @@ async function pollManagedRuns(view) {
           $("#managed-run-compute").innerHTML = managedComputeHTML(run);
         }
       }
+      await refreshManagedMetrics(run);
     } else {
       const next = await readManagedState();
       if (!managedViewCurrent(view)) return;
@@ -319,6 +321,7 @@ async function managedRunAction(action, b) {
     $("#table-filter").value = "";
     paintManagedList(); return;
   }
+  if (action === "managed-metrics-download") return downloadManagedMetrics(b.dataset.id);
   if (action === "managed-open") return inspectManagedRun(b.dataset.id);
   if (action === "managed-recover") return recoverManagedRun();
   if (action === "managed-retry") {
@@ -350,7 +353,7 @@ async function managedRunAction(action, b) {
   if (action === "managed-events") {
     const events = await api(`/v1/managed-runs/${id}/events`);
     if (epoch !== state.epoch || state.selected?.type !== "managed-run" || state.selected.id !== id || !$("#detail-dialog").open) return;
-    $("#managed-run-events").innerHTML = `<section class="detail-section"><h3>Recorded activity</h3><ol class="managed-events">${events.slice(-30).reverse().map(e => `<li><strong>${esc(labelStatus(e.detail.phase || e.action))}</strong><small>${esc(timestamp(e.at))}</small></li>`).join("")}</ol></section>`;
+    $("#managed-run-events").innerHTML = `<section class="detail-section"><h3>Recorded activity</h3><ol class="managed-events">${events.filter(e => e.actor !== "training-metrics").slice(-30).reverse().map(e => `<li><strong>${esc(labelStatus(e.detail.phase || e.action))}</strong><small>${esc(timestamp(e.at))}</small></li>`).join("")}</ol></section>`;
   }
   if (action === "managed-inference") {
     // Use the same current source, lease and budget checks as the Models page.

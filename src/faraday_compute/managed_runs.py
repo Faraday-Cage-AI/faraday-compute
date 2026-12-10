@@ -12,6 +12,7 @@ from .source_data import encode, sha
 from .store import Conflict, Store
 from .training_draft_models import TrainingDraftSpec
 from .training_drafts import TrainingDrafts
+from .training_metrics import metrics_summary
 
 
 class ManagedRuns:
@@ -120,6 +121,11 @@ class ManagedRuns:
                 )
                 if k in result
             }
+            | (
+                {"training_metrics": metrics_summary(result["training_metrics"])}
+                if "training_metrics" in result
+                else {}
+            )
         }
 
     def submit(self, request: ManagedRunCreate, actor):
@@ -179,6 +185,15 @@ class ManagedRuns:
 
     def get(self, identifier):
         return self.public(self.journal.get(identifier))
+
+    def metrics(self, identifier):
+        run = self.journal.get(identifier)
+        return {
+            "run_id": run["id"],
+            "run_revision": run["revision"],
+            "phase": run["phase"],
+            **run["result"].get("training_metrics", {"state": "not_reported"}),
+        }
 
     def artifact(self, identifier):
         return self.export(identifier)[0]

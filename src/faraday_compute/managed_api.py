@@ -53,6 +53,10 @@ def managed_router(runs):
     def events(identifier: UUID):
         return call(runs.events, identifier.hex)
 
+    @router.get("/{identifier}/metrics")
+    def metrics(identifier: UUID):
+        return call(runs.metrics, identifier.hex)
+
     @router.get("/{identifier}/artifact")
     def artifact(identifier: UUID):
         return call(runs.artifact, identifier.hex)

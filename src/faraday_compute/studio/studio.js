@@ -903,7 +903,7 @@ async function inspectReport(id) {
 }
 function field(f) {
   const value = f.value ?? "",
-    attrs = `name="${esc(f.name)}" ${f.required ? "required" : ""} ${f.readonly ? "readonly" : ""}`;
+    attrs = `name="${esc(f.name)}" aria-label="${esc(f.label)}" ${f.required ? "required" : ""} ${f.readonly ? "readonly" : ""}`;
   let input;
   if (f.type === "checkbox")
     return `<label class="check-label"><input type="checkbox" ${attrs} ${value ? "checked" : ""} />${esc(f.label)}</label>`;

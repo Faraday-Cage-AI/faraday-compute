@@ -7,6 +7,7 @@ from pathlib import Path
 def run(script):
     folder = Path("src/faraday_compute/studio")
     source = (folder / "managed-runs.js").read_text()
+    source += (folder / "managed-metrics.js").read_text()
     source += (folder / "managed-run-form.js").read_text()
     source += (folder / "model-inventory.js").read_text()
     prelude = r"""
@@ -16,6 +17,7 @@ const state={epoch:1,workspace:{},page:'training',managed:newManagedState(),sele
 const elements={},$=s=>elements[s]||={innerHTML:'',textContent:'',open:false,dataset:{},
  focus(){this.focused=true;}};
 const document={hidden:false,addEventListener(){},querySelectorAll:()=>[],querySelector:()=>null};
+const window={addEventListener(){}};
 const timers=new Map();let timerId=0,online=true,reads=[],writes=[],saved=[];
 const setTimeout=(fn,ms)=>{timers.set(++timerId,fn);return timerId;};
 const clearTimeout=id=>timers.delete(id);
