@@ -101,8 +101,10 @@ a.plans.items=[{id:'plan',name:'draft',method:'sft_env',status:'submitted',draft
 a.drafts.truncated=true;
 const html=environmentWorkflow(e,a);
 assert.match(html,/1 \/ 5 tasks passed · 2 evaluated/);assert.match(html,/awaiting charge review/);
-assert.match(html,/Provider bill not verified/);assert.match(html,/Saved plan state/);
+assert.match(html,/Provider bill not verified/);assert.match(html,/submitted/);
 assert.match(html,/latest 50 learning drafts/);assert.doesNotMatch(html,/<script>/);
 assert.match(html,/Resume draft/);assert.match(html,/Review job plan/);
-assert.match(html,/training, model export and serving still need verification/);
+assert.match(html,/Training compute<\/h3><p>Not configured/);
+a.compute.cluster_configured=true;
+assert.match(environmentWorkflow(e,a),/Configured · readiness not checked/);
 """)

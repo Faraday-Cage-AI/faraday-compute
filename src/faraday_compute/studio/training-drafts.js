@@ -24,8 +24,8 @@ function trainingDraftTable() {
     (records.length
       ? `<div class="table-wrap"><table><thead><tr><th>Learning draft</th><th>Method & model</th><th>Next step</th><th></th></tr></thead><tbody>${records.map((d) => `<tr><td><button class="row-button" data-action="training-draft-open" data-id="${d.id}">${esc(d.spec.name)}</button><small>Revision ${d.revision} · saved ${esc(date(d.updated_at))}</small></td><td>${esc(trainingOptions[d.spec.method].short)}<small>${esc(d.spec.model_choice || "Model can be chosen later")}</small></td><td>${esc(d.missing[0] || (d.plan_id ? "Review job plan" : "Connect compute when ready"))}</td><td>${button("Resume", "training-draft-open", `data-id="${d.id}"`, "text-button")}</td></tr>`).join("")}</tbody></table></div>`
       : empty(
-          state.filter ? "No matching drafts" : "Start with a learning draft",
-          "Choose what to teach and save your choices. Data, models and compute can be added as you go.",
+          state.filter ? "No matching drafts" : "No learning drafts yet",
+          "",
           button("New learning draft", "training-draft-new"),
           "training",
         ))
@@ -74,7 +74,7 @@ function learningDraftForm(method = "sft", datasetId = "", previous = null) {
     previous ? "Edit learning draft" : "New learning draft",
     previous?.plan_id
       ? "Save a new revision. The existing job plan and its approval stay unchanged."
-      : "Save your choices now. You can choose a model, connect compute and review a budget later.",
+      : "Choose a method and data. Add a model and compute when ready.",
     [
       {
         ...slugField("name", "Draft name", spec.name),
@@ -110,7 +110,7 @@ function learningDraftForm(method = "sft", datasetId = "", previous = null) {
         value: spec.model_choice || "",
         maxLength: 300,
         placeholder: "Choose later, or enter a model and revision",
-        hint: "A planning note. Confirm the mounted model weights before running a job.",
+        hint: "Select exact model weights before running.",
       },
       {
         name: "max_steps",
@@ -148,7 +148,7 @@ function learningDraftForm(method = "sft", datasetId = "", previous = null) {
         if (epoch !== state.epoch) return;
         navigate("training");
         await inspectLearningDraft(saved.id);
-        notify("Learning draft saved. Come back when you are ready.");
+        notify("Learning draft saved.");
       } catch (error) {
         if (epoch === state.epoch && $("#learning-draft-result"))
           $("#learning-draft-result").innerHTML =
@@ -193,11 +193,10 @@ async function inspectLearningDraft(id) {
   showDetail(
     d.spec.name,
     "Learning draft",
-    `<div class="button-row">${data?.kind === "environments" ? button("Back to workflow", "env-open", `data-id="${esc(data.id)}"`, "text-button") : ""}${badge("Saved", "good")}${badge(`Revision ${d.revision}`)}${data ? badge(data.evidence_kind) : ""}</div><p class="muted">Saved in this workspace. Saving a learning draft does not start training.</p>` +
-      `<div class="learning-progress"><div><small>01 · Reviewed data</small><strong>${esc(data?.name || "Choose later")}</strong><span>${data ? `${data.counts.train} train · ${data.counts.dev} dev · ${data.counts.test} test` : "Add examples when ready"}</span></div><div><small>02 · Model & method</small><strong>${esc(trainingOptions[d.spec.method].short)}</strong><span>${esc(d.spec.model_choice || "Model can be chosen later")}</span></div><div><small>03 · Compute</small><strong>${d.plan_id ? "Job plan saved" : "Connect later"}</strong><span>${d.plan_id ? "Open the job for its approval and execution status" : "Add a compute setup and budget when ready"}</span></div></div>` +
-      `${d.missing.length ? `<div class="alert-box"><strong>Before connecting compute</strong><ul>${d.missing.map((m) => `<li>${esc(m)}</li>`).join("")}</ul></div>` : '<p class="hint">Local data hashes checked. Your model choice is a planning note; verify model identity and staged files before running.</p>'}` +
+    `<div class="button-row">${data?.kind === "environments" ? button("Back to workflow", "env-open", `data-id="${esc(data.id)}"`, "text-button") : ""}${badge("Saved draft", "good")}${badge(`Revision ${d.revision}`)}${data ? badge(data.evidence_kind) : ""}</div>` +
+      `<div class="learning-progress"><div><small>Reviewed data</small><strong>${esc(data?.name || "Not selected")}</strong>${data ? `<span>${data.counts.train} train · ${data.counts.dev} dev · ${data.counts.test} test</span>` : ""}</div><div><small>Model & method</small><strong>${esc(trainingOptions[d.spec.method].short)}</strong><span>${esc(d.spec.model_choice || "No model selected")}</span></div><div><small>Compute</small><strong>${d.plan_id ? "Job plan saved" : "Not configured"}</strong>${d.plan_id ? "<span>Open the plan to check execution status</span>" : ""}</div></div>` +
+      `${d.missing.length ? `<div class="alert-box"><strong>Next step</strong><ul>${d.missing.map((m) => `<li>${esc(m)}</li>`).join("")}</ul></div>` : ""}` +
       `<div class="detail-actions">${button("Edit choices", "training-draft-edit", `data-id="${id}"`)}${d.plan_id ? button("Review job plan", "plan", `data-id="${d.plan_id}"`, "primary") : button("Connect compute", "training-draft-compute", `data-id="${id}" ${d.ready_for_setup ? "" : "disabled"}`, "primary")}${data?.kind === "environments" ? button("Compare models first", "env-compare", `data-id="${data.id}"`) : ""}</div>` +
-      `<p class="hint">You can stop after comparing existing models if training adds no value. Budgets and cluster approval are required before any training submission.</p>` +
       `${
         data
           ? `<details><summary>Data version and approvals</summary>${kv([
@@ -230,9 +229,9 @@ async function trainingDraftAction(action, b) {
     if (!d.ready_for_setup) return inspectLearningDraft(d.id);
     if (!state.workspace.cluster_configured) {
       showDetail(
-        "Connect compute when ready",
+        "Set up training compute",
         "Learning draft saved",
-        `<p>Your choices for <strong>${esc(d.spec.name)}</strong> are saved. The operator has no target cluster configured yet.</p><p>Use Deployment to check the cluster connection and save a reusable compute setup. Then return to this draft to choose its image, staged model, storage and compute budget.</p><div class="button-row">${button("Open deployment", "page", 'data-id="deployment"', "primary")}${button("Back to draft", "training-draft-open", `data-id="${d.id}"`)}</div>`,
+        `<p>No training cluster is configured. Add a compute setup in Deployment to continue.</p><div class="button-row">${button("Open deployment", "page", 'data-id="deployment"', "primary")}${button("Back to draft", "training-draft-open", `data-id="${d.id}"`)}</div>`,
       );
       return;
     }
