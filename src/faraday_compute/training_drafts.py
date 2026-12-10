@@ -47,10 +47,11 @@ class TrainingDrafts:
                 );
             """)
 
-    def _source(self, spec, db=None):
+    def _source(self, spec, db=None, *, verify_files=True):
         if spec.source is None:
             return None
-        manifest = self.artifacts.load(spec.source.kind, spec.source.id)
+        read = self.artifacts.load if verify_files else self.artifacts.metadata
+        manifest = read(spec.source.kind, spec.source.id)
         self.eligibility.require(manifest, db)
         policies = (
             [manifest["policy"]]

@@ -19,6 +19,7 @@ const state={page:'environments',workspace:null,corrections:[],checkingSession:f
  environments:{items:[],errors:[]},environmentReports:[]};
 const elements={},$=s=>elements[s]||={};
 const document={querySelectorAll:()=>[]},syncTraceWatch=()=>{},syncManagedPolling=()=>{},art=()=>[];
+const syncModelInventory=()=>{},modelInventoryPage=()=>unexpected();
 const esc=String,short=s=>s.slice(0,10),badge=String,icon=()=>'<svg></svg>';
 const connected=()=>Boolean(state.session);
 const button=(label,action,attrs='',kind='')=>

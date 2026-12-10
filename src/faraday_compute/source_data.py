@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import os
 import re
 import shutil
+import stat
 import tempfile
 from pathlib import Path
 
@@ -58,14 +60,23 @@ class SourceStore:
             raise ValueError("Use a valid artifact kind and SHA-256 identifier")
         return self.directory / kind / identifier
 
-    def load(self, kind: str, identifier: str) -> dict:
+    def metadata(self, kind: str, identifier: str) -> dict:
+        """Verify manifest identity only. Payload bytes still require load() before use."""
         folder = self._folder(kind, identifier)
         if folder.is_symlink():
             raise ValueError("Artifact directories cannot be symbolic links")
         path = folder / "manifest.json"
-        if path.is_symlink() or path.stat().st_size > 1024 * 1024:
+        if path.is_symlink():
             raise ValueError("Invalid artifact manifest")
-        manifest = strict_json(path.read_text())
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 1024 * 1024:
+                raise ValueError("Invalid artifact manifest")
+            content = stream.read(1024 * 1024 + 1)
+        if len(content) > 1024 * 1024:
+            raise ValueError("Invalid artifact manifest")
+        manifest = strict_json(content.decode("utf-8"))
         if not isinstance(manifest, dict):
             raise ValueError("Invalid artifact manifest")
         payload = {key: value for key, value in manifest.items() if key != "id"}
@@ -79,8 +90,13 @@ class SourceStore:
         files = manifest.get("files")
         if not isinstance(files, dict) or not files or not set(files) <= PACKAGE_FILES:
             raise ValueError("Invalid artifact file inventory")
+        return manifest
+
+    def load(self, kind: str, identifier: str) -> dict:
+        manifest = self.metadata(kind, identifier)
+        folder = self._folder(kind, identifier)
         total = 0
-        for name, expected in files.items():
+        for name, expected in manifest["files"].items():
             file = folder / name
             if file.is_symlink():
                 raise ValueError("Artifact files cannot be symbolic links")

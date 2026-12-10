@@ -10,6 +10,7 @@ def run(script):
     source += Path("src/faraday_compute/studio/inference-stream.js").read_text()
     source += Path("src/faraday_compute/studio/trace-live.js").read_text()
     source += Path("src/faraday_compute/studio/managed-runs.js").read_text()
+    source += Path("src/faraday_compute/studio/model-inventory.js").read_text()
     traces = Path("src/faraday_compute/studio/traces.js").read_text()
     source += traces[
         traces.index("async function refreshTraceData(") : traces.index("function traceTable(")

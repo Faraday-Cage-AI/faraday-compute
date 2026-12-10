@@ -222,16 +222,16 @@ async function recoverManagedRun() {
   await inspectManagedRun(run.id);
 }
 async function managedFiles(id) {
-  const epoch = state.epoch;
+  const epoch = state.epoch, view = state.selected;
   const manifest = await api(`/v1/managed-runs/${id}/artifact`);
-  if (epoch !== state.epoch || state.selected?.type !== "managed-run" || state.selected.id !== id || !$("#detail-dialog").open) return;
+  if (epoch !== state.epoch || state.selected !== view || !["managed-run", "trained-model"].includes(view?.type) || view.id !== id || !$("#detail-dialog").open) return;
   state.selected.manifest = manifest;
   const groups = [["Merged model", "merged", "model"], ["LoRA adapter", "adapter", "adapter"]];
   $("#managed-run-files").innerHTML = `<section class="detail-section"><h3>Model files</h3><p class="hint">Weights for inference or a new training run. Optimizer state is not included.</p>${groups.map(([label, prefix, key]) => `<h4>${label}</h4><div class="table-wrap"><table><thead><tr><th>File</th><th>Size</th><th></th></tr></thead><tbody>${Object.entries(manifest[key].files).map(([name, info]) => `<tr><td class="mono">${esc(name)}</td><td>${(info.bytes / 1048576).toFixed(2)} MB</td><td>${button(info.bytes > 32 * 1048576 ? "Download command" : "Download", "managed-download", `data-id="${id}" data-file="${esc(prefix + "/" + name)}"`, "text-button")}</td></tr>`).join("")}</tbody></table></div>`).join("")}${button("Download manifest", "managed-manifest", `data-id="${id}"`, "text-button")}<div id="managed-download-command"></div></section>`;
 }
 async function managedDownload(id, file) {
   const view = state.selected, epoch = state.epoch;
-  if (view?.type !== "managed-run" || view.id !== id || !view.manifest) return;
+  if (!["managed-run", "trained-model"].includes(view?.type) || view.id !== id || !view.manifest) return;
   const [prefix, ...parts] = file.split("/"), key = {merged: "model", adapter: "adapter"}[prefix];
   const info = key && view.manifest[key]?.files[parts.join("/")];
   if (!info) throw Error("File is not in the verified model manifest.");
@@ -283,7 +283,7 @@ async function managedRunAction(action, b) {
   if (action === "managed-download") return managedDownload(id, b.dataset.file);
   if (action === "managed-manifest") {
     const manifest = await api(`/v1/managed-runs/${id}/artifact`);
-    if (epoch !== state.epoch || state.selected?.type !== "managed-run" || state.selected.id !== id) return;
+    if (epoch !== state.epoch || !["managed-run", "trained-model"].includes(state.selected?.type) || state.selected.id !== id) return;
     return saveBlob(new Blob([json(manifest)], {type: "application/json"}), `${id}-manifest.json`);
   }
   if (action === "managed-events") {

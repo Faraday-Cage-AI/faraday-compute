@@ -430,3 +430,15 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(settings, rej
         finally:
             if identifier:
                 client.post(f"/v1/managed-runs/{identifier}/stop")
+    # Ownership survives a full application restart without active compute.
+    # These are real optimizer-produced weights, not the file-integrity fixture.
+    with TestClient(create_app(replace(settings, managed_profile=None))) as reopened:
+        reopened.headers["Authorization"] = "Bearer " + settings.token
+        inventory = reopened.get("/v1/trained-models").json()
+        model = next(item for item in inventory["items"] if item["id"] == identifier)
+        assert model["evaluation"]["gate_passed"]
+        assert model["access"]["allowed"] and not model["serving"]["available"]
+        retained = reopened.get(f"/v1/managed-runs/{identifier}/files/merged/model.safetensors")
+        assert retained.status_code == 200, retained.text
+        assert retained.content == exported.content
+        assert reopened.get("/v1/managed-runs/catalog").json()["available"] is False

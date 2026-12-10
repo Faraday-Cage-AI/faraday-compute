@@ -14,6 +14,7 @@ from .managed_models import ManagedProfile
 from .managed_readiness import check_managed_aws
 from .managed_runs import ManagedRuns
 from .managed_setup import ManagedAWSSetup, prepare_managed_aws
+from .model_inventory import ModelInventory
 
 managed = typer.Typer(help="Prepare managed compute, inspect runs and reconcile verified charges.")
 
@@ -78,6 +79,28 @@ def listing():
 @handled
 def show(identifier: UUID):
     output(ManagedRuns(Settings.from_env()).get(identifier.hex))
+
+
+@managed.command("models")
+@handled
+def models(
+    query: Annotated[str, typer.Option()] = "",
+    limit: Annotated[int, typer.Option(min=1, max=100)] = 50,
+    before: Annotated[int | None, typer.Option(min=1)] = None,
+):
+    """List saved models on this operator host; no active compute is required."""
+    output(
+        ModelInventory(ManagedRuns(Settings.from_env())).list(
+            query=query, limit=limit, before=before
+        )
+    )
+
+
+@managed.command("model")
+@handled
+def model(identifier: UUID):
+    """Inspect a saved model, its evaluation and current inference availability."""
+    output(ModelInventory(ManagedRuns(Settings.from_env())).get(identifier.hex))
 
 
 @managed.command()
