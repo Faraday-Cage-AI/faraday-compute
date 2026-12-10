@@ -1,5 +1,8 @@
 # Faraday Studio
 
+Final workflow comparisons support [frozen evaluation criteria](workflow-evaluation-rules.md).
+Open an environment's Evaluation rules, prepare a final test and set its criteria before running.
+
 Studio is the operator console bundled with the Python package. It uses the same plan, data and
 review stores as the CLI. No frontend build service, external fonts or analytics are required.
 Local script, stylesheet and logo URLs include content hashes computed when the operator starts.

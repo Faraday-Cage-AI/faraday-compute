@@ -153,6 +153,10 @@ class ComparisonRuns:
             if plan["blockers"]:
                 raise ComparisonAdmission(run_id, issues=plan["issues"])
             report = self.service.new_report(plan, run_id)
+            try:
+                self.service.evaluations.claim(plan, run_id, db)
+            except (ValueError, KeyError, FileNotFoundError) as error:
+                raise ComparisonAdmission(run_id, issues=preflight_issues(error)) from None
             report["status"] = "queued"
             body = {
                 "submitted_at": now(),

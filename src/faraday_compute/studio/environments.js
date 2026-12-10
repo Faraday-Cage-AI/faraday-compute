@@ -121,7 +121,7 @@ async function inspectEnvironment(id) {
   showDetail(
     e.spec.name,
     "Workflow environment",
-    `<div class="button-row">${badge(e.evidence_kind)}${badge("Group-separated")}</div>${environmentWorkflow(e, activity)}<details><summary>Data, tools and training files</summary>${sourcePermissionNote(e.source_eligibility)}${kv(info)}<div class="detail-actions">${button("Compare models", "env-compare", `data-id="${id}" ${disabled}`, "primary")}${button("Check recorded paths", "env-verify", `data-id="${id}" ${disabled}`)}</div><div id="environment-output" aria-live="polite"></div><div class="detail-section"><h3>Train on this workflow</h3><p class="muted">Start by teaching the recorded tool calls and final answers. Then compare the model before trying workflow RL. Both methods use only the training partition.</p><div class="button-row">${button("Teach this workflow", "new-plan", `data-kind="training" data-method="sft_env" data-dataset="${id}" ${disabled}`)}${button("Start workflow RL draft", "new-plan", `data-kind="training" data-method="grpo_env" data-dataset="${id}" ${disabled}`)}</div><p class="hint">Save your learning choices now. Connect compute and review a budget when ready. If RL produces no reward variation within a task, the run stops without exporting a model. Review the baseline or start with workflow SFT.</p></div><details><summary>Download training and eval files</summary>${Object.entries(
+    `<div class="button-row">${badge(e.evidence_kind)}${badge("Group-separated")}</div>${environmentWorkflow(e, activity)}<div class="detail-actions">${button("Evaluation rules", "env-rules-open", `data-id="${id}" ${disabled}`, "text-button")}</div><details><summary>Data, tools and training files</summary>${sourcePermissionNote(e.source_eligibility)}${kv(info)}<div class="detail-actions">${button("Compare models", "env-compare", `data-id="${id}" ${disabled}`, "primary")}${button("Check recorded paths", "env-verify", `data-id="${id}" ${disabled}`)}</div><div id="environment-output" aria-live="polite"></div><div class="detail-section"><h3>Train on this workflow</h3><p class="muted">Start by teaching the recorded tool calls and final answers. Then compare the model before trying workflow RL. Both methods use only the training partition.</p><div class="button-row">${button("Teach this workflow", "new-plan", `data-kind="training" data-method="sft_env" data-dataset="${id}" ${disabled}`)}${button("Start workflow RL draft", "new-plan", `data-kind="training" data-method="grpo_env" data-dataset="${id}" ${disabled}`)}</div><p class="hint">Save your learning choices now. Connect compute and review a budget when ready. If RL produces no reward variation within a task, the run stops without exporting a model. Review the baseline or start with workflow SFT.</p></div><details><summary>Download training and eval files</summary>${Object.entries(
       e.files,
     )
       .map(
@@ -353,7 +353,7 @@ function showEnvironmentPreview(id, plan) {
       ["Tool protocol", environmentProtocol(plan.spec.protocol)],
       ["Maximum model requests", plan.maximum_model_requests],
       ["Data origin", esc(plan.evidence_kind)],
-    ])}${environmentContracts(plan)}${comparisonCaptureSettings(plan)}<h3>Data goes to</h3>${destinations.map((e) => `<div class="file-row comparison-destination"><div><strong>${esc(e.config.name)} · ${esc(e.config.model)}</strong><small>${esc(e.config.base_url)}</small><p class="hint">${esc(e.config.data_policy_ref)}</p></div></div>`).join("")}<h3>Budget allowance</h3>${Object.entries(
+    ])}${workflowRulesPreview(plan)}${environmentContracts(plan)}${comparisonCaptureSettings(plan)}<h3>Data goes to</h3>${destinations.map((e) => `<div class="file-row comparison-destination"><div><strong>${esc(e.config.name)} · ${esc(e.config.model)}</strong><small>${esc(e.config.base_url)}</small><p class="hint">${esc(e.config.data_policy_ref)}</p></div></div>`).join("")}<h3>Budget allowance</h3>${Object.entries(
       plan.budgets,
     )
       .map(
@@ -362,7 +362,7 @@ function showEnvironmentPreview(id, plan) {
       )
       .join(
         "",
-      )}<p class="hint">Holds are conservative allowances, not quoted prices. Usage estimates do not release funds. Review provider charges in Inference.</p><p class="method-note">These are local configuration checks, not a network or model test. The selected endpoints receive task inputs, tool definitions and revealed recorded results. Reference answers stay on this instance. Confirm that each destination is permitted for this data.</p>${plan.blockers.length ? "" : !plan.worker?.accepting ? `<p class="method-note">Refresh the preview when the worker has a free slot. Nothing has been submitted.</p>` : `<label class="check-label"><input id="environment-approval" type="checkbox" />I approve these destinations, recording settings and request allowance.</label><div class="detail-actions">${button("Run comparison", "env-run", "", "primary")}</div>`}<div class="detail-actions comparison-preview-actions">${button("Refresh preview", "env-recheck", "", "secondary")}${button("Edit comparison", "env-edit", "", "secondary")}</div>`,
+      )}<p class="hint">Holds are conservative allowances, not quoted prices. Usage estimates do not release funds. Review provider charges in Inference.</p><p class="method-note">These are local configuration checks, not a network or model test. The selected endpoints receive task inputs, tool definitions and revealed recorded results. Reference answers stay on this instance. Confirm that each destination is permitted for this data.</p>${plan.blockers.length || plan.test_used ? "" : !plan.worker?.accepting ? `<p class="method-note">Refresh the preview when the worker has a free slot. Nothing has been submitted.</p>` : `<label class="check-label"><input id="environment-approval" type="checkbox" />I approve these destinations, recording settings and request allowance.</label><div class="detail-actions">${button("Run comparison", "env-run", "", "primary")}</div>`}<div class="detail-actions comparison-preview-actions">${button("Refresh preview", "env-recheck", "", "secondary")}${button("Edit comparison", "env-edit", "", "secondary")}</div>`,
   );
 
   $("#detail-dialog").scrollTop = 0;
@@ -470,13 +470,37 @@ function comparisonMeasurements(r) {
     <p>Model cost per pass includes recorded charges for failed tasks too. Warm-up charges also count. It stays unavailable until the run is complete and all request holds and outcomes are resolved. Charges are operator-reviewed, not provider-verified. Training, review, hosting, storage and other operating costs are excluded.</p><p>These are observations from this run, not proof that a model is faster, cheaper or ready for production.</p></details></section>`;
 }
 
+function workflowRulesPreview(plan) {
+  if (plan.spec.split !== "test") return "";
+  if (plan.test_used) return `<section class="detail-section"><h3>Final test already used</h3><p class="hint">Open the saved report. Use development tasks for another comparison.</p>${button("Saved rules", "env-rules-open", `data-id="${esc(plan.environment_id)}"`)}</section>`;
+  const rule = plan.evaluation_policy;
+  return `<section class="detail-section"><h3>Final-test criteria</h3>${rule ?
+    `<p>${esc(rule.name)} · Frozen before this test</p><p class="hint">Minimum pass rate ${esc(Number(rule.criteria.min_pass_rate) * 100)}% · ${esc(rule.criteria.min_independent_groups)} independent groups</p>${button("Download criteria", "env-rules-download", `data-id="${esc(rule.id)}"`, "text-button")}` :
+    `<p class="hint">Set the quality, latency and cost thresholds before running the final test.</p>${button("Set criteria", "env-rules-freeze")}${button("Saved rules", "env-rules-open", `data-id="${esc(plan.environment_id)}"`, "text-button")}`}</section>`;
+}
+
+function workflowEvaluationResults(report) {
+  const result = report.evaluation;
+  if (!result) return "";
+  if (result.state !== "assessed") return '<section class="detail-section"><h3>Final-test criteria</h3><p class="alert-box">The saved criteria could not be verified. Assessment is unavailable.</p></section>';
+  const labels = {pass_rate:"Pass rate",independent_groups:"Independent groups",group_confidence_lower:"Group pass-rate lower bound (95%)",
+    critical_tasks:"Failed critical trials",recorded_rollout_p95_ms:"Recorded rollout p95",full_cost_per_pass_usd:"Estimated cost per passing task"};
+  const value = (key,n) => n === null || n === undefined ? "Unknown" : key === "pass_rate" || key === "group_confidence_lower" || key.startsWith("tool:") ?
+    esc((Number(n) * 100).toFixed(1)) + "%" : key.endsWith("_usd") ? "$" + esc(Number(n).toLocaleString(undefined,{maximumFractionDigits:8})) : esc(n) + (key.endsWith("_ms") ? " ms" : "");
+  const states = {passed:"Criteria met",failed:"Criteria not met",incomplete:"Incomplete"};
+  return `<section class="detail-section"><div class="section-title"><h3>Final-test criteria</h3>${button("Download criteria", "env-rules-download", `data-id="${esc(result.policy.id)}"`, "text-button")}</div>
+    <p class="hint">${esc(result.name)} · Recorded tasks · ${esc(result.evidence_kind)}${result.exploratory ? " · Exploratory" : ""}</p>
+    ${result.rows.map(row => `<details class="workflow-evaluation-row"><summary>${esc(row.endpoint)} · ${states[row.state] || "Incomplete"}</summary><div class="table-wrap"><table><thead><tr><th>Criterion</th><th>Measured</th><th>Threshold</th><th>Result</th></tr></thead><tbody>${row.checks.map(c => `<tr><td>${esc(labels[c.key] || c.key.replace(/^tool:/,"Tool: "))}</td><td>${value(c.key,c.actual)}</td><td>${value(c.key,c.limit)}</td><td>${esc(labelStatus(c.state))}</td></tr>`).join("")}</tbody></table></div></details>`).join("")}
+    <details><summary>Scope and independence review</summary><p>${esc(result.independence_ref)}</p><p>Independence is declared by the reviewer. Faraday records test use on this instance. Imported copies and external access are not tracked. Group confidence uses a 95% Wilson lower bound; every measured trial in a group must pass. Cost estimates use the frozen assumptions at expected monthly volume and current reviewed charges. Recorded rollout timing excludes live tool work.</p><p>These criteria do not deploy or select a model. Production is unchanged.</p></details></section>`;
+}
+
 function environmentReportContent(r) {
   const status = r.execution?.state || r.status;
   const finished = r.summary.reduce((n, s) => n + s.completed_cases, 0);
   const planned = r.plan.cases_per_model * r.plan.spec.models.length;
   const current = r.cases.find((c) => ["pending", "running"].includes(c.status));
   return `<div class="comparison-progress" data-run-state="${esc(status)}"><div class="button-row">${badge(status)}${badge(r.plan.evidence_kind)}</div><h3>${esc(environmentRunMessage(r))}</h3><div class="comparison-counts"><div><strong>${finished} <span>/ ${planned}</span></strong><small>${environmentLoadTest(r.plan.spec) ? "Trials finished" : "Tasks finished"}</small></div><div><strong>${r.responses_received} <span>/ up to ${r.plan.maximum_model_requests}</span></strong><small>Responses received</small></div><div><strong>${r.request_accounting.pending}</strong><small>Requests pending</small></div></div><progress aria-label="Tasks finished" max="${Math.max(planned, 1)}" value="${finished}"></progress>${current && environmentRunActive(r) ? `<p class="hint">Current task: <strong>${esc(current.model)}</strong> · <span class="mono">${short(current.task_id)}</span></p>` : ""}<p class="hint">${r.execution?.started_at ? `Started ${esc(timestamp(r.execution.started_at))}. ` : ""}${r.execution?.finished_at ? `Finished ${esc(timestamp(r.execution.finished_at))}.` : ""}</p></div>
-    ${comparisonIssues([...(r.execution?.issues || []), ...(r.request_issues || [])], "Recorded stop reason")}${comparisonMeasurements(r)}<p class="hint">Coverage gaps mean an action was outside the recorded path. They do not show whether it would succeed in the live system.</p>
+    ${comparisonIssues([...(r.execution?.issues || []), ...(r.request_issues || [])], "Recorded stop reason")}${comparisonMeasurements(r)}${workflowEvaluationResults(r)}<p class="hint">Coverage gaps mean an action was outside the recorded path. They do not show whether it would succeed in the live system.</p>
     <h3>Requests and cost</h3>${kv([
       ["Reserved requests", r.request_accounting.reserved_attempts],
       ["Unknown outcomes", r.request_accounting.unknown],
@@ -570,6 +594,7 @@ async function showEnvironmentReport(id) {
 }
 
 async function environmentAction(action, b) {
+  if (action.startsWith("env-rules-")) return workflowEvaluationAction(action, b);
   if (action.startsWith("env-cost-")) return workflowCostAction(action, b);
   if (action === "env-request-log") {
     $("#environment-request-log")?.scrollIntoView({block: "start"});
