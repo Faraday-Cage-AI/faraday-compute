@@ -3,7 +3,7 @@
 // Per Datta, Compute build chat, 9 December 2026: data → training → weights →
 // inference. River's signed-in run list is a product reference, not a backend.
 function newManagedState() {
-  return {catalog: null, items: [], filter: "all", model: "", checkedAt: null, pending: null, error: ""};
+  return {catalog: null, items: [], tab: "runs", filter: "all", model: "", checkedAt: null, pending: null, error: ""};
 }
 const managedMethods = {sft: "SFT · examples", dpo: "DPO · preferences",
   reward: "Reward model", grpo: "Reward-based RL · GRPO"};
@@ -42,7 +42,7 @@ function managedPendingHTML() {
 function managedAvailability() {
   const c = state.managed.catalog;
   if (state.managed.error) return `<div class="alert-box">${esc(state.managed.error)} ${button("Retry", "managed-refresh", "", "text-button")}</div>`;
-  if (!c?.available) return `<section class="managed-setup"><div><strong>Compute setup pending</strong><details><summary>Details</summary><p>${esc(c?.reason || "Managed compute is not configured.")}</p>${button("View deployment", "page", 'data-id="deployment"', "text-button")}</details></div>${button("Prepare data", "page", 'data-id="data"')}${button("Save draft", "training-draft-new", "", "text-button")}</section>`;
+  if (!c?.available) return `<div class="managed-setup"><span class="setup-status">Compute not connected</span>${button("Set up compute", "page", 'data-id="deployment"', "text-button")}<details><summary>Details</summary><p>${esc(c?.reason || "Managed compute is not configured.")}</p></details></div>`;
   return c.execution === "local-qualification"
     ? '<p class="managed-local">Local CPU qualification · Synthetic data only · No external compute charge</p>' : "";
 }
@@ -65,7 +65,12 @@ function managedCheckedTime() {
   return state.managed.checkedAt ? `Updated ${new Date(state.managed.checkedAt).toLocaleTimeString(undefined, {hour: "2-digit", minute: "2-digit"})}` : "";
 }
 function paintManagedList() {
+  if (state.managed.tab === "drafts") {
+    $("#filtered-table").innerHTML = trainingDraftTable();
+    return;
+  }
   $("#filtered-table").innerHTML = managedRunTable();
+  $("#managed-runs-count").textContent = state.managed.items.length;
   $("#managed-list-summary").innerHTML = managedListSummary();
   const select = $("#managed-model-filter"), options = managedModelFilter();
   if (select.dataset.options !== options) {
@@ -78,19 +83,28 @@ function paintManagedList() {
 function managedRunTable() {
   const items = matchingManagedRuns();
   if (!items.length) return empty(state.managed.items.length ? "No matching runs" : "No training runs yet",
-    state.managed.items.length ? "Try a different filter." : "Your runs and evaluation results will appear here.",
+    state.managed.items.length ? "Try a different filter." : state.managed.catalog?.available
+      ? "Start a run with a prepared dataset." : "Save a draft now. Connect compute when you're ready to train.",
     "", "training");
   return `<div class="table-wrap"><table class="managed-run-table"><thead><tr><th>Run</th><th>Status</th><th>Base model</th><th>Evaluation</th><th>Created</th></tr></thead><tbody>${items.map(r => {
     const ev = r.progress.evaluation;
     return `<tr><td><button class="row-button" data-action="managed-open" data-id="${esc(r.id)}">${esc(r.request.name)}</button><small class="mono">${esc(short(r.id))}</small></td><td data-label="Status">${managedBadge(r)}</td><td data-label="Base model">${esc(r.request.model)}<small>${esc(managedMethods[r.request.recipe.method] || r.request.recipe.method)}</small></td><td data-label="Evaluation">${ev ? `${esc(ev.passed)} / ${esc(ev.total)} passed` : "—"}</td><td data-label="Created">${esc(date(r.created_at))}</td></tr>`;
   }).join("")}</tbody></table></div>`;
 }
+function managedCreateButton() {
+  const run = state.managed.tab !== "drafts" && (state.managed.catalog?.available || state.managed.pending);
+  return button(`${icon("plus")} ${run ? "New run" : "New draft"}`, run ? "managed-new" : "training-draft-new",
+    run && state.managed.pending ? "disabled" : "", "primary");
+}
 function managedTrainingPage() {
-  return heading("Training runs", "", button(`${icon("plus")} New run`, "managed-new", state.managed.catalog?.available && !state.managed.pending ? "" : "disabled", "primary")) +
-    `<div id="managed-availability">${managedAvailability()}</div><div id="managed-pending">${managedPendingHTML()}</div>` +
+  const drafts = state.managed.tab === "drafts";
+  const tabs = `<div class="training-header"><div class="console-tabs" role="group" aria-label="Training views">${button(`Runs <span id="managed-runs-count" class="tab-count">${state.managed.items.length}</span>`, "managed-tab", `data-value="runs" aria-pressed="${!drafts}"`, "")}${button(`Drafts <span class="tab-count">${state.trainingDrafts.items.length}</span>`, "managed-tab", `data-value="drafts" aria-pressed="${drafts}"`, "")}</div><div id="managed-create">${managedCreateButton()}</div></div>`;
+  const plans = `<details class="detail-section managed-advanced"><summary>Advanced job plans</summary><div class="button-row">${button("New job plan", "new-job-plan", 'data-kind="training"')}</div>${planTable(plansOf("training"))}<details><summary>Training methods</summary>${trainingMethods()}</details></details>`;
+  if (drafts) return tabs + `<div id="managed-pending">${managedPendingHTML()}</div><div class="run-toolbar">${filterControl("Search drafts")}</div><div class="panel" id="filtered-table">${trainingDraftTable()}</div>` + plans;
+  return tabs + `<div id="managed-pending">${managedPendingHTML()}</div>` +
     `<div class="run-toolbar"><div class="run-status-filter" role="group" aria-label="Run status">${[["all", "All"], ["active", "Active"], ["inactive", "Finished"]].map(([value, label]) => button(label, "managed-filter", `data-value="${value}" aria-pressed="${state.managed.filter === value}"`, "")).join("")}</div><label class="sr-only" for="managed-model-filter">Filter by base model</label><select id="managed-model-filter">${managedModelFilter()}</select>${filterControl("Search runs")}<div class="run-list-meta"><span id="managed-checked">${esc(managedCheckedTime())}</span>${button(icon("refresh"), "managed-refresh", 'aria-label="Refresh training runs" title="Refresh training runs"', "text-button")}</div></div>` +
     `<div class="panel" id="filtered-table">${managedRunTable()}</div><div class="run-summary" id="managed-list-summary" role="status">${managedListSummary()}</div><p class="hint" id="managed-list-status" role="status"></p>` +
-    `<details class="detail-section managed-advanced"><summary>Drafts & job plans</summary><div class="button-row">${button("New learning draft", "training-draft-new")}${button("New job plan", "new-job-plan", 'data-kind="training"')}</div>${trainingTables()}<details><summary>Training methods</summary>${trainingMethods()}</details></details>`;
+    `<div id="managed-availability">${managedAvailability()}</div>`;
 }
 function upsertManagedRun(run) {
   if (!run || !/^[a-f0-9]{32}$/.test(run.id) || !Number.isInteger(run.revision) ||
@@ -158,13 +172,13 @@ function stopManagedPolling() {
 function managedViewCurrent(view) {
   return managedPoll === view && view.epoch === state.epoch && connected() && !document.hidden &&
     (view.id ? $("#detail-dialog").open && state.selected?.type === "managed-run" && state.selected.id === view.id
-      : state.page === "training" && !document.querySelector("dialog[open]"));
+      : state.page === "training" && state.managed.tab !== "drafts" && !document.querySelector("dialog[open]"));
 }
 function syncManagedPolling() {
   stopManagedPolling();
   if (!connected() || !state.workspace || document.hidden || $("#action-dialog").open) return;
   const selected = $("#detail-dialog").open && state.selected?.type === "managed-run" ? state.selected : null;
-  if (!selected && (state.page !== "training" || document.querySelector("dialog[open]"))) return;
+  if (!selected && (state.page !== "training" || state.managed.tab === "drafts" || document.querySelector("dialog[open]"))) return;
   const view = {id: selected?.id, epoch: state.epoch, pending: false};
   managedPoll = view;
   view.timer = setTimeout(() => pollManagedRuns(view), 2500);
@@ -195,7 +209,8 @@ async function pollManagedRuns(view) {
       $("#managed-checked").textContent = managedCheckedTime();
       if (catalogChanged) {
         $("#managed-availability").innerHTML = managedAvailability();
-        document.querySelectorAll('[data-action="managed-new"]').forEach(b => b.disabled = !next.catalog.available || !!state.managed.pending);
+        $("#managed-create").innerHTML = managedCreateButton();
+        if (!changed) paintManagedList();
       }
     }
     const status = $(view.id ? "#managed-live-status" : "#managed-list-status");
@@ -288,6 +303,14 @@ document.querySelectorAll("dialog").forEach(dialog => dialog.addEventListener("c
   queueMicrotask(syncManagedPolling);
 }));
 async function managedRunAction(action, b) {
+  if (action === "managed-tab") {
+    if (!["runs", "drafts"].includes(b.dataset.value)) return;
+    state.managed.tab = b.dataset.value;
+    state.filter = "";
+    render();
+    $(`[data-action="managed-tab"][data-value="${state.managed.tab}"]`).focus({preventScroll: true});
+    return;
+  }
   if (action === "managed-new") return openManagedRun();
   if (action === "managed-refresh") return refreshManagedRuns();
   if (action === "managed-filter") { state.managed.filter = b.dataset.value; paintManagedList(); return; }

@@ -13,7 +13,8 @@ def run(script):
 const assert=require('node:assert/strict');
 const crypto=require('node:crypto').webcrypto;
 const state={epoch:1,workspace:{},page:'training',managed:newManagedState(),selected:null};
-const elements={},$=s=>elements[s]||={innerHTML:'',textContent:'',open:false,dataset:{}};
+const elements={},$=s=>elements[s]||={innerHTML:'',textContent:'',open:false,dataset:{},
+ focus(){this.focused=true;}};
 const document={hidden:false,addEventListener(){},querySelectorAll:()=>[],querySelector:()=>null};
 const timers=new Map();let timerId=0,online=true,reads=[],writes=[],saved=[];
 const setTimeout=(fn,ms)=>{timers.set(++timerId,fn);return timerId;};
@@ -215,5 +216,58 @@ const navigate=page=>navigated.push(page);
  state.selected=null;resolve(model);await pending;
  assert.equal(navigated.length,1);
  assert.equal(writes.length,0);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+
+
+def test_training_tabs_keep_drafts_reachable_without_compute_or_model_requests():
+    run(r"""
+const icon=()=>'<svg></svg>',plansOf=()=>[],planTable=()=>'',trainingMethods=()=>'';
+const filterControl=label=>`<input placeholder="${label}">`;
+const trainingDraftTable=()=>'<button data-action="training-draft-open">saved-draft</button>';
+state.trainingDrafts={items:[{id:'saved'}]};
+let renders=0;const render=()=>{renders++;stopManagedPolling();};
+(async()=>{
+ let html=managedTrainingPage();
+ assert.match(html,/data-action="training-draft-new"/);
+ assert.doesNotMatch(html,/data-action="managed-new"/);
+ assert.match(html,/Compute not connected/);
+ assert.ok(html.indexOf('No training runs yet')<html.indexOf('Compute not connected'));
+ assert.match(html,/Drafts <span class="tab-count">1/);
+ state.filter='old-run-name';state.managed.filter='active';state.managed.model='tiny';
+ await managedRunAction('managed-tab',{dataset:{value:'drafts'}});
+ assert.equal(state.managed.tab,'drafts');assert.equal(state.filter,'');
+ assert.equal($('[data-action="managed-tab"][data-value="drafts"]').focused,true);
+ html=managedTrainingPage();assert.match(html,/saved-draft/);
+ assert.match(html,/Search drafts/);assert.doesNotMatch(html,/Search runs/);
+ paintManagedList();assert.match($('#filtered-table').innerHTML,/saved-draft/);
+ await managedRunAction('managed-tab',{dataset:{value:'runs'}});
+ assert.equal(state.managed.filter,'active');assert.equal(state.managed.model,'tiny');
+ await managedRunAction('managed-tab',{dataset:{value:'invalid'}});
+ assert.equal(state.managed.tab,'runs');assert.equal(renders,2);
+ state.managed.catalog={available:true};assert.match(managedCreateButton(),/managed-new/);
+ state.managed.pending={id:'pending'};assert.match(managedCreateButton(),/disabled/);
+ state.managed.tab='drafts';assert.match(managedCreateButton(),/training-draft-new/);
+ assert.equal(reads.length,0);assert.equal(writes.length,0);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+
+
+def test_late_run_list_cannot_replace_drafts_and_run_polling_resumes_on_return():
+    run(r"""
+(async()=>{
+ const pending=[];responder=()=>new Promise(resolve=>pending.push(resolve));
+ const view={epoch:state.epoch};managedPoll=view;
+ const read=pollManagedRuns(view);
+ assert.equal(reads.length,2);
+ state.managed.tab='drafts';$('#filtered-table').innerHTML='Saved draft';
+ syncManagedPolling();assert.equal(managedPoll,null);
+ pending[0]({available:true,models:[]});pending[1]({items:[record()]});
+ await read;
+ assert.equal($('#filtered-table').innerHTML,'Saved draft');
+ assert.equal(state.managed.items.length,0);assert.equal(timers.size,0);
+ state.managed.tab='runs';syncManagedPolling();assert.ok(managedPoll);
+ assert.equal(timers.size,1);assert.equal(writes.length,0);
+ stopManagedPolling();
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """)

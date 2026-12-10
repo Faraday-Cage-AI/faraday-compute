@@ -15,7 +15,7 @@ function workspaceGate() {
     : state.sessionIssue ? button("Continue with company sign-in", "connection-reload", "", "primary")
       : state.connectionIssue ? button("Retry connection", "connection-retry", "", "primary") + button("Check company sign-in", "connection-reload")
         : button("Connect to instance", "connect", "", "primary");
-  return `<section class="workspace-gate" aria-labelledby="workspace-gate-title" aria-busy="${Boolean(opening)}"><span class="workspace-gate-icon">${icon("models")}</span><h1 id="workspace-gate-title">${title}</h1><p role="status">${esc(description)}</p><div class="button-row">${actions}</div></section>`;
+  return `<section class="workspace-gate" aria-labelledby="workspace-gate-title" aria-busy="${Boolean(opening)}"><span class="workspace-gate-icon">${icon("models")}</span><h2 id="workspace-gate-title">${title}</h2><p role="status">${esc(description)}</p><div class="button-row">${actions}</div></section>`;
 }
 
 function canReopenCompanySession() {

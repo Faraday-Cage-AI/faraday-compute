@@ -15,7 +15,7 @@ const names = {
   data: "Data",
   environments: "Environments",
   traces: "Trace inbox",
-  training: "Training",
+  training: "Training runs",
   evals: "Evaluations",
   models: "Models",
   inference: "Inference",
@@ -282,7 +282,8 @@ function button(text, action, attrs = "", style = "secondary") {
   return `<button class="${style}" data-action="${action}" ${attrs}>${text}</button>`;
 }
 function heading(title, description, actions = "") {
-  return `<div class="page-heading"><div><h1>${title}</h1>${description ? `<p>${description}</p>` : ""}</div><div class="button-row">${actions}</div></div>`;
+  if (!description && !actions) return "";
+  return `<div class="page-heading">${description ? `<p>${description}</p>` : ""}<div class="button-row" role="group" aria-label="${esc(title)} actions">${actions}</div></div>`;
 }
 function stat(title, value, note, name) {
   return `<div class="stat"><div class="stat-top"><span class="stat-label">${title}</span>${icon(name)}</div><div class="stat-value">${state.workspace ? esc(value) : "—"}</div><div class="stat-note">${note}</div></div>`;
