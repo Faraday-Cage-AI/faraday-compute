@@ -2,6 +2,8 @@
 // Loaded before studio.js. Conversation text and unsaved choices stay in this tab.
 function newInferenceState() {
   return {
+    view: "models",
+    catalogQuery: "",
     model: "",
     messages: [],
     draft: "",
@@ -22,6 +24,10 @@ function newInferenceState() {
     readiness: {},
     checkingAws: "",
     accessPlan: null,
+    aliasRecord: null,
+    aliasDraft: null,
+    aliasSaving: false,
+    aliasHistory: [],
   };
 }
 function inferenceEndpoint() {
@@ -32,6 +38,11 @@ function inferenceEndpoint() {
         (e) => e.enabled && (e.credential_configured || e.config.aws),
       ) || state.endpoints[0]
     ).config.name;
+  const alias = state.inferenceAliases?.items.find(a => a.name === chat.model);
+  if (alias) {
+    const target = alias.target || state.endpoints.find(e => e.config.name === alias.endpoint);
+    return target ? {...target, alias} : undefined;
+  }
   return state.endpoints.find((e) => e.config.name === chat.model);
 }
 function inferenceCost(value) {
@@ -54,7 +65,8 @@ function inferenceCaptureDetails(config) {
   return `<div class="endpoint-details"><span class="eyebrow">Trace capture</span><p>${description}</p>${consent ? `<small>Permission: ${esc(consent.policy.rights_ref)} · ${esc(consent.policy.approved_by)}</small>` : ""}</div>`;
 }
 function inferenceBlocked(endpoint) {
-  if (!endpoint) return "Add an endpoint to send your first request.";
+  if (!endpoint) return state.inferenceAliases?.items.find(a => a.name === state.inference.model)?.blocker || "Add an endpoint to send your first request.";
+  if (endpoint.alias?.blocker) return endpoint.alias.blocker;
   if (state.inference.interrupted && !state.inference.interrupted.reviewed)
     return "Check the interrupted request before starting a new attempt.";
   if (!endpoint.enabled)
@@ -102,11 +114,14 @@ function awsReadinessCard(endpoint) {
   return `<section class="aws-readiness" aria-label="AWS connection"><div class="aws-readiness-title"><div><h4>AWS connection ${badge(result ? labels[result.state] : "Not checked", result?.state === "privately_verified" ? "good" : "")}</h4><p class="hint">${esc(endpoint.config.name)} · ${esc(aws.account_id)} · ${esc(aws.region)} · ${aws.private_route ? "Private VPC endpoint required" : "Regional endpoint; private route not required"}</p></div><div class="button-row">${button(checking ? "Checking AWS…" : "Check AWS connection", "inference-aws-check", state.inference.checkingAws ? "disabled" : "")}${button("Access plan", "inference-aws-plan", "", "text-button")}</div></div>${steps ? `<ul class="aws-checks">${steps}</ul>` : '<p class="hint">Check identity, model access and the network route. No prompt is sent.</p>'}${result ? `<details><summary>Connection details · ${esc(new Date(result.checked_at).toLocaleTimeString())}</summary><p class="hint">A point-in-time check from this server. No prompt sent. Effective invoke permission and model API support still need a bounded smoke test. PrivateLink keeps the network route private; Bedrock still manages the weights.</p><pre class="code">${esc(json(result))}</pre></details>` : ""}</section>`;
 }
 function inferencePage() {
+  return inferenceNavigation() + (state.inference.view === "models" ? inferenceCatalogPage() : inferencePlayground());
+}
+function inferencePlayground() {
   const chat = state.inference,
     endpoint = inferenceEndpoint(),
     blocked = inferenceBlocked(endpoint);
   const config = endpoint?.config;
-  const selector = `<label class="inference-selector">Model<select id="inference-model" ${chat.pending ? "disabled" : ""}><option value="" ${endpoint ? "disabled" : "selected"}>Choose an endpoint</option>${state.endpoints.map((e) => `<option value="${esc(e.config.name)}" ${e.config.name === chat.model ? "selected" : ""}>${esc(e.config.name)}${e.enabled ? "" : " · Disabled"}</option>`).join("")}</select></label>`;
+  const selector = `<label class="inference-selector">Model<select id="inference-model" ${chat.pending ? "disabled" : ""}><option value="" ${chat.model ? "disabled" : "selected"}>Choose a model</option>${inferenceModelOptions()}</select></label>`;
   const welcome = `<div class="chat-welcome"><span class="chat-mark">${icon("inference")}</span><h2>${endpoint ? "Try a prompt" : "Connect a model"}</h2>${endpoint ? "" : "<p>Add a Bedrock model or an existing endpoint.</p>"}<div class="button-row">${endpoint ? button("Summarize a work order", "inference-prompt", 'data-prompt="work"') + button("Explain a function", "inference-prompt", 'data-prompt="code"') : button("Add endpoint", "inference-setup", "", "primary") + button("See a sample", "inference-sample")}</div></div>`;
   const sample = `<div class="sample-note">${badge("Simulated", "purple")} Fixed text preview. No model was called.</div>${inferenceMessage({ role: "user", content: "Summarize this work order: Replace the worn belt on line 2. Parts arrive Friday. Keep the line stopped until maintenance clears it." })}${inferenceMessage({ role: "assistant", content: "Line 2 is stopped pending a belt replacement. Parts arrive Friday. Maintenance must clear the line before it restarts." })}<div class="panel-body">${button("Use an endpoint", "inference-new", "", "primary")}</div>`;
   const composer = `<form id="inference-form" class="chat-composer"><label for="inference-prompt" class="sr-only">Message</label><textarea id="inference-prompt" name="prompt" rows="3" required maxlength="${config?.limits.max_input_chars || 16000}" placeholder="Write a message…" ${chat.pending || !endpoint ? "disabled" : ""}>${esc(chat.draft)}</textarea><div class="composer-bottom"><span class="hint">${chat.pending ? "No automatic retries" : "⌘ / Ctrl + Enter to send"}</span>${chat.pending && chat.stream ? button("Stop stream", "inference-stop", `type="button" ${chat.stopRequested ? "disabled" : ""}`, "secondary") : `<button class="primary" type="submit" ${chat.pending || blocked ? "disabled" : ""}>${chat.pending ? "Sending…" : `${chat.interrupted?.reviewed ? "Send new request" : "Send"} ${icon("arrow")}`}</button>`}</div>${blocked ? `<p class="hint">${esc(blocked)}</p>` : ""}</form>`;
@@ -121,18 +136,11 @@ function inferencePage() {
     ? `<div class="endpoint-status">${badge(endpoint.enabled ? "Enabled" : "Disabled", endpoint.enabled ? "good" : "")}${badge(config.aws ? "AWS IAM" : endpoint.credential_configured ? "Key configured" : "Key missing", config.aws || endpoint.credential_configured ? "" : "warn")}</div><p class="hint">${config.aws ? "Identity is checked again on every request." : "Configuration only. Availability is checked when you send."}</p><div class="endpoint-details"><span class="eyebrow">Destination</span><strong>${esc(config.model)}</strong><code>${esc(config.base_url)}</code><small>Revision: ${esc(config.model_revision)}</small></div><div class="request-allowance"><strong>${endpoint.requests_remaining}</strong><span>requests left <small>of ${config.limits.max_requests} total</small></span></div><dl class="inference-limits"><dt>Output ceiling</dt><dd>${config.limits.max_output_tokens.toLocaleString()} tokens</dd><dt>Conversation limit</dt><dd>${config.limits.max_input_chars.toLocaleString()} characters</dd><dt>In flight</dt><dd>${endpoint.pending} / ${config.limits.max_concurrency}</dd></dl><div class="endpoint-details"><span class="eyebrow">Data permission</span><p>${esc(config.data_policy_ref)}</p></div>${inferenceCaptureDetails(config)}<p class="hint">${config.pricing ? `Token estimate uses operator rates reviewed ${esc(config.pricing.reviewed_on)}. Source: ${esc(config.pricing.source)}. Other charges may apply.` : "No token prices configured. Cost stays unknown."}</p><p class="hint">Failed requests count and keep their budget hold. The local allowance does not cap your provider bill.</p>`
     : `<ol class="inference-steps"><li><strong>Choose your endpoint</strong><span>Amazon Bedrock first. Your private AWS endpoint when ready.</span></li><li><strong>Set a shared budget</strong><span>Start small. Review holds and charges as you go.</span></li><li><strong>Register once, use anywhere</strong><span>Studio, CLI and API share the same limits.</span></li></ol>`;
   const rows = state.inferenceRequests
-    .filter((r) => !config || r.endpoint === config.name)
+    .filter((r) => !config || (endpoint.alias ? r.model === chat.model : r.endpoint === config.name))
     .slice(0, 10);
   return (
-    heading(
-      "Inference",
-      "",
-      button("Budgets", "inference-budgets") +
-        button("Applications", "inference-access-list") +
-        button("API & CLI", "inference-code") +
-        button("Saved setups", "inference-saved-list") +
-        button("Add endpoint", "inference-setup", "", "primary"),
-    ) +
+    `<div class="playground-actions">${button("Use API", "inference-code")}</div>` +
+    (endpoint?.alias ? `<p class="method-note"><strong>${esc(chat.model)}</strong> → ${esc(config.name)} · Version ${endpoint.alias.revision} ${button("Manage name", "inference-alias-open", `data-name="${esc(chat.model)}"`, "text-button")}</p>` : "") +
     inferenceBudgetCard(endpoint) +
     awsReadinessCard(endpoint) +
     `<div class="inference-layout"><section class="panel chat-panel" aria-label="Conversation"><div class="chat-toolbar">${selector}<label class="inference-mode"><input id="inference-streaming" type="checkbox" ${chat.stream ? "checked" : ""} ${chat.pending ? "disabled" : ""} /> Stream reply</label>${button("New chat", "inference-new", chat.pending ? "disabled" : "", "text-button")}</div><div class="chat-scroll" aria-live="polite" aria-busy="${chat.pending}">${chat.sample ? sample : chat.messages.length ? chat.messages.map(inferenceMessage).join("") : chat.pending || chat.interrupted ? "" : welcome}${interrupted}${pending}</div>${error}${chat.sample ? "" : composer}<p class="chat-privacy">Conversation is sent to the selected endpoint. ${config?.trace?.consent ? `The operator also captures ${esc(config.trace.consent.fields.join(", "))} for ${config.trace.consent.retention_days} ${config.trace.consent.retention_days === 1 ? "day" : "days"} under its configured permission policy.` : "Faraday keeps request metadata; prompts and replies stay in this tab."} Reload or disconnect to clear the tab. The provider’s retention rules still apply.</p></section><aside class="panel endpoint-panel"><div class="panel-head"><h3>${config ? "Endpoint details" : "Start with a model"}</h3></div><div class="panel-body">${controls}</div></aside></div>` +
@@ -143,23 +151,25 @@ function inferencePage() {
         : '<div class="panel-body"><p class="muted">No requests yet. This history contains metadata. Opt-in content appears in the trace inbox.</p></div>',
       button("Refresh", "inference-refresh", "", "text-button"),
     ) +
-    '<p class="inline-note">Latest 10 matching records from the last 50 requests. This chat is text-only. Native tool calls are available in workflow comparisons and the API. Streaming needs support from the selected model. Turn it off before sending to use a non-streaming endpoint. Stopping closes this stream; it does not guarantee provider cancellation or a refund.</p>'
+    '<details class="playground-help"><summary>Request history & streaming</summary><p>Latest 10 matching records from the last 50 requests. This chat is text-only. Native tool calls are available in workflow comparisons and the API. Streaming needs support from the selected model. Turn it off for non-streaming endpoints. Stopping closes this stream; provider charges may continue.</p></details>'
   );
 }
 async function refreshInference() {
   const epoch = state.epoch;
-  const [endpoints, inferenceRequests] = await Promise.all([
+  const [endpoints, inferenceRequests, inferenceAliases] = await Promise.all([
     api("/v1/inference/endpoints"),
     api("/v1/inference/requests"),
+    api("/v1/inference/aliases"),
   ]);
   if (epoch === state.epoch)
-    Object.assign(state, { endpoints, inferenceRequests });
+    Object.assign(state, { endpoints, inferenceRequests, inferenceAliases });
   // Telemetry refresh must not delay or turn a successful model response into an error.
   refreshTraceData().catch(() => {});
 }
 function resetInferenceConversation(model = state.inference.model) {
   if (state.inference.pending) return;
   Object.assign(state.inference, {
+    view: "playground",
     model,
     messages: [],
     draft: "",
@@ -218,7 +228,8 @@ async function sendInference(event) {
       method: "POST",
       raw: chat.stream,
       signal: chat.controller.signal,
-      headers: { "Idempotency-Key": chat.requestId },
+      headers: { "Idempotency-Key": chat.requestId,
+        ...(endpoint.alias ? {"X-Faraday-Alias-Digest": endpoint.alias.digest} : {}) },
       timeoutMs:
         (endpoint.config.limits.timeout_seconds +
           (endpoint.config.aws ? 65 : 5)) *
@@ -275,11 +286,13 @@ async function sendInference(event) {
   }
 }
 function inferenceCode() {
-  const model = inferenceEndpoint()?.config.name || "my-model";
+  const model = state.inference.model || inferenceEndpoint()?.config.name || "my-model";
   showDetail("Use a model from code", "API AND CLI",
     `<h3>From an application</h3><p>Create a scoped inference credential for the service. Choose its models, expiry and allowance, then copy the access check and request example.</p><div class="button-row">${button("Application access", "inference-access-list", "", "primary")}</div><p class="hint">The application can read its own request status; it cannot manage the workspace. Existing trace credentials cannot call models. Company browser sign-in and machine network access are separate.</p><h3>On the operator host</h3><pre class="code">${esc(`uv run faraday inference ask ${model} --input-file prompt.txt --dry-run\nuv run faraday inference ask ${model} --input-file prompt.txt\nuv run faraday inference requests`)}</pre><p class="hint">The first command previews the destination without a model call. The second sends the request and can incur provider charges. No automatic retries.</p>`);
 }
 async function inferenceAction(action, element) {
+  if (action === "inference-view" || action.startsWith("inference-catalog-")) return inferenceCatalogAction(action, element);
+  if (action.startsWith("inference-alias-")) return inferenceAliasAction(action, element);
   if (action === "inference-stop" && state.inference.pending) {
     state.inference.stopRequested = true;
     state.inference.controller?.abort();

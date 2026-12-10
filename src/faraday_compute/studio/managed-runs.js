@@ -42,7 +42,7 @@ function managedPendingHTML() {
 function managedAvailability() {
   const c = state.managed.catalog;
   if (state.managed.error) return `<div class="alert-box">${esc(state.managed.error)} ${button("Retry", "managed-refresh", "", "text-button")}</div>`;
-  if (!c?.available) return `<section class="managed-setup"><div><strong>Training setup pending</strong><p>Prepare data while your operator connects compute.</p><details><summary>Setup details</summary><p>${esc(c?.reason || "Managed compute is not configured.")}</p>${button("View deployment", "page", 'data-id="deployment"', "text-button")}</details></div>${button("Prepare data", "page", 'data-id="data"')}${button("Save draft", "training-draft-new", "", "text-button")}</section>`;
+  if (!c?.available) return `<section class="managed-setup"><div><strong>Compute setup pending</strong><details><summary>Details</summary><p>${esc(c?.reason || "Managed compute is not configured.")}</p>${button("View deployment", "page", 'data-id="deployment"', "text-button")}</details></div>${button("Prepare data", "page", 'data-id="data"')}${button("Save draft", "training-draft-new", "", "text-button")}</section>`;
   return c.execution === "local-qualification"
     ? '<p class="managed-local">Local CPU qualification · Synthetic data only · No external compute charge</p>' : "";
 }

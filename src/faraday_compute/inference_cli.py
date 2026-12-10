@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from .cli_support import handled, output
 from .config import Settings
 from .inference import InferenceService
+from .inference_aliases import AliasCreate, AliasPromote, AliasRollback, AliasState
 from .inference_budget import BudgetState, InferenceBudget, ReconcileCharge
 from .inference_models import ChatRequest, InferenceEndpoint
 from .inference_recovery import UnknownOutcomeReview
@@ -24,6 +25,8 @@ budget = typer.Typer(help="Shared lifetime USD allowances. Holds require explici
 inference.add_typer(budget, name="budget")
 setup = typer.Typer(help="Save model setup and approve an exact version on this host.")
 inference.add_typer(setup, name="setup")
+alias = typer.Typer(help="Keep a stable model name across reviewed endpoint versions.")
+inference.add_typer(alias, name="alias")
 
 
 def service():
@@ -47,6 +50,113 @@ def setup_config(file):
         return yaml.safe_load(file.read_text())
     except yaml.YAMLError:
         raise ValueError("Use a valid JSON or YAML endpoint configuration") from None
+
+
+def alias_target(current, endpoint, reason):
+    profile = current.endpoint(endpoint)
+    if not profile["budget"]:
+        raise ValueError("Bind a reviewed budget to the endpoint first")
+    return {
+        "endpoint": endpoint,
+        "endpoint_digest": profile["digest"],
+        "budget_digest": profile["budget"]["digest"],
+        "reason": reason,
+    }
+
+
+@alias.command("list")
+@handled
+def list_aliases(after: str = ""):
+    output(service().aliases.list(after))
+
+
+@alias.command("show")
+@handled
+def show_alias(name: str):
+    output(service().aliases.get(name))
+
+
+@alias.command("events")
+@handled
+def alias_events(name: str, after: Annotated[int, typer.Option(min=0)] = 0):
+    output(service().aliases.history(name, after))
+
+
+@alias.command("create")
+@handled
+def create_alias(
+    name: str,
+    endpoint: Annotated[str, typer.Option()],
+    reason: Annotated[str, typer.Option()],
+):
+    """Name an already registered endpoint. Does not invoke a model or start compute."""
+    current = service()
+    output(
+        current.aliases.create(
+            validated(AliasCreate, {"name": name, **alias_target(current, endpoint, reason)})
+        )
+    )
+
+
+@alias.command("promote")
+@handled
+def promote_alias(
+    name: str,
+    endpoint: Annotated[str, typer.Option()],
+    expected_digest: Annotated[str, typer.Option()],
+    reason: Annotated[str, typer.Option()],
+):
+    """Switch future requests; each application still needs a grant for the target."""
+    current = service()
+    output(
+        current.aliases.change(
+            name,
+            validated(
+                AliasPromote,
+                {"expected_digest": expected_digest, **alias_target(current, endpoint, reason)},
+            ),
+        )
+    )
+
+
+@alias.command("rollback")
+@handled
+def rollback_alias(
+    name: str,
+    to_revision: Annotated[int, typer.Option(min=1)],
+    expected_digest: Annotated[str, typer.Option()],
+    reason: Annotated[str, typer.Option()],
+):
+    """Restore a previous target if it is still eligible, without resetting its usage."""
+    output(
+        service().aliases.change(
+            name,
+            validated(
+                AliasRollback,
+                {"to_revision": to_revision, "expected_digest": expected_digest, "reason": reason},
+            ),
+        )
+    )
+
+
+@alias.command("state")
+@handled
+def alias_state(
+    name: str,
+    expected_digest: Annotated[str, typer.Option()],
+    reason: Annotated[str, typer.Option()],
+    enabled: Annotated[bool, typer.Option("--enable/--pause")],
+):
+    """Pause or resume this name. Already admitted requests may still finish."""
+    output(
+        service().aliases.change(
+            name,
+            validated(
+                AliasState,
+                {"expected_digest": expected_digest, "enabled": enabled, "reason": reason},
+            ),
+        )
+    )
 
 
 @setup.command("save")
