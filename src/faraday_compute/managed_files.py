@@ -1,0 +1,137 @@
+"""Stage only approved training inputs; keep held-out data on the operator.
+
+Shared artifact storage is separate from the operator's SQLite block volume. Jobs
+receive individual read-only subdirectories, never the whole artifact mount.
+"""
+
+import os
+import stat
+from pathlib import Path
+
+from .model_snapshot import inspect_model, plain_path
+from .reward_artifact import verify_reward
+from .source_data import SourceStore, encode, sha
+from .store import Conflict
+from .training_artifact import TrainingBinding, binding_for, verify
+
+
+def read_file(path: Path, limit=1024 * 1024):
+    path = plain_path(path)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            raise ValueError("Managed input must be a bounded regular file")
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("Managed input exceeds its byte limit")
+    return data
+
+
+def write_once(path: Path, data: bytes, mode=0o600):
+    path = plain_path(path)
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, mode)
+    except FileExistsError:
+        existing = read_file(path, len(data))
+        if existing != data:
+            raise Conflict("Staged run input changed; refusing to overwrite it") from None
+        return
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+class ManagedFiles:
+    def __init__(self, settings, profile):
+        self.settings, self.profile = settings, profile
+        self.root = plain_path(profile.compute.shared_root)
+        self.sources = SourceStore(settings.data_dir / settings.tenant / "sources")
+
+    def folder(self, identifier):
+        # Callers pass a verified ManagedStore run ID, not a path from a request.
+        if len(identifier) != 32 or any(c not in "0123456789abcdef" for c in identifier):
+            raise ValueError("Use the managed run identifier")
+        return plain_path(self.root / "runs" / identifier)
+
+    def model_folder(self, model):
+        return plain_path(self.root / "models" / model["sha256"])
+
+    def stage(self, run):
+        source = run["source"]
+        manifest = self.sources.load(source["kind"], source["id"])
+        if manifest["files"].get(source["file"]) != source["sha256"]:
+            raise Conflict("The approved training file changed")
+        base = self.model_folder(run["model"])
+        inspect_model(base, run["model"]["sha256"])
+        folder = self.folder(run["id"])
+        for name in ("inputs", "control", "output", "claims"):
+            plain_path(folder / name).mkdir(parents=True, exist_ok=True, mode=0o700)
+        data = read_file(
+            self.sources._folder(source["kind"], source["id"]) / source["file"], 64 * 1024 * 1024
+        )
+        if sha(data) != source["sha256"]:
+            raise Conflict("Training input changed during staging")
+        write_once(folder / "inputs" / "train.jsonl", data, 0o400)
+        request = run["request"]
+        local = self.profile.compute.backend == "local-qualification"
+        contract = {
+            **request["recipe"],
+            "tenant": run["tenant"],
+            "base_model_path": str(base) if local else "/model",
+            "base_model_sha256": run["model"]["sha256"],
+            "dataset_path": str(folder / "inputs/train.jsonl") if local else "/inputs/train.jsonl",
+            "dataset_sha256": source["sha256"],
+        }
+        if request["recipe"]["method"] == "reward":
+            contract.update(
+                feedback_origin=request["feedback_origin"], feedback_ref=request["feedback_ref"]
+            )
+        if request["recipe"]["method"] == "grpo":
+            reward = next(
+                model for model in self.profile.models if model.name == request["reward_model"]
+            )
+            inspect_model(self.model_folder(reward.model_dump()), reward.sha256)
+            verify_reward(self.model_folder(reward.model_dump()), reward.reward_sha256)
+            contract.update(
+                reward_model_path=str(self.model_folder(reward.model_dump()))
+                if local
+                else "/reward",
+                reward_model_sha256=reward.reward_sha256,
+            )
+        binding = binding_for(run["id"], contract)
+        config = {
+            **contract,
+            "output_path": str(folder / "output") if local else "/output",
+            "artifact_binding": binding.model_dump(mode="json"),
+        }
+        write_once(folder / "control/training.json", encode(config))
+        write_once(folder / "control/binding.json", encode(binding.model_dump(mode="json")))
+        return {"binding": binding.model_dump(mode="json"), "config_sha256": sha(encode(config))}
+
+    def artifact(self, run, digest):
+        return verify(
+            self.folder(run["id"]) / "output",
+            TrainingBinding.model_validate(run["result"]["training_input"]["binding"]),
+            digest,
+        )
+
+    def held_out(self, run):
+        source = run["source"]
+        manifest = self.sources.load(source["kind"], source["id"])
+        name = "test.eval.jsonl"
+        if name not in manifest["files"]:
+            raise Conflict("The selected data has no independent text evaluation file")
+        path = self.sources._folder(source["kind"], source["id"]) / name
+        # This path is never put in a training configuration or pod volume mount.
+        return path, manifest["files"][name]

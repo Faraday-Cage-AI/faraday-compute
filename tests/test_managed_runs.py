@@ -1,0 +1,432 @@
+"""Admission/recovery boundaries plus actual API → optimizer → eval → inference."""
+
+import hashlib
+import json
+import shutil
+import time
+from dataclasses import replace
+from decimal import Decimal
+
+import pytest
+from fastapi.testclient import TestClient
+
+from faraday_compute.api import create_app
+from faraday_compute.inference import InferenceService
+from faraday_compute.inference_budget import InferenceBudget
+from faraday_compute.managed_controller import ManagedController
+from faraday_compute.managed_models import ManagedProfile, ManagedRunCreate
+from faraday_compute.managed_runs import ManagedRuns
+from faraday_compute.source_demo import run_data_demo
+from faraday_compute.store import Conflict
+
+
+def profile(settings, **changes):
+    return ManagedProfile.model_validate(
+        {
+            "name": "synthetic-cpu",
+            "tenant": settings.tenant,
+            "project": "inventory-review",
+            "compute": {
+                "backend": "local-qualification",
+                "shared_root": str(settings.data_dir / "artifacts"),
+                "gpu_count": 0,
+                "full_hourly_usd": "0",
+                "price_ref": "Synthetic CPU only",
+            },
+            "models": [
+                {
+                    "name": "tiny",
+                    "sha256": "a" * 64,
+                    "license_ref": "Generated fixture",
+                    "methods": ["sft", "dpo", "reward", "grpo"],
+                }
+            ],
+            "max_reserved_usd": "10",
+            "approval_ref": "Synthetic qualification only",
+            "inference_budget": "managed-inference",
+            **changes,
+        }
+    )
+
+
+def create_budget(settings):
+    inference = InferenceService(settings)
+    inference.budgets.create(
+        InferenceBudget(
+            name="managed-inference",
+            project="inventory-review",
+            max_usd="10",
+            reserve_per_request_usd="0.01",
+            approval_ref="Synthetic qualification",
+        )
+    )
+    return inference
+
+
+def request_for(source, **changes):
+    return ManagedRunCreate.model_validate(
+        {
+            "name": "learning-test",
+            "source": {"kind": "datasets", "id": source},
+            "model": "tiny",
+            "max_training_usd": "1",
+            "max_serving_usd": "1",
+            **changes,
+        }
+    )
+
+
+@pytest.fixture
+def managed(settings):
+    inference = create_budget(settings)
+    runs = ManagedRuns(settings, profile(settings), inference)
+    controller = ManagedController(runs)
+    # Admission tests use the real journal, without dispatching an optimizer.
+    controller.accepting = lambda: True
+    source = run_data_demo(settings.data_dir / "example", runs.files.sources, settings.tenant)[
+        "dataset"
+    ]["id"]
+    yield runs, request_for(source)
+    inference.close()
+
+
+def test_disabled_api_is_authenticated_and_does_not_start_a_run(settings):
+    with TestClient(create_app(settings)) as client:
+        assert client.get("/v1/managed-runs/catalog").status_code == 401
+        client.headers["Authorization"] = "Bearer " + settings.token
+        assert client.get("/v1/managed-runs/catalog").json()["available"] is False
+        assert (
+            client.post(
+                "/v1/managed-runs", json=request_for("a" * 64).model_dump(mode="json")
+            ).status_code
+            == 409
+        )
+        assert client.get("/v1/managed-runs").json() == {"items": []}
+
+
+def test_idempotent_admission_preserves_holds_and_rejects_changed_request(managed):
+    runs, request = managed
+    first = runs.submit(request, "tester")
+    assert first["phase"] == "queued" and len(first["compute"]) == 2
+    runs.controller.accepting = lambda: False
+    assert runs.submit(request, "tester") == first
+    with pytest.raises(Conflict, match="different choices"):
+        runs.submit(request.model_copy(update={"name": "different"}), "tester")
+    assert len(runs.events(first["id"])) == 1
+    assert "shared_root" not in json.dumps(first) and "operations" not in json.dumps(first)
+
+
+def test_stop_and_source_withdrawal_block_new_operations_and_charge_release(managed):
+    runs, request = managed
+    run = runs.submit(request, "tester")
+    runs.stop(run["id"], "tester")
+    with runs.store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        with pytest.raises(Conflict, match="cannot begin"):
+            runs.journal.intent(
+                db, runs.journal.get(run["id"], db), "training/Job", {"name": "job"}
+            )
+    with pytest.raises(Conflict, match="cleanup"):
+        runs.journal.reconcile(run["id"], "training", Decimal(0), "local zero spend", 0, "tester")
+    runs.controller.tick(run["id"])
+    assert runs.get(run["id"])["phase"] == "stopped"
+    runs.journal.reconcile(run["id"], "training", Decimal(0), "local zero spend", 0, "tester")
+    with pytest.raises(Conflict, match="revision"):
+        runs.journal.reconcile(run["id"], "training", Decimal(0), "local zero spend", 0, "tester")
+
+
+def test_compute_budget_remains_reserved_after_unknown_outcome(managed):
+    runs, request = managed
+    request = request.model_copy(
+        update={"max_training_usd": Decimal(6), "max_serving_usd": Decimal(4)}
+    )
+    run = runs.submit(request, "tester")
+    runs.stop(run["id"], "tester")
+    runs.controller.tick(run["id"])
+    with pytest.raises(Conflict, match="insufficient"):
+        runs.submit(request_for(request.source.id), "tester")
+    assert sum(Decimal(h["held_usd"]) for h in runs.get(run["id"])["compute"]) == 10
+
+
+def test_tampered_operation_receipt_fails_closed(managed):
+    runs, request = managed
+    run = runs.submit(request, "tester")
+    with runs.store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        current = runs.journal.get(run["id"], db)
+        runs.journal.intent(db, current, "training/Job", {"name": "job"})
+        runs.journal.receipt(db, run["id"], "training/Job", {"uid": "original"})
+    with runs.store.connection() as db:
+        row = db.execute("SELECT body FROM managed_operations").fetchone()
+        body = json.loads(row["body"])
+        body["receipt"]["uid"] = "different"
+        db.execute("UPDATE managed_operations SET body=?", (json.dumps(body),))
+    with runs.store.connection() as db, pytest.raises(Conflict, match="integrity"):
+        runs.journal.operation(db, run["id"], "training/Job")
+
+
+def test_modified_staged_config_cannot_begin_compute(managed):
+    runs, request = managed
+    public = runs.submit(request, "tester")
+    run = runs.controller.save(public["id"], phase="staging")
+    run = runs.controller.save(
+        public["id"], phase="training", result={"training_input": {"config_sha256": "0" * 64}}
+    )
+    folder = runs.files.folder(run["id"]) / "control"
+    folder.mkdir(parents=True)
+    (folder / "training.json").write_text('{"max_steps":10000}')
+    with pytest.raises(Conflict, match="configuration changed"):
+        runs.controller.dispatch(run, "training", int(time.time()) + 60)
+    with runs.store.connection() as db:
+        assert db.execute("SELECT COUNT(*) FROM managed_operations").fetchone()[0] == 0
+
+
+def tiny_base(folder):
+    pytest.importorskip("trl")
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from transformers import GPT2Config, GPT2LMHeadModel, PreTrainedTokenizerFast, set_seed
+
+    from faraday_compute.model_snapshot import inspect_model
+
+    set_seed(42)
+    folder.mkdir(parents=True)
+    words = ["<pad>", "<eos>", "<unk>", "record", "result", "good", "bad"]
+    raw = Tokenizer(WordLevel({w: i for i, w in enumerate(words)}, unk_token="<unk>"))
+    raw.pre_tokenizer = Whitespace()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=raw, pad_token="<pad>", eos_token="<eos>", unk_token="<unk>"
+    )
+    tokenizer.save_pretrained(folder)
+    model = GPT2LMHeadModel(
+        GPT2Config(
+            vocab_size=len(words),
+            n_positions=32,
+            n_embd=32,
+            n_layer=1,
+            n_head=2,
+            bos_token_id=1,
+            eos_token_id=1,
+            pad_token_id=0,
+        )
+    )
+    model.save_pretrained(folder)
+    return inspect_model(folder)["sha256"]
+
+
+def wait_phase(client, identifier, expected, seconds=60):
+    deadline = time.monotonic() + seconds
+    last = None
+    while time.monotonic() < deadline:
+        response = client.get(f"/v1/managed-runs/{identifier}")
+        assert response.status_code == 200, response.text
+        last = response.json()
+        if last["phase"] in expected:
+            return last
+        assert last["phase"] not in {"attention", "failed", "evaluation_failed"}, last
+        time.sleep(0.1)
+    pytest.fail(f"Managed run did not reach {expected}: {last}")
+
+
+@pytest.mark.parametrize("reject_quality", [False, True])
+def test_actual_managed_api_training_eval_serving_restart_and_stop(settings, reject_quality):
+    base = settings.data_dir / "tiny"
+    digest = tiny_base(base)
+    registered = profile(
+        settings,
+        models=[
+            {
+                "name": "tiny",
+                "sha256": digest,
+                "license_ref": "Generated synthetic fixture",
+                "methods": ["sft"],
+            }
+        ],
+    )
+    target = registered.compute.shared_root / "models" / digest
+    target.parent.mkdir(parents=True)
+    shutil.copytree(base, target)
+    profile_path = settings.data_dir / "managed-profile.json"
+    profile_path.write_text(registered.model_dump_json())
+    settings = replace(settings, managed_profile=profile_path)
+    inference = create_budget(settings)
+    inference.close()
+    app = create_app(settings)
+    app.state.managed_runs.controller.interval = 0.05
+    identifier = None
+    with TestClient(app) as client:
+        client.headers["Authorization"] = "Bearer " + settings.token
+        imported = client.post(
+            "/v1/data/imports",
+            json={
+                "name": "synthetic-records",
+                "kind": "erp_jsonl",
+                "content": "".join(
+                    json.dumps(
+                        {
+                            "id": str(i),
+                            "entity": str(i),
+                            "input": f"record {i} result",
+                            "expected": "bad"
+                            if reject_quality
+                            and int(
+                                hashlib.sha256(("faraday-v1\0" + str(i)).encode()).hexdigest(), 16
+                            )
+                            / (1 << 256)
+                            >= 0.8
+                            else "good",
+                        }
+                    )
+                    + "\n"
+                    for i in range(60)
+                ),
+                "project": "inventory-review",
+                "evidence_kind": "synthetic",
+                "principals": ["tester"],
+                "rights_ref": "Generated fixture",
+                "approved_by": "tester",
+                "approved_for_training_and_evaluation": True,
+            },
+        )
+        assert imported.status_code == 201, imported.text
+        dataset = client.post(
+            "/v1/data/datasets",
+            json={
+                "name": "record-labels",
+                "snapshot_ids": [imported.json()["id"]],
+                "input_field": "input",
+                "target_field": "expected",
+                "group_field": "entity",
+            },
+        )
+        assert dataset.status_code == 201, dataset.text
+        body = request_for(
+            dataset.json()["id"],
+            max_training_usd="0",
+            max_serving_usd="0",
+            recipe={
+                "method": "sft",
+                "max_steps": 80,
+                "max_length": 16,
+                "lora_rank": 4,
+                "learning_rate": 0.01,
+                "batch_size": 4,
+                "gradient_accumulation_steps": 1,
+            },
+            evaluation={"max_samples": 4, "max_tokens": 1, "min_score": 1},
+            training_timeout_seconds=120,
+            serving_seconds=120,
+        ).model_dump(mode="json")
+        created = client.post("/v1/managed-runs", json=body)
+        assert created.status_code == 202, created.text
+        identifier = created.json()["id"]
+        try:
+            run = wait_phase(
+                client, identifier, {"evaluation_failed"} if reject_quality else {"serving"}
+            )
+            assert run["progress"]["training"]["steps"] == 80
+            assert run["progress"]["evaluation"]["gate_passed"] is not reject_quality
+            assert run["progress"]["evaluation"]["total"] == 4
+            manifest = client.get(f"/v1/managed-runs/{identifier}/artifact")
+            assert manifest.status_code == 200, manifest.text
+            assert manifest.json()["sha256"] == run["progress"]["artifact"]["sha256"]
+            exported = client.get(f"/v1/managed-runs/{identifier}/files/merged/model.safetensors")
+            assert exported.status_code == 200, exported.text
+            assert (
+                hashlib.sha256(exported.content).hexdigest()
+                == manifest.json()["model"]["files"]["model.safetensors"]["sha256"]
+            )
+            assert (
+                client.get(f"/v1/managed-runs/{identifier}/files/training-report.json").status_code
+                == 404
+            )
+            if reject_quality:
+                assert "endpoint" not in run["progress"]
+                assert run["progress"]["evaluation"]["score"] == 0
+                assert app.state.managed_runs.journal.get(identifier)["result"]["cleanup_complete"]
+                assert not app.state.managed_runs.inference.requests()
+                return
+            endpoint = run["progress"]["endpoint"]["model"]
+            result = client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": endpoint,
+                    "messages": [{"role": "user", "content": "record 70 result"}],
+                    "max_tokens": 1,
+                },
+            )
+            assert result.status_code == 200, result.text
+            assert result.json()["choices"][0]["message"]["content"] == "good"
+            streamed = client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": endpoint,
+                    "messages": [{"role": "user", "content": "record 70 result"}],
+                    "stream": True,
+                },
+            )
+            assert streamed.status_code == 422
+            # Re-open the durable controller while the real candidate process lives.
+            controller = app.state.managed_runs.controller
+            controller.close()
+            resumed = ManagedController(app.state.managed_runs, interval=0.05)
+            resumed.start()
+            try:
+                assert client.get(f"/v1/managed-runs/{identifier}").json()["phase"] == "serving"
+                result = client.post(
+                    "/v1/chat/completions",
+                    json={
+                        "model": endpoint,
+                        "messages": [{"role": "user", "content": "record 71 result"}],
+                        "max_tokens": 1,
+                    },
+                )
+                assert result.status_code == 200, result.text
+                before = len(app.state.managed_runs.inference.requests())
+                # Removing the approved version blocks inference without admitting a new hold.
+                source_folder = app.state.managed_runs.files.sources._folder(
+                    "datasets", dataset.json()["id"]
+                )
+                unavailable = source_folder.with_name(source_folder.name + "-unavailable")
+                source_folder.rename(unavailable)
+                try:
+                    denied = client.post(
+                        "/v1/chat/completions",
+                        json={
+                            "model": endpoint,
+                            "messages": [{"role": "user", "content": "record 70 result"}],
+                            "max_tokens": 1,
+                        },
+                    )
+                    assert denied.status_code == 403, denied.text
+                    assert len(app.state.managed_runs.inference.requests()) == before
+                finally:
+                    unavailable.rename(source_folder)
+                stopped = client.post(f"/v1/managed-runs/{identifier}/stop")
+                assert stopped.status_code == 200
+                assert (
+                    client.post(
+                        "/v1/chat/completions",
+                        json={
+                            "model": endpoint,
+                            "messages": [{"role": "user", "content": "record 72 result"}],
+                        },
+                    ).status_code
+                    == 403
+                )
+                wait_phase(client, identifier, {"stopped"}, seconds=15)
+                raw = app.state.managed_runs.journal.get(identifier)
+                assert raw["result"]["cleanup_complete"]
+                assert not (target / "test.eval.jsonl").exists()
+                assert (
+                    list(
+                        (registered.compute.shared_root / "runs" / identifier / "inputs").iterdir()
+                    )[0].name
+                    == "train.jsonl"
+                )
+            finally:
+                resumed.close()
+        finally:
+            if identifier:
+                client.post(f"/v1/managed-runs/{identifier}/stop")

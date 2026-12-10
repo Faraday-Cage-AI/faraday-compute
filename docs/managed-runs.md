@@ -4,9 +4,106 @@ Per Datta, Compute build chat, 9 December 2026: accept approved data through an 
 train and evaluate a model, then host it behind the same inference API. Infrastructure
 belongs to the operator. Data services and customer VPC deployment are optional.
 
-This document describes work in progress. The current operator can prepare data,
-execute Harbor comparisons and create training plans. It does not yet automatically
-carry a dataset through a managed training and hosting run.
+The managed-run API now connects approved data, TRL training, verified model exports,
+held-out text evaluation and bounded inference. A real synthetic CPU qualification
+exercises this sequence through the authenticated API, including restart and stop.
+Kubernetes contracts are schema/recovery tested; an actual AWS GPU run is still required.
+The hosted Studio remains on its previously deployed version until a release is verified.
+The broader lifecycle below remains the product target: aliases, rollback, native-tool
+hosting, online Harbor policy optimization and the guided run UI are not complete.
+
+## Use the managed API
+
+Configure `FARADAY_MANAGED_PROFILE` on the operator with the path to a JSON
+`ManagedProfile`. The catalog is host-owned; API callers cannot change destinations,
+images, credentials or mount paths. With no profile, the API stays available for data
+preparation and drafts, and managed submissions return a clear configuration error.
+
+1. Import approved JSONL using `POST /v1/data/imports`, then prepare independent
+   partitions with `POST /v1/data/datasets`.
+2. Read `GET /v1/managed-runs/catalog` for registered model names and the reviewed
+   compute rate. Keep one UUID for a submission; replaying it with identical choices
+   returns the same run. Changing its choices returns a conflict.
+3. Submit the following to `POST /v1/managed-runs` with the workspace authentication:
+
+```json
+{
+  "id": "f52e8367-48c5-4e02-a9c3-a229271248d6",
+  "name": "review-model",
+  "source": {"kind": "datasets", "id": "REVIEWED_DATASET_SHA256"},
+  "model": "REGISTERED_MODEL_NAME",
+  "recipe": {"method": "sft", "max_steps": 100},
+  "evaluation": {"metric": "exact_match", "min_score": 0.9},
+  "max_training_usd": "5.00",
+  "max_serving_usd": "2.00",
+  "training_timeout_seconds": 3600,
+  "serving_seconds": 1800,
+  "serving_requests": 100
+}
+```
+
+The values above are illustrative, not approved spending or a model selection.
+Poll `GET /v1/managed-runs/{id}`. `serving` includes the model name to use at
+`POST /v1/chat/completions`; no endpoint is published when evaluation fails.
+Use `POST /v1/managed-runs/{id}/stop` to block new requests and begin cleanup.
+Read the verified receipt at `GET /v1/managed-runs/{id}/artifact` and download its
+listed model/adapter files from `GET /v1/managed-runs/{id}/files/merged/{filename}`
+or `/files/adapter/{filename}`. Verify file hashes against the receipt. These are
+portable weights, not resumable optimizer checkpoints.
+
+SFT, DPO, reward-model training and reward-based GRPO use the existing training
+adapters. `reward` requires `feedback_origin` and `feedback_ref`; `grpo` requires a
+registered `reward_model` whose receipt verifies its provenance. A reward classifier
+finishes at `artifact_ready`, without a chat endpoint. `sft_env` and `grpo_env` are
+explicitly rejected by this managed text-serving path until native-tool serving is
+qualified; the separate Harbor environment/training functionality remains available.
+
+## Operator setup and recovery
+
+The `ManagedProfile` schema separates the model catalog, compute placement, full
+reviewed hourly compute rate, profile reservation cap and existing inference budget.
+Use a new profile name for an explicitly reviewed configuration change; existing
+profile identities are immutable. Restore a run's exact profile to reconcile it.
+Do not switch profiles while active runs need cleanup.
+
+For Kubernetes, configure an explicit context, tenant-labeled namespace, pinned
+training image, `ReadWriteMany` artifact PVC, controller namespace/pod selector and
+qualified training/inference GPU pools. Mount the same artifact volume on the operator
+at `shared_root`. Preload verified models at `models/{sha256}`. Keep the operator's
+SQLite journal on its local block volume, separate from shared artifact storage.
+Enable the existing write and network-isolation gates only after qualification.
+Required namespaced permissions cover Jobs, ConfigMaps, Secrets, Services, policies,
+PVC reads and pod observation; namespace ownership must also be readable.
+
+Training pods mount only their model and training partition read-only, and their
+output directory writable. They never receive the held-out dataset. Candidate pods
+mount verified weights read-only, use a private ClusterIP service and accept traffic
+only from the configured controller selector. Both worker kinds have finite Job
+deadlines, no retries and a durable exclusive start claim. Existing GPU nodes are not
+required for admission: a qualified autoscaling pool may schedule a pending Job, and
+pending time still counts toward its deadline. This does not provision a GPU pool.
+
+Operation contracts and intents are committed before dispatch. After a lost response,
+the controller adopts only matching named resources and UIDs; absent uncertain work
+is never recreated. Cleanup uses foreground deletion with UID preconditions and
+checks remaining worker pods. Unconfirmed termination leaves the run in `attention`.
+An interrupted evaluation is not automatically replayed. Submitted stop requests and
+current source eligibility are checked before dispatch and every new inference hold.
+
+The `local-qualification` backend must explicitly use zero GPU and zero external
+compute rates and accepts synthetic data only. It uses real offline CPU subprocesses,
+independent lifetimes, private credentials and the same API/journal. It is a test
+backend, not a customer-data or production cloud fallback. Abrupt supervisor failure
+may require operator reconciliation; no unrelated PID is signaled during recovery.
+
+Training and serving reserve separate compute allowances before admission. Unknown
+charges retain their holds. After confirmed cleanup, an operator records measured
+charges with `faraday managed reconcile-charge RUN_ID training --charge-usd AMOUNT
+--evidence-ref REFERENCE --expected-revision REVISION` (or stage `serving`).
+The reservations and reviewed rate constrain admission, not an AWS invoice. Retained
+storage, shared infrastructure and provider billing must be accounted for separately.
+Inference continues to use the existing request-budget ledger and has no automatic
+retry. The current portable worker supports bounded non-streaming text completions.
 
 ## Customer contract
 
@@ -49,9 +146,11 @@ those rollouts into policy optimization is a separate required integration.
 
 ## Verification
 
-The first complete qualification must use the real optimizer, verify and reload its
-exported weights, evaluate held-out data and obtain an inference response through the
-managed route. A local CPU qualification proves the lifecycle but not GPU performance,
+The automated qualification uses the real optimizer, verifies and reloads its
+exported weights, evaluates held-out data and obtains an inference response through the
+managed route. It also downloads verified weights, resumes serving after controller
+restart, rejects streaming before reserving budget, blocks use of unavailable source
+data and confirms stop/cleanup. A local CPU qualification proves the lifecycle but not GPU performance,
 model quality or production deployment. A bounded, authorized AWS run remains required.
 
 The operator credential currently cannot list nodes. Porter's separate read-only
@@ -83,10 +182,10 @@ Do not infer a working run or deployment from an empty console or documentation.
 
 | Documented River behavior | Faraday implementation target | Current gap |
 | --- | --- | --- |
-| Shared runs, checkpoints, deployments, usage and spend ([operations](https://docs.river.ai/guides/operations/)) | One run page linking data, training progress, saved weights, evaluation and endpoint | Automatic managed-run dispatch and reconciliation |
+| Shared runs, checkpoints, deployments, usage and spend ([operations](https://docs.river.ai/guides/operations/)) | One run page linking data, training progress, saved weights, evaluation and endpoint | Guided run UI and AWS GPU qualification |
 | Loss, reward and evaluation metrics associated with their training step ([metrics](https://docs.river.ai/guides/metrics/)) | Show measured progress and compare the exact evaluated artifact; hide unavailable charts | Persistent live training metrics |
 | Separate resumable training and inference checkpoints ([checkpoints](https://docs.river.ai/guides/checkpoints/)) | Clearly label downloadable model weights; only offer Resume when optimizer and training state are retained | Current exports contain weights, not resumable optimizer state |
-| Checkpoint deployment with a serving lifetime separate from training ([deployments](https://docs.river.ai/guides/deployments/)) | Evaluate exact saved weights, then deploy with a separate serving budget and stop control | Managed placement, release, cleanup and rollback |
+| Checkpoint deployment with a serving lifetime separate from training ([deployments](https://docs.river.ai/guides/deployments/)) | Evaluate exact saved weights, then deploy with a separate serving budget and stop control | Production placement qualification, aliases and rollback |
 
 Use a short customer flow: **Data → Train → Evaluate → Deploy**. Start with data,
 model, method and budget; infrastructure settings belong in operator configuration.
@@ -110,5 +209,5 @@ The worker's request allowance is per process. Its token and generation bounds a
 absolute expiry limit candidate evaluation; they do not replace durable budget
 reservations or prove that a cloud resource was released. Generation deadlines are
 cooperative. A controller must enforce resource lifetime externally, mount the model
-read-only, reconcile crashes and record cleanup. This component is not yet a complete
-managed training API or a production autoscaling model server.
+read-only, reconcile crashes and record cleanup. The managed controller now performs
+those lifecycle steps; the portable worker is not a production autoscaling model server.

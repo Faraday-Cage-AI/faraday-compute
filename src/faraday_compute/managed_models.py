@@ -1,0 +1,167 @@
+"""Customer run choices and the separate, host-owned compute catalog.
+
+Per Datta, Compute build chat, 9 December 2026: standard API callers choose data,
+model, method and budget. Cluster names, images, credentials and paths are operator
+configuration, never customer request fields.
+"""
+
+from decimal import Decimal
+from pathlib import Path
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
+
+from pydantic import Field, model_validator
+
+from .inference_budget import USD
+from .learning_models import Digest, Name
+from .models import Image, KubeName, Slug, StrictModel, TrainingMethod
+from .training_draft_models import TrainingSource
+
+
+class ManagedEvaluation(StrictModel):
+    metric: Literal["exact_match", "contains", "json_match"] = "exact_match"
+    min_score: float = Field(default=0.9, ge=0, le=1, allow_inf_nan=False)
+    max_samples: int = Field(default=100, strict=True, ge=1, le=1000)
+    max_tokens: int = Field(default=256, strict=True, ge=1, le=8192)
+    request_timeout_seconds: int = Field(default=30, strict=True, ge=1, le=120)
+
+
+class ManagedRecipe(StrictModel):
+    method: TrainingMethod = "sft"
+    max_steps: int = Field(default=100, strict=True, ge=1, le=10000)
+    max_length: int = Field(default=2048, strict=True, ge=16, le=32768)
+    lora_rank: int = Field(default=16, strict=True, ge=1, le=128)
+    learning_rate: float = Field(default=0.0002, gt=0, le=0.01, allow_inf_nan=False)
+    batch_size: int = Field(default=1, strict=True, ge=1, le=32)
+    gradient_accumulation_steps: int = Field(default=8, strict=True, ge=1, le=128)
+    num_generations: int = Field(default=2, strict=True, ge=2, le=16)
+    max_completion_length: int = Field(default=256, strict=True, ge=1, le=8192)
+    kl_beta: float = Field(default=0.04, gt=0, le=1, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def rl_limits(self):
+        if self.method in {"grpo", "grpo_env"}:
+            if self.batch_size * self.gradient_accumulation_steps % self.num_generations:
+                raise ValueError("RL batch size must be divisible by the number of generations")
+            if self.max_completion_length >= self.max_length:
+                raise ValueError("Leave room for the RL prompt within the sequence length")
+        return self
+
+
+class ManagedRunCreate(StrictModel):
+    id: UUID = Field(default_factory=uuid4)
+    name: Slug
+    source: TrainingSource
+    model: Name
+    recipe: ManagedRecipe = Field(default_factory=ManagedRecipe)
+    evaluation: ManagedEvaluation = Field(default_factory=ManagedEvaluation)
+    max_training_usd: USD
+    max_serving_usd: USD
+    training_timeout_seconds: int = Field(default=7200, strict=True, ge=1, le=86400)
+    serving_seconds: int = Field(default=3600, strict=True, ge=1, le=86400)
+    serving_requests: int = Field(default=100, strict=True, ge=1, le=10000)
+    reward_model: Name | None = None
+    feedback_origin: Literal["human", "synthetic"] | None = None
+    feedback_ref: str | None = Field(default=None, min_length=1, max_length=1000)
+
+    @model_validator(mode="after")
+    def feedback(self):
+        if self.recipe.method == "grpo":
+            if not self.reward_model:
+                raise ValueError("Choose a verified reward model for reward-based RL")
+        elif self.reward_model is not None:
+            raise ValueError("Reward models are inputs to reward-based RL only")
+        if self.recipe.method == "reward":
+            if not self.feedback_origin or not self.feedback_ref or not self.feedback_ref.strip():
+                raise ValueError("Reward training requires feedback origin and review evidence")
+        elif self.feedback_origin is not None or self.feedback_ref is not None:
+            raise ValueError("Feedback provenance is read from the verified reward model")
+        if self.evaluation.max_tokens > self.recipe.max_length:
+            raise ValueError("Evaluation output must fit the model sequence length")
+        if self.serving_requests + self.evaluation.max_samples > 10000:
+            raise ValueError(
+                "The combined evaluation and serving allowance exceeds 10,000 requests"
+            )
+        return self
+
+
+class ManagedModel(StrictModel):
+    name: Name
+    sha256: Digest
+    license_ref: str = Field(min_length=1, max_length=1000)
+    methods: list[TrainingMethod] = Field(min_length=1, max_length=6)
+    kind: Literal["causal-lm", "reward-model"] = "causal-lm"
+    reward_sha256: Digest | None = None
+
+    @model_validator(mode="after")
+    def unique_methods(self):
+        if len(set(self.methods)) != len(self.methods):
+            raise ValueError("Model methods must be distinct")
+        if (self.kind == "reward-model") != (self.reward_sha256 is not None):
+            raise ValueError("A reward model must include its verified reward receipt")
+        return self
+
+
+class ManagedCompute(StrictModel):
+    backend: Literal["kubernetes", "local-qualification"]
+    shared_root: Path
+    # The SQLite journal stays on the operator's local block volume. This separate
+    # artifact mount may use a shared filesystem, including a qualified AWS EFS PVC.
+    context: str | None = Field(default=None, min_length=1, max_length=200)
+    namespace: KubeName | None = None
+    volume_claim: KubeName | None = None
+    worker_image: Image | None = None
+    controller_namespace: KubeName | None = None
+    controller_selector: dict[str, str] = Field(default_factory=dict, max_length=8)
+    gpu_count: int = Field(default=1, strict=True, ge=0, le=8)
+    cpu_millis: int = Field(default=4000, strict=True, ge=250, le=64000)
+    memory_mib: int = Field(default=32768, strict=True, ge=512, le=1048576)
+    full_hourly_usd: USD
+    per_run_overhead_usd: USD = Decimal("0")
+    price_ref: str = Field(min_length=1, max_length=1000)
+    network_policy_verified: bool = False
+
+    @model_validator(mode="after")
+    def explicit_backend(self):
+        if not self.shared_root.is_absolute():
+            raise ValueError("Use an absolute, operator-owned artifact mount")
+        cloud = (
+            self.context,
+            self.namespace,
+            self.volume_claim,
+            self.worker_image,
+            self.controller_namespace,
+        )
+        if self.backend == "kubernetes":
+            if not all(cloud) or not self.controller_selector or self.gpu_count < 1:
+                raise ValueError(
+                    "Kubernetes compute requires explicit GPU, storage and controller settings"
+                )
+            if self.full_hourly_usd <= 0:
+                raise ValueError("Declare a reviewed full infrastructure rate")
+        elif (
+            any(cloud)
+            or self.gpu_count != 0
+            or self.full_hourly_usd != 0
+            or self.per_run_overhead_usd != 0
+        ):
+            raise ValueError("Local qualification must use CPU with zero external compute charges")
+        return self
+
+
+class ManagedProfile(StrictModel):
+    name: Name
+    tenant: Slug
+    project: Name
+    compute: ManagedCompute
+    models: list[ManagedModel] = Field(min_length=1, max_length=100)
+    max_reserved_usd: Annotated[Decimal, Field(gt=0, le=1000000, decimal_places=6)]
+    max_active_runs: int = Field(default=1, strict=True, ge=1, le=8)
+    approval_ref: str = Field(min_length=1, max_length=1000)
+    inference_budget: Name
+
+    @model_validator(mode="after")
+    def distinct_models(self):
+        if len({model.name for model in self.models}) != len(self.models):
+            raise ValueError("Model names must be unique within the compute profile")
+        return self

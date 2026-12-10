@@ -37,6 +37,9 @@ class InferenceService:
                 );
                 CREATE INDEX IF NOT EXISTS inference_endpoint_requests
                     ON inference_requests(endpoint, status);
+                CREATE TABLE IF NOT EXISTS managed_endpoints (
+                    endpoint TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE
+                );
             """)
         self.budgets = BudgetLedger(self.store)
         self.traces = InferenceTraces(settings)
@@ -44,6 +47,7 @@ class InferenceService:
         self.credentials = InferenceCredentials(self, settings.tenant)
         self.streams = InferenceStreams(self)
         self.setups = InferenceSetups(self, settings)
+        self.managed_guard = None
 
     def close(self):
         self.streams.close()
@@ -188,6 +192,13 @@ class InferenceService:
                 "SELECT * FROM inference_endpoints WHERE name=?", (endpoint.name,)
             ).fetchone()
             profile = self._describe(db, row)
+            managed = db.execute(
+                "SELECT run_id FROM managed_endpoints WHERE endpoint=?", (endpoint.name,)
+            ).fetchone()
+            if managed:
+                if self.managed_guard is None:
+                    raise InferenceError(503, "Managed model controller is unavailable")
+                self.managed_guard(db, managed["run_id"], request)
             if not profile["enabled"]:
                 raise InferenceError(403, "This endpoint is disabled.", code="endpoint_paused")
             if not profile["requests_remaining"]:
