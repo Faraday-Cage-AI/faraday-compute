@@ -1,6 +1,7 @@
 import hashlib
 import json
 import math
+from uuid import uuid4
 
 import pytest
 
@@ -35,10 +36,23 @@ def test_real_trl_training_on_tiny_local_model(tmp_path, method):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
-    from transformers import GPT2Config, GPT2LMHeadModel, PreTrainedTokenizerFast
+    from transformers import (
+        AutoModelForCausalLM,
+        AutoModelForSequenceClassification,
+        GPT2Config,
+        GPT2LMHeadModel,
+        PreTrainedTokenizerFast,
+    )
 
     from faraday_compute.model_snapshot import inspect_model
     from faraday_compute.training import train
+    from faraday_compute.training_artifact import TrainingBinding, binding_for, verify
+
+    def authorize(config):
+        config = {**config, "tenant": "demo"}
+        config.pop("artifact_binding", None)
+        contract = {k: v for k, v in config.items() if k != "output_path"}
+        return {**config, "artifact_binding": binding_for(uuid4().hex, contract).model_dump()}
 
     base = tmp_path / "base"
     base.mkdir()
@@ -87,11 +101,34 @@ def test_real_trl_training_on_tiny_local_model(tmp_path, method):
     }
     if method == "reward":
         config.update(feedback_origin="synthetic", feedback_ref="local randomized CPU smoke test")
+    config = authorize(config)
     report = train(config)
     assert report["steps"] == 2 and math.isfinite(report["training_loss"])
     assert report["base_model_sha256"] == config["base_model_sha256"]
     assert (tmp_path / "output/merged/config.json").exists()
     assert (tmp_path / "output/adapter/adapter_model.safetensors").exists()
+    artifact = verify(
+        tmp_path / "output",
+        TrainingBinding.model_validate(config["artifact_binding"]),
+        report["artifact_sha256"],
+    )
+    assert artifact["model"]["sha256"] == report["model_sha256"]
+    assert artifact["training"]["method"] == method
+    assert artifact["state"] == "requires_evaluation"
+    model_class = AutoModelForSequenceClassification if method == "reward" else AutoModelForCausalLM
+    restored = model_class.from_pretrained(
+        tmp_path / "output/merged",
+        local_files_only=True,
+        trust_remote_code=False,
+        use_safetensors=True,
+    )
+    inputs = tokenizer("hello", return_tensors="pt")
+    if method == "reward":
+        assert artifact["kind"] == "reward-model"
+        assert restored(**inputs).logits.shape == (1, 1)
+    else:
+        assert artifact["kind"] == "causal-lm"
+        assert restored.generate(**inputs, max_new_tokens=1, do_sample=False).shape[1] == 2
     with pytest.raises(ValueError, match="empty"):
         train(config)
     if method == "reward":
@@ -115,7 +152,16 @@ def test_real_trl_training_on_tiny_local_model(tmp_path, method):
             "max_completion_length": 4,
             "kl_beta": 0.04,
         }
+        rl_config = authorize(rl_config)
         rl_report = train(rl_config)
         assert rl_report["steps"] == 2 and math.isfinite(rl_report["training_loss"])
         assert rl_report["learning_kind"] == "synthetic_reward_rl"
         assert (tmp_path / "rl-output/merged/model.safetensors").exists()
+        rl_artifact = verify(
+            tmp_path / "rl-output",
+            TrainingBinding.model_validate(rl_config["artifact_binding"]),
+            rl_report["artifact_sha256"],
+        )
+        assert rl_artifact["kind"] == "causal-lm"
+        assert rl_artifact["training"]["learning_kind"] == "synthetic_reward_rl"
+        assert rl_artifact["training"]["reward_model_sha256"] == report["reward_model_sha256"]
