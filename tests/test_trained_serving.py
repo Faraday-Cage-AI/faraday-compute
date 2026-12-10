@@ -67,10 +67,11 @@ def test_real_training_export_evaluation_and_inference(tmp_path, settings, monke
     from tokenizers.pre_tokenizers import Whitespace
     from transformers import GPT2Config, GPT2LMHeadModel, PreTrainedTokenizerFast, set_seed
 
+    from faraday_compute.api import create_app
     from faraday_compute.evaluator import evaluate
     from faraday_compute.inference import InferenceService
     from faraday_compute.inference_budget import InferenceBudget
-    from faraday_compute.inference_models import ChatRequest, InferenceEndpoint
+    from faraday_compute.inference_models import InferenceEndpoint
     from faraday_compute.model_snapshot import inspect_model
     from faraday_compute.training import train
     from faraday_compute.training_artifact import binding_for
@@ -280,9 +281,14 @@ def test_real_training_export_evaluation_and_inference(tmp_path, settings, monke
                     }
                 )
             )
-            completion = service.complete(
-                ChatRequest.model_validate({**body, "model": "trained-model"})
-            )
+            with TestClient(create_app(settings)) as operator:
+                response = operator.post(
+                    "/v1/chat/completions",
+                    json={**body, "model": "trained-model"},
+                    headers={"Authorization": f"Bearer {settings.token}"},
+                )
+                assert response.status_code == 200, response.text
+                completion = response.json()
             assert completion["choices"][0]["message"]["content"] == "good"
             assert completion["usage"]["completion_tokens"] == 1
             assert completion["faraday"]["status"] == "completed"
