@@ -54,9 +54,10 @@ exported weights, evaluate held-out data and obtain an inference response throug
 managed route. A local CPU qualification proves the lifecycle but not GPU performance,
 model quality or production deployment. A bounded, authorized AWS run remains required.
 
-The existing Porter connection currently cannot list nodes. GPU readiness, the
-compute/artifact access and a permitted real-data/model/spend combination still need
-qualification. These are tracked in Roma FC-39; they do not block independent code work.
+The operator credential currently cannot list nodes. Porter's separate read-only
+inventory is accessible, but does not establish usable GPU capacity or artifact-store
+access. Those capabilities and a permitted real-data/model/spend combination still
+need qualification. These are tracked in Roma FC-39; they do not block independent code work.
 
 ## Product reference: River
 
