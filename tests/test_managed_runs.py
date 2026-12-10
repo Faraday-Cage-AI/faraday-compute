@@ -165,6 +165,22 @@ def test_tampered_operation_receipt_fails_closed(managed):
         runs.journal.operation(db, run["id"], "training/Job")
 
 
+def test_modified_staged_config_cannot_begin_compute(managed):
+    runs, request = managed
+    public = runs.submit(request, "tester")
+    run = runs.controller.save(public["id"], phase="staging")
+    run = runs.controller.save(
+        public["id"], phase="training", result={"training_input": {"config_sha256": "0" * 64}}
+    )
+    folder = runs.files.folder(run["id"]) / "control"
+    folder.mkdir(parents=True)
+    (folder / "training.json").write_text('{"max_steps":10000}')
+    with pytest.raises(Conflict, match="configuration changed"):
+        runs.controller.dispatch(run, "training", int(time.time()) + 60)
+    with runs.store.connection() as db:
+        assert db.execute("SELECT COUNT(*) FROM managed_operations").fetchone()[0] == 0
+
+
 def tiny_base(folder):
     pytest.importorskip("trl")
     from tokenizers import Tokenizer

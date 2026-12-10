@@ -14,7 +14,7 @@ from .inference_models import InferenceEndpoint
 from .managed_backend import KubernetesBackend, LocalQualification
 from .managed_files import read_file, write_once
 from .managed_store import TERMINAL
-from .source_data import encode
+from .source_data import encode, sha
 from .store import Conflict
 from .trained_serving import ServingLimits, validate_token
 
@@ -280,6 +280,10 @@ class ManagedController:
         return f"{role}/{contract['kind']}"
 
     def dispatch(self, run, role, deadline):
+        if role == "training":
+            config = read_file(self.runs.files.folder(run["id"]) / "control/training.json")
+            if sha(config) != run["result"]["training_input"]["config_sha256"]:
+                raise Conflict("Staged training configuration changed; dispatch is blocked")
         key = f"{role}_operations"
         contracts = run["result"].get(key)
         if contracts is None:
