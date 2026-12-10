@@ -10,7 +10,32 @@ exercises this sequence through the authenticated API, including restart and sto
 Kubernetes contracts are schema/recovery tested; an actual AWS GPU run is still required.
 The hosted Studio remains on its previously deployed version until a release is verified.
 The broader lifecycle below remains the product target: aliases, rollback, native-tool
-hosting, online Harbor policy optimization and the guided run UI are not complete.
+hosting and online Harbor policy optimization are not complete.
+
+## Use Studio
+
+Open **Training → New run**. Choose a prepared dataset, registered base model,
+method and separate training/serving compute allowances. Recipe, evaluation and
+time limits live in Advanced settings. SFT and DPO use LoRA; reward training records
+feedback provenance, and GRPO requires a registered, verified reward model. Native
+workflow methods remain in learning drafts until the managed controller supports them.
+
+The run detail shows recorded stages, completed optimizer steps/loss, held-out
+evaluation scores, exported model files and a **Try model** action once evaluation
+passes. It never invents percent completion or live loss charts. Try model opens
+the existing inference client with streaming off; it does not send a request.
+Model files are verified before download. Large weights use an authenticated
+download command so the browser does not buffer gigabytes in memory.
+
+An interrupted submission retains its exact request and UUID in the current tab.
+**Check status** reads the saved run; **Retry same request** replays only those choices.
+Nothing automatically retries a write. Reloading clears the unsaved recovery state;
+recorded runs remain in the run list. Stop disables inference immediately, with
+worker cleanup and unreconciled compute holds shown separately.
+
+Drafts and advanced job plans remain accessible below the run list. If managed
+compute is unavailable, Studio offers data preparation and learning drafts without
+claiming a run can start. A local CPU profile is explicitly labeled synthetic-only.
 
 ## Use the managed API
 
@@ -182,7 +207,7 @@ Do not infer a working run or deployment from an empty console or documentation.
 
 | Documented River behavior | Faraday implementation target | Current gap |
 | --- | --- | --- |
-| Shared runs, checkpoints, deployments, usage and spend ([operations](https://docs.river.ai/guides/operations/)) | One run page linking data, training progress, saved weights, evaluation and endpoint | Guided run UI and AWS GPU qualification |
+| Shared runs, checkpoints, deployments, usage and spend ([operations](https://docs.river.ai/guides/operations/)) | One run page linking data, training progress, saved weights, evaluation and endpoint | AWS GPU qualification and provider billing reconciliation |
 | Loss, reward and evaluation metrics associated with their training step ([metrics](https://docs.river.ai/guides/metrics/)) | Show measured progress and compare the exact evaluated artifact; hide unavailable charts | Persistent live training metrics |
 | Separate resumable training and inference checkpoints ([checkpoints](https://docs.river.ai/guides/checkpoints/)) | Clearly label downloadable model weights; only offer Resume when optimizer and training state are retained | Current exports contain weights, not resumable optimizer state |
 | Checkpoint deployment with a serving lifetime separate from training ([deployments](https://docs.river.ai/guides/deployments/)) | Evaluate exact saved weights, then deploy with a separate serving budget and stop control | Production placement qualification, aliases and rollback |

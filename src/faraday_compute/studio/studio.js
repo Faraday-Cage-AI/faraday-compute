@@ -61,6 +61,7 @@ const state = {
   workspace: null,
   plans: [],
   trainingDrafts: { items: [], errors: [], truncated: false },
+  managed: newManagedState(),
   corrections: [],
   capabilities: [],
   reports: [],
@@ -188,6 +189,8 @@ async function apiRequest(path, options = {}) {
 function validationField(location = []) {
   const form = $("#action-form");
   const parts = location.filter((x) => x !== "body");
+  if (form.dataset.managedRun === "true" && parts[0] === "source")
+    return form.elements.namedItem("source");
   if (form.dataset.traceCredential === "true" && parts[0] === "capture")
     return form.elements.namedItem(parts.at(-1));
   const name =
@@ -420,6 +423,7 @@ function dataPage() {
   );
 }
 function workloadPage(kind) {
+  if (kind === "training") return managedTrainingPage();
   const title = {
     training: "Training",
     evaluation: "Evaluations",
@@ -620,6 +624,7 @@ function render() {
   if (!state.workspace) {
     $("#main").innerHTML = workspaceGate();
     syncTraceWatch();
+    syncManagedPolling();
     return;
   }
   const errors = state.workspace?.errors.length
@@ -645,6 +650,7 @@ function render() {
       developer: developerPage,
     }[state.page]();
   syncTraceWatch();
+  syncManagedPolling();
 }
 async function refresh() {
   const epoch = state.epoch;
@@ -655,6 +661,7 @@ async function refresh() {
     workspace,
     plans,
     trainingDrafts,
+    managed,
     corrections,
     capabilities,
     reports,
@@ -676,6 +683,7 @@ async function refresh() {
     api("/v1/data/workspace"),
     api("/v1/plans"),
     api("/v1/training-drafts"),
+    readManagedState().catch(() => ({error: "Training runs could not be loaded. Showing the last saved state."})),
     api("/v1/learning/corrections"),
     api("/v1/learning/capabilities"),
     api("/v1/learning/reports"),
@@ -704,6 +712,7 @@ async function refresh() {
     throw error;
   });
   if (epoch !== state.epoch) return;
+  Object.assign(state.managed, managed);
   applyTraceRead(traceRead, {traces, traceDelivery, traceRetention, traceCredentials});
   Object.assign(state, {
     workspace,
@@ -730,6 +739,8 @@ async function refresh() {
   render();
 }
 function navigate(page, updateHistory = true) {
+  managedOpening++;
+  stopManagedPolling();
   $("#detail-dialog").close();
   tracePageChanged();
   state.page = page;
@@ -747,6 +758,8 @@ function navigate(page, updateHistory = true) {
   window.scrollTo({ top: 0, left: 0, behavior: "instant" });
 }
 function showDetail(title, label, content) {
+  managedOpening++;
+  stopManagedPolling();
   stopEnvironmentPolling();
   stopInferenceRecovery();
   $("#detail-title").textContent = title;
@@ -985,10 +998,13 @@ function openForm(
   { danger = false, extra = "" } = {},
 ) {
   if (!requireConnection()) return;
+  managedOpening++;
   const form = $("#action-form");
   delete form.dataset.planKind;
   delete form.dataset.trainingMethod;
   delete form.dataset.learningDraft;
+  delete form.dataset.managedRun;
+  stopManagedPolling();
   delete form.dataset.providerSetup;
   delete form.dataset.inferenceSetup;
   delete form.dataset.traceCapture;
@@ -2582,6 +2598,8 @@ document.addEventListener("click", async (event) => {
     if (action.startsWith("env-")) await environmentAction(action, b);
     if (action.startsWith("training-draft-"))
       return await trainingDraftAction(action, b);
+    if (action.startsWith("managed-"))
+      return await managedRunAction(action, b);
     if (action === "import") {
       $("#import-form .form-error").textContent = "";
       $("#import-dialog").showModal();
@@ -2749,6 +2767,8 @@ $("#action-form").addEventListener("submit", async (event) => {
   }
 });
 $("#detail-dialog").addEventListener("close", () => {
+  managedOpening++;
+  stopManagedPolling();
   stopEnvironmentPolling();
   stopInferenceRecovery();
   for (const selector of ["#trace-key-secret", "#inference-key-secret"]) {
@@ -2757,6 +2777,8 @@ $("#detail-dialog").addEventListener("close", () => {
   }
 });
 function disconnect(announce = true) {
+  managedOpening++;
+  stopManagedPolling();
   state.inference.controller?.abort();
   cancelInferencePaint();
   stopTraceWatch();
@@ -2774,6 +2796,7 @@ function disconnect(announce = true) {
     workspace: null,
     plans: [],
     trainingDrafts: { items: [], errors: [], truncated: false },
+    managed: newManagedState(),
     corrections: [],
     capabilities: [],
     reports: [],
@@ -2954,7 +2977,7 @@ document.addEventListener("input", (event) => {
     );
   else if (state.page === "reviews") table.innerHTML = reviewTable();
   else if (state.page === "traces") table.innerHTML = traceTable();
-  else if (state.page === "training") table.innerHTML = trainingTables();
+  else if (state.page === "training") table.innerHTML = managedRunTable();
   else {
     const kind = { training: "training", evals: "evaluation", models: "model" }[
       state.page
@@ -2992,6 +3015,10 @@ document.querySelector(".brand").addEventListener("click", (e) => {
 });
 $("#action-form").addEventListener("input", rememberProviderDraft);
 $("#action-form").addEventListener("change", (event) => {
+  if (event.currentTarget.dataset.managedRun === "true") {
+    updateManagedRunFields();
+    return;
+  }
   if (event.currentTarget.dataset.learningDraft === "true") {
     updateLearningDraftFields();
     return;
