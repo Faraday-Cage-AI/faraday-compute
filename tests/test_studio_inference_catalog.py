@@ -8,14 +8,19 @@ def run(script):
     folder = Path("src/faraday_compute/studio")
     source = (folder / "inference.js").read_text()
     source += (folder / "inference-catalog.js").read_text()
+    source += (folder / "inference-code.js").read_text()
     prelude = r"""
 const assert=require('node:assert/strict');
 const document={addEventListener(){}},render=()=>{},refreshTraceData=async()=>{};
+const location={origin:'https://studio.example'};
 const $=()=>({focus(){},innerHTML:''});
 const esc=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
 const button=(label,action,attrs='')=>`<button data-action="${action}" ${attrs}>${label}</button>`;
 const badge=esc,icon=()=>'',empty=(title,text)=>title+' '+text,budgetMoney=v=>`$${v}`;
 let detail=null,online=true,calls=[];
+let clipboard='',saved;
+const navigator={clipboard:{writeText:async value=>clipboard=value}};
+const notify=()=>{},saveBlob=(blob,name)=>saved={blob,name};
 const connected=()=>online,showDetail=(title,label,html)=>detail={title,html};
 const endpoint={config:{name:'orders-v1',model:'base-model',provider:'custom'},enabled:true,
  credential_configured:true,requests_remaining:10,budget:{enabled:true,can_dispatch:true,
@@ -49,6 +54,8 @@ def test_selecting_alias_preserves_its_public_name_and_never_dispatches():
  assert.equal(state.inference.view,'models');
  assert.equal(state.inference.stream,false);
  assert.match(detail.html,/inference ask orders --input-file/);
+ assert.match(detail.html,/model = &quot;orders&quot;/);
+ assert.equal(state.selected.language,'python');
  assert.equal(calls.length,3);
  state.inference.draft='Keep this unfinished prompt';
  await inferenceCatalogAction('inference-catalog-chat',{dataset:{name:'orders'}});
@@ -87,5 +94,32 @@ def test_stale_selection_cannot_replace_newer_choices_or_a_disconnected_session(
  state.epoch++;online=false;state.inference=newInferenceState();
  releases.splice(0).forEach(f=>f());await second;
  assert.equal(state.inference.model,'');assert.equal(detail,null);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+
+
+def test_quickstart_switches_copies_and_downloads_without_a_model_request():
+    run(r"""
+(async()=>{
+ await inferenceCatalogAction('inference-catalog-code',{dataset:{name:'orders'}});
+ calls.length=0;
+ await inferenceAction('inference-example-language',{dataset:{value:'curl'}});
+ await inferenceAction('inference-example-step',{dataset:{value:'body'}});
+ await inferenceAction('inference-example-copy',{});
+ assert.equal(JSON.parse(clipboard).model,'orders');
+ await inferenceAction('inference-example-download',{});
+ assert.equal(saved.name,'request.json');
+ assert.equal(JSON.parse(await saved.blob.text()).model,'orders');
+ await inferenceAction('inference-example-access',{});
+ await inferenceAction('inference-example-language',{dataset:{value:'python'}});
+ await inferenceAction('inference-example-download',{});
+ assert.equal(saved.name,'faraday_inference.py');
+ assert.match(await saved.blob.text(),/CF_ACCESS_CLIENT_SECRET/);
+ assert.match(await saved.blob.text(),/model = "orders"/);
+ assert.equal(calls.length,0);
+ state.selected.access=false;location.origin='http://127.0.0.1:8080';
+ await assert.rejects(inferenceAction('inference-example-access',{}),/require HTTPS/);
+ assert.equal(state.selected.access,false);
+ assert.throws(()=>inferenceClientExamples('bad;name'),/registered model/);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """)

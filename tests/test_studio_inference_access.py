@@ -5,7 +5,8 @@ from pathlib import Path
 
 
 def run(script):
-    source = Path("src/faraday_compute/studio/inference-access.js").read_text()
+    source = Path("src/faraday_compute/studio/inference-code.js").read_text()
+    source += Path("src/faraday_compute/studio/inference-access.js").read_text()
     prelude = r"""
 const assert=require('node:assert/strict');
 const endpoint={config:{name:'orders',model:'model',model_revision:'rev',base_url:'https://model.example/v1',data_policy_ref:'Approved'},
@@ -79,7 +80,7 @@ const code=inferenceApplicationCode(record);
 assert.ok(code.check.includes('/v1/inference/credentials/self'));
 assert.ok(!code.check.includes('/chat/completions'));
 assert.deepEqual(JSON.parse(code.body),{model:'orders',
- messages:[{role:'user',content:'Replace with your approved request.'}]});
+ messages:[{role:'user',content:'Replace with your approved request.'}],max_tokens:8});
 for(const name of ['check','call','status']) {
  assert.match(code[name],/FARADAY_INFERENCE_TOKEN/);
  assert.match(code[name],/--retry 0/);assert.match(code[name],/--noproxy '\*'/);
@@ -89,6 +90,8 @@ for(const name of ['check','call','status']) {
 }
 assert.match(code.call,/Idempotency-Key/);assert.match(code.status,/REQUEST_ID/);
 assert.ok(!code.call.includes('CF_ACCESS_CLIENT_SECRET'));
+endpoint.config.limits={max_output_tokens:3};
+assert.equal(JSON.parse(inferenceApplicationCode(record).body).max_tokens,3);
 location.origin='http://127.0.0.1:8080';assert.ok(inferenceApplicationCode(record).check);
 assert.throws(()=>inferenceApplicationCode(record,true),/require HTTPS/);
 location.origin='http://remote.example';

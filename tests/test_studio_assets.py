@@ -22,6 +22,7 @@ def test_every_bundled_asset_uses_its_content_version(settings):
             "inference.js",
             "inference-budget.js",
             "inference-access.js",
+            "inference-code.js",
             "inference-stream.js",
             "inference-setup.js",
             "inference-aliases.js",

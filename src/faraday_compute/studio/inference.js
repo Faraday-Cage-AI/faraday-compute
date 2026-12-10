@@ -286,12 +286,11 @@ async function sendInference(event) {
   }
 }
 function inferenceCode() {
-  const model = state.inference.model || inferenceEndpoint()?.config.name || "my-model";
-  showDetail("Use a model from code", "API AND CLI",
-    `<h3>From an application</h3><p>Create a scoped inference credential for the service. Choose its models, expiry and allowance, then copy the access check and request example.</p><div class="button-row">${button("Application access", "inference-access-list", "", "primary")}</div><p class="hint">The application can read its own request status; it cannot manage the workspace. Existing trace credentials cannot call models. Company browser sign-in and machine network access are separate.</p><h3>On the operator host</h3><pre class="code">${esc(`uv run faraday inference ask ${model} --input-file prompt.txt --dry-run\nuv run faraday inference ask ${model} --input-file prompt.txt\nuv run faraday inference requests`)}</pre><p class="hint">The first command previews the destination without a model call. The second sends the request and can incur provider charges. No automatic retries.</p>`);
+  showInferenceQuickstart();
 }
 async function inferenceAction(action, element) {
   if (action === "inference-view" || action.startsWith("inference-catalog-")) return inferenceCatalogAction(action, element);
+  if (action.startsWith("inference-example-")) return inferenceQuickstartAction(action, element);
   if (action.startsWith("inference-alias-")) return inferenceAliasAction(action, element);
   if (action === "inference-stop" && state.inference.pending) {
     state.inference.stopRequested = true;
