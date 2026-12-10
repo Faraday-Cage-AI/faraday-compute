@@ -79,15 +79,12 @@ function environmentsPage() {
   const total = (split) => items.reduce((n, e) => n + e.counts[split], 0);
   return (
     heading(
-      "Workflow environments",
-      "Turn reviewed work into tasks your models can learn and be tested on.",
+      "Environments",
+      "Training tasks and tests built from your reviewed work.",
       button("Use reviewed traces", "trace-env-plan", "", "primary") +
-        button("Import JSONL", "env-import") +
-        button("Try an example", "env-example"),
+        button("Import JSONL", "env-import"),
     ) +
-    comparisonWorkerCard(state.environmentWorker) +
-    `<div class="env-intro"><div><span class="eyebrow">POST-TRAINING</span><h2>Start with work you already know how to do.</h2><p>Bring a task, the tools used, their recorded results and a reviewed answer. Faraday prepares training data and independent tests together.</p><div class="button-row">${button("Get example JSONL", "env-template", "", "text-button")}${button("CLI commands", "env-cli", "", "text-button")}</div></div><ol class="env-steps"><li><span>01</span><div><strong>Review the work</strong><small>Approved traces from ERP, code or other tools</small></div></li><li><span>02</span><div><strong>Measure a baseline</strong><small>Held-out tasks, tool coverage and request budgets</small></div></li><li><span>03</span><div><strong>Train and compare</strong><small>SFT or workflow RL; connect compute when ready</small></div></li></ol></div>` +
-    `<div class="stats">${stat("Environments", items.length, "Versioned task packages", "models")}${stat("Training tasks", total("train"), "Used by SFT and workflow RL", "training")}${stat("Held-out tasks", total("dev") + total("test"), "Separate business groups", "evals")}${stat("Comparisons", state.environmentReports.length, "Recorded-path benchmark runs", "inference")}</div>` +
+    (items.length ? `<div class="env-summary"><span><strong>${items.length}</strong> ${items.length === 1 ? "environment" : "environments"}</span><span><strong>${total("train")}</strong> training tasks</span><span><strong>${total("dev") + total("test")}</strong> held-out tasks</span><span><strong>${state.environmentReports.length}</strong> comparisons</span></div>` : "") +
     (state.environments.errors.length
       ? '<p class="alert-box">Some environments failed integrity checks and are unavailable.</p>'
       : "") +
@@ -95,19 +92,20 @@ function environmentsPage() {
       ? '<p class="hint">Showing the first 200 packages. Use the CLI to inspect more versions.</p>'
       : "") +
     panel(
-      "Your environments",
+      items.length ? "Continue your work" : "Create an environment",
       items.length
-        ? `<div class="env-grid">${items.map((e) => `<article class="env-card"><div class="button-row">${badge(e.evidence_kind)}${e.source_eligibility?.usable === false ? badge("Source blocked", "warn") : ""}<span class="mono muted">${short(e.id)}</span></div><h3>${esc(e.name)}</h3><p>${esc(e.tool_names.length ? e.tool_names.join(" · ") : "Answer-only tasks")}</p><div class="env-splits"><span><strong>${e.counts.train}</strong> train</span><span><strong>${e.counts.dev}</strong> dev</span><span><strong>${e.counts.test}</strong> test</span></div>${button("Open environment", "env-open", `data-id="${e.id}"`)}</article>`).join("")}</div>`
+        ? `<div class="env-grid">${items.map((e) => `<article class="env-card"><div class="button-row">${badge(e.evidence_kind)}${e.source_eligibility?.usable === false ? badge("Source blocked", "warn") : ""}<span class="mono muted">${short(e.id)}</span></div><h3>${esc(e.name)}</h3><p>${esc(e.tool_names.length ? e.tool_names.join(" · ") : "Answer-only tasks")}</p><div class="env-splits"><span><strong>${e.counts.train}</strong> train</span><span><strong>${e.counts.dev}</strong> dev</span><span><strong>${e.counts.test}</strong> test</span></div>${button("Open environment", "env-open", `data-id="${e.id}"`, "primary")}</article>`).join("")}</div>`
         : empty(
-            "Your first environment",
-            "Try the synthetic ERP and code example, or import an approved workflow export.",
-            button("Build example", "env-example", "", "primary"),
+            "Start with a task your model should do",
+            "Use reviewed traces or import an approved export. To explore first, try the synthetic ERP and code example.",
+            button("Try an example", "env-example", "", "primary"),
           ),
     ) +
-    panel(
+    (state.environmentReports.length ? panel(
       "Recent comparisons",
       environmentReportList(state.environmentReports),
-    ) +
+    ) : "") +
+    `<details class="env-help"><summary>Import formats and comparison status</summary><div class="button-row">${button("Get example JSONL", "env-template", "", "text-button")}${button("CLI commands", "env-cli", "", "text-button")}${items.length ? button("Try an example", "env-example", "", "text-button") : ""}</div>${comparisonWorkerCard(state.environmentWorker)}</details>` +
     '<p class="inline-note">Tools replay approved recorded results. An unrecorded action is a coverage gap. No live systems are called or changed by the environment.</p>'
   );
 }

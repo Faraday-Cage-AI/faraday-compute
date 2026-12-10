@@ -53,6 +53,7 @@ const state = {
   token: "",
   session: null,
   checkingSession: true,
+  reopeningSession: false,
   sessionIssue: "",
   connectionIssue: "",
   epoch: 0,
@@ -102,6 +103,15 @@ function notify(message, error = false) {
   noticeTimer = setTimeout(() => (n.hidden = true), error ? 12000 : 6500);
 }
 async function api(path, options = {}) {
+  const write = options.method && !["GET", "HEAD"].includes(options.method.toUpperCase());
+  if (write) activeStudioWrites++;
+  try {
+    return await apiRequest(path, options);
+  } finally {
+    if (write) activeStudioWrites--;
+  }
+}
+async function apiRequest(path, options = {}) {
   if (!connected()) throw new Error("Connect to this instance first.");
   const epoch = state.epoch;
   let response;
@@ -132,7 +142,7 @@ async function api(path, options = {}) {
       const denied = response.status === 403;
       expireSession(denied
         ? "Company access was not accepted. Check access, then sign in again."
-        : undefined);
+        : undefined, !denied);
       throw new Error(
         denied ? "Company access was not accepted. No request was retried."
           : "Your company session ended. Sign in again. No request was retried.",
@@ -570,10 +580,10 @@ function developerPage() {
 function render() {
   if (!names[state.page]) state.page = "overview";
   $("#page-name").textContent = names[state.page];
-  $("#data-count").textContent = art("snapshots").length;
-  $("#review-count").textContent = state.corrections.filter(
+  $("#data-count").textContent = state.workspace ? art("snapshots").length : "";
+  $("#review-count").textContent = state.workspace ? state.corrections.filter(
     (c) => c.status === "pending",
-  ).length;
+  ).length : "";
   $("#workspace-name").textContent = state.workspace?.tenant || "Workspace";
   $("#workspace-mode").textContent = state.workspace
     ? state.workspace.apply_enabled
@@ -582,7 +592,7 @@ function render() {
     : "Not connected";
   $("#connection").textContent = state.workspace
     ? state.session?.email || "Connected"
-    : state.checkingSession
+    : state.checkingSession || state.reopeningSession
       ? "Connecting…"
       : "Not connected";
   $("#connection").title = state.session?.email
@@ -602,7 +612,8 @@ function render() {
         : state.connectionIssue
           ? "Retry connection"
           : "Connect";
-  $("#connect").disabled = state.checkingSession && !state.session;
+  $("#connect").disabled = (state.checkingSession || state.reopeningSession) && !state.session;
+  $("#refresh").disabled = !state.workspace;
   $("#updated").textContent = state.updated
     ? `Updated ${new Date(state.updated).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`
     : "No data loaded";
@@ -611,9 +622,11 @@ function render() {
     if (b.dataset.page === state.page) b.setAttribute("aria-current", "page");
     else b.removeAttribute("aria-current");
   });
-  const banner = !state.workspace
-    ? `<div class="connection-banner" role="status"><span>${esc(state.connectionIssue || (state.checkingSession ? "Opening your workspace…" : state.sessionIssue || "Connect to load your workspace and manage plans."))}</span>${state.checkingSession ? '<span class="session-loader" aria-hidden="true"></span>' : state.connectionIssue ? `<div class="button-row">${button("Retry connection", "connection-retry")}${button("Reload page", "connection-reload", "", "text-button")}</div>` : button(state.sessionIssue ? "Sign in again" : "Connect", "connect")}</div>`
-    : "";
+  if (!state.workspace) {
+    $("#main").innerHTML = workspaceGate();
+    syncTraceWatch();
+    return;
+  }
   const errors = state.workspace?.errors.length
     ? `<div class="alert-box">${state.workspace.errors.length} artifacts failed integrity checks. Inspect the local store before using them.</div>`
     : "";
@@ -621,7 +634,6 @@ function render() {
     ? '<div class="alert-box">Showing the first 200 artifacts. Use the CLI to inspect additional versions.</div>'
     : "";
   $("#main").innerHTML =
-    banner +
     errors +
     limited +
     {
@@ -2793,6 +2805,7 @@ function disconnect(announce = true) {
   Object.assign(state, {
     token: "",
     session: null,
+    reopeningSession: false,
     sessionIssue: "",
     connectionIssue: "",
     workspace: null,

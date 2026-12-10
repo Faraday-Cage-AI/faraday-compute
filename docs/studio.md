@@ -44,7 +44,13 @@ API returns only the verified identity, expiry, tenant and operator role. Browse
 the configured origin and a custom request header, and cross-site requests are rejected. CORS
 remains disabled. Explicit invalid bearer credentials never fall back to cookie authentication.
 
-The header shows the signed-in email. Expiry clears loaded records and offers **Sign in again**.
+The header shows the signed-in email. Expiry clears loaded records and, when idle, reopens the
+current page through company sign-in. This lets an existing company session restore access.
+The handoff is limited to once per minute per tab, with only a timestamp in session storage.
+It never runs during a write, streaming request or open form, or after an access denial or
+identity change. Disabled browser storage falls back to **Continue with company sign-in**.
+No submitted request is replayed. Authentication and network failures show a focused recovery
+screen instead of empty counters and workflow controls that cannot work.
 Temporary network or server failures while opening Studio retry only the session and saved
 workspace reads, after 2, 5, 15 and 30 seconds. A verified session keeps its expiry timer while
 the workspace is unavailable. Repeated failure offers **Retry connection** and **Reload page**;
@@ -60,6 +66,10 @@ updates. It does not replay a comparison, submit a model request, repeat a stop,
 Writes are never automatically retried, including when the response body is lost or malformed.
 These controls work after Studio has loaded; they cannot replace a gateway error page or provide
 continuous availability during single-instance maintenance.
+
+Environments opens on saved workflows and their training/test counts. Import help and comparison
+worker details are available on demand. An empty workspace offers a synthetic example; it is
+never confused with a workspace that has not connected.
 
 **Sign out** explains that it ends Cloudflare Access
 sessions across the company's protected apps before redirecting to the official logout endpoint.
