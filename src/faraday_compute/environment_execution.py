@@ -1,0 +1,164 @@
+"""One governed dispatch path shared by recorded and Harbor comparisons."""
+
+import time
+import uuid
+from decimal import Decimal
+
+from .environment_accounting import failure_code
+from .environment_runtime import parse_action
+from .inference import InferenceError
+from .source_eligibility import SourceBlocked
+from .store import now
+
+
+class ComparisonExecution:
+    def __init__(self, service, spec, tasks, manifest, report, authorize):
+        self.service, self.spec, self.tasks = service, spec, tasks
+        self.manifest, self.report, self.authorize = manifest, report, authorize
+        self.started = time.monotonic()
+        self.cases = {}
+        self.stopped = False
+        self.verify_externally = False
+
+    def case(self, model, task):
+        key = (model, task["id"])
+        if key in self.cases:
+            raise ValueError("This comparison case has already started")
+        case = ComparisonCase(self, model, task)
+        self.cases[key] = case
+        return case
+
+    def abort(self, reason):
+        self.stopped = True
+        self.report["stop_reason"] = reason
+
+    def run(self):
+        for name in self.spec.models:
+            for task in self.tasks:
+                case = self.case(name, task)
+                while not case.finished and not self.stopped:
+                    case.advance()
+                if self.stopped:
+                    return
+
+    def finish(self):
+        self.report["status"] = "stopped" if self.stopped else "completed"
+        self.report["finished_at"] = now()
+        self.report["summary"] = self.service.summarize(self.report)
+        self.service._save(self.report)
+        return self.service.report(self.report["id"])
+
+
+class ComparisonCase:
+    def __init__(self, execution, model, task):
+        self.execution, self.model, self.task = execution, model, task
+        self.session = execution.service.session(task, execution.spec)
+        self.started, self.steps, self.finished = time.monotonic(), 0, False
+        self.row = {
+            "model": model,
+            "task_id": task["id"],
+            "status": "pending",
+            "passed": False,
+            "requests": 0,
+            "usage_complete": True,
+            "tokens": 0,
+            "estimated_token_cost_usd": "0",
+        }
+        execution.report["cases"].append(self.row)
+        if execution.verify_externally:
+            self.row["harbor_verified"] = False
+        execution.service._save(execution.report)
+
+    def end(self, status, *, stop_reason=None):
+        waiting = (
+            self.execution.verify_externally and not stop_reason and not self.execution.stopped
+        )
+        self.row["status"] = "awaiting_verification" if waiting else status
+        self.row["passed"] = status == "passed" and not waiting
+        self.row["elapsed_ms"] = round((time.monotonic() - self.started) * 1000, 3)
+        self.finished = True
+        if stop_reason:
+            self.execution.abort(stop_reason)
+        self.execution.service._save(self.execution.report)
+
+    def advance(self):
+        execution = self.execution
+        service, report, row = execution.service, execution.report, self.row
+        if self.finished or execution.stopped or self.steps >= len(self.task["calls"]) + 1:
+            raise ValueError("This comparison case cannot dispatch another request")
+        if time.monotonic() - execution.started > 600:
+            self.end("run_deadline", stop_reason="run_deadline")
+            return None
+        request_id = str(uuid.uuid4())
+        self.steps += 1
+        try:
+            with service.store.connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                # Withdrawal/stop blocks the next authorization. A request already
+                # authorized at this boundary may finish and retains its accounting.
+                if execution.authorize and not execution.authorize(db, report["id"]):
+                    # Persist after leaving this transaction to avoid a second writer.
+                    cancelled = True
+                else:
+                    cancelled = False
+                    service.eligibility.require(execution.manifest, db)
+                    report["request_ids"].append(request_id)
+                    attempt = {
+                        "id": request_id,
+                        "endpoint": self.model,
+                        "task_id": self.task["id"],
+                        "step": self.steps,
+                        "at": now(),
+                    }
+                    report.setdefault("request_attempts", []).append(attempt)
+                    service._save(report, db)
+        except SourceBlocked:
+            self.end("source_permission_blocked", stop_reason="source_permission_blocked")
+            return None
+        if cancelled:
+            self.end("cancelled", stop_reason="stop_requested")
+            return None
+        try:
+            result = service.inference.complete(
+                service.chat_request(self.model, self.session, execution.spec), request_id
+            )
+        except (InferenceError, ValueError, OSError) as error:
+            attempt["failure_code"] = failure_code(getattr(error, "code", None))
+            attempt["before_reservation"] = (
+                isinstance(error, InferenceError) and error.before_reservation
+            )
+            row["usage_complete"], row["estimated_token_cost_usd"] = False, None
+            self.end(
+                "model_request_failed_or_blocked", stop_reason="model_request_failed_or_blocked"
+            )
+            return None
+        row["requests"] += 1
+        report["responses_received"] += 1
+        if result["usage"] is None:
+            row["usage_complete"] = False
+        else:
+            row["tokens"] += result["usage"]["total_tokens"]
+        cost = result["faraday"]["estimated_token_cost_usd"]
+        if cost is None or row["estimated_token_cost_usd"] is None:
+            row["estimated_token_cost_usd"] = None
+        else:
+            row["estimated_token_cost_usd"] = str(
+                Decimal(row["estimated_token_cost_usd"]) + Decimal(str(cost))
+            )
+        message = result["choices"][0]["message"]
+        try:
+            self.session.step(
+                message
+                if execution.spec.protocol == "native_tools"
+                else parse_action(message["content"])
+            )
+        except (ValueError, TypeError, RecursionError):
+            self.session.status = "invalid_action"
+        if self.session.status == "running" and self.steps >= len(self.task["calls"]) + 1:
+            self.session.status = "step_limit"
+        if self.session.status != "running":
+            self.end(self.session.status)
+        else:
+            row["status"] = "running"
+            service._save(report)
+        return message

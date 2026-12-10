@@ -15,6 +15,11 @@ class Settings:
     access_audience: str = ""
     access_emails: tuple[str, ...] = ()
     studio_origin: str = ""
+    workflow_engine: str = "recorded"
+
+    def __post_init__(self):
+        if self.workflow_engine not in {"recorded", "harbor"}:
+            raise ValueError("FARADAY_WORKFLOW_ENGINE must be recorded or harbor")
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -49,4 +54,5 @@ class Settings:
                 if value.strip()
             ),
             studio_origin=os.getenv("FARADAY_STUDIO_ORIGIN", "").strip(),
+            workflow_engine=os.getenv("FARADAY_WORKFLOW_ENGINE", "recorded").strip(),
         )

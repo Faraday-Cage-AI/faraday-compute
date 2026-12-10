@@ -20,13 +20,14 @@ jobs:
       - name: Require the pinned Harbor runtime and exercise real jobs
         run: |
           python -c 'from importlib.metadata import version; assert version("harbor") == "0.28.0"'
-          python -m pytest -q --junitxml="$RUNNER_TEMP/harbor-results.xml" tests/test_harbor_bridge.py
+          python -m pytest -q --junitxml="$RUNNER_TEMP/harbor-results.xml" \
+            tests/test_harbor_bridge.py tests/test_harbor_rollouts.py
           python - <<'PY'
           import os
           import xml.etree.ElementTree as ET
           from pathlib import Path
           report = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "harbor-results.xml")
-          assert len(report.findall(".//testcase")) >= 10
+          assert len(report.findall(".//testcase")) >= 35
           assert not report.findall(".//skipped"), "Harbor integration must not be skipped"
           PY
   operator-container:

@@ -245,7 +245,7 @@ class ComparisonRuns:
         report = json.loads(raw["body"])
         report["status"], report["finished_at"] = state, body["finished_at"]
         for case in report["cases"]:
-            if case["status"] in ("pending", "running"):
+            if case["status"] in ("pending", "running", "awaiting_verification"):
                 case["status"], case["passed"] = state, False
                 case["usage_complete"], case["estimated_token_cost_usd"] = False, None
         self.service._save(report, db)

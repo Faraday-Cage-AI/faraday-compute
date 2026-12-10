@@ -5,6 +5,11 @@ from .source_eligibility import SourceBlocked
 from .store import Conflict
 
 MESSAGES = {
+    "workflow_runtime_unavailable": (
+        "The configured workflow runtime is unavailable.",
+        "Ask the operator to install the pinned Harbor worker runtime, then preview again. "
+        "No model requests were started.",
+    ),
     "capture_policy_mismatch": (
         "The endpoint's trace policy does not match this environment's data approval.",
         "Use an endpoint with capture disabled or an explicitly reviewed matching project, "

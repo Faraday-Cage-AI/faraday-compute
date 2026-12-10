@@ -64,9 +64,11 @@ licenses. Neither data services nor the VPC option should be required to export 
 This is the required product direction, not a claim that managed post-training is live. The current
 code has API ingestion, trace review, recorded-path environments, budgeted comparisons, resumable
 SFT/RL drafts, TRL/PEFT adapters, exports, inference routing and Kubernetes plans. Tiny local CPU
-training checks are distinct from qualified managed GPU operation. The first [Harbor adapter](harbor.md)
-runs local reference checks against governed workflow tasks; managed model-driven Harbor rollouts
-are not integrated yet.
+training checks are distinct from qualified managed GPU operation. The [Harbor adapter](harbor.md)
+runs reference checks and model-driven comparisons through the existing API/CLI and Studio
+workflow when enabled on a host with the pinned runtime. It preserves request/budget/trace
+controls. This is qualified with synthetic loopback HTTP; production Harbor activation and
+the complete managed GPU-to-serving lifecycle remain unfinished.
 
 The next core gate is one API-submitted, approved dataset proceeding through a bounded managed
 training run, independent evaluation, exported model, hosted inference and rollback, with resumable

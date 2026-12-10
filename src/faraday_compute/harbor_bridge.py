@@ -12,6 +12,34 @@ HARBOR_VERSION = "0.28.0"
 MAX_CASES = 10
 
 
+def runtime_available():
+    try:
+        return sys.version_info >= (3, 12) and (
+            importlib.metadata.version("harbor") == HARBOR_VERSION
+        )
+    except importlib.metadata.PackageNotFoundError:
+        return False
+
+
+def worker_environment(root):
+    environment = {
+        key: os.environ[key]
+        for key in ("PATH", "SYSTEMROOT", "TMPDIR", "LANG")
+        if key in os.environ
+    }
+    environment.update(
+        HARBOR_TELEMETRY="off",
+        DO_NOT_TRACK="1",
+        HF_HUB_OFFLINE="1",
+        HF_HUB_DISABLE_TELEMETRY="1",
+        PYTHONPATH=str(Path(__file__).resolve().parent.parent),
+        HOME=str(root),
+        XDG_CACHE_HOME=str(root / "cache"),
+        XDG_CONFIG_HOME=str(root / "config"),
+    )
+    return environment
+
+
 def reference_check(service, identifier, *, split="dev", max_cases=3):
     """Exercise Harbor's real task/job lifecycle, without a model or live tools."""
     if split not in {"train", "dev", "test"}:
@@ -25,13 +53,7 @@ def reference_check(service, identifier, *, split="dev", max_cases=3):
     tasks = service.artifacts.tasks(identifier, split)[:max_cases]
     if not tasks:
         raise ValueError("The selected partition has no tasks")
-    try:
-        compatible = sys.version_info >= (3, 12) and (
-            importlib.metadata.version("harbor") == HARBOR_VERSION
-        )
-    except importlib.metadata.PackageNotFoundError:
-        compatible = False
-    if not compatible:
+    if not runtime_available():
         raise ValueError(
             f"Use Python 3.12+ with the pinned harbor=={HARBOR_VERSION} worker runtime"
         )
@@ -49,24 +71,10 @@ def reference_check(service, identifier, *, split="dev", max_cases=3):
             "task_ids": [task["id"] for task in tasks],
         }
         (root / "request.json").write_text(json.dumps(request))
-        environment = {
-            key: os.environ[key]
-            for key in ("PATH", "SYSTEMROOT", "TMPDIR", "LANG")
-            if key in os.environ
-        }
-        environment.update(
-            HARBOR_TELEMETRY="off",
-            DO_NOT_TRACK="1",
-            HF_HUB_OFFLINE="1",
-            HF_HUB_DISABLE_TELEMETRY="1",
-            PYTHONPATH=str(Path(__file__).resolve().parent.parent),
-            XDG_CACHE_HOME=str(root / "cache"),
-            XDG_CONFIG_HOME=str(root / "config"),
-        )
         try:
             process = subprocess.run(
                 [sys.executable, "-m", "faraday_compute.harbor_worker", str(root)],
-                env=environment,
+                env=worker_environment(root),
                 capture_output=True,
                 timeout=75,
                 check=False,
