@@ -4,6 +4,7 @@
 !README.md
 !LICENSE
 !deploy/
+deploy/**
 !deploy/install-kubectl.py
 !src/
 !src/**

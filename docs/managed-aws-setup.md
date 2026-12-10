@@ -25,6 +25,10 @@ Use a new profile name for configuration changes. Its Kubernetes settings includ
 - An approved full infrastructure rate, reservation cap, model digests and licenses,
   inference budget, and independently reviewed network-isolation attestations.
 
+This release adds scheduling fields to the immutable profile and Job contracts.
+Drain and reconcile any runs created by an older image before upgrading an enabled
+managed operator. The current hosted operator has no enabled profile or managed runs.
+
 Create `aws-setup.yaml` with the reviewed destination details. Replace every
 placeholder; the renderer rejects incomplete IDs and broad API egress ranges.
 
