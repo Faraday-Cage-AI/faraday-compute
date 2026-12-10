@@ -222,17 +222,22 @@ def test_retry_after_persists_without_network_during_wait(config, monkeypatch):
     assert len(calls) == 2 and calls[0] == calls[1]
 
 
-def test_missing_parent_404_can_retry_but_still_expires(config):
+def test_missing_parent_404_can_retry_but_still_expires(config, monkeypatch):
+    clock = SimpleNamespace(time=lambda: 1000)
+    monkeypatch.setattr(telemetry_outbox, "time", clock)
     calls = []
 
     def missing(payload):
         calls.append(payload)
+        # Expire after the first attempt, independently of worker scheduling.
+        clock.time = lambda: 1002
         raise DeliveryError(status=404)
 
-    with client(replace(config, max_age_seconds=0.15), outcome_transport=missing) as c:
+    with client(replace(config, max_age_seconds=1), outcome_transport=missing) as c:
         assert c.submit_outcome(observation(sample()))
         assert c.flush(2)
         assert c.stats()["outbox"]["expired"] == 1
+        assert c.stats()["outbox"]["failed"] == 0
     assert len(calls) == 1
 
 
