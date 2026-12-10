@@ -28,7 +28,7 @@ harbor = [
 ]
 training = [
     "peft>=0.22,<0.23",
-    "torch>=2.13,<2.15",
+    "torch>=2.13,<2.16",
     "trl==1.19.0",
 ]
 telemetry = [
