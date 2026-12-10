@@ -9,6 +9,7 @@ def run(script):
     source = Path("src/faraday_compute/studio/studio-session.js").read_text()
     source += Path("src/faraday_compute/studio/inference-stream.js").read_text()
     source += Path("src/faraday_compute/studio/trace-live.js").read_text()
+    source += Path("src/faraday_compute/studio/managed-runs.js").read_text()
     traces = Path("src/faraday_compute/studio/traces.js").read_text()
     source += traces[
         traces.index("async function refreshTraceData(") : traces.index("function traceTable(")
@@ -23,7 +24,7 @@ def run(script):
     prelude = r"""
 const assert=require('node:assert/strict');
 const state={epoch:0,token:'',session:null,sessionIssue:'',connectionIssue:'',checkingSession:true,
- workspace:null,schemas:{},traceRetention:null,
+ workspace:null,schemas:{},traceRetention:null,managed:newManagedState(),
  inference:{controller:{abort(){controllerAborts++;}}}};
 let sessionTimer,submitAction,rendered=0,nextTimer=0,controllerAborts=0;
 let reloads=0,openForm=false;
@@ -36,7 +37,7 @@ const navigator={onLine:true};
 const setTimeout=(fn,delay)=>{const id=++nextTimer;timers.set(id,{fn,delay});return id;};
 const clearTimeout=id=>timers.delete(id);
 const $=key=>elements[key] ||= {textContent:'',value:''};
-const document={querySelectorAll:()=>[],querySelector:()=>openForm?{}:null};
+const document={querySelectorAll:()=>[],querySelector:()=>openForm?{}:null,addEventListener:()=>{}};
 const render=()=>rendered++,notify=()=>{};
 const stopEnvironmentPolling=()=>{},stopInferenceRecovery=()=>{};
 const newInferenceState=()=>({draft:''}),validationLabel=String;

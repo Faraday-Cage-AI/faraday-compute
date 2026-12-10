@@ -1,0 +1,107 @@
+"use strict";
+
+function managedModelOptions(catalog) {
+  return catalog.models.filter(m => m.kind === "causal-lm" && m.methods.some(method => managedMethods[method]));
+}
+function managedAllowedMethods(catalog, model) {
+  return (managedModelOptions(catalog).find(m => m.name === model)?.methods || [])
+    .filter(method => managedMethods[method]);
+}
+function managedRunRequest(values, id) {
+  const recipe = {}, evaluation = {};
+  for (const [key, value] of Object.entries(values)) {
+    if (key.startsWith("recipe.")) recipe[key.slice(7)] = value;
+    if (key.startsWith("evaluation.")) evaluation[key.slice(11)] = value;
+  }
+  const result = {id, name: values.name, source: {kind: "datasets", id: values.source},
+    model: values.model, recipe, evaluation,
+    max_training_usd: String(values.max_training_usd), max_serving_usd: String(values.max_serving_usd),
+    training_timeout_seconds: values.training_timeout_seconds, serving_seconds: values.serving_seconds,
+    serving_requests: values.serving_requests};
+  if (recipe.method === "grpo") result.reward_model = values.reward_model;
+  if (recipe.method === "reward") {
+    result.feedback_origin = values.feedback_origin;
+    result.feedback_ref = values.feedback_ref;
+  }
+  return result;
+}
+async function openManagedRun() {
+  if (!requireConnection()) return;
+  if (state.managed.pending) { navigate("training"); return; }
+  const epoch = state.epoch, opening = ++managedOpening;
+  const catalog = await api("/v1/managed-runs/catalog");
+  if (epoch !== state.epoch || opening !== managedOpening || !connected()) return;
+  state.managed.catalog = catalog;
+  if (!catalog.available) { render(); throw Error(catalog.reason || "Managed compute is unavailable. Save a learning draft while your operator connects it."); }
+  const models = managedModelOptions(catalog);
+  if (!models.length) throw Error("No base models have a supported managed training method. Ask your operator to register one.");
+  const datasets = art("datasets").filter(a => !a.project || a.project === catalog.project);
+  if (!datasets.length) { navigate("data"); notify("Prepare a dataset before starting training."); return; }
+  const id = crypto.randomUUID(), rate = catalog.compute_rate;
+  const number = (name, label, value, min, max, step = 1) => ({name, label, value, type: "number", min, max, step, required: true, advanced: true});
+  const fields = [
+    {name: "name", label: "Run name", required: true, maxLength: 20, pattern: "[a-z][a-z0-9]*(?:-[a-z0-9]+)*", placeholder: "support-v1"},
+    {name: "source", label: "Dataset", required: true, options: [{value: "", label: "Choose prepared data"}, ...datasets.map(d => ({value: d.id, label: d.name}))]},
+    {name: "model", label: "Base model", required: true, value: models[0].name, options: models.map(m => ({value: m.name, label: m.name}))},
+    {name: "recipe.method", label: "Method", required: true, value: managedAllowedMethods(catalog, models[0].name)[0], options: managedAllowedMethods(catalog, models[0].name).map(value => ({value, label: managedMethods[value]}))},
+    {name: "reward_model", label: "Verified reward model", required: true, options: [{value: "", label: "Choose a reward model"}, ...catalog.models.filter(m => m.kind === "reward-model").map(m => ({value: m.name, label: m.name}))]},
+    {name: "feedback_origin", label: "Preference source", required: true, options: [{value: "", label: "Choose preference source"}, {value: "human", label: "Human-reviewed preferences"}, {value: "synthetic", label: "Synthetic preferences"}]},
+    {name: "feedback_ref", label: "Review evidence", required: true, maxLength: 1000, hint: "A reference establishing where the preferences came from."},
+    {name: "max_training_usd", label: "Training compute allowance (USD)", required: true, pattern: "[0-9]+(?:\\.[0-9]{1,6})?", value: managedCost(rate.hourly_usd, 7200, rate.run_overhead_usd)},
+    {name: "max_serving_usd", label: "Evaluation + serving compute allowance (USD)", required: true, pattern: "[0-9]+(?:\\.[0-9]{1,6})?", value: managedCost(rate.hourly_usd, 3600)},
+    number("recipe.max_steps", "Training steps", 100, 1, 10000),
+    number("recipe.max_length", "Sequence length", 2048, 16, 32768),
+    number("recipe.lora_rank", "LoRA rank", 16, 1, 128),
+    number("recipe.learning_rate", "Learning rate", 0.0002, 0.000001, 0.01, "any"),
+    number("recipe.batch_size", "Batch size", 1, 1, 32),
+    number("recipe.gradient_accumulation_steps", "Gradient accumulation", 8, 1, 128),
+    number("recipe.num_generations", "RL generations per prompt", 2, 2, 16),
+    number("recipe.max_completion_length", "RL completion tokens", 256, 1, 8192),
+    number("recipe.kl_beta", "RL reference penalty", 0.04, 0.000001, 1, "any"),
+    {name: "evaluation.metric", label: "Evaluation metric", required: true, value: "exact_match", advanced: true, options: [{value: "exact_match", label: "Exact match"}, {value: "contains", label: "Contains expected answer"}, {value: "json_match", label: "JSON match"}]},
+    number("evaluation.min_score", "Required evaluation score (0–1)", 0.9, 0, 1, 0.01),
+    number("evaluation.max_samples", "Maximum held-out examples", 100, 1, 1000),
+    number("evaluation.max_tokens", "Evaluation output tokens", 256, 1, 8192),
+    number("evaluation.request_timeout_seconds", "Evaluation request timeout (seconds)", 30, 1, 120),
+    number("training_timeout_seconds", "Training time limit (seconds)", 7200, 1, 86400),
+    number("serving_seconds", "Evaluation + serving time limit (seconds)", 3600, 1, 86400),
+    number("serving_requests", "Inference request allowance", 100, 1, 10000),
+  ];
+  openForm("New training run", "Train on your examples, evaluate, then serve.", fields, "Start run", async values => {
+    if (epoch !== state.epoch || !connected()) throw Error("The connection changed. Reopen the run form.");
+    const run = await submitManagedRun(managedRunRequest(values, id));
+    if (epoch !== state.epoch || !connected()) return;
+    $("#action-dialog").close();
+    render();
+    if (run) {
+      try { await inspectManagedRun(run.id); }
+      catch { notify("Run saved. Open it from Training runs to check progress.", true); }
+    } else notify("Submission interrupted. Check its status before starting another run.", true);
+  }, {extra: `<div class="managed-form-summary"><span>${catalog.execution === "local-qualification" ? "Local CPU · Synthetic data only" : `${managedMoney(rate.hourly_usd)} / compute hour`}</span><p id="managed-cost-summary"></p><small>Compute only. Storage and shared infrastructure are separate.</small></div>`});
+  $("#action-form").dataset.managedRun = "true";
+  updateManagedRunFields();
+}
+function updateManagedRunFields() {
+  const form = $("#action-form");
+  if (form.dataset.managedRun !== "true") return;
+  const item = name => form.elements.namedItem(name), catalog = state.managed.catalog;
+  const allowed = managedAllowedMethods(catalog, item("model").value);
+  const method = item("recipe.method"), previous = method.value;
+  method.innerHTML = allowed.map(value => `<option value="${value}">${esc(managedMethods[value])}</option>`).join("");
+  method.value = allowed.includes(previous) ? previous : allowed[0] || "";
+  const show = (names, visible) => names.forEach(name => {
+    const input = item(name);
+    input.disabled = !visible;
+    input.closest("label").hidden = !visible;
+  });
+  show(["reward_model", "recipe.num_generations", "recipe.max_completion_length", "recipe.kl_beta"], method.value === "grpo");
+  show(["feedback_origin", "feedback_ref"], method.value === "reward");
+  // Reward models have no chat evaluation or serving stage. The backend still
+  // validates a bounded lease, but its compute allowance can be zero only at a zero rate.
+  const rate = catalog.compute_rate;
+  const training = Number(item("training_timeout_seconds").value), serving = Number(item("serving_seconds").value);
+  const valid = [training, serving].every(n => Number.isInteger(n) && n >= 1 && n <= 86400);
+  $("#managed-cost-summary").textContent = valid
+    ? `Required allowance at these time limits: ${managedMoney(managedCost(rate.hourly_usd, training, rate.run_overhead_usd))} training + ${managedMoney(managedCost(rate.hourly_usd, serving))} evaluation and serving.`
+    : "Choose time limits from 1 to 86,400 seconds.";
+}

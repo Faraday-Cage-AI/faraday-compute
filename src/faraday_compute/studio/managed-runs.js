@@ -1,0 +1,305 @@
+"use strict";
+
+// Per Datta, Compute build chat, 9 December 2026: data → training → weights →
+// inference. River's signed-in run list is a product reference, not a backend.
+function newManagedState() {
+  return {catalog: null, items: [], filter: "all", pending: null, error: ""};
+}
+const managedMethods = {sft: "SFT · examples", dpo: "DPO · preferences",
+  reward: "Reward model", grpo: "Reward-based RL · GRPO"};
+const managedTerminal = new Set(["stopped", "failed", "evaluation_failed", "artifact_ready"]);
+let managedPoll = null, managedOpening = 0;
+
+function managedActive(run) { return !managedTerminal.has(run.phase); }
+function managedStatus(run) {
+  return run.stop_requested && managedActive(run) ? "Stopping" : ({
+    queued: "Queued", staging: "Preparing data", training: "Training",
+    verifying: "Checking weights", candidate: "Starting evaluation", evaluating: "Evaluating",
+    serving: "Serving", stopped: "Stopped", failed: "Failed",
+    evaluation_failed: "Below quality threshold", artifact_ready: "Weights ready",
+    attention: "Needs attention", stopping: "Stopping",
+  })[run.phase] || labelStatus(run.phase);
+}
+function managedBadge(run) {
+  return badge(managedStatus(run), run.phase === "serving" || run.phase === "artifact_ready" ? "good"
+    : ["failed", "evaluation_failed", "attention"].includes(run.phase) ? "bad" : "");
+}
+function managedMoney(value) { return value == null ? "Unrecorded" : `$${Number(value).toLocaleString(undefined, {maximumFractionDigits: 6})}`; }
+function managedCost(rate, seconds, overhead = "0") {
+  const micro = value => {
+    const [whole, fraction = ""] = String(value).split(".");
+    if (!/^\d+$/.test(whole) || !/^\d{0,6}$/.test(fraction)) throw Error("Invalid compute rate");
+    return BigInt(whole) * 1000000n + BigInt(fraction.padEnd(6, "0"));
+  };
+  const amount = (micro(rate) * BigInt(seconds) + 3599n) / 3600n + micro(overhead);
+  return `${amount / 1000000n}.${String(amount % 1000000n).padStart(6, "0")}`;
+}
+function managedPendingHTML() {
+  const p = state.managed.pending;
+  if (!p) return "";
+  return `<section class="method-note"><strong>Check your last submission</strong><p>The response was interrupted. Run ${esc(short(p.id))} may already exist.</p><div class="button-row">${button("Check status", "managed-recover")}${button("Retry same request", "managed-retry", "", "text-button")}</div><small>Retries keep the same run ID and choices.</small></section>`;
+}
+function managedAvailability() {
+  const c = state.managed.catalog;
+  if (state.managed.error) return `<div class="alert-box">${esc(state.managed.error)} ${button("Retry", "managed-refresh", "", "text-button")}</div>`;
+  if (!c?.available) return `<section class="managed-setup"><div><strong>Managed training is not available yet</strong><p>${esc(c?.reason || "Your operator needs to connect managed compute.")}</p></div>${button("Prepare data", "page", 'data-id="data"')}${button("Save a learning draft", "training-draft-new", "", "text-button")}</section>`;
+  return c.execution === "local-qualification"
+    ? '<p class="managed-local">Local CPU qualification · Synthetic data only · No external compute charge</p>' : "";
+}
+function managedRunTable() {
+  const items = filtered(state.managed.items, r => `${r.request.name} ${r.request.model} ${r.id} ${r.request.recipe.method}`)
+    .filter(r => state.managed.filter === "all" || (state.managed.filter === "active") === managedActive(r));
+  if (!items.length) return empty(state.managed.items.length ? "No matching runs" : "Your first training run",
+    state.managed.items.length ? "" : "Choose a dataset, model and budget. Follow training and evaluation here.",
+    state.managed.catalog?.available && !state.managed.pending ? button("New run", "managed-new", "", "primary") : "", "training");
+  return `<div class="table-wrap"><table><thead><tr><th>Run</th><th>Status</th><th>Model / method</th><th>Evaluation</th><th>Created</th></tr></thead><tbody>${items.map(r => {
+    const ev = r.progress.evaluation;
+    return `<tr><td><button class="row-button" data-action="managed-open" data-id="${esc(r.id)}">${esc(r.request.name)}</button><small class="mono">${esc(short(r.id))}</small></td><td>${managedBadge(r)}</td><td>${esc(r.request.model)}<small>${esc(managedMethods[r.request.recipe.method] || r.request.recipe.method)}</small></td><td>${ev ? `${esc(ev.passed)} / ${esc(ev.total)} passed` : "—"}</td><td>${esc(date(r.created_at))}</td></tr>`;
+  }).join("")}</tbody></table></div>`;
+}
+function managedTrainingPage() {
+  return heading("Training runs", "", button("Refresh", "managed-refresh") +
+    button(`${icon("plus")} New run`, "managed-new", state.managed.catalog?.available && !state.managed.pending ? "" : "disabled", "primary")) +
+    `<div id="managed-availability">${managedAvailability()}</div><div id="managed-pending">${managedPendingHTML()}</div>` +
+    `<div class="toolbar"><div class="tabs" aria-label="Run status">${[["all", "All"], ["active", "Active"], ["inactive", "Finished"]].map(([value, label]) => button(label, "managed-filter", `data-value="${value}" aria-pressed="${state.managed.filter === value}"`, state.managed.filter === value ? "active" : "")).join("")}</div>${filterControl("Find a run or model")}</div>` +
+    `<div class="panel" id="filtered-table">${managedRunTable()}</div><p class="hint" id="managed-list-status" role="status"></p>` +
+    `<details class="detail-section managed-advanced"><summary>Drafts and advanced job plans</summary><div class="button-row">${button("New learning draft", "training-draft-new")}${button("New job plan", "new-job-plan", 'data-kind="training"')}</div>${trainingTables()}<details><summary>Training methods</summary>${trainingMethods()}</details></details>`;
+}
+function upsertManagedRun(run) {
+  if (!run || !/^[a-f0-9]{32}$/.test(run.id) || !Number.isInteger(run.revision) ||
+      !run.request || !run.progress || !Array.isArray(run.compute)) throw Error("Run response is incomplete. Check its status again.");
+  const previous = state.managed.items.find(r => r.id === run.id);
+  if (previous && previous.revision > run.revision) return false;
+  state.managed.items = [run, ...state.managed.items.filter(r => r.id !== run.id)]
+    .sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 100);
+  return true;
+}
+async function readManagedState() {
+  const [catalog, runs] = await Promise.all([api("/v1/managed-runs/catalog"), api("/v1/managed-runs")]);
+  if (!Array.isArray(catalog?.models) || !Array.isArray(runs?.items)) throw Error("Training runs could not be loaded.");
+  return {catalog, items: runs.items, error: ""};
+}
+async function refreshManagedRuns() {
+  const epoch = state.epoch;
+  const next = await readManagedState();
+  if (epoch !== state.epoch || !connected()) return;
+  Object.assign(state.managed, next);
+  if (state.page === "training") render();
+}
+function managedRunMessage(r) {
+  if (r.stop_requested && managedActive(r)) return "Stop requested. Waiting for worker cleanup; compute holds remain until charges are confirmed.";
+  return ({queued: "Waiting for a worker.", staging: "Checking permissions and preparing the training partition.",
+    training: "The optimizer is running. Measured results appear when training finishes.",
+    verifying: "Verifying the exported model and adapter.", candidate: "Starting the model privately for evaluation.",
+    evaluating: "Testing held-out examples before enabling inference.", serving: "Evaluation passed. Your model is accepting requests.",
+    evaluation_failed: "The model missed the quality threshold. Weights are available; inference was not enabled.",
+    artifact_ready: "Reward-model weights are ready. An operator can register them for reward-based RL.",
+    stopped: "Workers stopped. Saved weights and results remain available while source permissions allow access.",
+    failed: "The run could not finish. Review its activity before starting another run.",
+    attention: "An operator needs to reconcile this run. Check its activity or stop it.",
+    stopping: "Waiting for worker cleanup.",
+  })[r.phase] || "Check the recorded activity.";
+}
+function managedProgressHTML(r) {
+  const p = r.progress, ev = p.evaluation, t = p.training;
+  const isServing = r.phase === "serving" && !r.stop_requested;
+  return `<div class="managed-status">${managedBadge(r)}<span class="hint">${esc(timestamp(r.updated_at))}</span></div><p>${esc(managedRunMessage(r))}</p>` +
+    (p.reason ? `<p class="alert-box">${esc(p.reason)}</p>` : "") +
+    `<div class="managed-stages">${[["Training", t ? `${t.steps} steps` : "Awaiting result", !!t], ["Weights", p.artifact ? "Verified export" : "Awaiting export", !!p.artifact], ["Evaluation", ev ? `${ev.passed} / ${ev.total} passed` : r.request.recipe.method === "reward" ? "Not a chat model" : "Awaiting result", !!ev?.gate_passed], ["Inference", isServing ? "Serving" : "Not serving", isServing]].map(([label, value, done]) => `<div class="${done ? "complete" : ""}"><small>${label}</small><strong>${esc(value)}</strong></div>`).join("")}</div>` +
+    `<div class="button-row">${isServing ? button("Try model", "managed-inference", `data-id="${r.id}"`, "primary") : ""}${p.artifact ? button("Model files", "managed-files", `data-id="${r.id}"`) : ""}${button("Activity", "managed-events", `data-id="${r.id}"`)}${managedActive(r) ? button(r.stop_requested ? "Stopping…" : "Stop run", "managed-stop", `data-id="${r.id}" ${r.stop_requested ? "disabled" : ""}`, "text-button") : ""}</div>` +
+    (ev ? `<section class="managed-evaluation"><h3>Evaluation</h3>${kv([["Score", `${(ev.score * 100).toFixed(1)}%`], ["Required", `${(ev.min_score * 100).toFixed(1)}%`], ["Metric", esc(labelStatus(ev.metric))], ["Cases / errors", `${esc(ev.total)} / ${esc(ev.errors)}`]])}</section>` : "") +
+    (t ? `<p class="hint">${esc(t.steps)} optimizer steps · Loss ${Number(t.training_loss).toPrecision(4)}${t.learning_kind ? ` · ${esc(labelStatus(t.learning_kind))}` : ""}</p>` : "") +
+    (isServing && p.lease_expires_at ? `<p class="hint">Serving ends ${esc(timestamp(p.lease_expires_at * 1000))}. Request allowance: ${esc(r.request.serving_requests)}.</p>` : "");
+}
+function managedComputeHTML(run) {
+  return `<div class="table-wrap"><table><thead><tr><th>Compute</th><th>Allowance</th><th>Held</th><th>Recorded charge</th></tr></thead><tbody>${run.compute.map(c => `<tr><td>${esc(labelStatus(c.stage))}</td><td>${managedMoney(c.reserved_usd)}</td><td>${managedMoney(c.held_usd)}</td><td>${managedMoney(c.recorded_charge_usd)}</td></tr>`).join("")}</tbody></table></div><p class="hint">Compute only. Storage and shared infrastructure are separate. Holds remain until charges are confirmed.</p>`;
+}
+async function inspectManagedRun(id) {
+  const epoch = state.epoch, opening = ++managedOpening;
+  const r = await api(`/v1/managed-runs/${encodeURIComponent(id)}`);
+  if (epoch !== state.epoch || opening !== managedOpening || !connected()) return;
+  upsertManagedRun(r);
+  state.selected = {type: "managed-run", id: r.id, record: r};
+  showDetail(r.request.name, `${r.request.model} · ${managedMethods[r.request.recipe.method] || r.request.recipe.method}`,
+    `<div id="managed-run-progress">${managedProgressHTML(r)}</div><p id="managed-live-status" class="hint" role="status"></p><div id="managed-run-files"></div><div id="managed-run-events"></div><details class="detail-section"><summary>Compute and request details</summary><div id="managed-run-compute">${managedComputeHTML(r)}</div>${rawDetails(r.request, "Run configuration")}<p class="mono">${esc(r.id)}</p></details>`);
+  syncManagedPolling();
+}
+function stopManagedPolling() {
+  if (managedPoll) clearTimeout(managedPoll.timer);
+  managedPoll = null;
+}
+function managedViewCurrent(view) {
+  return managedPoll === view && view.epoch === state.epoch && connected() && !document.hidden &&
+    (view.id ? $("#detail-dialog").open && state.selected?.type === "managed-run" && state.selected.id === view.id
+      : state.page === "training" && !document.querySelector("dialog[open]"));
+}
+function syncManagedPolling() {
+  stopManagedPolling();
+  if (!connected() || !state.workspace || document.hidden || $("#action-dialog").open) return;
+  const selected = $("#detail-dialog").open && state.selected?.type === "managed-run" ? state.selected : null;
+  if (!selected && (state.page !== "training" || document.querySelector("dialog[open]"))) return;
+  const view = {id: selected?.id, epoch: state.epoch, pending: false};
+  managedPoll = view;
+  view.timer = setTimeout(() => pollManagedRuns(view), 2500);
+}
+async function pollManagedRuns(view) {
+  if (!managedViewCurrent(view) || view.pending) return;
+  view.pending = true;
+  try {
+    if (view.id) {
+      const run = await api(`/v1/managed-runs/${view.id}`);
+      if (!managedViewCurrent(view)) return;
+      if (run.revision >= state.selected.record.revision && upsertManagedRun(run)) {
+        const changed = run.revision !== state.selected.record.revision;
+        state.selected.record = run;
+        // Leave file links, activity, expanded details, focus and dialog scroll alone.
+        if (changed) {
+          $("#managed-run-progress").innerHTML = managedProgressHTML(run);
+          $("#managed-run-compute").innerHTML = managedComputeHTML(run);
+        }
+      }
+    } else {
+      const next = await readManagedState();
+      if (!managedViewCurrent(view)) return;
+      const changed = JSON.stringify(state.managed.items) !== JSON.stringify(next.items);
+      const catalogChanged = JSON.stringify(state.managed.catalog) !== JSON.stringify(next.catalog) || state.managed.error;
+      Object.assign(state.managed, next);
+      if (changed) $("#filtered-table").innerHTML = managedRunTable();
+      if (catalogChanged) {
+        $("#managed-availability").innerHTML = managedAvailability();
+        document.querySelectorAll('[data-action="managed-new"]').forEach(b => b.disabled = !next.catalog.available || !!state.managed.pending);
+      }
+    }
+    const status = $(view.id ? "#managed-live-status" : "#managed-list-status");
+    if (status) status.textContent = "";
+  } catch {
+    if (managedViewCurrent(view)) {
+      const status = $(view.id ? "#managed-live-status" : "#managed-list-status");
+      if (status) status.textContent = "Updates interrupted. Showing the last saved state; retrying shortly.";
+    }
+  } finally {
+    view.pending = false;
+    if (managedViewCurrent(view)) view.timer = setTimeout(() => pollManagedRuns(view), 3000);
+  }
+}
+async function submitManagedRun(body, retry = false) {
+  const epoch = state.epoch;
+  const pending = retry ? state.managed.pending : {id: body.id, body: JSON.stringify(body), epoch};
+  if (!pending || pending.epoch !== epoch || (state.managed.pending && !retry)) throw Error("Check the previous submission first.");
+  state.managed.pending = pending;
+  try {
+    const run = await api("/v1/managed-runs", {method: "POST", body: pending.body});
+    if (epoch !== state.epoch || !connected()) return null;
+    if (run?.id !== pending.id.replaceAll("-", "").toLowerCase()) throw Error("Run identity was not confirmed.");
+    upsertManagedRun(run);
+    state.managed.pending = null;
+    return run;
+  } catch (error) {
+    if (epoch !== state.epoch) return null;
+    // A rejected first submission can be edited. An uncertain attempt retains
+    // its exact serialized body even when a subsequent retry is rejected.
+    if (!retry && error.status >= 400 && error.status < 500 && error.status !== 408) {
+      state.managed.pending = null;
+      throw error;
+    }
+    return null;
+  }
+}
+async function recoverManagedRun() {
+  const pending = state.managed.pending, epoch = state.epoch;
+  if (!pending || pending.epoch !== epoch) return;
+  let run;
+  try { run = await api(`/v1/managed-runs/${pending.id}`); }
+  catch (error) {
+    if (epoch !== state.epoch) return;
+    throw Error(error.status === 404 ? "No run is recorded yet. Retry the same request to keep its ID and avoid a duplicate." : "Could not confirm this run. Keep its ID and check again.");
+  }
+  if (epoch !== state.epoch || state.managed.pending !== pending) return;
+  if (run?.id !== pending.id.replaceAll("-", "").toLowerCase()) throw Error("Run identity was not confirmed.");
+  upsertManagedRun(run);
+  state.managed.pending = null;
+  render();
+  await inspectManagedRun(run.id);
+}
+async function managedFiles(id) {
+  const epoch = state.epoch;
+  const manifest = await api(`/v1/managed-runs/${id}/artifact`);
+  if (epoch !== state.epoch || state.selected?.type !== "managed-run" || state.selected.id !== id || !$("#detail-dialog").open) return;
+  state.selected.manifest = manifest;
+  const groups = [["Merged model", "merged", "model"], ["LoRA adapter", "adapter", "adapter"]];
+  $("#managed-run-files").innerHTML = `<section class="detail-section"><h3>Model files</h3><p class="hint">Weights for inference or a new training run. Optimizer state is not included.</p>${groups.map(([label, prefix, key]) => `<h4>${label}</h4><div class="table-wrap"><table><thead><tr><th>File</th><th>Size</th><th></th></tr></thead><tbody>${Object.entries(manifest[key].files).map(([name, info]) => `<tr><td class="mono">${esc(name)}</td><td>${(info.bytes / 1048576).toFixed(2)} MB</td><td>${button(info.bytes > 32 * 1048576 ? "Download command" : "Download", "managed-download", `data-id="${id}" data-file="${esc(prefix + "/" + name)}"`, "text-button")}</td></tr>`).join("")}</tbody></table></div>`).join("")}${button("Download manifest", "managed-manifest", `data-id="${id}"`, "text-button")}<div id="managed-download-command"></div></section>`;
+}
+async function managedDownload(id, file) {
+  const view = state.selected, epoch = state.epoch;
+  if (view?.type !== "managed-run" || view.id !== id || !view.manifest) return;
+  const [prefix, ...parts] = file.split("/"), key = {merged: "model", adapter: "adapter"}[prefix];
+  const info = key && view.manifest[key]?.files[parts.join("/")];
+  if (!info) throw Error("File is not in the verified model manifest.");
+  const path = `/v1/managed-runs/${id}/files/${file.split("/").map(encodeURIComponent).join("/")}`;
+  if (info.bytes > 32 * 1048576) {
+    const command = `curl --fail --header "Authorization: Bearer $FARADAY_API_TOKEN" "$FARADAY_URL${path}" --output model-file\n# SHA-256: ${info.sha256}`;
+    $("#managed-download-command").innerHTML = `<p class="hint">Download large weights directly to disk using your configured API access.</p><pre class="code">${esc(command)}</pre>`;
+    return;
+  }
+  const blob = await api(path, {blob: true, timeoutMs: 120000});
+  if (epoch !== state.epoch || state.selected !== view) return;
+  const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()))].map(n => n.toString(16).padStart(2, "0")).join("");
+  if (epoch !== state.epoch || state.selected !== view) return;
+  if (blob.size !== info.bytes || digest !== info.sha256) throw Error("Downloaded file failed verification. Nothing was saved.");
+  saveBlob(blob, parts.at(-1));
+}
+
+document.addEventListener("visibilitychange", syncManagedPolling);
+document.querySelectorAll("dialog").forEach(dialog => dialog.addEventListener("close", () => {
+  // Other close handlers may clear the active detail first.
+  queueMicrotask(syncManagedPolling);
+}));
+async function managedRunAction(action, b) {
+  if (action === "managed-new") return openManagedRun();
+  if (action === "managed-refresh") return refreshManagedRuns();
+  if (action === "managed-filter") { state.managed.filter = b.dataset.value; render(); return; }
+  if (action === "managed-open") return inspectManagedRun(b.dataset.id);
+  if (action === "managed-recover") return recoverManagedRun();
+  if (action === "managed-retry") {
+    const run = await submitManagedRun(null, true);
+    if (!connected()) return;
+    render();
+    if (run) await inspectManagedRun(run.id);
+    else notify("The outcome is still unconfirmed. Check status before starting another run.", true);
+    return;
+  }
+  const id = b.dataset.id, epoch = state.epoch;
+  if (action === "managed-stop") {
+    const run = await post(`/v1/managed-runs/${id}/stop`);
+    if (epoch !== state.epoch || !connected()) return;
+    upsertManagedRun(run);
+    if (state.selected?.type === "managed-run" && state.selected.id === id) {
+      state.selected.record = run;
+      $("#managed-run-progress").innerHTML = managedProgressHTML(run);
+    }
+    return;
+  }
+  if (action === "managed-files") return managedFiles(id);
+  if (action === "managed-download") return managedDownload(id, b.dataset.file);
+  if (action === "managed-manifest") {
+    const manifest = await api(`/v1/managed-runs/${id}/artifact`);
+    if (epoch !== state.epoch || state.selected?.type !== "managed-run" || state.selected.id !== id) return;
+    return saveBlob(new Blob([json(manifest)], {type: "application/json"}), `${id}-manifest.json`);
+  }
+  if (action === "managed-events") {
+    const events = await api(`/v1/managed-runs/${id}/events`);
+    if (epoch !== state.epoch || state.selected?.type !== "managed-run" || state.selected.id !== id || !$("#detail-dialog").open) return;
+    $("#managed-run-events").innerHTML = `<section class="detail-section"><h3>Recorded activity</h3><ol class="managed-events">${events.slice(-30).reverse().map(e => `<li><strong>${esc(labelStatus(e.detail.phase || e.action))}</strong><small>${esc(timestamp(e.at))}</small></li>`).join("")}</ol></section>`;
+  }
+  if (action === "managed-inference") {
+    if (state.inference.pending) throw Error("Finish the current inference request first.");
+    const run = await api(`/v1/managed-runs/${id}`);
+    if (epoch !== state.epoch || !connected()) return;
+    if (run.phase !== "serving" || run.stop_requested) throw Error("This model is no longer serving.");
+    await refreshInference();
+    if (epoch !== state.epoch || !connected()) return;
+    state.inference.stream = false;
+    resetInferenceConversation(run.progress.endpoint.model);
+    navigate("inference");
+  }
+}

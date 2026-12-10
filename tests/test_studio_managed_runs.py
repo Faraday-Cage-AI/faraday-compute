@@ -1,0 +1,164 @@
+"""Exercise the shipped run UI against lost replies, stale reads and file tampering."""
+
+import subprocess
+from pathlib import Path
+
+
+def run(script):
+    folder = Path("src/faraday_compute/studio")
+    source = (folder / "managed-runs.js").read_text()
+    source += (folder / "managed-run-form.js").read_text()
+    prelude = r"""
+const assert=require('node:assert/strict');
+const crypto=require('node:crypto').webcrypto;
+const state={epoch:1,workspace:{},page:'training',managed:newManagedState(),selected:null};
+const elements={},$=s=>elements[s]||={innerHTML:'',textContent:'',open:false};
+const document={hidden:false,addEventListener(){},querySelectorAll:()=>[],querySelector:()=>null};
+const timers=new Map();let timerId=0,online=true,reads=[],writes=[],saved=[];
+const setTimeout=(fn,ms)=>{timers.set(++timerId,fn);return timerId;};
+const clearTimeout=id=>timers.delete(id);
+const connected=()=>online;
+let responder=async()=>{throw Error('unconfigured')};
+const api=async(path,options={})=>{
+ (options.method==='POST'?writes:reads).push({path,options});
+ return responder(path,options);
+};
+const post=(path,body)=>api(path,{method:'POST',body:JSON.stringify(body)});
+const esc=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
+const labelStatus=String,short=s=>s.slice(0,10),timestamp=String,date=String;
+const badge=(v,k)=>`<b>${esc(v)}</b>`;
+const button=(text,action,attrs='')=>`<button data-action="${action}" ${attrs}>${text}</button>`;
+const saveBlob=(blob,name)=>saved.push({blob,name});
+const filtered=(items,fn)=>items.filter(r=>fn(r).includes(state.filter||''));
+const json=JSON.stringify;
+const kv=entries=>entries.map(([key,value])=>`${key}: ${value}`).join(' ');
+const record=(phase='training',revision=1)=>({id:'a'.repeat(32),revision,phase,
+ request:{name:'first-run',model:'tiny',recipe:{method:'sft'},serving_requests:100},
+ created_at:'2026-12-09T01:00:00Z',updated_at:'2026-12-09T02:00:00Z',progress:{},compute:[]});
+"""
+    result = subprocess.run(
+        ["node", "-e", prelude + source + "\n" + script],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_allowances_round_up_and_only_supported_methods_and_feedback_are_submitted():
+    run(r"""
+assert.equal(managedCost('1',1),'0.000278');
+assert.equal(managedCost('0.000001',1,'0.000001'),'0.000002');
+assert.equal(managedCost('1.234567',86400,'0.000001'),'29.629609');
+const c={models:[{name:'base',kind:'causal-lm',methods:['sft','grpo_env','dpo','reward','grpo']},
+ {name:'score',kind:'reward-model',methods:['reward']}]};
+assert.deepEqual(managedAllowedMethods(c,'base'),['sft','dpo','reward','grpo']);
+assert.equal(managedModelOptions(c).length,1);
+const values={name:'run',source:'a'.repeat(64),model:'base','recipe.method':'sft',
+ 'recipe.max_steps':80,'evaluation.max_samples':4,max_training_usd:'0.000001',
+ max_serving_usd:'1.234567',training_timeout_seconds:120,serving_seconds:120,
+ serving_requests:5,reward_model:'score',feedback_origin:'human',feedback_ref:'review-1'};
+const sft=managedRunRequest(values,'client-id');
+assert.deepEqual(sft.source,{kind:'datasets',id:'a'.repeat(64)});
+assert.deepEqual(sft.recipe,{method:'sft',max_steps:80});
+assert.equal(sft.max_serving_usd,'1.234567');
+assert.ok(!('feedback_origin' in sft));assert.ok(!('reward_model' in sft));
+const rl=managedRunRequest({...values,'recipe.method':'grpo'},'client-id');
+assert.equal(rl.reward_model,'score');assert.ok(!('feedback_origin' in rl));
+const reward=managedRunRequest({...values,'recipe.method':'reward'},'client-id');
+assert.equal(reward.feedback_ref,'review-1');assert.ok(!('reward_model' in reward));
+""")
+
+
+def test_uncertain_submission_preserves_exact_request_and_never_automatically_retries():
+    run(r"""
+(async()=>{
+ const body={id:record().id,name:'first',max_training_usd:'1.000001'};
+ responder=async()=>{throw Error('lost response')};
+ assert.equal(await submitManagedRun(body),null);assert.equal(writes.length,1);
+ const exact=state.managed.pending.body;body.name='edited';
+ await assert.rejects(submitManagedRun(body),/previous submission/);
+ assert.equal(writes.length,1);
+ responder=async()=>({});
+ await submitManagedRun(null,true);assert.equal(state.managed.pending.body,exact);
+ assert.equal(writes[1].options.body,exact);
+ responder=async()=>{const e=Error('unavailable');e.status=409;throw e;};
+ await submitManagedRun(null,true);
+ assert.equal(state.managed.pending.body,exact);assert.equal(writes[2].options.body,exact);
+ responder=async()=>record('queued');
+ await submitManagedRun(null,true);
+ assert.equal(writes[3].options.body,exact);assert.equal(state.managed.pending,null);
+ assert.equal(state.managed.items.length,1);
+ responder=async()=>{const e=Error('invalid budget');e.status=422;throw e;};
+ await assert.rejects(submitManagedRun({id:'id-2'}),/invalid budget/);
+ assert.equal(state.managed.pending,null);
+ let resolve;responder=()=>new Promise(r=>resolve=r);
+ const delayed=submitManagedRun({id:'id-3'});
+ state.epoch++;state.managed=newManagedState();resolve(record('queued'));await delayed;
+ assert.deepEqual(state.managed.items,[]);assert.equal(state.managed.pending,null);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+
+
+def test_polling_cannot_undo_stop_or_write_into_another_session_or_dialog():
+    run(r"""
+(async()=>{
+ let resolve;responder=()=>new Promise(r=>resolve=r);
+ const r=record();state.selected={type:'managed-run',id:r.id,record:r};
+ $('#detail-dialog').open=true;
+ const view={id:r.id,epoch:1};managedPoll=view;
+ const first=pollManagedRuns(view);await pollManagedRuns(view);assert.equal(reads.length,1);
+ state.selected.record={...record('training',2),stop_requested:true};
+ $('#managed-run-progress').innerHTML='Stopping';
+ resolve(r);await first;assert.equal($('#managed-run-progress').innerHTML,'Stopping');
+ assert.equal(timers.size,1);assert.equal(writes.length,0);
+ const second=pollManagedRuns(view);stopManagedPolling();
+ $('#managed-run-progress').innerHTML='Different dialog';resolve(record('serving',3));await second;
+ assert.equal($('#managed-run-progress').innerHTML,'Different dialog');
+ managedPoll=view;const third=pollManagedRuns(view);
+ state.epoch++;state.managed=newManagedState();resolve(record('serving',4));await third;
+ assert.equal($('#managed-run-progress').innerHTML,'Different dialog');
+ assert.deepEqual(state.managed.items,[]);
+ assert.equal(writes.length,0);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+
+
+def test_download_verifies_bytes_and_digest_and_rejects_unlisted_files():
+    run(r"""
+(async()=>{
+ const r=record(),data=new Blob(['real weights']);
+ const digest=await crypto.subtle.digest('SHA-256',await data.arrayBuffer());
+ const sha=Buffer.from(digest).toString('hex');
+ state.selected={type:'managed-run',id:r.id,manifest:{model:{files:{'model.safetensors':{bytes:data.size,sha256:sha}}}}};
+ responder=async()=>data;
+ await managedDownload(r.id,'merged/model.safetensors');assert.equal(saved.length,1);
+ assert.equal(saved[0].name,'model.safetensors');
+ assert.match(reads[0].path,/\/files\/merged\/model.safetensors$/);
+ responder=async()=>new Blob(['fake weights']);
+ await assert.rejects(managedDownload(r.id,'merged/model.safetensors'),/verification/);
+ assert.equal(saved.length,1);
+ await assert.rejects(managedDownload(r.id,'merged/../../private'),/manifest/);
+ assert.equal(reads.length,2);
+ let resolve;responder=()=>new Promise(r=>resolve=r);
+ const pending=managedDownload(r.id,'merged/model.safetensors');
+ state.epoch++;resolve(data);await pending;assert.equal(saved.length,1);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+
+
+def test_rendering_escapes_names_and_does_not_claim_streaming_metrics_or_rlhf():
+    run(r"""
+const r=record();r.request.name='<img src=x onerror=alert(1)>';
+r.request.model='<script>bad</script>';state.managed.items=[r];
+const html=managedRunTable();assert.ok(!html.includes('<img'));
+assert.ok(html.includes('&lt;img'));assert.ok(html.includes('&lt;script>'));
+const progress=managedProgressHTML(r);
+assert.ok(!progress.includes('%'));assert.ok(!progress.includes('RLHF'));
+assert.match(progress,/Awaiting result/);
+const failed={...r,phase:'evaluation_failed',progress:{artifact:{},evaluation:{score:0,
+ min_score:.9,passed:0,total:4,errors:0,metric:'exact_match'}}};
+const result=managedProgressHTML(failed);
+assert.match(result,/Model files/);assert.ok(!result.includes('Try model'));
+assert.match(result,/0.0%/);assert.match(result,/90.0%/);
+""")
