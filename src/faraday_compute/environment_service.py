@@ -9,6 +9,7 @@ from .config import Settings
 from .environment_accounting import project_requests
 from .environment_checks import ComparisonBlocked, issue
 from .environment_data import EnvironmentStore
+from .environment_metrics import measurements
 from .environment_models import EnvironmentBenchmark, EnvironmentSpec
 from .environment_runtime import (
     NativeReplaySession,
@@ -279,6 +280,7 @@ class EnvironmentService:
             report.update(project_requests(self.inference, report, db))
         report["summary"] = self.summarize(report)
         report["execution"] = control
+        report["comparison_metrics"] = measurements(report)
         return report
 
     @staticmethod

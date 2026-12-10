@@ -247,6 +247,29 @@ use `/v1/data/artifacts/environments/{id}/files/{filename}`.
 
 ## Train, then compare again
 
+Studio's **Compare results** table shows each endpoint's passed/planned tasks,
+recorded-path rollout p50/p95, and recorded model cost per passed task. The API and
+downloaded report include the same versioned `comparison_metrics` projection.
+Reopening a report uses one current execution/request/charge ledger snapshot; reading
+the table never invokes a model or changes a charge.
+
+Percentiles use the nearest-rank method over all completed cases, including failed
+answers and coverage gaps. They appear only after the whole run finishes and every
+planned case has a finite timing. These are case-start-to-recorded-rollout-end times:
+they exclude queueing, Harbor setup/verification and live ERP/tool execution. Missing
+historical timings, unverified Harbor cases and interrupted runs remain unavailable.
+This is not a load test or an independently controlled host-performance comparison.
+
+Model cost per passed task divides **all** that endpoint's recorded request charges
+by its passed tasks, so failed work is not discarded. It stays unavailable while the
+run, attribution, request outcomes, holds or charge reviews are incomplete, or when
+there are no passing tasks. An explicitly reviewed zero charge is distinct from an
+unknown charge. Holds and token-price estimates never stand in for final charges.
+These operator-entered charges are not provider-verified and exclude training, review,
+hosting, storage and other operating costs. No winner or release recommendation is
+derived from this table; retain the full-cost and independent-quality gates in the
+[competitive benchmark plan](competitive-benchmark.md).
+
 From an environment choose **Teach this workflow** or **Create workflow RL plan**. The form selects
 the training partition and verified hash. Compute can be connected later; image, storage, model,
 limits and budget still need operator configuration before submission.
