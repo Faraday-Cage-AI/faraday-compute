@@ -38,6 +38,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build the CPU operator
         run: docker build -f deploy/operator.Dockerfile -t faraday-compute:check .
+      - name: Verify the pinned Kubernetes client without network or credentials
+        run: >-
+          docker run --rm --network none --read-only --cap-drop ALL
+          --security-opt no-new-privileges --entrypoint kubectl
+          faraday-compute:check version --client -o json
       - name: Verify authentication, crash recovery and restore
         run: python3 scripts/operator_smoke.py faraday-compute:check
       - name: Verify Harbor model jobs inside the resource-limited operator image

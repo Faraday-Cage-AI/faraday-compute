@@ -113,6 +113,9 @@ class ManagedCompute(StrictModel):
     worker_image: Image | None = None
     controller_namespace: KubeName | None = None
     controller_selector: dict[str, str] = Field(default_factory=dict, max_length=8)
+    training_pool: KubeName = "training"
+    inference_pool: KubeName = "inference"
+    worker_arch: Literal["amd64", "arm64"] = "amd64"
     gpu_count: int = Field(default=1, strict=True, ge=0, le=8)
     cpu_millis: int = Field(default=4000, strict=True, ge=250, le=64000)
     memory_mib: int = Field(default=32768, strict=True, ge=512, le=1048576)

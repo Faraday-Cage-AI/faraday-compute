@@ -8,7 +8,8 @@ The managed-run API now connects approved data, TRL training, verified model exp
 held-out text evaluation and bounded inference. A real synthetic CPU qualification
 exercises this sequence through the authenticated API, including restart and stop.
 Kubernetes contracts are schema/recovery tested; an actual AWS GPU run is still required.
-The hosted Studio remains on its previously deployed version until a release is verified.
+Studio exposes the guided managed-run flow; managed cloud compute remains disabled
+until its operator profile and a real GPU lifecycle have been qualified.
 The broader lifecycle below remains the product target: aliases, rollback, native-tool
 hosting and online Harbor policy optimization are not complete.
 
@@ -99,6 +100,7 @@ SQLite journal on its local block volume, separate from shared artifact storage.
 Enable the existing write and network-isolation gates only after qualification.
 Required namespaced permissions cover Jobs, ConfigMaps, Secrets, Services, policies,
 PVC reads and pod observation; namespace ownership must also be readable.
+Use [the AWS setup bundle and doctor](managed-aws-setup.md) to prepare that wiring.
 
 Training pods mount only their model and training partition read-only, and their
 output directory writable. They never receive the held-out dataset. Candidate pods

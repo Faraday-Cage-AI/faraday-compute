@@ -1,6 +1,8 @@
 # CPU operator and Harbor orchestration. Model compute remains a separate service.
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 WORKDIR /app
+COPY deploy/install-kubectl.py /tmp/install-kubectl.py
+RUN python /tmp/install-kubectl.py && rm /tmp/install-kubectl.py
 RUN pip install --no-cache-dir uv==0.9.18
 COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY src ./src
