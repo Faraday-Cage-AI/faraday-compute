@@ -1,13 +1,12 @@
 """Environment imports and durable, budgeted workflow comparisons."""
 
 import json
-import time
 import uuid
 from decimal import Decimal
 
 from . import comparison_traces
 from .config import Settings
-from .environment_accounting import failure_code, project_requests
+from .environment_accounting import project_requests
 from .environment_checks import ComparisonBlocked, issue
 from .environment_data import EnvironmentStore
 from .environment_models import EnvironmentBenchmark, EnvironmentSpec
@@ -16,13 +15,12 @@ from .environment_runtime import (
     ReplaySession,
     act_tool,
     native_action,
-    parse_action,
     protocol_metadata,
 )
-from .inference import InferenceError, InferenceService
+from .inference import InferenceService
 from .inference_models import ChatRequest
 from .source_data import encode, sha
-from .source_eligibility import SourceBlocked, SourceEligibility
+from .source_eligibility import SourceEligibility
 from .store import Conflict, now
 
 
@@ -89,8 +87,11 @@ class EnvironmentService:
         }
 
     def plan(self, identifier: str, spec: EnvironmentBenchmark) -> dict:
+        from .harbor_rollouts import execution_contract
+
         manifest = self.artifacts.load("environments", identifier)
         self.eligibility.require(manifest)
+        engine = execution_contract(self.settings)
         tasks = self.artifacts.tasks(identifier, spec.split)[: spec.max_cases]
         per_model = sum(len(task["calls"]) + 1 for task in tasks)
         maximum = per_model * len(spec.models)
@@ -180,6 +181,7 @@ class EnvironmentService:
             },
             "capture_contracts": capture_contracts,
             "protocol_contract": protocol_metadata(spec.protocol),
+            "execution_contract": engine,
             "model_contracts": {
                 e["config"]["name"]: {
                     k: e["config"].get(k)
@@ -222,6 +224,7 @@ class EnvironmentService:
                         "budget_contracts",
                         "capture_contracts",
                         "protocol_contract",
+                        "execution_contract",
                         "model_contracts",
                     )
                 }
@@ -333,109 +336,16 @@ class EnvironmentService:
             )
 
     def _execute(self, spec, tasks, manifest, report, authorize):
-        started = time.monotonic()
-        stop = False
-        for name in spec.models:
-            for task in tasks:
-                session = self.session(task, spec)
-                row = {
-                    "model": name,
-                    "task_id": task["id"],
-                    "status": "pending",
-                    "passed": False,
-                    "requests": 0,
-                    "usage_complete": True,
-                    "tokens": 0,
-                    "estimated_token_cost_usd": "0",
-                }
-                report["cases"].append(row)
-                case_start = time.monotonic()
-                self._save(report)
-                for step in range(len(task["calls"]) + 1):
-                    if time.monotonic() - started > 600:
-                        row["status"], stop = "run_deadline", True
-                        report["stop_reason"] = "run_deadline"
-                        break
-                    request_id = str(uuid.uuid4())
-                    try:
-                        with self.store.connection() as db:
-                            db.execute("BEGIN IMMEDIATE")
-                            # Authorization is the boundary: already-authorized calls
-                            # may finish, but withdrawal blocks the next dispatch.
-                            if authorize and not authorize(db, report["id"]):
-                                row["status"], stop = "cancelled", True
-                                report["stop_reason"] = "stop_requested"
-                                self._save(report, db)
-                                break
-                            self.eligibility.require(manifest, db)
-                            report["request_ids"].append(request_id)
-                            attempt = {
-                                "id": request_id,
-                                "endpoint": name,
-                                "task_id": task["id"],
-                                "step": step + 1,
-                                "at": now(),
-                            }
-                            report.setdefault("request_attempts", []).append(attempt)
-                            self._save(report, db)
-                    except SourceBlocked:
-                        row["status"], stop = "source_permission_blocked", True
-                        report["stop_reason"] = "source_permission_blocked"
-                        self._save(report)
-                        break
-                    try:
-                        result = self.inference.complete(
-                            self.chat_request(name, session, spec), request_id
-                        )
-                    except (InferenceError, ValueError, OSError) as error:
-                        attempt["failure_code"] = failure_code(getattr(error, "code", None))
-                        attempt["before_reservation"] = (
-                            isinstance(error, InferenceError) and error.before_reservation
-                        )
-                        row["status"], stop = "model_request_failed_or_blocked", True
-                        report["stop_reason"] = "model_request_failed_or_blocked"
-                        row["usage_complete"], row["estimated_token_cost_usd"] = False, None
-                        self._save(report)
-                        break
-                    row["requests"] += 1
-                    report["responses_received"] += 1
-                    if result["usage"] is None:
-                        row["usage_complete"] = False
-                    else:
-                        row["tokens"] += result["usage"]["total_tokens"]
-                    cost = result["faraday"]["estimated_token_cost_usd"]
-                    if cost is None or row["estimated_token_cost_usd"] is None:
-                        row["estimated_token_cost_usd"] = None
-                    else:
-                        row["estimated_token_cost_usd"] = str(
-                            Decimal(row["estimated_token_cost_usd"]) + Decimal(str(cost))
-                        )
-                    try:
-                        message = result["choices"][0]["message"]
-                        session.step(
-                            message
-                            if spec.protocol == "native_tools"
-                            else parse_action(message["content"])
-                        )
-                    except (ValueError, TypeError, RecursionError):
-                        session.status = "invalid_action"
-                    row["status"] = session.status
-                    self._save(report)
-                    if session.status != "running":
-                        break
-                row["status"] = "step_limit" if row["status"] == "running" else row["status"]
-                row["passed"] = row["status"] == "passed"
-                row["elapsed_ms"] = round((time.monotonic() - case_start) * 1000, 3)
-                self._save(report)
-                if stop:
-                    break
-            if stop:
-                break
-        report["status"] = "stopped" if stop else "completed"
-        report["finished_at"] = now()
-        report["summary"] = self.summarize(report)
-        self._save(report)
-        return self.report(report["id"])
+        from .environment_execution import ComparisonExecution
+
+        execution = ComparisonExecution(self, spec, tasks, manifest, report, authorize)
+        if self.settings.workflow_engine == "harbor":
+            from .harbor_rollouts import run
+
+            run(execution)
+        else:
+            execution.run()
+        return execution.finish()
 
     @staticmethod
     def summarize(report):
@@ -447,7 +357,8 @@ class EnvironmentService:
                         r
                         for r in report["cases"]
                         if r["model"] == name
-                        and r["status"] not in ("pending", "running", "interrupted")
+                        and r["status"]
+                        not in ("pending", "running", "awaiting_verification", "interrupted")
                         and (r["status"] != "cancelled" or r["requests"] > 0)
                     ]
                 ),

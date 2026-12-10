@@ -402,9 +402,12 @@ function environmentRunMessage(r) {
     completed: "Comparison finished. Review quality and coverage before choosing a model.",
     stopped: "The comparison stopped before finishing. Review the request outcomes below.",
   };
-  if (r.execution?.reason === "source_permission_blocked")
+  const reason = r.execution?.reason || r.stop_reason;
+  if (reason === "source_permission_blocked")
     return "Source permission changed. No further requests were authorized. Earlier calls and their budget holds are preserved.";
-  if (r.execution?.reason === "run_deadline")
+  if (reason === "workflow_runtime_failed")
+    return "The evaluation worker stopped before verifying the results. Request records and budget holds are saved. Review them before starting again; no model requests were retried.";
+  if (reason === "run_deadline")
     return "The ten-minute execution limit was reached between requests. Finished responses and budget holds are preserved.";
   return messages[status] || "Inspect the saved report for this run.";
 }
