@@ -2,7 +2,7 @@
 
 from pathlib import Path
 from typing import Annotated
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import typer
 import yaml
@@ -105,6 +105,7 @@ def benchmark(
     warmup_cases: int = 0,
     seed: int = 0,
     deadline_seconds: int = 600,
+    rules: UUID | None = None,
     run: bool = False,
     run_id: str | None = None,
 ):
@@ -121,6 +122,7 @@ def benchmark(
             warmup_cases=warmup_cases,
             seed=seed,
             deadline_seconds=deadline_seconds,
+            evaluation_policy_id=rules,
         )
     except ValidationError:
         raise ValueError(
@@ -137,6 +139,68 @@ def benchmark(
 @handled
 def report(identifier: str):
     output(service().report(identifier))
+
+
+@environments.command("rules")
+@handled
+def rules(
+    identifier: str,
+    max_cases: int = 20,
+    template: Annotated[Path | None, typer.Option(exists=True, dir_okay=False)] = None,
+    save: Annotated[Path | None, typer.Option(exists=True, dir_okay=False)] = None,
+):
+    """List final-test rules, make --template from preview JSON, or --save reviewed rules."""
+    from .connectors import strict_json
+    from .workflow_evaluation_models import WorkflowEvaluationSubmission, WorkflowFinalComparison
+
+    if template and save:
+        raise ValueError("Choose --template or --save")
+    svc = service()
+    try:
+        path = template or save
+        if path:
+            with path.open("rb") as stream:
+                raw = stream.read(65537)
+            if len(raw) > 65536:
+                raise ValueError("Use a rules or preview file under 64 KiB")
+            body = strict_json(raw.decode())
+        if save:
+            output(
+                svc.evaluations.create(
+                    identifier, WorkflowEvaluationSubmission.model_validate(body)
+                )
+            )
+        elif template:
+            comparison = WorkflowFinalComparison.model_validate(body["spec"])
+            if body["environment_id"] != identifier:
+                raise ValueError("Preview belongs to a different environment")
+            output(
+                {
+                    "id": str(uuid4()),
+                    "name": "final-test",
+                    "comparison": comparison.model_dump(mode="json"),
+                    "approved_plan": body["approval_digest"],
+                    "criteria": {
+                        "min_pass_rate": "0.9",
+                        "min_independent_groups": 1,
+                        "independence_ref": "",
+                        "independence_reviewed": False,
+                    },
+                }
+            )
+        else:
+            if not 1 <= max_cases <= 20:
+                raise ValueError("Select between 1 and 20 test tasks")
+            output(svc.evaluations.options(identifier, max_cases))
+    finally:
+        svc.inference.close()
+
+
+@environments.command("rule")
+@handled
+def rule(identifier: UUID):
+    """Read frozen criteria and their admitted report ID. No model requests."""
+    output(service().evaluations.get(str(identifier)))
 
 
 @environments.command("costs")

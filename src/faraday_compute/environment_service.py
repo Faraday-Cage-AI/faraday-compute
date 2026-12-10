@@ -40,6 +40,9 @@ class EnvironmentService:
                 "(id TEXT PRIMARY KEY, body TEXT NOT NULL)"
             )
         comparison_traces.initialize(self.store)
+        from .workflow_evaluations import WorkflowEvaluations
+
+        self.evaluations = WorkflowEvaluations(self)
 
     def create(
         self, spec: EnvironmentSpec, content: str, trace_export_id=None, actor="local-operator"
@@ -222,10 +225,19 @@ class EnvironmentService:
             ],
             "model_requests_made": 0,
         }
+        self.evaluations.bind(body)
+        if spec.split == "test":
+            with self.store.connection() as db:
+                body["test_used"] = self.evaluations.used(db, identifier)
         body["digest"] = sha(encode(body))
         # Bind approval to the data, model, protocol and allowance contracts.
         # Current availability can change while queued; it is rechecked at dispatch.
-        body["approval_digest"] = sha(
+        body["approval_digest"] = self.approval_digest(body)
+        return body
+
+    @staticmethod
+    def approval_digest(body):
+        return sha(
             encode(
                 {
                     key: body[key]
@@ -245,10 +257,10 @@ class EnvironmentService:
                         "execution_contract",
                         "model_contracts",
                     )
+                    + (("evaluation_policy",) if body.get("evaluation_policy") else ())
                 }
             )
         )
-        return body
 
     @staticmethod
     def session(task, spec):
@@ -300,6 +312,9 @@ class EnvironmentService:
         report["summary"] = self.summarize(report)
         report["execution"] = control
         report["comparison_metrics"] = measurements(report)
+        evaluation = self.evaluations.assess(report, db)
+        if evaluation is not None:
+            report["evaluation"] = evaluation
         return report
 
     @staticmethod
@@ -352,6 +367,7 @@ class EnvironmentService:
                 raise Conflict(
                     "Benchmark ID already used; inspect the saved report before retrying"
                 )
+            self.evaluations.claim(report["plan"], report["id"], db)
             db.execute(
                 "INSERT INTO environment_benchmarks VALUES (?,?)",
                 (report["id"], json.dumps(report)),

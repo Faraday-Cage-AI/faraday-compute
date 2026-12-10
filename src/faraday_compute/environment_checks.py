@@ -5,6 +5,19 @@ from .source_eligibility import SourceBlocked
 from .store import Conflict
 
 MESSAGES = {
+    "evaluation_rules_changed": (
+        "The comparison no longer matches its frozen evaluation rules.",
+        "Restore the reviewed models and settings, or freeze new rules before using the test set.",
+    ),
+    "evaluation_rules_unavailable": (
+        "The saved evaluation rules could not be verified.",
+        "Open Evaluation rules and check the saved record before running.",
+    ),
+    "evaluation_test_used": (
+        "This environment's test partition already has an admitted comparison.",
+        "Open that report. Use development data for iteration and a new independently reviewed "
+        "test set for another final test. Stopping does not reset recorded test use.",
+    ),
     "workflow_runtime_unavailable": (
         "The configured workflow runtime is unavailable.",
         "Ask the operator to install the pinned Harbor worker runtime, then preview again. "

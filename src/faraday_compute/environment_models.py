@@ -72,6 +72,7 @@ class EnvironmentBenchmark(Contract):
     warmup_cases: int = Field(default=0, ge=0, le=5)
     seed: int = Field(default=0, ge=0, le=2**32 - 1)
     deadline_seconds: int = Field(default=600, ge=1, le=600)
+    evaluation_policy_id: UUID | None = None
 
     @model_validator(mode="after")
     def unique_models(self):
