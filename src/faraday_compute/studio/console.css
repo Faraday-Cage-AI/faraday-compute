@@ -90,6 +90,14 @@ footer { padding: 14px 24px; }
 .managed-setup > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .managed-setup details { margin: 0; }
 .managed-setup details[open] { flex-basis: 100%; }
+.quickstart-options { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.quickstart-connection { margin: 12px 0; font-size: 12px; }
+.quickstart-connection summary { cursor: pointer; color: var(--muted); }
+.quickstart-connection p { margin: 10px 0; }
+.quickstart-code { max-height: 42vh; overflow: auto; font-size: 12px; line-height: 1.6; }
+.inference-quickstart .console-tabs { margin: 12px 0; gap: 18px; flex-wrap: wrap; }
+.inference-quickstart .console-tabs button { font-size: 12px; padding: 10px 0; }
+.inference-quickstart .button-row { flex-wrap: wrap; }
 
 @media (min-width: 681px) {
   body.sidebar-compact .sidebar { width: 64px; padding-left: 8px; padding-right: 8px; }

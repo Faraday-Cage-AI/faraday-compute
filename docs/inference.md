@@ -141,7 +141,20 @@ review; it cannot register a destination or contact AWS. CLI `check-aws` exits 1
 
 ## Application API
 
-Use **Inference → Applications** to issue a scoped credential for the backend service.
+Choose a model in **Inference → Models → Use API** for a copyable Python or cURL
+example. The example retains the selected model name, including stable aliases.
+The downloaded Python file checks access by default. Only `--send --prompt-file`
+calls a model; set and retain a fresh `REQUEST_ID` UUID first. Use `--status` with
+that same ID to check an interrupted attempt. The Python example caps output at
+128 tokens or the lower endpoint/application limit. For cURL, set `max_tokens`
+no higher than the limit returned by the access check.
+
+Examples use the pinned [OpenAI Python SDK](https://github.com/openai/openai-python),
+with retries, redirects and environment proxies disabled. They contain no secrets.
+Company access headers are optional and require an existing approved machine route;
+browser sign-in alone does not connect a backend.
+
+Use **Inference → Manage → Applications** to issue a scoped credential for the backend service.
 It can call only its approved models and read its own request metadata. It cannot
 administer the workspace or read other applications' requests. Its request/rate,
 concurrency, input/output and USD limits apply in addition to the endpoint and

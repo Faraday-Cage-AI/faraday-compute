@@ -56,25 +56,13 @@ function newInferenceApplication(previous) {
 
 function inferenceApplicationCode(record, access = false) {
   const model = record.models[0].endpoint;
-  const origin = location.origin;
-  const target = new URL(origin);
-  if (target.protocol !== "https:" && !(target.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(target.hostname)))
-    throw new Error("Use an HTTPS instance, or loopback for a local test.");
-  if (access && target.protocol !== "https:") throw new Error("Company access headers require HTTPS.");
-  const common = `  -H "Authorization: Bearer \${FARADAY_INFERENCE_TOKEN:?Set the application credential}"` +
-    (access ? ` \\\n  -H "CF-Access-Client-Id: \${CF_ACCESS_CLIENT_ID:?Set the approved service ID}" \\\n  -H "CF-Access-Client-Secret: \${CF_ACCESS_CLIENT_SECRET:?Set the approved service secret}"` : "");
-  const payload = JSON.stringify({model, messages: [{role: "user", content: "Replace with your approved request."}]}, null, 2);
-  return {
-    check: `curl --fail-with-body --noproxy '*' --max-time 15 --retry 0 \\\n  ${origin}/v1/inference/credentials/self \\\n${common}`,
-    body: payload,
-    call: `# Set REQUEST_ID to a fresh UUID before sending. Keep it to check the outcome.\n# Save and edit request.json before running this command.\ncurl --fail-with-body --noproxy '*' --max-time 130 --retry 0 \\\n  ${origin}/v1/chat/completions \\\n${common} \\\n  -H "Content-Type: application/json" \\\n  -H "Idempotency-Key: \${REQUEST_ID:?Set a fresh UUID}" \\\n  --data-binary @request.json`,
-    status: `curl --fail-with-body --noproxy '*' --max-time 15 --retry 0 \\\n  "${origin}/v1/inference/requests/\${REQUEST_ID:?Use the original request UUID}" \\\n${common}`,
-  };
+  const endpointLimit = state.endpoints.find(p => p.config.name === model)?.config.limits?.max_output_tokens || 128;
+  return inferenceClientExamples(model, access, Math.min(record.max_output_tokens, endpointLimit));
 }
 
 function inferenceApplicationSetup(record, access = false) {
   const code = inferenceApplicationCode(record, access);
-  return `<section class="inference-application-setup"><h3>Use it from your service</h3><ol><li>Save the credential in your secret manager as <code>FARADAY_INFERENCE_TOKEN</code>.</li><li>Check access from the service’s network. This does not call a model.</li><li>Send an approved request with a fresh UUID. Keep that ID if the connection is interrupted.</li></ol>${button("Company access headers: " + (access ? "on" : "off"), "inference-access-headers", `aria-pressed="${access}"`)}<p class="hint">${access ? 'Use only an already approved machine-access policy. Set <code>CF_ACCESS_CLIENT_ID</code> and <code>CF_ACCESS_CLIENT_SECRET</code> in the service environment.' : "Company browser sign-in does not authenticate a service. Enable these headers only for an approved machine-access route."} Keep credentials out of frontend code.</p><h4>Check access</h4><pre class="code">${esc(code.check)}</pre>${button("Copy access check", "inference-access-copy", 'data-code="check"')}<details><summary>Call a model and check its outcome</summary><p>Each admitted call can incur provider charges. The server defaults to the smaller model/application output ceiling. Save the JSON as <code>request.json</code> and replace the example text before sending.</p><pre class="code">${esc(code.body)}</pre>${button("Download request.json", "inference-access-download-body")}<pre class="code">${esc(code.call)}</pre>${button("Copy request command", "inference-access-copy", 'data-code="call"')}<p>After a timeout, check the original request. Reusing its ID cannot replay an answer; an existing ID returns 409. A new ID can incur another charge. Ask the operator to review a pending or unknown outcome.</p><pre class="code">${esc(code.status)}</pre>${button("Copy status check", "inference-access-copy", 'data-code="status"')}</details></section>`;
+  return `<section class="inference-application-setup"><h3>Use it from your service</h3><ol><li>Save the credential in your secret manager as <code>FARADAY_INFERENCE_TOKEN</code>.</li><li>Check access from the service’s network. This does not call a model.</li><li>Send an approved request with a fresh UUID. Keep that ID if the connection is interrupted.</li></ol>${button("Company access headers: " + (access ? "on" : "off"), "inference-access-headers", `aria-pressed="${access}"`)}<p class="hint">${access ? 'Use only an already approved machine-access policy. Set <code>CF_ACCESS_CLIENT_ID</code> and <code>CF_ACCESS_CLIENT_SECRET</code> in the service environment.' : "Company browser sign-in does not authenticate a service. Enable these headers only for an approved machine-access route."} Keep credentials out of frontend code.</p><h4>Check access</h4><pre class="code">${esc(code.check)}</pre><div class="button-row">${button("Copy access check", "inference-access-copy", 'data-code="check"')}${button("Download Python example", "inference-access-download-python")}</div><details><summary>Call a model and check its outcome</summary><p>Each admitted call can incur provider charges. The example caps output at 128 tokens or the lower application limit. Save the JSON as <code>request.json</code> and replace the example text before sending.</p><pre class="code">${esc(code.body)}</pre>${button("Download request.json", "inference-access-download-body")}<pre class="code">${esc(code.call)}</pre>${button("Copy request command", "inference-access-copy", 'data-code="call"')}<p>After a timeout, check the original request. Reusing its ID cannot replay an answer; an existing ID returns 409. A new ID can incur another charge. Ask the operator to review a pending or unknown outcome.</p><pre class="code">${esc(code.status)}</pre>${button("Copy status check", "inference-access-copy", 'data-code="status"')}</details></section>`;
 }
 
 function showIssuedInferenceCredential(issued) {
@@ -111,6 +99,9 @@ async function inferenceAccessAction(action, buttonElement) {
     if (!input?.value) throw new Error("The secret is no longer available. Create a replacement.");
     await navigator.clipboard.writeText(input.value);
     notify("Credential copied. Store it in your service's secret manager.");
+  }
+  if (action === "inference-access-download-python") {
+    saveBlob(new Blob([inferenceApplicationCode(state.selected.record, state.selected.access).python], {type: "text/plain"}), "faraday_inference.py");
   }
   if (action === "inference-access-download-body") {
     saveBlob(new Blob([inferenceApplicationCode(state.selected.record).body + "\n"], {type: "application/json"}), "request.json");
