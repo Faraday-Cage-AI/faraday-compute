@@ -7,6 +7,7 @@
     <title>Faraday Compute</title>
     <link rel="icon" href="./faraday-logo.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="./studio.css?v=4" />
+    <link rel="stylesheet" href="./console.css" />
     <script src="./inference-budget.js?v=1" defer></script>
     <script src="./inference-access.js" defer></script>
     <script src="./inference-stream.js" defer></script>
@@ -32,15 +33,18 @@
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
     <aside class="sidebar" id="sidebar">
-      <a class="brand" href="#overview"
+      <div class="brand-row">
+      <a class="brand" href="#overview" aria-label="Faraday Compute"
         ><img
           class="brand-logo"
           src="./faraday-logo.svg"
           width="28"
           height="28"
           alt=""
-        /><span>FARADAY<span class="brand-sub">Compute</span></span></a
+        /><span class="brand-name">FARADAY<span class="brand-sub">Compute</span></span></a
       >
+        <button id="sidebar-collapse" class="icon-button" aria-label="Collapse sidebar" aria-expanded="true" aria-controls="sidebar-navigation" title="Collapse sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m7-12-4 4 4 4"/></svg></button>
+      </div>
       <div class="workspace-switch">
         <span class="workspace-avatar">F</span
         ><span
@@ -48,51 +52,30 @@
           ><small id="workspace-mode">Not connected</small></span
         >
       </div>
-      <div class="nav-label">Workspace</div>
-      <nav aria-label="Workspace">
-        <button data-page="overview">
-          <span data-icon="overview"></span>Overview
-        </button>
-        <button data-page="data">
-          <span data-icon="data"></span>Data<span
-            id="data-count"
-            class="nav-count"
-            >0</span
-          >
-        </button>
-        <button data-page="environments">
-          <span data-icon="training"></span>Environments
-        </button>
-        <button data-page="traces">
-          <span data-icon="reviews"></span>Trace inbox
-        </button>
-        <button data-page="training">
-          <span data-icon="training"></span>Training
-        </button>
-        <button data-page="evals">
-          <span data-icon="evals"></span>Evaluations
-        </button>
-        <button data-page="models">
-          <span data-icon="models"></span>Models
-        </button>
-        <button data-page="inference">
-          <span data-icon="inference"></span>Inference
-        </button>
-        <button data-page="reviews">
-          <span data-icon="reviews"></span>Reviews<span
-            id="review-count"
-            class="nav-count"
-            >0</span
-          >
-        </button>
-        <button data-page="deployment">
-          <span data-icon="deployment"></span>Deployment
-        </button>
-      </nav>
+      <div id="sidebar-navigation" class="sidebar-navigation">
+        <nav aria-label="Workspace">
+          <button data-page="overview" aria-label="Overview" title="Overview"><span data-icon="overview"></span><span class="nav-text">Overview</span></button>
+          <button data-page="training" aria-label="Training" title="Training"><span data-icon="training"></span><span class="nav-text">Training</span></button>
+          <button data-page="models" aria-label="Models" title="Models"><span data-icon="models"></span><span class="nav-text">Models</span></button>
+          <button data-page="inference" aria-label="Inference" title="Inference"><span data-icon="inference"></span><span class="nav-text">Inference</span></button>
+        </nav>
+        <div class="nav-label">Data & evaluation</div>
+        <nav aria-label="Data and evaluation">
+          <button data-page="data" aria-label="Data" title="Data"><span data-icon="data"></span><span class="nav-text">Data</span><span id="data-count" class="nav-count">0</span></button>
+          <button data-page="traces" aria-label="Trace inbox" title="Trace inbox"><span data-icon="reviews"></span><span class="nav-text">Trace inbox</span></button>
+          <button data-page="environments" aria-label="Environments" title="Environments"><span data-icon="training"></span><span class="nav-text">Environments</span></button>
+          <button data-page="evals" aria-label="Evaluations" title="Evaluations"><span data-icon="evals"></span><span class="nav-text">Evaluations</span></button>
+        </nav>
+        <div class="nav-label">Workspace</div>
+        <nav aria-label="Workspace settings">
+          <button data-page="reviews" aria-label="Reviews" title="Reviews"><span data-icon="reviews"></span><span class="nav-text">Reviews</span><span id="review-count" class="nav-count">0</span></button>
+          <button data-page="deployment" aria-label="Deployment" title="Deployment"><span data-icon="deployment"></span><span class="nav-text">Deployment</span></button>
+        </nav>
+      </div>
       <div class="sidebar-foot">
         <nav aria-label="Resources">
-          <button data-page="developer">
-            <span data-icon="code"></span>Developer tools
+          <button data-page="developer" aria-label="Developer tools" title="Developer tools">
+            <span data-icon="code"></span><span class="nav-text">Developer tools</span>
           </button>
         </nav>
         <div class="version">Faraday Compute <span>v0.1</span></div>

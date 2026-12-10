@@ -3,7 +3,7 @@
 // Per Datta, Compute build chat, 9 December 2026: data → training → weights →
 // inference. River's signed-in run list is a product reference, not a backend.
 function newManagedState() {
-  return {catalog: null, items: [], filter: "all", pending: null, error: ""};
+  return {catalog: null, items: [], filter: "all", model: "", checkedAt: null, pending: null, error: ""};
 }
 const managedMethods = {sft: "SFT · examples", dpo: "DPO · preferences",
   reward: "Reward model", grpo: "Reward-based RL · GRPO"};
@@ -42,28 +42,55 @@ function managedPendingHTML() {
 function managedAvailability() {
   const c = state.managed.catalog;
   if (state.managed.error) return `<div class="alert-box">${esc(state.managed.error)} ${button("Retry", "managed-refresh", "", "text-button")}</div>`;
-  if (!c?.available) return `<section class="managed-setup"><div><strong>Managed training is not available yet</strong><p>${esc(c?.reason || "Your operator needs to connect managed compute.")}</p></div>${button("Prepare data", "page", 'data-id="data"')}${button("Save a learning draft", "training-draft-new", "", "text-button")}</section>`;
+  if (!c?.available) return `<section class="managed-setup"><div><strong>Training setup pending</strong><p>Prepare data while your operator connects compute.</p><details><summary>Setup details</summary><p>${esc(c?.reason || "Managed compute is not configured.")}</p>${button("View deployment", "page", 'data-id="deployment"', "text-button")}</details></div>${button("Prepare data", "page", 'data-id="data"')}${button("Save draft", "training-draft-new", "", "text-button")}</section>`;
   return c.execution === "local-qualification"
     ? '<p class="managed-local">Local CPU qualification · Synthetic data only · No external compute charge</p>' : "";
 }
+function matchingManagedRuns() {
+  return filtered(state.managed.items, r => `${r.request.name} ${r.request.model} ${r.id} ${r.request.recipe.method}`)
+    .filter(r => (!state.managed.model || r.request.model === state.managed.model) &&
+      (state.managed.filter === "all" || (state.managed.filter === "active") === managedActive(r)));
+}
+function managedModelFilter() {
+  const models = [...new Set([...state.managed.items.map(r => r.request.model), state.managed.model].filter(Boolean))].sort();
+  return '<option value="">All base models</option>' + models.map(model => `<option value="${esc(model)}" ${model === state.managed.model ? "selected" : ""}>${esc(model)}</option>`).join("");
+}
+function managedListSummary() {
+  const count = matchingManagedRuns().length, total = state.managed.items.length;
+  const activeFilters = state.filter || state.managed.model || state.managed.filter !== "all";
+  return `<span>${count} ${count === 1 ? "run" : "runs"}${activeFilters ? ` of ${total}` : ""}${total === 100 ? " · Latest 100 loaded" : ""}</span>` +
+    (activeFilters ? button("Clear filters", "managed-clear-filters", "", "text-button") : "");
+}
+function managedCheckedTime() {
+  return state.managed.checkedAt ? `Updated ${new Date(state.managed.checkedAt).toLocaleTimeString(undefined, {hour: "2-digit", minute: "2-digit"})}` : "";
+}
+function paintManagedList() {
+  $("#filtered-table").innerHTML = managedRunTable();
+  $("#managed-list-summary").innerHTML = managedListSummary();
+  const select = $("#managed-model-filter"), options = managedModelFilter();
+  if (select.dataset.options !== options) {
+    select.innerHTML = options;
+    select.dataset.options = options;
+  }
+  $("#managed-checked").textContent = managedCheckedTime();
+  document.querySelectorAll('[data-action="managed-filter"]').forEach(b => b.setAttribute("aria-pressed", String(b.dataset.value === state.managed.filter)));
+}
 function managedRunTable() {
-  const items = filtered(state.managed.items, r => `${r.request.name} ${r.request.model} ${r.id} ${r.request.recipe.method}`)
-    .filter(r => state.managed.filter === "all" || (state.managed.filter === "active") === managedActive(r));
-  if (!items.length) return empty(state.managed.items.length ? "No matching runs" : "Your first training run",
-    state.managed.items.length ? "" : "Choose a dataset, model and budget. Follow training and evaluation here.",
-    state.managed.catalog?.available && !state.managed.pending ? button("New run", "managed-new", "", "primary") : "", "training");
-  return `<div class="table-wrap"><table><thead><tr><th>Run</th><th>Status</th><th>Model / method</th><th>Evaluation</th><th>Created</th></tr></thead><tbody>${items.map(r => {
+  const items = matchingManagedRuns();
+  if (!items.length) return empty(state.managed.items.length ? "No matching runs" : "No training runs yet",
+    state.managed.items.length ? "Try a different filter." : "Your runs and evaluation results will appear here.",
+    "", "training");
+  return `<div class="table-wrap"><table class="managed-run-table"><thead><tr><th>Run</th><th>Status</th><th>Base model</th><th>Evaluation</th><th>Created</th></tr></thead><tbody>${items.map(r => {
     const ev = r.progress.evaluation;
-    return `<tr><td><button class="row-button" data-action="managed-open" data-id="${esc(r.id)}">${esc(r.request.name)}</button><small class="mono">${esc(short(r.id))}</small></td><td>${managedBadge(r)}</td><td>${esc(r.request.model)}<small>${esc(managedMethods[r.request.recipe.method] || r.request.recipe.method)}</small></td><td>${ev ? `${esc(ev.passed)} / ${esc(ev.total)} passed` : "—"}</td><td>${esc(date(r.created_at))}</td></tr>`;
+    return `<tr><td><button class="row-button" data-action="managed-open" data-id="${esc(r.id)}">${esc(r.request.name)}</button><small class="mono">${esc(short(r.id))}</small></td><td data-label="Status">${managedBadge(r)}</td><td data-label="Base model">${esc(r.request.model)}<small>${esc(managedMethods[r.request.recipe.method] || r.request.recipe.method)}</small></td><td data-label="Evaluation">${ev ? `${esc(ev.passed)} / ${esc(ev.total)} passed` : "—"}</td><td data-label="Created">${esc(date(r.created_at))}</td></tr>`;
   }).join("")}</tbody></table></div>`;
 }
 function managedTrainingPage() {
-  return heading("Training runs", "", button("Refresh", "managed-refresh") +
-    button(`${icon("plus")} New run`, "managed-new", state.managed.catalog?.available && !state.managed.pending ? "" : "disabled", "primary")) +
+  return heading("Training runs", "", button(`${icon("plus")} New run`, "managed-new", state.managed.catalog?.available && !state.managed.pending ? "" : "disabled", "primary")) +
     `<div id="managed-availability">${managedAvailability()}</div><div id="managed-pending">${managedPendingHTML()}</div>` +
-    `<div class="toolbar"><div class="tabs" aria-label="Run status">${[["all", "All"], ["active", "Active"], ["inactive", "Finished"]].map(([value, label]) => button(label, "managed-filter", `data-value="${value}" aria-pressed="${state.managed.filter === value}"`, state.managed.filter === value ? "active" : "")).join("")}</div>${filterControl("Find a run or model")}</div>` +
-    `<div class="panel" id="filtered-table">${managedRunTable()}</div><p class="hint" id="managed-list-status" role="status"></p>` +
-    `<details class="detail-section managed-advanced"><summary>Drafts and advanced job plans</summary><div class="button-row">${button("New learning draft", "training-draft-new")}${button("New job plan", "new-job-plan", 'data-kind="training"')}</div>${trainingTables()}<details><summary>Training methods</summary>${trainingMethods()}</details></details>`;
+    `<div class="run-toolbar"><div class="run-status-filter" role="group" aria-label="Run status">${[["all", "All"], ["active", "Active"], ["inactive", "Finished"]].map(([value, label]) => button(label, "managed-filter", `data-value="${value}" aria-pressed="${state.managed.filter === value}"`, "")).join("")}</div><label class="sr-only" for="managed-model-filter">Filter by base model</label><select id="managed-model-filter">${managedModelFilter()}</select>${filterControl("Search runs")}<div class="run-list-meta"><span id="managed-checked">${esc(managedCheckedTime())}</span>${button(icon("refresh"), "managed-refresh", 'aria-label="Refresh training runs" title="Refresh training runs"', "text-button")}</div></div>` +
+    `<div class="panel" id="filtered-table">${managedRunTable()}</div><div class="run-summary" id="managed-list-summary" role="status">${managedListSummary()}</div><p class="hint" id="managed-list-status" role="status"></p>` +
+    `<details class="detail-section managed-advanced"><summary>Drafts & job plans</summary><div class="button-row">${button("New learning draft", "training-draft-new")}${button("New job plan", "new-job-plan", 'data-kind="training"')}</div>${trainingTables()}<details><summary>Training methods</summary>${trainingMethods()}</details></details>`;
 }
 function upsertManagedRun(run) {
   if (!run || !/^[a-f0-9]{32}$/.test(run.id) || !Number.isInteger(run.revision) ||
@@ -77,7 +104,7 @@ function upsertManagedRun(run) {
 async function readManagedState() {
   const [catalog, runs] = await Promise.all([api("/v1/managed-runs/catalog"), api("/v1/managed-runs")]);
   if (!Array.isArray(catalog?.models) || !Array.isArray(runs?.items)) throw Error("Training runs could not be loaded.");
-  return {catalog, items: runs.items, error: ""};
+  return {catalog, items: runs.items, checkedAt: Date.now(), error: ""};
 }
 async function refreshManagedRuns() {
   const epoch = state.epoch;
@@ -164,7 +191,8 @@ async function pollManagedRuns(view) {
       const changed = JSON.stringify(state.managed.items) !== JSON.stringify(next.items);
       const catalogChanged = JSON.stringify(state.managed.catalog) !== JSON.stringify(next.catalog) || state.managed.error;
       Object.assign(state.managed, next);
-      if (changed) $("#filtered-table").innerHTML = managedRunTable();
+      if (changed) paintManagedList();
+      $("#managed-checked").textContent = managedCheckedTime();
       if (catalogChanged) {
         $("#managed-availability").innerHTML = managedAvailability();
         document.querySelectorAll('[data-action="managed-new"]').forEach(b => b.disabled = !next.catalog.available || !!state.managed.pending);
@@ -250,6 +278,11 @@ async function managedDownload(id, file) {
 }
 
 document.addEventListener("visibilitychange", syncManagedPolling);
+document.addEventListener("change", event => {
+  if (event.target.id !== "managed-model-filter" || state.page !== "training") return;
+  state.managed.model = event.target.value;
+  paintManagedList();
+});
 document.querySelectorAll("dialog").forEach(dialog => dialog.addEventListener("close", () => {
   // Other close handlers may clear the active detail first.
   queueMicrotask(syncManagedPolling);
@@ -257,7 +290,12 @@ document.querySelectorAll("dialog").forEach(dialog => dialog.addEventListener("c
 async function managedRunAction(action, b) {
   if (action === "managed-new") return openManagedRun();
   if (action === "managed-refresh") return refreshManagedRuns();
-  if (action === "managed-filter") { state.managed.filter = b.dataset.value; render(); return; }
+  if (action === "managed-filter") { state.managed.filter = b.dataset.value; paintManagedList(); return; }
+  if (action === "managed-clear-filters") {
+    state.managed.filter = "all"; state.managed.model = ""; state.filter = "";
+    $("#table-filter").value = "";
+    paintManagedList(); return;
+  }
   if (action === "managed-open") return inspectManagedRun(b.dataset.id);
   if (action === "managed-recover") return recoverManagedRun();
   if (action === "managed-retry") {
@@ -292,14 +330,7 @@ async function managedRunAction(action, b) {
     $("#managed-run-events").innerHTML = `<section class="detail-section"><h3>Recorded activity</h3><ol class="managed-events">${events.slice(-30).reverse().map(e => `<li><strong>${esc(labelStatus(e.detail.phase || e.action))}</strong><small>${esc(timestamp(e.at))}</small></li>`).join("")}</ol></section>`;
   }
   if (action === "managed-inference") {
-    if (state.inference.pending) throw Error("Finish the current inference request first.");
-    const run = await api(`/v1/managed-runs/${id}`);
-    if (epoch !== state.epoch || !connected()) return;
-    if (run.phase !== "serving" || run.stop_requested) throw Error("This model is no longer serving.");
-    await refreshInference();
-    if (epoch !== state.epoch || !connected()) return;
-    state.inference.stream = false;
-    resetInferenceConversation(run.progress.endpoint.model);
-    navigate("inference");
+    // Use the same current source, lease and budget checks as the Models page.
+    return modelInventoryAction("owned-inference", b);
   }
 }

@@ -2983,7 +2983,7 @@ document.addEventListener("input", (event) => {
     );
   else if (state.page === "reviews") table.innerHTML = reviewTable();
   else if (state.page === "traces") table.innerHTML = traceTable();
-  else if (state.page === "training") table.innerHTML = managedRunTable();
+  else if (state.page === "training") paintManagedList();
   else {
     const kind = { training: "training", evals: "evaluation", models: "model" }[
       state.page
@@ -3009,6 +3009,20 @@ $("#menu-toggle").addEventListener("click", () => {
   const open = $("#sidebar").classList.toggle("open");
   $("#menu-toggle").setAttribute("aria-expanded", String(open));
 });
+function setSidebarCompact(compact) {
+  document.body.classList.toggle("sidebar-compact", compact);
+  const toggle = $("#sidebar-collapse"), label = compact ? "Expand sidebar" : "Collapse sidebar";
+  toggle.setAttribute("aria-expanded", String(!compact));
+  toggle.setAttribute("aria-label", label);
+  toggle.title = label;
+}
+$("#sidebar-collapse").addEventListener("click", () => {
+  const compact = !document.body.classList.contains("sidebar-compact");
+  setSidebarCompact(compact);
+  // Layout only; no workspace data or credentials are persisted.
+  try { localStorage.setItem("faraday.sidebar.compact", String(compact)); } catch {}
+});
+try { setSidebarCompact(localStorage.getItem("faraday.sidebar.compact") === "true"); } catch {}
 document.addEventListener("click", (e) => {
   if (!e.target.closest(".sidebar,#menu-toggle")) {
     $("#sidebar").classList.remove("open");

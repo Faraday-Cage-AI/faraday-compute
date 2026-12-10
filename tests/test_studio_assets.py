@@ -16,6 +16,7 @@ def test_every_bundled_asset_uses_its_content_version(settings):
         references = re.findall(r'(?:src|href)="\./([^"?]+)\?v=([a-f0-9]{16})"', page.text)
         assert {name for name, _ in references} == {
             "studio.css",
+            "console.css",
             "studio.js",
             "studio-session.js",
             "inference.js",
