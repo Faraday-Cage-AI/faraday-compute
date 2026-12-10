@@ -78,6 +78,19 @@ def verify(identifier: str):
     output(service().verify(identifier))
 
 
+@environments.command("harbor-check")
+@handled
+def harbor_check(identifier: str, split: str = "dev", max_cases: int = 3):
+    """Check RL task scaffolding through pinned Harbor. No model calls or training."""
+    from .harbor_bridge import reference_check
+
+    svc = service()
+    try:
+        output(reference_check(svc, identifier, split=split, max_cases=max_cases))
+    finally:
+        svc.inference.close()
+
+
 @environments.command("benchmark")
 @handled
 def benchmark(

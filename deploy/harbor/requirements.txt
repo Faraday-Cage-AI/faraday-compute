@@ -1,0 +1,3 @@
+# Run separately from the CPU operator until managed Harbor jobs are qualified.
+# Harbor requires Python >=3.12. Never install the unrelated container registry.
+harbor==0.28.0

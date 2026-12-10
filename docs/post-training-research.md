@@ -35,7 +35,8 @@ No third-party source trees have been copied into this repository.
    supports this format. A thumbs-up signal alone is not a preference pair.
    [TRL DPO](https://huggingface.co/docs/trl/dpo_trainer)
 3. **GRPO or another RL method** when task success can be scored reliably and rollout cost is
-   justified. TRL supplies GRPO, but Faraday has not integrated or qualified it yet. Build the
+   justified. Faraday now includes learned-reward and recorded-workflow GRPO adapters with
+   tiny local CPU checks; live GPU and quality qualification remain unfinished. Build the
    grader and held-out evaluation set before enabling optimization against that reward.
    [TRL GRPO](https://huggingface.co/docs/trl/grpo_trainer)
 

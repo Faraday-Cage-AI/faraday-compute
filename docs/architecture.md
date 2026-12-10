@@ -5,7 +5,8 @@ model serving, and evaluation. The current implementation uses one tenant/state 
 installation and an explicitly configured Kubernetes API. It can route inference to registered
 model destinations under an approved data policy. The [product contract](product-contract.md)
 targets API-first managed training/hosting, with customer-VPC installation as an optional service;
-that complete managed lifecycle and Harbor integration remain unfinished.
+that complete managed lifecycle remains unfinished. The [Harbor scaffolding adapter](harbor.md)
+runs local governed reference checks; managed model-driven Harbor rollouts remain unfinished.
 
 ## Company learning
 

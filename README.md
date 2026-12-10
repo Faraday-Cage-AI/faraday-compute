@@ -18,8 +18,9 @@ uses Python's standard library and works without a Faraday server. Lessons are a
 reviewed by people; automatic lesson discovery and learning from business outcomes are future work.
 
 The underlying stack provides SFT, preference tuning and reward-based RLHF through TRL/PEFT with
-LoRA, vLLM serving plans and compatible inference routing. Harbor is the required evaluation/rollout
-integration; it is not integrated yet. AWS is the first compute target. The current operator API calls
+LoRA, vLLM serving plans and compatible inference routing. The first [Harbor adapter](docs/harbor.md)
+checks governed workflow scaffolding through pinned local Harbor jobs. Managed model-driven
+Harbor rollouts remain unfinished. AWS is the first compute target. The current operator API calls
 explicitly registered destinations; the complete Faraday-managed training-to-hosting path is not live.
 Apache 2.0.
 
