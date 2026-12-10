@@ -79,6 +79,13 @@ portable weights, not resumable optimizer checkpoints.
 
 ### Start from a saved learning draft
 
+In **New learning draft**, choose a base model from the registered models supporting
+the selected method. **Choose later** keeps model selection optional; **Enter a model
+manually** preserves advanced and not-yet-registered choices. Changing methods or
+refreshing the catalog never replaces a saved model silently. An unavailable choice
+stays visible with an explanation, and a catalog outage does not prevent saving.
+Compute readiness and model compatibility are checked again before admission.
+
 In Studio, open **Training → Drafts → Resume → Review training run**. The saved
 name, data version, model, method and step count appear together; review budget,
 evaluation and optional tuning settings before selecting **Start run**. No cluster,

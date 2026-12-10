@@ -1,5 +1,70 @@
 "use strict";
 
+const manualDraftModel = "__manual__";
+let learningDraftModels = null;
+
+function learningDraftModelChoices(catalog, method, selected = "") {
+  const models = (catalog?.models || []).filter(m => m.kind === "causal-lm" && m.methods.includes(method));
+  return [
+    {value: "", label: "Choose later"},
+    ...models.map(m => ({value: m.name, label: m.name})),
+    ...(selected && selected !== manualDraftModel && !models.some(m => m.name === selected)
+      ? [{value: selected, label: `${selected} · Saved choice`}] : []),
+    {value: manualDraftModel, label: "Enter a model manually…"},
+  ];
+}
+
+function currentLearningDraftModels(view) {
+  return view === learningDraftModels && view.epoch === state.epoch && connected() &&
+    $("#action-dialog").open && $("#action-form").dataset.learningDraft === "true" &&
+    $("#action-form").elements.model_choice === view.select;
+}
+
+function updateLearningDraftModels() {
+  const view = learningDraftModels;
+  if (!view || !currentLearningDraftModels(view)) return;
+  const form = $("#action-form"), method = form.elements.method.value;
+  const selected = view.select.value;
+  const choices = learningDraftModelChoices(view.catalog, method, selected);
+  view.select.innerHTML = choices.map(o => `<option value="${esc(o.value)}" ${o.value === selected ? "selected" : ""}>${esc(o.label)}</option>`).join("");
+  const manual = form.elements.custom_model_choice;
+  manual.disabled = selected !== manualDraftModel;
+  manual.required = !manual.disabled;
+  manual.closest("label").hidden = manual.disabled;
+  const model = view.catalog?.models.find(m => m.name === selected);
+  const compatible = model?.kind === "causal-lm" && model.methods.includes(method);
+  let message = "";
+  if (view.loading) message = "Loading models…";
+  else if (view.failed) message = "Models couldn’t be loaded. You can still save your draft.";
+  else if (selected === manualDraftModel) message = "Enter a model and revision. Registration is checked before training.";
+  else if (selected && !compatible) message = "Saved choice isn’t registered for this method. Choose another model before a managed run.";
+  else if (choices.length === 2) message = "Models can be added later. Save without choosing one, or enter a model manually.";
+  else if (!view.catalog?.available) message = "Compute is offline. You can still choose a model and save.";
+  view.hint.textContent = message;
+  view.hint.hidden = !message;
+}
+
+async function loadLearningDraftModels(view) {
+  try {
+    const catalog = await api("/v1/managed-runs/catalog");
+    if (!currentLearningDraftModels(view)) return;
+    view.catalog = catalog;
+    state.managed.catalog = catalog;
+  } catch {
+    if (!currentLearningDraftModels(view)) return;
+    view.failed = true;
+  }
+  view.loading = false;
+  updateLearningDraftModels();
+}
+
+function learningDraftModelValue(values) {
+  const value = values.model_choice === manualDraftModel ? values.custom_model_choice : values.model_choice;
+  if (values.model_choice === manualDraftModel && !value?.trim())
+    throw Error("Enter a model and revision, or select Choose later.");
+  return value?.trim() || null;
+}
+
 function learningDraftPlanProvenance(plan) {
   const p = plan.provenance;
   if (!p?.learning_draft_id) return "";
@@ -106,11 +171,18 @@ function learningDraftForm(method = "sft", datasetId = "", previous = null) {
       },
       {
         name: "model_choice",
-        label: "Base model and revision",
+        label: "Base model",
         value: spec.model_choice || "",
+        options: learningDraftModelChoices(state.managed.catalog, spec.method, spec.model_choice),
+        hint: "Loading models…",
+      },
+      {
+        name: "custom_model_choice",
+        label: "Model and revision",
+        value: spec.model_choice || "",
+        required: true,
         maxLength: 300,
-        placeholder: "Choose later, or enter a model and revision",
-        hint: "Select exact model weights before running.",
+        placeholder: "Model name and exact revision",
       },
       {
         name: "max_steps",
@@ -134,7 +206,7 @@ function learningDraftForm(method = "sft", datasetId = "", previous = null) {
         method: value.method,
         max_steps: value.max_steps,
         source: source ? { kind: source[0], id: source[1] } : null,
-        model_choice: value.model_choice?.trim() || null,
+        model_choice: learningDraftModelValue(value),
       };
       try {
         const saved = previous
@@ -168,8 +240,14 @@ function learningDraftForm(method = "sft", datasetId = "", previous = null) {
         '<div id="learning-draft-guidance" class="method-note"></div><div id="learning-draft-result" aria-live="polite"></div>',
     },
   );
-  $("#action-form").dataset.learningDraft = "true";
+  const form = $("#action-form");
+  form.dataset.learningDraft = "true";
+  const select = form.elements.model_choice;
+  const hint = select.closest("label").querySelector(".hint");
+  hint.setAttribute("role", "status");
+  learningDraftModels = {select, hint, epoch, catalog: state.managed.catalog, loading: true, failed: false};
   updateLearningDraftFields();
+  void loadLearningDraftModels(learningDraftModels);
 }
 
 function updateLearningDraftFields() {
@@ -188,6 +266,7 @@ function updateLearningDraftFields() {
   }
   if (source.selectedOptions[0]?.disabled) source.value = "";
   $("#learning-draft-guidance").textContent = trainingOptions[method].text;
+  updateLearningDraftModels();
 }
 
 function draftManagedHTML(d, readiness) {
