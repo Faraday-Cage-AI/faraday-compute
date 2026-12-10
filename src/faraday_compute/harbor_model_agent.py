@@ -40,11 +40,13 @@ class ModelEnvironment(RecordedEnvironment):
             NativeReplaySession(task) if self._protocol == "native_tools" else ReplaySession(task)
         )
 
-    def respond(self, message):
+    def respond(self, message, finish_reason=None):
         if self._session is None:
             raise ValueError("Recorded environment is not running")
         self._eligibility.require(self._manifest)
         try:
+            if finish_reason in {"length", "content_filter", "error"}:
+                raise ValueError("Incomplete model response cannot complete a task")
             self._session.step(
                 message if self._protocol == "native_tools" else parse_action(message["content"])
             )
@@ -88,11 +90,12 @@ class ModelAgent(BaseAgent):
                     )
                     response = await asyncio.to_thread(harbor_channel.receive, channel)
                     if (
-                        set(response) != {"message", "finished"}
+                        set(response) != {"message", "finished", "finish_reason"}
                         or type(response["finished"]) is not bool
+                        or not isinstance(response["finish_reason"], (str, type(None)))
                     ):
                         raise ValueError("Invalid Faraday model response")
-                    environment.respond(response["message"])
+                    environment.respond(response["message"], response["finish_reason"])
                     if response["finished"] != (environment._session.status != "running"):
                         raise ValueError("Recorded workflow state diverged")
                     if response["finished"]:

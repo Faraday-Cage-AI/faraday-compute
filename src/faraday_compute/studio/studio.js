@@ -2422,6 +2422,9 @@ function updateProviderFields() {
       input.closest("label").hidden = !visible;
     });
     const preset = form.providerCatalog.find((p) => p.id === provider);
+    if (group.dataset.lastProvider && group.dataset.lastProvider !== provider)
+      form.elements[`sampling_${i}`].value = preset.workflow_protocol === "json_actions" ? "default" : "zero";
+    group.dataset.lastProvider = provider;
     group.querySelector("[data-provider-note]").textContent =
       preset.note +
       (provider !== "custom"

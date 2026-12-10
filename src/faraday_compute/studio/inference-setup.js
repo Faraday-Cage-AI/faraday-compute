@@ -4,6 +4,9 @@ function inferenceSetupSummary(config, budget) {
   return `${kv([
     ["Endpoint", esc(config.name)], ["Destination", esc(config.base_url)],
     ["Model / revision", `${esc(config.model)} · ${esc(config.model_revision)}`],
+    ["Reasoning", esc(config.reasoning_effort || "Model default")],
+    ["Sampling", config.temperature == null ? "Model default" : `Temperature ${esc(config.temperature)}`],
+    ...(config.pricing ? [["Cached input / 1M", config.pricing.cached_input_usd_per_million == null ? "All input at standard rate" : `$${esc(config.pricing.cached_input_usd_per_million)}`]] : []),
     ["Authentication", config.aws ? `AWS IAM · ${esc(config.aws.account_id)} · ${esc(config.aws.region)}` : `Host variable ${esc(config.api_key_env)}`],
     ["Network", config.aws?.private_route ? `VPC ${esc(config.aws.private_route.vpc_id)} · ${esc(config.aws.private_route.endpoint_id)}` : config.aws ? "Regional AWS endpoint; private route not required" : "Configured URL; network access not checked"],
     ["Budget", esc(budget?.config.name || config.budget || "Attach before sending")],
@@ -87,7 +90,7 @@ function editInferenceSetup(record) {
   // A JSON editor preserves imported capture policies and provider-specific values.
   const trace = record.config.trace;
   const importedTrace = trace && (trace.consent || trace.code_revision || trace.model || trace.release || trace.source_kind !== "inference" || trace.source_ref !== `inference:${record.config.name}`);
-  if (!["bedrock", "custom"].includes(record.config.provider) || importedTrace || ![0, null].includes(record.config.temperature)) {
+  if (importedTrace || ![0, null].includes(record.config.temperature)) {
     $("#detail-dialog").close();
     openForm("Edit saved configuration", "Keep the complete imported policy. Review and save a new version; the old host command will no longer approve it.", [{name: "config", label: "Endpoint JSON", type: "json", value: record.config, required: true}], "Review changes", async values => reviewInferenceSetup(values.config));
   } else {

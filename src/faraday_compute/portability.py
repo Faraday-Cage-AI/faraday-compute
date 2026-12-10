@@ -98,6 +98,10 @@ class HTTPCompleter:
         }
         if target.temperature is not None:
             body["temperature"] = target.temperature
+        if target.reasoning_effort is not None:
+            body["reasoning_effort"] = target.reasoning_effort
+        if target.provider == "openai":
+            body["store"] = False
         if target.provider == "fireworks":
             body["context_length_exceeded_behavior"] = "error"
         if tools:

@@ -1,0 +1,107 @@
+# Compare a custom model with frontier models
+
+Per Datta, Compute build chat, 10 December 2026: compare models on completed
+tasks using the same evaluations, including cost. A provider's token price is
+not the cost of getting a task done.
+
+## Set up once
+
+In **Inference → Add endpoint**, choose OpenAI, Anthropic, Google Gemini,
+Bedrock, Together, Fireworks, Baseten or a private endpoint. Enter the exact
+model and revision, data permission and shared budget. Keep API keys in the
+host's secret manager; Studio accepts variable names only. Saving a setup
+does not send requests, open network access or register the destination.
+Approve the saved version on the operator host when ready.
+
+For frontier presets, sampling defaults to the model's default. OpenAI and
+Gemini optionally accept an explicit reasoning effort. Check the exact model's
+supported values before selecting one. Anthropic's compatibility API ignores
+that setting, so Faraday rejects it rather than recording a setting it cannot
+enforce. The token ceiling includes reasoning where the provider reports it
+as completion usage.
+
+Add reviewed input/output prices and a dated source if you want token estimates.
+Cached-input pricing is optional. With a cache rate configured, missing cached
+usage makes the estimate unknown. Without it, all input is priced at the
+standard rate and the report says so. Reasoning tokens are already part of
+completion tokens and are not billed a second time by the estimator. These
+estimates never become reconciled invoice charges or release budget holds.
+
+## Run the same tasks
+
+1. Open a reviewed workflow and choose **Compare models**.
+2. Select your model and up to three reference endpoints.
+3. Choose **JSON actions** for these frontier presets. Every selected model
+   receives the same tasks, instructions, recorded tool results and grader.
+4. Use development tasks while iterating. Freeze evaluation rules, quality
+   requirements, cost assumptions and limits before the final held-out test.
+5. Preview destinations, generation settings, request allowance and budget
+   reservations, then start the reviewed comparison.
+
+The equivalent CLI preview makes no model requests:
+
+```sh
+faraday env benchmark ENVIRONMENT_ID \
+  --model custom-model --model frontier-reference \
+  --protocol json_actions --split dev --max-cases 3 --max-requests 24
+```
+
+Use `--run` only after reviewing that configuration. For final tests use
+`--split test --rules RULE_ID`; the existing frozen-rule checks apply. Both
+models share the same protocol, partition, repetition and task ordering plan.
+There are no automatic retries or fallbacks. Failed and interrupted attempts
+retain their request evidence and budget holds.
+
+## Read results
+
+The saved workflow report records task pass rate, failures and coverage gaps,
+rollout latency, throughput, all attempted requests and their cost evidence.
+It also retains the provider's request/model identifiers, finish reasons,
+reported cached and reasoning usage, and the exact pricing/generation
+configuration reviewed before the run. Keys and model reasoning content are
+not copied into reports.
+
+**Compare with baseline** calculates paired differences in task success,
+p95 rollout time and estimated all-in cost per passing task. The cost plan
+includes training/data preparation amortization, hosting/idle capacity,
+storage, platform, review, tool, network, scoring and fallback assumptions.
+The report shows an early token estimate per passing task separately. It includes
+all attempts and warm-up and stays unknown when any needed usage is missing.
+Actual request charges must be reconciled with evidence. Unknown charges are
+not zero; zero passing tasks produce an undefined cost per success.
+
+```sh
+faraday env report RUN_ID > report.json
+faraday env compare-results RUN_ID --baseline frontier-reference > comparison.json
+faraday env costs RUN_ID --template > cost-plan.json
+```
+
+See [evaluation rules](workflow-evaluation-rules.md),
+[cost plans](workflow-costs.md) and
+[paired comparisons](paired-workflow-comparisons.md). Paired intervals are
+exploratory, require independent groups, and do not establish superiority by
+themselves. Repeats do not add independent groups.
+
+## What this qualifies
+
+These presets use documented Chat Completions compatibility endpoints. The
+workflow harness tests sequential text actions against reviewed recorded tool
+results. This is not a measurement of live ERP writes, arbitrary tool execution
+or provider-hosted agent products. Rollout latency excludes live tools and
+Harbor verification. Review data destinations separately from a private VPC
+deployment: a public frontier API receives the approved evaluation inputs.
+
+Native tool continuation for these three presets is not implemented. OpenAI's
+latest reasoning models use Responses for native tool calls, and Gemini can
+require thought-signature continuation. The Anthropic compatibility preset
+also does not provide native prompt caching or configurable thinking. Faraday
+blocks native-tool registration for these presets before spending. Use the
+same JSON-action harness for all participants; do not silently switch protocols
+between a reference model and a custom model.
+
+Official contracts checked 10 December 2026:
+[OpenAI reasoning](https://developers.openai.com/api/docs/guides/reasoning),
+[Anthropic compatibility](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk),
+[Gemini compatibility](https://ai.google.dev/gemini-api/docs/openai).
+Model availability and prices are not discovered or asserted by a preset.
+Local wire tests establish integration behavior, not live provider performance.

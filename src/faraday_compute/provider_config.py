@@ -3,9 +3,49 @@
 import re
 from typing import Literal
 
-Provider = Literal["custom", "together", "fireworks", "baseten", "bedrock"]
+Provider = Literal[
+    "custom", "openai", "anthropic", "gemini", "together", "fireworks", "baseten", "bedrock"
+]
+
+# These presets deliberately use the common text-action harness for workflow comparisons.
+# OpenAI's newest reasoning models require Responses for native tools; Gemini tool turns
+# can require opaque thought signatures. Neither continuation protocol is implemented here.
+FRONTIER_TEXT_PROVIDERS = frozenset({"openai", "anthropic", "gemini"})
 
 PROVIDERS = {
+    "openai": {
+        "name": "OpenAI",
+        "base_url": "https://api.openai.com/v1",
+        "api_key_env": "OPENAI_API_KEY",
+        "completion_limit_parameter": "max_completion_tokens",
+        "docs_url": "https://developers.openai.com/api/docs/guides/reasoning",
+        "note": (
+            "Chat Completions text and JSON-action tasks. Native Responses tools are not "
+            "supported. Use an explicit compatible model revision."
+        ),
+    },
+    "anthropic": {
+        "name": "Anthropic",
+        "base_url": "https://api.anthropic.com/v1",
+        "api_key_env": "ANTHROPIC_API_KEY",
+        "completion_limit_parameter": "max_tokens",
+        "docs_url": "https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk",
+        "note": (
+            "Claude's compatibility API for text and JSON-action tasks. No prompt caching "
+            "or configurable thinking; use a workspace-scoped key."
+        ),
+    },
+    "gemini": {
+        "name": "Google Gemini",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "api_key_env": "GEMINI_API_KEY",
+        "completion_limit_parameter": "max_completion_tokens",
+        "docs_url": "https://ai.google.dev/gemini-api/docs/openai",
+        "note": (
+            "OpenAI-compatible text and JSON-action tasks. "
+            "Native tool thought-signature continuation is not supported."
+        ),
+    },
     "together": {
         "name": "Together AI",
         "base_url": "https://api.together.ai/v1",
@@ -80,7 +120,14 @@ def validate_provider_url(provider: Provider, url: str) -> None:
 
 def provider_catalog() -> dict:
     return {
-        "reviewed_on": "2026-12-07",
-        "providers": [{"id": key, **value} for key, value in PROVIDERS.items()],
+        "reviewed_on": "2026-12-10",
+        "providers": [
+            {
+                "id": key,
+                **value,
+                "workflow_protocol": "json_actions" if key in FRONTIER_TEXT_PROVIDERS else None,
+            }
+            for key, value in PROVIDERS.items()
+        ],
         "scope": "Text-only, non-streaming Chat Completions; model support is not probed.",
     }

@@ -42,7 +42,8 @@ max_regression: 0
 uv run faraday providers configure selection.yaml > targets.json
 ```
 
-Other preset IDs are `fireworks`, `baseten` and `bedrock`. Bedrock requires `region`, such as
+Other preset IDs are `openai`, `anthropic`, `gemini`, `fireworks`, `baseten` and `bedrock`.
+For task completion, budgets and cost per passing task, use [frontier task benchmarks](frontier-task-benchmarks.md). Bedrock requires `region`, such as
 `us-east-1`. This preset uses a Bedrock API key with Bearer authentication, not AWS access keys,
 SigV4 or Converse. Baseten's preset is for Model APIs, not its deployment management API.
 Presets reject endpoint overrides and lookalike hostnames. Custom targets require an explicit
@@ -83,10 +84,11 @@ input lengths, reasoning charges and provider prices still affect cost.
 
 ## Request and evidence limits
 
-These adapters support text-only, non-streaming Chat Completions. Temperature defaults to zero;
+These adapters support text-only, non-streaming Chat Completions. Temperature defaults to zero
+except for the OpenAI, Anthropic and Gemini presets, which omit it;
 set `temperature: null` for models that require their own default. Override
 `completion_limit_parameter` with `max_tokens` or `max_completion_tokens` when required by the
-specific model. The default is `max_completion_tokens` on Bedrock and `max_tokens` elsewhere.
+specific model. The default is `max_completion_tokens` on OpenAI, Gemini and Bedrock, and `max_tokens` elsewhere.
 Fireworks requests fail on a context-length conflict instead of silently reducing the output limit.
 
 Reports retain bounded provider request IDs, reported model identity, completion finish reason

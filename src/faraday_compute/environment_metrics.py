@@ -127,11 +127,15 @@ def measurements(report):
         )
         timing_complete = complete and len(elapsed) == planned and planned > 0
         held, charged = Decimal(0), Decimal(0)
+        estimated, missing_estimates = Decimal(0), 0
         missing_charges, unknown_requests = 0, 0
         for entry in entries:
             if entry["status"] == "blocked" and not entry.get("ledger_recorded"):
                 continue  # Explicitly rejected before a reservation: no charge admitted.
             budget = entry.get("budget") or {}
+            estimate = money(entry.get("estimated_token_cost_usd"))
+            estimated += estimate or Decimal(0)
+            missing_estimates += estimate is None
             hold, charge = money(budget.get("held_usd")), money(budget.get("recorded_charge_usd"))
             held += hold or Decimal(0)
             charged += charge or Decimal(0)
@@ -153,6 +157,12 @@ def measurements(report):
             sum(case["passed"] for case in cases if case["status"] not in UNFINISHED)
             if schedule
             else summary["passed"]
+        )
+        estimate_complete = (
+            complete
+            and attribution_known
+            and not missing_estimates
+            and len(entries) >= sum(case["requests"] for case in all_cases)
         )
         rows.append(
             {
@@ -181,6 +191,16 @@ def measurements(report):
                     "usd_per_passed_task": f"{charged / passed:.6f}"
                     if cost_complete and passed
                     else None,
+                },
+                "token_estimate": {
+                    "complete": estimate_complete,
+                    "unknown_requests": missing_estimates,
+                    "total_usd": str(estimated) if estimate_complete else None,
+                    "usd_per_passed_task": str(estimated / passed)
+                    if estimate_complete and passed
+                    else None,
+                    "includes_full_operating_cost": False,
+                    "provider_verified": False,
                 },
             }
         )

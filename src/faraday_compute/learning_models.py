@@ -130,6 +130,9 @@ class Target(Contract):
     provider: Provider = "custom"
     completion_limit_parameter: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
     temperature: Annotated[float | None, Field(ge=0, le=2, allow_inf_nan=False)] = 0.0
+    reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = (
+        None
+    )
 
     @field_validator("base_url")
     @classmethod
@@ -151,6 +154,12 @@ class Target(Contract):
     @model_validator(mode="after")
     def valid_provider(self):
         validate_provider_url(self.provider, self.base_url)
+        if self.reasoning_effort is not None and self.provider not in {
+            "openai",
+            "gemini",
+            "custom",
+        }:
+            raise ValueError("This preset does not support an explicit reasoning effort")
         return self
 
 
