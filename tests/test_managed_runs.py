@@ -213,7 +213,8 @@ def wait_phase(client, identifier, expected, seconds=60):
     pytest.fail(f"Managed run did not reach {expected}: {last}")
 
 
-def test_actual_managed_api_training_eval_serving_restart_and_stop(settings):
+@pytest.mark.parametrize("reject_quality", [False, True])
+def test_actual_managed_api_training_eval_serving_restart_and_stop(settings, reject_quality):
     base = settings.data_dir / "tiny"
     digest = tiny_base(base)
     registered = profile(
@@ -251,7 +252,14 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(settings):
                             "id": str(i),
                             "entity": str(i),
                             "input": f"record {i} result",
-                            "expected": "good",
+                            "expected": "bad"
+                            if reject_quality
+                            and int(
+                                hashlib.sha256(("faraday-v1\0" + str(i)).encode()).hexdigest(), 16
+                            )
+                            / (1 << 256)
+                            >= 0.8
+                            else "good",
                         }
                     )
                     + "\n"
@@ -298,9 +306,11 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(settings):
         assert created.status_code == 202, created.text
         identifier = created.json()["id"]
         try:
-            run = wait_phase(client, identifier, {"serving"})
+            run = wait_phase(
+                client, identifier, {"evaluation_failed"} if reject_quality else {"serving"}
+            )
             assert run["progress"]["training"]["steps"] == 80
-            assert run["progress"]["evaluation"]["gate_passed"] is True
+            assert run["progress"]["evaluation"]["gate_passed"] is not reject_quality
             assert run["progress"]["evaluation"]["total"] == 4
             manifest = client.get(f"/v1/managed-runs/{identifier}/artifact")
             assert manifest.status_code == 200, manifest.text
@@ -315,6 +325,12 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(settings):
                 client.get(f"/v1/managed-runs/{identifier}/files/training-report.json").status_code
                 == 404
             )
+            if reject_quality:
+                assert "endpoint" not in run["progress"]
+                assert run["progress"]["evaluation"]["score"] == 0
+                assert app.state.managed_runs.journal.get(identifier)["result"]["cleanup_complete"]
+                assert not app.state.managed_runs.inference.requests()
+                return
             endpoint = run["progress"]["endpoint"]["model"]
             result = client.post(
                 "/v1/chat/completions",
