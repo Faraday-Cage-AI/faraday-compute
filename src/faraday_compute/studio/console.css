@@ -98,6 +98,19 @@ footer { padding: 14px 24px; }
 .inference-quickstart .console-tabs { margin: 12px 0; gap: 18px; flex-wrap: wrap; }
 .inference-quickstart .console-tabs button { font-size: 12px; padding: 10px 0; }
 .inference-quickstart .button-row { flex-wrap: wrap; }
+.comparison-measurements { margin: 22px 0 14px; }
+.comparison-measurements table { min-width: 680px; }
+.comparison-measurements td { vertical-align: top; font-variant-numeric: tabular-nums; }
+.comparison-measurements td small { display: block; margin-top: 5px; color: var(--muted); font-size: 11px; }
+.comparison-method { font-size: 12px; color: var(--muted); margin: 12px 0; }
+.comparison-method summary { cursor: pointer; }
+.comparison-method p { line-height: 1.65; }
+.comparison-measurements th:last-child { text-align: right; }
+.comparison-progress[data-run-state="completed"] { padding: 14px 16px; border-radius: 8px; margin-bottom: 16px; }
+.comparison-progress[data-run-state="completed"] h3 { font-size: 13px; margin: 8px 0; }
+.comparison-progress[data-run-state="completed"] .comparison-counts { margin: 12px 0 0; }
+.comparison-progress[data-run-state="completed"] .comparison-counts strong { font-size: 20px; }
+.comparison-progress[data-run-state="completed"] progress { display: none; }
 
 @media (min-width: 681px) {
   body.sidebar-compact .sidebar { width: 64px; padding-left: 8px; padding-right: 8px; }
