@@ -3,6 +3,9 @@
 !uv.lock
 !README.md
 !LICENSE
+!deploy/
+deploy/**
+!deploy/install-kubectl.py
 !src/
 !src/**
 **/__pycache__

@@ -6,12 +6,14 @@ content digests and Kubernetes UIDs are checked before observing or deleting wor
 
 import base64
 import json
+import os
 import re
 from decimal import Decimal
 
 import yaml
 
 from .kubernetes import ClusterError, Kubernetes
+from .model_snapshot import plain_path
 from .render import POOL
 from .source_data import encode, sha
 
@@ -32,7 +34,7 @@ def matches_contract(expected, actual, key=""):
             and len(expected) == len(actual)
             and all(matches_contract(a, b, key) for a, b in zip(expected, actual, strict=True))
         )
-    if key in {"cpu", "memory", "ephemeral-storage", "sizeLimit"}:
+    if key in {"cpu", "memory", "storage", "ephemeral-storage", "sizeLimit"}:
 
         def quantity(value):
             number, suffix = re.fullmatch(r"([0-9.]+)(m|Ki|Mi|Gi|Ti|k|M|G|T)?", str(value)).groups()
@@ -69,6 +71,17 @@ class ManagedKubernetes:
             raise ClusterError("Managed compute context does not match the operator context")
         if not self.settings.network_policy_verified or not self.compute.network_policy_verified:
             raise ClusterError("Qualify network isolation before enabling managed compute")
+        root = plain_path(self.compute.shared_root)
+        state = self.settings.data_dir.resolve()
+        if (
+            not root.is_mount()
+            or not root.is_dir()
+            or not os.access(root, os.W_OK | os.X_OK)
+            or root == state
+            or root.is_relative_to(state)
+            or state.is_relative_to(root)
+        ):
+            raise ClusterError("Mount writable shared artifacts separately from operator state")
         namespace = json.loads(
             self.driver.run("get", "namespace", self.compute.namespace, "-o", "json")
         )
@@ -382,6 +395,7 @@ class ManagedKubernetes:
             "nvidia.com/gpu": str(self.compute.gpu_count),
             "ephemeral-storage": "2Gi",
         }
+        pool = self.compute.training_pool if role == "training" else self.compute.inference_pool
         container = {
             "name": "workload",
             "image": self.compute.worker_image,
@@ -431,8 +445,18 @@ class ManagedKubernetes:
                                     "seccompProfile": {"type": "RuntimeDefault"},
                                 },
                                 "nodeSelector": {
-                                    POOL: "training" if role == "training" else "inference"
+                                    POOL: pool,
+                                    "kubernetes.io/os": "linux",
+                                    "kubernetes.io/arch": self.compute.worker_arch,
                                 },
+                                "tolerations": [
+                                    {
+                                        "key": POOL,
+                                        "operator": "Equal",
+                                        "value": pool,
+                                        "effect": "NoSchedule",
+                                    }
+                                ],
                                 "volumes": volumes,
                                 "containers": [container],
                             },

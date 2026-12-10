@@ -1,16 +1,71 @@
 """Host-side inspection and explicit compute charge reconciliation."""
 
 from decimal import Decimal
+from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
 import typer
+import yaml
 
 from .cli_support import handled, output
 from .config import Settings
+from .managed_models import ManagedProfile
+from .managed_readiness import check_managed_aws
 from .managed_runs import ManagedRuns
+from .managed_setup import ManagedAWSSetup, prepare_managed_aws
 
-managed = typer.Typer(help="Inspect managed runs and reconcile verified compute charges.")
+managed = typer.Typer(help="Prepare managed compute, inspect runs and reconcile verified charges.")
+
+
+def configuration(profile: Path, setup: Path):
+    return (
+        ManagedProfile.model_validate(yaml.safe_load(profile.read_text())),
+        ManagedAWSSetup.model_validate(yaml.safe_load(setup.read_text())),
+    )
+
+
+@managed.command("prepare")
+@handled
+def prepare(profile: Path, setup: Path, output_dir: Annotated[Path | None, typer.Option()] = None):
+    """Render AWS storage, scoped permissions and operator wiring. Never applies or enables it."""
+    import json
+
+    bundle = prepare_managed_aws(*configuration(profile, setup))
+    if output_dir is not None:
+        output_dir.mkdir(mode=0o700)
+        for name, content in (
+            ("resources.yaml", yaml.safe_dump_all(bundle["resources"], sort_keys=False)),
+            ("operator-patch.json", json.dumps(bundle["operator_deployment_patch"], indent=2)),
+            ("review.json", json.dumps(bundle, indent=2)),
+        ):
+            path = output_dir / name
+            with path.open("x") as stream:
+                stream.write(content + "\n")
+            path.chmod(0o600)
+        output(
+            {
+                "output_dir": str(output_dir),
+                "digest": bundle["digest"],
+                "cluster_changed": False,
+                "workload_started": False,
+                "next_steps": bundle["next_steps"],
+            }
+        )
+    else:
+        output(bundle)
+
+
+@managed.command("doctor")
+@handled
+def doctor(profile: Path, setup: Path, verify_models: Annotated[bool, typer.Option()] = False):
+    """Read configured storage, identity and scheduling requirements; never starts compute."""
+    report = check_managed_aws(
+        Settings.from_env(), *configuration(profile, setup), verify_models=verify_models
+    )
+    output(report)
+    if report["blocked"]:
+        raise typer.Exit(1)
 
 
 @managed.command("list")
