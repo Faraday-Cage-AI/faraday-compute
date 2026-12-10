@@ -20,6 +20,7 @@ from .environment_runtime import (
 )
 from .model_snapshot import inspect_model
 from .reward_artifact import verify_reward, write_manifest
+from .training_artifact import TrainingBinding, binding_for, finalize
 from .workflow_training import (
     NoRewardSignalError,
     WorkflowRewardSignal,
@@ -31,6 +32,14 @@ from .workflow_training import (
 def train(config: dict) -> dict:
     if config.get("method") not in ("sft", "sft_env", "dpo", "reward", "grpo", "grpo_env"):
         raise ValueError("Training method must be sft, sft_env, dpo, reward, grpo or grpo_env")
+    binding = None
+    if "artifact_binding" in config:
+        binding = TrainingBinding.model_validate(config["artifact_binding"])
+        contract = {k: v for k, v in config.items() if k not in {"artifact_binding", "output_path"}}
+        if not config.get("base_model_sha256") or binding_for(binding.run_id, contract) != binding:
+            raise ValueError(
+                "Training configuration does not match its authorized artifact binding"
+            )
     # Verify pinned inputs before importing the training runtime or allocating model memory.
     model_snapshot = (
         inspect_model(Path(config["base_model_path"]), config["base_model_sha256"])
@@ -379,6 +388,9 @@ def train(config: dict) -> dict:
         )
         report["feedback_origin"] = config["feedback_origin"]
         report["feedback_ref"] = config["feedback_ref"]
+    if binding is not None:
+        artifact = finalize(output, binding, report)
+        report.update(artifact_sha256=artifact["sha256"], model_sha256=artifact["model"]["sha256"])
     (output / "training-report.json").write_text(json.dumps(report, indent=2))
     return report
 

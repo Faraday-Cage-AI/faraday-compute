@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import EvaluationSpec, ModelSpec, Spec, TrainingSpec
+from .training_artifact import binding_for
 
 LABEL = "faraday.compute/plan"
 POOL = "faraday.compute/pool"
@@ -302,6 +303,8 @@ def render(spec: Spec, plan_id: str) -> list[dict[str, Any]]:
         }.items():
             container["env"].append({"name": key, "value": value})
         config = {**spec.model_dump(), "output_path": f"/outputs/{plan_id}"}
+        if spec.base_model_sha256:
+            config["artifact_binding"] = binding_for(plan_id, spec.model_dump()).model_dump()
         documents.extend(
             [
                 obj(
