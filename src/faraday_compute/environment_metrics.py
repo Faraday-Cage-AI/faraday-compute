@@ -20,9 +20,53 @@ def money(value):
     return amount if amount.is_finite() and amount >= 0 else None
 
 
+def batch_measurements(report, model, complete, passed, measured_count):
+    planned = [
+        batch
+        for batch in report["plan"].get("batches", [])
+        if batch["model"] == model and batch["phase"] == "measured"
+    ]
+    rows = [
+        batch
+        for batch in report.get("batches", [])
+        if batch.get("model") == model and batch.get("phase") == "measured"
+    ]
+    known = {batch["id"]: batch for batch in planned}
+    valid = (
+        bool(planned) and len(rows) == len(planned) and len({b["id"] for b in rows}) == len(rows)
+    )
+    seconds = 0
+    for row in rows:
+        expected = known.get(row["id"], {})
+        elapsed = row.get("elapsed_ms")
+        if (
+            not expected
+            or any(
+                row.get(key) != expected[key]
+                for key in ("model", "phase", "repetition", "task_ids")
+            )
+            or row.get("status") != "completed"
+            or type(elapsed) not in {int, float}
+            or not math.isfinite(elapsed)
+            or elapsed <= 0
+        ):
+            valid = False
+        else:
+            seconds += elapsed / 1000
+    valid = complete and valid and seconds > 0
+    return {
+        "complete": valid,
+        "seconds": seconds if valid else None,
+        "trials_per_second": measured_count / seconds if valid else None,
+        "passed_per_second": passed / seconds if valid else None,
+        "includes_orchestration": True,
+    }
+
+
 def measurements(report):
     plan = report["plan"]
-    planned = plan["cases_per_model"]
+    total_planned = plan["cases_per_model"]
+    planned = plan.get("measured_cases_per_model", total_planned)
     models = plan["spec"]["models"]
     evidence = report.get("request_evidence", [])
     identifiers = [entry.get("id") for entry in evidence]
@@ -40,16 +84,37 @@ def measurements(report):
     rows = []
     for summary in report["summary"]:
         name = summary["model"]
-        cases = [case for case in report["cases"] if case["model"] == name]
+        all_cases = [case for case in report["cases"] if case["model"] == name]
+        cases = [case for case in all_cases if case.get("phase", "measured") == "measured"]
+        schedule = [batch for batch in plan.get("batches", []) if batch["model"] == name]
+        expected = {
+            (batch["id"], task): (batch["phase"], batch["repetition"])
+            for batch in schedule
+            for task in batch["task_ids"]
+        }
+        identities = [(case.get("batch_id"), case["task_id"]) for case in all_cases]
+        identity_complete = (
+            (
+                set(identities) == set(expected)
+                and all(
+                    (case.get("phase"), case.get("repetition")) == expected.get(identity)
+                    for case, identity in zip(all_cases, identities, strict=True)
+                )
+            )
+            if schedule
+            else len({case["task_id"] for case in all_cases}) == total_planned
+        )
         entries = [entry for entry in evidence if entry.get("endpoint") == name]
         complete = (
             run_complete
             and planned > 0
+            and len(all_cases) == total_planned
             and len(cases) == planned
-            and len({case["task_id"] for case in cases}) == planned
+            and len(set(identities)) == total_planned
+            and identity_complete
             and all(
                 case["status"] not in UNFINISHED and case.get("harbor_verified", True) is True
-                for case in cases
+                for case in all_cases
             )
         )
         elapsed = sorted(
@@ -78,18 +143,29 @@ def measurements(report):
             )
         accounting_complete = (
             attribution_known
-            and len(entries) >= sum(case["requests"] for case in cases)
+            and len(entries) >= sum(case["requests"] for case in all_cases)
             and not missing_charges
             and not unknown_requests
             and held == 0
         )
         cost_complete = complete and accounting_complete
-        passed = summary["passed"]
+        passed = (
+            sum(case["passed"] for case in cases if case["status"] not in UNFINISHED)
+            if schedule
+            else summary["passed"]
+        )
         rows.append(
             {
                 **summary,
+                "planned_cases": planned,
+                "completed_cases": sum(case["status"] not in UNFINISHED for case in cases),
+                "passed": passed,
+                "coverage_gaps": sum(case["status"] == "out_of_coverage" for case in cases),
+                "unique_tasks": plan.get("unique_tasks_per_model", total_planned),
+                "warmup_trials": total_planned - planned,
                 "complete": complete,
                 "pass_rate": passed / planned if complete and planned else None,
+                "throughput": batch_measurements(report, name, complete, passed, planned),
                 "rollout_ms": {
                     "samples": len(elapsed),
                     "complete": timing_complete,
@@ -109,7 +185,7 @@ def measurements(report):
             }
         )
     return {
-        "version": 1,
+        "version": 2 if plan.get("batches") else 1,
         "scope": "recorded_path_rollout",
         "attribution_known": attribution_known,
         "provider_verified": False,

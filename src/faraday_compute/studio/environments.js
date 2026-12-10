@@ -257,6 +257,10 @@ function importEnvironment() {
   );
 }
 
+function environmentLoadTest(spec = {}) {
+  return spec.repetitions > 1 || spec.concurrency > 1 || spec.warmup_cases > 0 || spec.seed > 0;
+}
+
 function compareEnvironment(id, previous = {}) {
   if (!state.endpoints.length) {
     notify(
@@ -325,6 +329,11 @@ function compareEnvironment(id, previous = {}) {
         max: 256,
         required: true,
       },
+      {name: "repetitions", label: "Repeats per task", type: "number", value: previous.repetitions || 1, min: 1, max: 10, required: true, advanced: true, hint: "Repeats measure variation; they do not add independent test examples."},
+      {name: "concurrency", label: "Concurrent tasks", type: "number", value: previous.concurrency || 1, min: 1, max: 4, required: true, advanced: true},
+      {name: "warmup_cases", label: "Warm-up tasks per model", type: "number", value: previous.warmup_cases || 0, min: 0, max: 5, required: true, advanced: true, hint: "Warm-up is excluded from quality and timing results. Its requests and charges still count."},
+      {name: "seed", label: "Order seed", type: "number", value: previous.seed || 0, min: 0, max: 4294967295, required: true, advanced: true},
+      {name: "deadline_seconds", label: "Request deadline (seconds)", type: "number", value: previous.deadline_seconds || 600, min: 1, max: 600, required: true, advanced: true, hint: "Stops new requests. Calls already sent may finish and incur charges."},
     ],
     "Preview comparison",
     async (v) => {
@@ -333,6 +342,7 @@ function compareEnvironment(id, previous = {}) {
       const plan = await post(`/v1/environments/${id}/benchmark-plan`, v);
       showEnvironmentPreview(id, plan);
     },
+    {advancedLabel: "Repeat and load-test", advancedOpen: environmentLoadTest(previous)},
   );
 }
 
@@ -352,7 +362,14 @@ function showEnvironmentPreview(id, plan) {
     "Review comparison",
     "No model calls made",
     `<div id="environment-run-status" aria-live="polite"></div>${plan.blockers.length ? comparisonIssues(plan.issues) || `<p class="alert-box">${plan.blockers.map(esc).join("<br>")}</p>` : ""}${comparisonWorkerCard(plan.worker, true)}${kv([
-      ["Tasks per model", plan.cases_per_model],
+      ["Tasks per model", plan.unique_tasks_per_model ?? plan.cases_per_model],
+      ...(environmentLoadTest(plan.spec) ? [
+        ["Measured trials per model", plan.measured_cases_per_model],
+        ["Warm-up trials per model", plan.cases_per_model - plan.measured_cases_per_model],
+        ["Concurrent tasks", plan.spec.concurrency],
+        ["Order seed", plan.spec.seed],
+      ] : []),
+      ["Request deadline", `${plan.spec.deadline_seconds || 600} seconds`],
       ["Partition", esc(plan.spec.split)],
       ["Tool protocol", environmentProtocol(plan.spec.protocol)],
       ["Maximum model requests", plan.maximum_model_requests],
@@ -396,7 +413,7 @@ function environmentRunMessage(r) {
     blocked: "The approved run could not start. Check source permissions, endpoint availability and budget, then preview a new comparison.",
     failed: "The runner stopped unexpectedly. Inspect saved request IDs and budget holds before starting again.",
     incomplete: "This run has no background worker record. Inspect its original runner and request holds before retrying.",
-    completed: "Comparison finished. Review quality and coverage before choosing a model.",
+    completed: "Comparison complete",
     stopped: "The comparison stopped before finishing. Review the request outcomes below.",
   };
   const reason = r.execution?.reason || r.stop_reason;
@@ -405,7 +422,7 @@ function environmentRunMessage(r) {
   if (reason === "workflow_runtime_failed")
     return "The evaluation worker stopped before verifying the results. Request records and budget holds are saved. Review them before starting again; no model requests were retried.";
   if (reason === "run_deadline")
-    return "The ten-minute execution limit was reached between requests. Finished responses and budget holds are preserved.";
+    return "The request deadline was reached. Authorized calls may finish; their responses and budget holds are preserved.";
   return messages[status] || "Inspect the saved report for this run.";
 }
 
@@ -461,10 +478,17 @@ async function showComparisonRequest(runId, requestId) {
 function comparisonMeasurements(r) {
   const metrics = r.comparison_metrics;
   if (!metrics?.rows) return `<div class="table-wrap"><table><thead><tr><th>Endpoint</th><th>Passed</th><th>Coverage gaps</th><th>Finished / planned</th></tr></thead><tbody>${r.summary.map(s => `<tr><td>${esc(s.model)}</td><td>${s.passed}</td><td>${s.coverage_gaps}</td><td>${s.completed_cases} / ${s.planned_cases}</td></tr>`).join("")}</tbody></table></div>`;
+  const load = environmentLoadTest(r.plan?.spec);
   const cost = value => value === null || value === undefined ? "Unknown" : "$" + esc(String(value).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, ""));
   const timing = (row, percentile) => row.rollout_ms.complete ? `${Number(row.rollout_ms[percentile]).toLocaleString(undefined, {maximumFractionDigits: 1})} ms` : row.complete ? "Not measured" : "Incomplete";
   const price = row => !row.complete ? "Incomplete run" : !metrics.attribution_known ? "Check request records" : !row.model_cost.complete ? "Review charges" : !row.passed ? "No passing tasks" : cost(row.model_cost.usd_per_passed_task);
-  return `<section class="comparison-measurements"><h3>Compare results</h3><div class="table-wrap"><table><thead><tr><th>Model</th><th>Tasks passed</th><th>Rollout p50</th><th>Rollout p95</th><th>Model cost / pass</th></tr></thead><tbody>${metrics.rows.map(row => `<tr><td><strong>${esc(row.model)}</strong><small>${row.complete ? "Complete" : `${esc(row.completed_cases)} / ${esc(row.planned_cases)} finished`}</small></td><td>${esc(row.passed)} / ${esc(row.planned_cases)}${row.pass_rate === null ? "" : `<small>${(row.pass_rate * 100).toFixed(1)}%</small>`}${row.coverage_gaps ? `<small>${esc(row.coverage_gaps)} outside recorded path</small>` : ""}</td><td>${timing(row, "p50")}</td><td>${timing(row, "p95")}</td><td><strong>${price(row)}</strong><small>Recorded ${cost(row.model_cost.recorded_charges_usd)} · held ${cost(row.model_cost.held_usd)}</small></td></tr>`).join("")}</tbody></table></div><details class="comparison-method"><summary>What these numbers include</summary><p>Rollout time covers model calls and recorded tool results. It excludes queueing, Harbor verification and live-system work. Percentiles appear only when every planned task has a finished timing.</p><p>Model cost per pass includes recorded charges for failed tasks too. It stays unavailable until the run is complete and all request holds and outcomes are resolved. Charges are operator-reviewed, not provider-verified. Training, review, hosting, storage and other operating costs are excluded.</p><p>These are observations from this run, not proof that a model is faster, cheaper or ready for production.</p></details></section>`;
+  const throughput = row => row.throughput?.complete ? Number(row.throughput.trials_per_second).toLocaleString(undefined, {maximumFractionDigits: 3}) : row.complete ? "Not measured" : "Incomplete";
+  return `<section class="comparison-measurements"><h3>Compare results</h3>
+    ${load ? `<p class="hint">${esc(r.plan.unique_tasks_per_model)} independent tasks · ${esc(r.plan.spec.repetitions)} repeats · ${esc(r.plan.spec.concurrency)} concurrent · ${esc(r.plan.cases_per_model - r.plan.measured_cases_per_model)} warm-up / model</p>` : ""}
+    <div class="table-wrap"><table><thead><tr><th>Model</th><th>${load ? "Trials" : "Tasks"} passed</th><th>Rollout p50</th><th>Rollout p95</th>${load ? "<th>Trials / s</th>" : ""}<th>Model cost / pass</th></tr></thead><tbody>${metrics.rows.map(row => `<tr><td><strong>${esc(row.model)}</strong><small>${row.complete ? "Complete" : `${esc(row.completed_cases)} / ${esc(row.planned_cases)} finished`}</small></td><td>${esc(row.passed)} / ${esc(row.planned_cases)}${row.pass_rate === null ? "" : `<small>${(row.pass_rate * 100).toFixed(1)}%</small>`}${row.coverage_gaps ? `<small>${esc(row.coverage_gaps)} outside recorded path</small>` : ""}</td><td>${timing(row, "p50")}</td><td>${timing(row, "p95")}</td>${load ? `<td>${throughput(row)}</td>` : ""}<td><strong>${price(row)}</strong><small>Recorded ${cost(row.model_cost.recorded_charges_usd)} · held ${cost(row.model_cost.held_usd)}</small></td></tr>`).join("")}</tbody></table></div>
+    <details class="comparison-method"><summary>What these numbers include</summary><p>Rollout time covers model calls and recorded tool results. It excludes queueing, Harbor verification and live-system work. Percentiles appear only when every planned measured task has a finished timing.</p>
+    ${load ? "<p>Each endpoint runs in separate batches at the selected concurrency. Throughput includes batch setup and verification time. Warm-up is excluded from quality, latency and throughput; caches are not cleared or independently verified. Repeated trials do not increase the number of independent test examples.</p>" : ""}
+    <p>Model cost per pass includes recorded charges for failed tasks too. Warm-up charges also count. It stays unavailable until the run is complete and all request holds and outcomes are resolved. Charges are operator-reviewed, not provider-verified. Training, review, hosting, storage and other operating costs are excluded.</p><p>These are observations from this run, not proof that a model is faster, cheaper or ready for production.</p></details></section>`;
 }
 
 function environmentReportContent(r) {
@@ -472,7 +496,7 @@ function environmentReportContent(r) {
   const finished = r.summary.reduce((n, s) => n + s.completed_cases, 0);
   const planned = r.plan.cases_per_model * r.plan.spec.models.length;
   const current = r.cases.find((c) => ["pending", "running"].includes(c.status));
-  return `<div class="comparison-progress" data-run-state="${esc(status)}"><div class="button-row">${badge(status)}${badge(r.plan.evidence_kind)}</div><h3>${esc(environmentRunMessage(r))}</h3><div class="comparison-counts"><div><strong>${finished} <span>/ ${planned}</span></strong><small>Tasks finished</small></div><div><strong>${r.responses_received} <span>/ up to ${r.plan.maximum_model_requests}</span></strong><small>Responses received</small></div><div><strong>${r.request_accounting.pending}</strong><small>Requests pending</small></div></div><progress aria-label="Tasks finished" max="${Math.max(planned, 1)}" value="${finished}"></progress>${current && environmentRunActive(r) ? `<p class="hint">Current task: <strong>${esc(current.model)}</strong> · <span class="mono">${short(current.task_id)}</span></p>` : ""}<p class="hint">${r.execution?.started_at ? `Started ${esc(timestamp(r.execution.started_at))}. ` : ""}${r.execution?.finished_at ? `Finished ${esc(timestamp(r.execution.finished_at))}.` : ""}</p></div>
+  return `<div class="comparison-progress" data-run-state="${esc(status)}"><div class="button-row">${badge(status)}${badge(r.plan.evidence_kind)}</div><h3>${esc(environmentRunMessage(r))}</h3><div class="comparison-counts"><div><strong>${finished} <span>/ ${planned}</span></strong><small>${environmentLoadTest(r.plan.spec) ? "Trials finished" : "Tasks finished"}</small></div><div><strong>${r.responses_received} <span>/ up to ${r.plan.maximum_model_requests}</span></strong><small>Responses received</small></div><div><strong>${r.request_accounting.pending}</strong><small>Requests pending</small></div></div><progress aria-label="Tasks finished" max="${Math.max(planned, 1)}" value="${finished}"></progress>${current && environmentRunActive(r) ? `<p class="hint">Current task: <strong>${esc(current.model)}</strong> · <span class="mono">${short(current.task_id)}</span></p>` : ""}<p class="hint">${r.execution?.started_at ? `Started ${esc(timestamp(r.execution.started_at))}. ` : ""}${r.execution?.finished_at ? `Finished ${esc(timestamp(r.execution.finished_at))}.` : ""}</p></div>
     ${comparisonIssues([...(r.execution?.issues || []), ...(r.request_issues || [])], "Recorded stop reason")}${comparisonMeasurements(r)}<p class="hint">Coverage gaps mean an action was outside the recorded path. They do not show whether it would succeed in the live system.</p>
     <h3>Requests and cost</h3>${kv([
       ["Reserved requests", r.request_accounting.reserved_attempts],
@@ -481,7 +505,7 @@ function environmentReportContent(r) {
       ["No reservation record", r.request_accounting.not_reserved],
     ])}<p class="hint">Stopping does not release budget holds. Usage estimates are not final provider charges. Review holds in Inference.</p>
     ${comparisonRequestLog(r)}
-    ${r.cases.length ? `<div class="table-wrap"><table><thead><tr><th>Endpoint / task</th><th>Outcome</th><th>Tokens</th><th>Token estimate</th></tr></thead><tbody>${r.cases.map((c) => `<tr><td>${esc(c.model)}<small>${short(c.task_id)}</small></td><td>${esc(labelStatus(c.status))}</td><td>${c.usage_complete && !["pending", "running"].includes(c.status) ? c.tokens : "Unknown"}</td><td>${c.estimated_token_cost_usd === null || ["pending", "running"].includes(c.status) ? "Unknown" : "$" + esc(c.estimated_token_cost_usd)}</td></tr>`).join("")}</tbody></table></div>` : `<p class="method-note">${environmentRunActive(r) ? "No model response yet. Results appear here as the run progresses." : "No model responses were recorded for this run."}</p>`}
+    ${r.cases.length ? `<div class="table-wrap"><table><thead><tr><th>Endpoint / task</th><th>Outcome</th><th>Tokens</th><th>Token estimate</th></tr></thead><tbody>${r.cases.map((c) => `<tr><td>${esc(c.model)}<small>${short(c.task_id)}${environmentLoadTest(r.plan.spec) ? ` · ${c.phase === "warmup" ? "Warm-up" : "Round " + esc(c.repetition)}` : ""}</small></td><td>${esc(labelStatus(c.status))}</td><td>${c.usage_complete && !["pending", "running"].includes(c.status) ? c.tokens : "Unknown"}</td><td>${c.estimated_token_cost_usd === null || ["pending", "running"].includes(c.status) ? "Unknown" : "$" + esc(c.estimated_token_cost_usd)}</td></tr>`).join("")}</tbody></table></div>` : `<p class="method-note">${environmentRunActive(r) ? "No model response yet. Results appear here as the run progresses." : "No model responses were recorded for this run."}</p>`}
     ${!environmentRunActive(r) ? rawDetails(r, "Results, approval and request IDs") : ""}`;
 }
 
@@ -501,7 +525,7 @@ function updateEnvironmentReport(view, r) {
   const stop = $("#environment-stop");
   stop.hidden = !environmentRunActive(r);
   stop.disabled = r.execution?.state === "stopping" || view.stopping;
-  stop.textContent = r.execution?.state === "stopping" ? "Stop requested" : "Stop after current request";
+  stop.textContent = r.execution?.state === "stopping" ? "Stop requested" : r.plan?.spec?.concurrency > 1 ? "Stop after current requests" : "Stop after current request";
   $("#environment-live-status").textContent = `${labelStatus(r.execution?.state || r.status)} · ${r.responses_received} ${r.responses_received === 1 ? "response" : "responses"} received${environmentRunActive(r) ? " · Updating automatically" : ""}`;
   $("#environment-live-status").className = "hint";
   const previous = state.environmentReports.findIndex((item) => item.id === r.id);

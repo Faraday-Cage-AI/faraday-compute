@@ -31,6 +31,17 @@ html=comparisonMeasurements(report);assert.match(html,/Check request records/);
 assert.match(html,/Recorded Unknown/);
 report.comparison_metrics.attribution_known=true;row.passed=0;
 assert.match(comparisonMeasurements(report),/No passing tasks/);
+report.plan={spec:{repetitions:2,concurrency:2,warmup_cases:1},unique_tasks_per_model:2,
+ cases_per_model:5,measured_cases_per_model:4};
+row.throughput={complete:true,trials_per_second:1.25};
+html=comparisonMeasurements(report);
+assert.match(html,/Trials \/ s/);assert.match(html,/1.25/);
+assert.match(html,/2 independent tasks/);assert.match(html,/1 warm-up \/ model/);
+assert.match(html,/Warm-up charges also count/);
+assert.match(html,/Repeated trials do not increase the number of independent test examples/);
+row.complete=false;row.throughput.complete=false;
+html=comparisonMeasurements(report);assert.ok(!html.includes('1.25'));
+assert.match(html,/Incomplete run/);
 assert.match(comparisonMeasurements({summary:[]}),/Finished \/ planned/);
 """
     )

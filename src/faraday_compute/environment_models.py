@@ -67,6 +67,11 @@ class EnvironmentBenchmark(Contract):
     protocol: Literal["native_tools", "json_actions"] = "native_tools"
     max_cases: int = Field(default=3, ge=1, le=20)
     max_requests: int = Field(default=24, ge=1, le=256)
+    repetitions: int = Field(default=1, ge=1, le=10)
+    concurrency: int = Field(default=1, ge=1, le=4)
+    warmup_cases: int = Field(default=0, ge=0, le=5)
+    seed: int = Field(default=0, ge=0, le=2**32 - 1)
+    deadline_seconds: int = Field(default=600, ge=1, le=600)
 
     @model_validator(mode="after")
     def unique_models(self):

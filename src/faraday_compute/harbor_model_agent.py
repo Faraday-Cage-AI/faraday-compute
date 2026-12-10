@@ -2,6 +2,7 @@
 
 import asyncio
 import socket
+from contextlib import suppress
 
 from harbor.agents.base import BaseAgent
 from harbor.models.verifier.result import VerifierResult
@@ -10,6 +11,24 @@ from harbor.verifier.base import BaseVerifier
 from . import harbor_channel
 from .environment_runtime import NativeReplaySession, ReplaySession, parse_action
 from .harbor_recorded import RecordedEnvironment, source_task
+
+_POOLS = {}
+
+
+def channel_pool(descriptors):
+    key = tuple(descriptors)
+    if (
+        not 1 <= len(key) <= 4
+        or len(set(key)) != len(key)
+        or any(type(fd) is not int for fd in key)
+    ):
+        raise ValueError("Use the inherited Faraday channels")
+    if key not in _POOLS:
+        queue = asyncio.Queue()
+        for fd in key:
+            queue.put_nowait(fd)
+        _POOLS[key] = queue
+    return _POOLS[key]
 
 
 class ModelEnvironment(RecordedEnvironment):
@@ -34,16 +53,16 @@ class ModelEnvironment(RecordedEnvironment):
 
 
 class ModelAgent(BaseAgent):
-    def __init__(self, *, channel_fd, **kwargs):
+    def __init__(self, *, channel_fds, **kwargs):
         super().__init__(skip_model_parsing=True, **kwargs)
-        self._channel_fd = channel_fd
+        self._channels = channel_pool(channel_fds)
 
     @staticmethod
     def name():
         return "faraday-governed-model"
 
     def version(self):
-        return "0.1.0"
+        return "0.2.0"
 
     async def setup(self, environment):
         if not self.model_name or type(environment) is not ModelEnvironment:
@@ -52,30 +71,42 @@ class ModelAgent(BaseAgent):
     async def run(self, instruction, environment, context):
         # No provider client is created here. The parent constructs every prompt from
         # its own reviewed task/session and owns authorization, budgets and trace capture.
-        with socket.fromfd(self._channel_fd, socket.AF_UNIX, socket.SOCK_STREAM) as channel:
-            channel.settimeout(620)
-            for step in range(1, environment._maximum_steps + 1):
-                await asyncio.to_thread(
-                    harbor_channel.send,
-                    channel,
-                    {
-                        "model": self.model_name,
-                        "task_id": environment._binding["task_id"],
-                        "step": step,
-                    },
-                )
-                response = await asyncio.to_thread(harbor_channel.receive, channel)
-                if (
-                    set(response) != {"message", "finished"}
-                    or type(response["finished"]) is not bool
-                ):
-                    raise ValueError("Invalid Faraday model response")
-                environment.respond(response["message"])
-                if response["finished"] != (environment._session.status != "running"):
-                    raise ValueError("Recorded workflow state diverged")
-                if response["finished"]:
-                    return
-        raise ValueError("Recorded workflow did not terminate within its allowance")
+        fd = await self._channels.get()
+        finished = False
+        with socket.fromfd(fd, socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            try:
+                channel.settimeout(620)
+                for step in range(1, environment._maximum_steps + 1):
+                    await asyncio.to_thread(
+                        harbor_channel.send,
+                        channel,
+                        {
+                            "model": self.model_name,
+                            "task_id": environment._binding["task_id"],
+                            "step": step,
+                        },
+                    )
+                    response = await asyncio.to_thread(harbor_channel.receive, channel)
+                    if (
+                        set(response) != {"message", "finished"}
+                        or type(response["finished"]) is not bool
+                    ):
+                        raise ValueError("Invalid Faraday model response")
+                    environment.respond(response["message"])
+                    if response["finished"] != (environment._session.status != "running"):
+                        raise ValueError("Recorded workflow state diverged")
+                    if response["finished"]:
+                        finished = True
+                        return
+                raise ValueError("Recorded workflow did not terminate within its allowance")
+            finally:
+                if finished:
+                    self._channels.put_nowait(fd)
+                else:
+                    # A cancelled read may still be running in a thread. Never lend
+                    # this channel to another trial with an unread response on it.
+                    with suppress(OSError):
+                        channel.shutdown(socket.SHUT_RDWR)
 
 
 class ModelVerifier(BaseVerifier):

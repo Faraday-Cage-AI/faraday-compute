@@ -117,7 +117,7 @@ def model_server(environment, monkeypatch):
             api_key_env="ENV_TEST_KEY",
             model_revision="fixture-v1",
             data_policy_ref="Synthetic loopback only",
-            limits={"max_requests": 100},
+            limits={"max_requests": 100, "max_concurrency": 2},
             model=name,
             base_url=f"http://127.0.0.1:{server.server_port}/v1",
             tool_calling="native",
@@ -299,16 +299,23 @@ def test_managed_api_stop_and_withdrawal_block_next_model_call(model_server, inb
         assert len(state["calls"]) == 1
 
 
-def test_model_rollouts_preserve_trace_lineage_and_prevent_evaluation_leakage(model_server):
+@pytest.mark.parametrize("load", [False, True])
+def test_model_rollouts_preserve_trace_lineage_and_prevent_evaluation_leakage(model_server, load):
     service, manifest, state = model_server
     captured_endpoint(service, manifest)
-    report = service.run(manifest["id"], choices(models=["captured"], split="test", max_cases=1))
+    options = (
+        dict(max_cases=2, concurrency=2, repetitions=2, warmup_cases=1)
+        if load
+        else dict(max_cases=1)
+    )
+    report = service.run(manifest["id"], choices(models=["captured"], split="test", **options))
+    expected_requests = 10 if load else 2
     assert report["status"] == "completed", report
-    assert len(state["calls"]) == 2
+    assert len(state["calls"]) == expected_requests
     assert service.inference.traces.client.flush(3)
     traces = TraceService(service.settings)
     records = traces.list()["items"]
-    assert len(records) == 2
+    assert len(records) == expected_requests
     for item in records:
         record = traces.get(item["id"])
         assert record["comparison"]["run_id"] == report["id"]
@@ -318,7 +325,7 @@ def test_model_rollouts_preserve_trace_lineage_and_prevent_evaluation_leakage(mo
             traces.review(record["id"], approval(record))
     refreshed = service.report(report["id"])
     assert all(row["captured_trace"] for row in refreshed["request_evidence"])
-    assert len(state["calls"]) == 2
+    assert len(state["calls"]) == expected_requests
 
 
 def test_runtime_contract_changes_require_fresh_approval(model_server):
