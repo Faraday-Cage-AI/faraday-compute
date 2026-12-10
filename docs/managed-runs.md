@@ -57,3 +57,41 @@ model quality or production deployment. A bounded, authorized AWS run remains re
 The existing Porter connection currently cannot list nodes. GPU readiness, the
 compute/artifact access and a permitted real-data/model/spend combination still need
 qualification. These are tracked in Roma FC-39; they do not block independent code work.
+
+## Product reference: River
+
+Per Datta, Compute build chat, 9 December 2026: use River's training console as a
+reference. Its authenticated screens still require sign-in; the mapping below comes
+from River's public documentation, not an inspected private console or copied UI.
+
+| Documented River behavior | Faraday implementation target | Current gap |
+| --- | --- | --- |
+| Shared runs, checkpoints, deployments, usage and spend ([operations](https://docs.river.ai/guides/operations/)) | One run page linking data, training progress, saved weights, evaluation and endpoint | Automatic managed-run dispatch and reconciliation |
+| Loss, reward and evaluation metrics associated with their training step ([metrics](https://docs.river.ai/guides/metrics/)) | Show measured progress and compare the exact evaluated artifact; hide unavailable charts | Persistent live training metrics |
+| Separate resumable training and inference checkpoints ([checkpoints](https://docs.river.ai/guides/checkpoints/)) | Clearly label downloadable model weights; only offer Resume when optimizer and training state are retained | Current exports contain weights, not resumable optimizer state |
+| Checkpoint deployment with a serving lifetime separate from training ([deployments](https://docs.river.ai/guides/deployments/)) | Evaluate exact saved weights, then deploy with a separate serving budget and stop control | Managed placement, release, cleanup and rollback |
+
+Use a short customer flow: **Data → Train → Evaluate → Deploy**. Start with data,
+model, method and budget; infrastructure settings belong in operator configuration.
+Training runs should be the main work surface. Put method explanations and setup
+instructions in contextual help rather than repeating them across empty panels.
+
+River's [Apache-2.0 recipes](https://github.com/riverai-org/river-recipes) are examples
+that call its hosted service. They are not an open implementation of its managed
+training infrastructure. This reference does not add a River SDK dependency, move
+customer data to River or authorize a paid River deployment. Faraday continues to
+use TRL/PEFT for training and Harbor for governed environments and evaluations.
+
+## Candidate worker qualification
+
+`faraday_compute.trained_serving` loads a finalized, verified causal-model artifact
+offline and exposes authenticated OpenAI-compatible text completions. The artifact
+remains a candidate until an independent release decision. Reward classifiers,
+streaming, native tools and unimplemented sampling controls are rejected explicitly.
+
+The worker's request allowance is per process. Its token and generation bounds and
+absolute expiry limit candidate evaluation; they do not replace durable budget
+reservations or prove that a cloud resource was released. Generation deadlines are
+cooperative. A controller must enforce resource lifetime externally, mount the model
+read-only, reconcile crashes and record cleanup. This component is not yet a complete
+managed training API or a production autoscaling model server.
