@@ -4,10 +4,17 @@ Give an application one name, such as `orders`, and change the approved endpoint
 behind it when a new version is ready. Studio, CLI and the compatible chat API use
 the same version history and request accounting.
 
-In Studio, open **Inference → Model names → Create model name**. Choose an
+In Studio, open **Inference → Manage → Model names → Create model name**. Choose an
 already registered endpoint, add a reason, review its destination, data permission,
 recording policy and budget, then apply the change. **Use model** opens inference
 with that name selected. Creating a name never invokes a model or starts compute.
+
+The **Models** tab lists registered endpoints and stable names, with search,
+configured token rates, request holds and content-capture status. **Try model**
+opens the playground; **Use API** opens the application-access and CLI examples.
+Neither action calls the model. The **Send** button starts a request. Newly
+selected catalog models default to non-streaming so managed workers also work;
+enable streaming only when the selected endpoint supports it.
 
 **Switch target** changes future requests. **History & rollback** restores an
 earlier target as a new version. **Pause name** blocks new requests through that

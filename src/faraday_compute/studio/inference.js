@@ -2,6 +2,8 @@
 // Loaded before studio.js. Conversation text and unsaved choices stay in this tab.
 function newInferenceState() {
   return {
+    view: "models",
+    catalogQuery: "",
     model: "",
     messages: [],
     draft: "",
@@ -112,6 +114,9 @@ function awsReadinessCard(endpoint) {
   return `<section class="aws-readiness" aria-label="AWS connection"><div class="aws-readiness-title"><div><h4>AWS connection ${badge(result ? labels[result.state] : "Not checked", result?.state === "privately_verified" ? "good" : "")}</h4><p class="hint">${esc(endpoint.config.name)} · ${esc(aws.account_id)} · ${esc(aws.region)} · ${aws.private_route ? "Private VPC endpoint required" : "Regional endpoint; private route not required"}</p></div><div class="button-row">${button(checking ? "Checking AWS…" : "Check AWS connection", "inference-aws-check", state.inference.checkingAws ? "disabled" : "")}${button("Access plan", "inference-aws-plan", "", "text-button")}</div></div>${steps ? `<ul class="aws-checks">${steps}</ul>` : '<p class="hint">Check identity, model access and the network route. No prompt is sent.</p>'}${result ? `<details><summary>Connection details · ${esc(new Date(result.checked_at).toLocaleTimeString())}</summary><p class="hint">A point-in-time check from this server. No prompt sent. Effective invoke permission and model API support still need a bounded smoke test. PrivateLink keeps the network route private; Bedrock still manages the weights.</p><pre class="code">${esc(json(result))}</pre></details>` : ""}</section>`;
 }
 function inferencePage() {
+  return inferenceNavigation() + (state.inference.view === "models" ? inferenceCatalogPage() : inferencePlayground());
+}
+function inferencePlayground() {
   const chat = state.inference,
     endpoint = inferenceEndpoint(),
     blocked = inferenceBlocked(endpoint);
@@ -134,16 +139,7 @@ function inferencePage() {
     .filter((r) => !config || (endpoint.alias ? r.model === chat.model : r.endpoint === config.name))
     .slice(0, 10);
   return (
-    heading(
-      "Inference",
-      "",
-      button("Budgets", "inference-budgets") +
-        button("Model names", "inference-alias-list") +
-        button("Applications", "inference-access-list") +
-        button("API & CLI", "inference-code") +
-        button("Saved setups", "inference-saved-list") +
-        button("Add endpoint", "inference-setup", "", "primary"),
-    ) +
+    `<div class="playground-actions">${button("Use API", "inference-code")}</div>` +
     (endpoint?.alias ? `<p class="method-note"><strong>${esc(chat.model)}</strong> → ${esc(config.name)} · Version ${endpoint.alias.revision} ${button("Manage name", "inference-alias-open", `data-name="${esc(chat.model)}"`, "text-button")}</p>` : "") +
     inferenceBudgetCard(endpoint) +
     awsReadinessCard(endpoint) +
@@ -155,7 +151,7 @@ function inferencePage() {
         : '<div class="panel-body"><p class="muted">No requests yet. This history contains metadata. Opt-in content appears in the trace inbox.</p></div>',
       button("Refresh", "inference-refresh", "", "text-button"),
     ) +
-    '<p class="inline-note">Latest 10 matching records from the last 50 requests. This chat is text-only. Native tool calls are available in workflow comparisons and the API. Streaming needs support from the selected model. Turn it off before sending to use a non-streaming endpoint. Stopping closes this stream; it does not guarantee provider cancellation or a refund.</p>'
+    '<details class="playground-help"><summary>Request history & streaming</summary><p>Latest 10 matching records from the last 50 requests. This chat is text-only. Native tool calls are available in workflow comparisons and the API. Streaming needs support from the selected model. Turn it off for non-streaming endpoints. Stopping closes this stream; provider charges may continue.</p></details>'
   );
 }
 async function refreshInference() {
@@ -173,6 +169,7 @@ async function refreshInference() {
 function resetInferenceConversation(model = state.inference.model) {
   if (state.inference.pending) return;
   Object.assign(state.inference, {
+    view: "playground",
     model,
     messages: [],
     draft: "",
@@ -294,6 +291,7 @@ function inferenceCode() {
     `<h3>From an application</h3><p>Create a scoped inference credential for the service. Choose its models, expiry and allowance, then copy the access check and request example.</p><div class="button-row">${button("Application access", "inference-access-list", "", "primary")}</div><p class="hint">The application can read its own request status; it cannot manage the workspace. Existing trace credentials cannot call models. Company browser sign-in and machine network access are separate.</p><h3>On the operator host</h3><pre class="code">${esc(`uv run faraday inference ask ${model} --input-file prompt.txt --dry-run\nuv run faraday inference ask ${model} --input-file prompt.txt\nuv run faraday inference requests`)}</pre><p class="hint">The first command previews the destination without a model call. The second sends the request and can incur provider charges. No automatic retries.</p>`);
 }
 async function inferenceAction(action, element) {
+  if (action === "inference-view" || action.startsWith("inference-catalog-")) return inferenceCatalogAction(action, element);
   if (action.startsWith("inference-alias-")) return inferenceAliasAction(action, element);
   if (action === "inference-stop" && state.inference.pending) {
     state.inference.stopRequested = true;
