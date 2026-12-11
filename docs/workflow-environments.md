@@ -148,10 +148,14 @@ identities and semantic duplicates are not automatically identified. Inspecting 
 failures can itself influence future choices: keep a fresh independent test set for
 the final model decision.
 
-Register inference endpoints and attach an inference budget first. In Studio choose **Compare models**,
-select endpoints and the dev/test partition, then review destinations and the maximum allowance.
-Only **Run comparison** dispatches requests. Native tool calls are the default in Studio, CLI and
-API. Register native support and a template reference on each endpoint first. CLI equivalents:
+Register inference endpoints and attach an inference budget first. In Studio open **Inference**
+and select **Benchmark** on a model, or start a comparison from **Environments**. Choose the
+workflow, baselines and dev/test partition, then review destinations and the maximum allowance.
+The selected model stays checked. Development is the default partition while iterating.
+Only **Run comparison** dispatches requests. Studio selects JSON actions when any selected
+endpoint lacks native tool support. Native tool calls remain the CLI and API default; register
+support and a template reference on every endpoint before using that protocol. Protocol,
+repetitions and load settings are available under **Tools, repeats and load test**. CLI equivalents:
 
 ```bash
 # Preview only: no model requests
@@ -287,7 +291,9 @@ Studio's **Compare results** table shows each endpoint's passed/planned tasks,
 recorded-path rollout p50/p95, and recorded model cost per passed task. The API and
 downloaded report include the same versioned `comparison_metrics` projection.
 Reopening a report uses one current execution/request/charge ledger snapshot; reading
-the table never invokes a model or changes a charge.
+the table never invokes a model or changes a charge. Blocked or failed provider requests are
+shown separately. A model with only blocked requests is **Not measured**, not a zero quality
+score. Incomplete provider results cannot produce a quality, speed or cost-per-pass winner.
 
 Percentiles use the nearest-rank method over measured cases, including failed
 answers and coverage gaps. They appear only after the whole run finishes and every

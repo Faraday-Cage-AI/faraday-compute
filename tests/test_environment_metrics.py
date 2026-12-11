@@ -56,6 +56,18 @@ def test_failed_tasks_stay_in_denominator_and_cost_and_timing(report):
     assert report == before  # Projection never rewrites saved results or charges.
 
 
+def test_provider_access_failure_is_not_a_zero_quality_score(report):
+    for case in report["cases"]:
+        case.update(status="model_request_failed_or_blocked", passed=False)
+    report["summary"][0]["passed"] = 0
+    row = measurements(report)["rows"][0]
+    assert row["request_failures"] == 3
+    assert not row["complete"] and row["pass_rate"] is None
+    assert row["rollout_ms"]["p95"] is None
+    assert row["model_cost"]["recorded_charges_usd"] == "0.030000"
+    assert row["model_cost"]["usd_per_passed_task"] is None
+
+
 @pytest.mark.parametrize("state", ["incomplete", "stopped", "interrupted", "queued", "running"])
 def test_partial_run_never_publishes_comparable_rates_or_costs(report, state):
     report["status"] = state

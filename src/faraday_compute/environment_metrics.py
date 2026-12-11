@@ -105,8 +105,12 @@ def measurements(report):
             else len({case["task_id"] for case in all_cases}) == total_planned
         )
         entries = [entry for entry in evidence if entry.get("endpoint") == name]
+        request_failures = sum(
+            case["status"] == "model_request_failed_or_blocked" for case in cases
+        )
         complete = (
             run_complete
+            and not request_failures
             and planned > 0
             and len(all_cases) == total_planned
             and len(cases) == planned
@@ -171,6 +175,7 @@ def measurements(report):
                 "completed_cases": sum(case["status"] not in UNFINISHED for case in cases),
                 "passed": passed,
                 "coverage_gaps": sum(case["status"] == "out_of_coverage" for case in cases),
+                "request_failures": request_failures,
                 "unique_tasks": plan.get("unique_tasks_per_model", total_planned),
                 "warmup_trials": total_planned - planned,
                 "complete": complete,
