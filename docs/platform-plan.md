@@ -86,6 +86,33 @@ training adapters, evaluation, Kubernetes plans, approved scoped lessons and por
 profile requires live readiness/network/restore verification; rendered YAML is not that verification.
 Customer pilots, model quality improvements, GPU economics and private production operation are unverified.
 
+## Current launch gates: 11 December 2026
+
+Per Datta, Compute build chat, 11 December 2026: make the product faster and cheaper,
+and identify what prevents availability now. The [recorded synthetic pilot](pilot-benchmark-2026-12-11.md)
+separates successful training, model quality, hosted inference and product readiness.
+
+- **FC-39, launch blocker:** implement SageMaker submission/observation/cancellation
+  behind the existing durable run controller, then evaluation, artifact handoff,
+  endpoint registration and independent cleanup. Use a scoped service identity and
+  reconcile recorded resource identities after restart. A successful private pilot
+  script is not a customer-accessible training backend. Keep execution disabled
+  until the deployed upload-to-inference workflow passes.
+- **FC-3, release gate:** tune on development data and evaluate on a new untouched
+  set. Both short 4B/8B LoRA recipes regressed, so neither is promoted. Compare
+  completed-task quality, p50/p95 latency and total cost at the same request volume,
+  output limits and concurrency. Include failed attempts and idle capacity.
+- **Performance work after measurement:** use one total GPU with price-bounded
+  fallback, reuse verified base weights, measure adapter-only transfers, and test
+  shared adapter serving and batching where traffic justifies warm capacity.
+  The 8B job took 18m22s overall; the Python program took 130.487s. Queueing and
+  transfer overhead are larger than training compute in this pilot.
+
+Routine hosted inference already uses rotating EKS Pod Identity. Customer VPC
+onboarding, natural credential-expiry soak, human-feedback RLHF and online Harbor
+policy training still require their own qualification. They are not prerequisites
+for offering a clearly scoped managed SFT pilot, but must not be advertised as done.
+
 ## Reuse choices
 
 Primary sources checked 2026-12-07. Version and compatibility pins must be checked again when an optional
