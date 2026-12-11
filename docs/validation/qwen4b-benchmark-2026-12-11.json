@@ -1,6 +1,6 @@
 {
-  "recorded_at": "2026-12-11T18:07:58.673317+00:00",
-  "status": "partial; hosted AWS identity qualified; 8B Completed/Completed",
+  "recorded_at": "2026-12-11T18:28:38.332231+00:00",
+  "status": "partial; hosted identity and baseline inference qualified; 8B training completed with quality regression; 8B serving unqualified",
   "evidence_kind": "synthetic",
   "customer_data_used": false,
   "invoice_reconciled": false,
@@ -1262,6 +1262,243 @@
           "generation_seconds": 0.2515
         }
       ]
+    },
+    {
+      "name": "Claude Sonnet 4.6 hosted Faraday API",
+      "model_revision": "anthropic.claude-sonnet-4-6",
+      "status": "measured",
+      "quality_result_available": true,
+      "passed": 12,
+      "tasks": 12,
+      "attempts": 12,
+      "temperature": 0,
+      "max_output_tokens": 256,
+      "concurrency": 1,
+      "latency_median_seconds": 1.42055,
+      "latency_boundary": "HTTP request on the hosted operator including Faraday and AWS transport; excludes Cloudflare and browser network",
+      "successful_request_token_estimate_usd": 0.0057024,
+      "failed_attempt_cost_usd": null,
+      "invoice_reconciled": false,
+      "automatic_retries": false,
+      "personal_profile_used": false,
+      "rows": [
+        {
+          "id": "case-592daa4741cb0f53dc9e956268c311a13b7f51e4",
+          "expected": "READY",
+          "status": "completed",
+          "http_status": 200,
+          "end_to_end_seconds": 1.6597,
+          "passed": true,
+          "finish_reason": "stop",
+          "usage": {
+            "prompt_tokens": 109,
+            "completion_tokens": 5,
+            "total_tokens": 114,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            }
+          },
+          "estimated_token_cost_usd": 0.0004422
+        },
+        {
+          "id": "case-c189f3dc2e2296e165a2d036d32a9a51823b80c8",
+          "expected": "WAIT_FOR_PARTS",
+          "status": "completed",
+          "http_status": 200,
+          "end_to_end_seconds": 1.4179,
+          "passed": true,
+          "finish_reason": "stop",
+          "usage": {
+            "prompt_tokens": 109,
+            "completion_tokens": 10,
+            "total_tokens": 119,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            }
+          },
+          "estimated_token_cost_usd": 0.0005247
+        },
+        {
+          "id": "case-1f909bda02bcc7dce7854140426d67b462205cd0",
+          "expected": "READY",
+          "status": "completed",
+          "http_status": 200,
+          "end_to_end_seconds": 1.4232,
+          "passed": true,
+          "finish_reason": "stop",
+          "usage": {
+            "prompt_tokens": 109,
+            "completion_tokens": 5,
+            "total_tokens": 114,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            }
+          },
+          "estimated_token_cost_usd": 0.0004422
+        },
+        {
+          "id": "case-67f73abcb22ded5b99d96973e2873339a4dbde5b",
+          "expected": "READY",
+          "status": "completed",
+          "http_status": 200,
+          "end_to_end_seconds": 1.509,
+          "passed": true,
+          "finish_reason": "stop",
+          "usage": {
+            "prompt_tokens": 109,
+            "completion_tokens": 5,
+            "total_tokens": 114,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            }
+          },
+          "estimated_token_cost_usd": 0.0004422
+        },
+        {
+          "id": "case-cf0f4e488e536f40be5fcd027aaaa11312e8c350",
+          "expected": "READY",
+          "status": "completed",
+          "http_status": 200,
+          "end_to_end_seconds": 1.429,
+          "passed": true,
+          "finish_reason": "stop",
+          "usage": {
+            "prompt_tokens": 109,
+            "completion_tokens": 5,
+            "total_tokens": 114,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            }
+          },
+          "estimated_token_cost_usd": 0.0004422
+        },
+        {
+          "id": "case-1e2f96cffdcd148441adabfd7e3d6d59c2d9441a",
+          "expected": "SAFETY_HOLD",
+          "status": "completed",
+          "http_status": 200,
+          "end_to_end_seconds": 1.298,
+          "passed": true,
+          "finish_reason": "stop",
+          "usage": {
+            "prompt_tokens": 109,
+            "completion_tokens": 8,
+            "total_tokens": 117,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            }
+          },
+          "estimated_token_cost_usd": 0.0004917
+        },
+        {
+          "id": "case-eb2cd6bfc6b54fe47b22d9eda4baa189ac5694a3",
+          "expected": "READY",
+          "status": "completed",
+          "http_status": 200,
+          "end_to_end_seconds": 1.3579,
+          "passed": true,
+          "finish_reason": "stop",
+          "usage": {
+            "prompt_tokens": 109,
+            "completion_tokens": 5,
+            "total_tokens": 114,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            }
+          },
+          "estimated_token_cost_usd": 0.0004422
+        },
+        {
+          "id": "case-b13f59b9180c56d2d5a9e82e36c9f47f6ea82f46",
+          "expected": "WAIT_FOR_PARTS",
+          "status": "completed",
+          "http_status": 200,
+          "end_to_end_seconds": 1.8926,
+          "passed": true,
+          "finish_reason": "stop",
+          "usage": {
+            "prompt_tokens": 109,
+            "completion_tokens": 10,
+            "total_tokens": 119,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            }
+          },
+          "estimated_token_cost_usd": 0.0005247
+        },
+        {
+          "id": "case-0ad7802175eed8653380c026e501f6451485dec2",
+          "expected": "SAFETY_HOLD",
+          "status": "completed",
+          "http_status": 200,
+          "end_to_end_seconds": 1.644,
+          "passed": true,
+          "finish_reason": "stop",
+          "usage": {
+            "prompt_tokens": 109,
+            "completion_tokens": 8,
+            "total_tokens": 117,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            }
+          },
+          "estimated_token_cost_usd": 0.0004917
+        },
+        {
+          "id": "case-fe2a9692c5d5ec0fbb4aedd72d2ec9a8df73373a",
+          "expected": "WAIT_FOR_PARTS",
+          "status": "completed",
+          "http_status": 200,
+          "end_to_end_seconds": 1.2687,
+          "passed": true,
+          "finish_reason": "stop",
+          "usage": {
+            "prompt_tokens": 109,
+            "completion_tokens": 10,
+            "total_tokens": 119,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            }
+          },
+          "estimated_token_cost_usd": 0.0005247
+        },
+        {
+          "id": "case-59effb492c73ca0a9b9fb2dc6afd5e0048d4139d",
+          "expected": "SAFETY_HOLD",
+          "status": "completed",
+          "http_status": 200,
+          "end_to_end_seconds": 1.3098,
+          "passed": true,
+          "finish_reason": "stop",
+          "usage": {
+            "prompt_tokens": 109,
+            "completion_tokens": 8,
+            "total_tokens": 117,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            }
+          },
+          "estimated_token_cost_usd": 0.0004917
+        },
+        {
+          "id": "case-b47ec9350eb0d3611e69f1bbf16643364129bf09",
+          "expected": "READY",
+          "status": "completed",
+          "http_status": 200,
+          "end_to_end_seconds": 1.2417,
+          "passed": true,
+          "finish_reason": "stop",
+          "usage": {
+            "prompt_tokens": 109,
+            "completion_tokens": 5,
+            "total_tokens": 114,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            }
+          },
+          "estimated_token_cost_usd": 0.0004422
+        }
+      ]
     }
   ],
   "training": {
@@ -1326,6 +1563,34 @@
         "stop_schedule_and_role_removed": true
       }
     ],
+    "measured_job_wall_seconds": 1101.537,
+    "measured_phases": [
+      {
+        "phase": "Starting",
+        "seconds": 0.542,
+        "aws_description": "Starting the training job"
+      },
+      {
+        "phase": "Pending",
+        "seconds": 707.781,
+        "aws_description": "Preparing the instances for training"
+      },
+      {
+        "phase": "Downloading",
+        "seconds": 121.463,
+        "aws_description": "Downloading the training image"
+      },
+      {
+        "phase": "Training",
+        "seconds": 144.055,
+        "aws_description": "Training image download completed. Training in progress."
+      },
+      {
+        "phase": "Uploading",
+        "seconds": 127.696,
+        "aws_description": "Uploading generated training model"
+      }
+    ],
     "training_cost": {
       "terminal_state": "Completed",
       "billable_training_seconds": 393,
@@ -1353,14 +1618,63 @@
       "production_managed_lifecycle_qualified": false,
       "artifact_sha256": "ade6553aa80f71c0a45af51a8155683896486b7912b3d3f9d1e178464e40313c"
     },
-    "promotion": "Not promoted: synthetic qualification alone is insufficient",
+    "promotion": "Rejected: 4/12 after training versus 11/12 before; synthetic tests also do not qualify production quality",
+    "hosting_attempts": [
+      {
+        "state": "Failed",
+        "reason": "InsufficientInstanceCapacity",
+        "instance_types": [
+          "ml.g5.4xlarge"
+        ],
+        "hourly_usd": 2.03,
+        "creation_to_absence_upper_estimate_usd": 0.369643,
+        "endpoint_absent": true,
+        "model_and_config_removed": true,
+        "cleanup_resources_removed": true,
+        "invoice_reconciled": false
+      }
+    ],
     "hosting": {
-      "state": "Creating",
-      "hourly_usd": 2.03,
-      "cleanup_deadline": "2026-12-11T18:35:54.346763+00:00",
-      "independent_cleanup_armed": true,
+      "state": "Failed",
+      "hourly_usd": 2.8026,
+      "cleanup_deadline": "2026-12-11T18:51:29.116404+00:00",
+      "independent_cleanup_verified_before_creation": true,
       "gpu_qualified": false,
-      "cost_invoices_reconciled": false
+      "cost_invoices_reconciled": false,
+      "hourly_usd_is_maximum_fallback_rate": true,
+      "prices_by_instance_usd": {
+        "ml.g6.4xlarge": 1.654,
+        "ml.g5.4xlarge": 2.03,
+        "ml.g6e.2xlarge": 2.8026
+      },
+      "initial_total_instances": 1,
+      "instance_pools": [
+        {
+          "InstanceType": "ml.g6.4xlarge",
+          "Priority": 1
+        },
+        {
+          "InstanceType": "ml.g5.4xlarge",
+          "Priority": 2
+        },
+        {
+          "InstanceType": "ml.g6e.2xlarge",
+          "Priority": 3
+        }
+      ],
+      "observed_pools": null,
+      "failure_category": "InsufficientInstanceCapacity",
+      "cleanup": {
+        "verified_at": "2026-12-11T18:27:28.369534+00:00",
+        "endpoint_absent": true,
+        "endpoint_config_deleted": true,
+        "model_resource_deleted": true,
+        "independent_schedule_removed_after_endpoint_absence": true,
+        "cleanup_role_removed": true,
+        "training_artifacts_retained_in_private_s3": true,
+        "studio_endpoint_disabled_or_absent": true
+      },
+      "creation_to_absence_upper_estimate_usd": 0.513229
     }
   },
   "costs": {
@@ -1379,28 +1693,31 @@
     "storage_registry_shared_cpu_actual_cost": null,
     "separate_converse_api_smoke_token_estimate": 0.0004422,
     "budget": {
-      "recorded_at": "2026-12-11T17:51:55.219483+00:00",
+      "recorded_at": "2026-12-11T18:23:53.920818+00:00",
       "total_pilot_limit_usd": 35,
-      "total_conservative_holds_usd": 26.65,
-      "remaining_unallocated_usd": 8.35,
+      "total_conservative_holds_usd": 26.95,
+      "remaining_unallocated_usd": 8.05,
       "holds_usd": {
         "initial_provider": 0.15,
         "shared_infrastructure_storage_registry": 3,
         "cpu_qualification": 1.5,
         "gpu_qualification_all_attempts": 21,
         "frontier_comparisons": 0.5,
-        "studio_interactive_synthetic_demo": 0.5
+        "studio_interactive_synthetic_demo": 0.5,
+        "matched_hosted_frontier_comparison": 0.3
       },
-      "purpose": "Retain previous unknown endpoint and cancelled-capacity exposure, admit a five-instance-choice 8B retry and hosting inside the same USD 35 total limit.",
+      "purpose": "Bound all recorded GPU attempts, retain unknown charges, and allow a USD .30 same-API frontier comparison plus USD .50 interactive synthetic demo within USD 35 total.",
       "is_billing_cap": false
     },
-    "successful_provider_requests_token_estimate_total": 0.00833452,
+    "successful_provider_requests_token_estimate_total": 0.01403692,
     "current_host_cleanup_state": "Endpoint absence, model/config and independent cleanup resources verified against AWS; final invoice not reconciled.",
-    "prior_gpu_conservative_upper_including_cancelled_8b_attempts": 15.541423
+    "prior_gpu_conservative_upper_including_archived_8b_attempts": 15.911067,
+    "all_recorded_gpu_conservative_upper_usd": 16.729962,
+    "matched_hosted_claude_token_estimate_usd": 0.0057024
   },
   "limitations": [
     "Twelve synthetic classification tasks cannot establish enterprise generalization.",
-    "The short 4B LoRA recipe regressed; no trained model was promoted.",
+    "Both short 4B and 8B LoRA recipes regressed; no trained model was promoted.",
     "Timing boundaries differ and do not support a cross-provider speed ranking.",
     "No comparable Fireworks, Baseten, Together or River serving benchmark has run.",
     "Provider token estimates exclude shared hosting and Faraday infrastructure; GPU costs include failed attempts where stated.",
@@ -1417,8 +1734,12 @@
     "qwen4b-claude-recovery.json": "f29371037a546fff07fc911b0f19b462e738ce2a358d50e1ed1dad78521f659f",
     "converse-api-smoke.json": "4c4654b38c191f11389413a926eaa328ed0dce3fc27cfe6565f7fc9c200f07b2",
     "qwen4b-host.json": "b7fc2fe67ee86815203d324422df5f987c58e9df1dc8683759d597e616c9be63",
-    "pilot-budget-allocation-8b.json": "79ecf6fc93a28d20459cef22c1016baa26c757fedc5e929738fa9de051a55db3",
+    "pilot-budget-allocation-8b.json": "da85e77b7d8a131720b3cda7cb5333738589f2f5e5982ce04437e7f13376e655",
     "qwen8b-staging-status.json": "decc73f84b51d493eb293278900729c1d72e5dc3dc7b7ed270e5cc93ba0707e7",
+    "qwen8b-host-attempts/1/qwen8b-host.json": "66789d94091e390a9975a9e50f98dcf762e2ddf81a3025e0a86d82905195b552",
+    "qwen8b-host-attempts/1/qwen8b-host-status.json": "3789c8a6a4c42c52b99249438407f270325c72cceb0235402bb7d2c6e66834ad",
+    "qwen8b-host-attempts/1/qwen8b-cleanup.json": "fff31aed2ece3836c8538e071e8a7c5073fde0e03414534d791a47eedc77e9d3",
+    "hosted-claude-benchmark.json": "45183b3713fdf247d3d6975cca1e4a30d23af86025575b6ec7bb8e64b39de595",
     "qwen4b-cleanup.json": "a180d4ad5277b674c73edf761825ab0164945c194cf651c3bae5e9f29e5c4a50",
     "workload-identity-live.json": "97a761130ec5940ee427c3ae630c5df00058155e35c03246d9b2873475b306f1",
     "workload-identity-ui-requests.json": "4eae8e695c7ca681d4b8e5a6916b039d173cf8aa487e887339acb39348e587aa",
@@ -1426,7 +1747,8 @@
     "qwen8b-status.json": "2ecaf4377fb0025393e727fbee43a6b3582ff3420d5f08a49bd2394c71a81c14",
     "qwen8b-training-cost.json": "ff0718821f5c2e2c86b28841233f7950b41a1b3e2704d8dbf002bf8eb72a183d",
     "qwen8b-qualified.json": "0e34d17ada428512a719fda7c2a6cff82448219ddc96d540eb0b8958f4dee709",
-    "qwen8b-host.json": "66789d94091e390a9975a9e50f98dcf762e2ddf81a3025e0a86d82905195b552",
+    "qwen8b-host.json": "f7a4fa866745f42df5bf3cfc2f9ad0628a93ee35e7ab3ea32f24bff11c508f5a",
+    "qwen8b-cleanup.json": "0f7f64ec3d295839ae13b87d0bfc5d62948eab47ddd58676c2ee4cdd4ae2c288",
     "studio-demo-registered.json": "f27fe624832e7de424f022895c320a3046198bee43460358b13780a4c250e36e"
   },
   "deployment": {
