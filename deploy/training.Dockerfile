@@ -7,6 +7,6 @@ COPY src ./src
 RUN uv sync --frozen --extra training --no-dev
 ENV PATH="/app/.venv/bin:$PATH" \
     HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 \
-    DO_NOT_TRACK=1 HOME=/tmp
+    USE_HUB_KERNELS=0 DO_NOT_TRACK=1 HOME=/tmp
 USER 10000:10000
 ENTRYPOINT ["python", "-m", "faraday_compute.training"]

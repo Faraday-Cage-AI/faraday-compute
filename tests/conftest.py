@@ -69,3 +69,19 @@ def driver():
 @pytest.fixture
 def service(settings, driver):
     return Service(settings, driver)
+
+
+@pytest.fixture
+def offline_model_kernels(monkeypatch):
+    """Exercise real training/serving while rejecting optional Hub kernel activation."""
+    pytest.importorskip("trl")
+    from transformers import PreTrainedModel
+
+    original = PreTrainedModel.set_use_kernels
+
+    def packaged_operations(model, use_kernels, *args, **kwargs):
+        if use_kernels:
+            raise AssertionError("An isolated worker tried to enable Hub kernels")
+        return original(model, use_kernels, *args, **kwargs)
+
+    monkeypatch.setattr(PreTrainedModel, "set_use_kernels", packaged_operations)

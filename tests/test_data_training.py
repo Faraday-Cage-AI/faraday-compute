@@ -34,7 +34,9 @@ def test_only_approved_feedback_is_exported_and_never_overwritten(tmp_path):
     ("method", "chat_template"),
     [("sft", False), ("sft", True), ("dpo", False), ("reward", False)],
 )
-def test_real_trl_training_on_tiny_local_model(tmp_path, method, chat_template):
+def test_real_trl_training_on_tiny_local_model(
+    tmp_path, method, chat_template, offline_model_kernels
+):
     pytest.importorskip("trl")
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
@@ -135,6 +137,7 @@ def test_real_trl_training_on_tiny_local_model(tmp_path, method, chat_template):
         local_files_only=True,
         trust_remote_code=False,
         use_safetensors=True,
+        use_kernels=False,
     )
     inputs = tokenizer("hello", return_tensors="pt")
     if method == "reward":

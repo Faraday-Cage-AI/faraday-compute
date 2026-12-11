@@ -83,6 +83,7 @@ class TrainedModel:
             local_files_only=True,
             trust_remote_code=False,
             use_safetensors=True,
+            use_kernels=False,
             attn_implementation="eager",
             dtype=torch.bfloat16
             if torch.cuda.is_available() and torch.cuda.is_bf16_supported()
