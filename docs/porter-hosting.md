@@ -78,9 +78,52 @@ Porter also defaulted an empty load-balancer list to `public_lb`; the explicit
 ingress overrides prevented creation of a public route. Retain these overrides.
 
 Once the manifests are correct, change `replicaCount` to 1 in a reviewed copy and
-set the service's `instances` to 1. Validate with `update_application(dry_run=true)`
-before applying it. Verify the actual pod image, exec probes, filesystem, security
-context and bound claim after rollout. Keep the whole override object on updates.
+set the service's `instances` to 1. For an existing app, use the CLI procedure below
+to apply the full overrides. Verify the actual pod image, exec probes, filesystem,
+security context and bound claim after rollout. Keep the whole override object on updates.
+
+### Update an existing deployment
+
+Export the current application into a protected directory outside source control:
+
+```sh
+umask 077
+porter app yaml faraday-compute --project "$PORTER_PROJECT_ID" \
+  --cluster "$PORTER_CLUSTER_ID" > "$COMPUTE_PRIVATE_DIR/porter.yaml"
+porter app yaml faraday-compute --helm-overrides --project "$PORTER_PROJECT_ID" \
+  --cluster "$PORTER_CLUSTER_ID" > "$COMPUTE_PRIVATE_DIR/helm-overrides.yaml"
+```
+
+Set `COMPUTE_PRIVATE_DIR` to that directory first. Keep both exports private. In the
+application YAML, set the web service's `terminationGracePeriodSeconds` to 360 and
+the intended image tag. Preserve its other settings; omit the top-level `env` from
+this merge update to keep environment values managed in Porter. Do not use `--exact`.
+In the full overrides, set the grace period, `container.lifecycle` and liveness
+command to the values in the repository template. Preserve the live replica count,
+network rules, storage, service account, sign-in and other overrides.
+
+```sh
+porter apply --dry-run --no-build --project "$PORTER_PROJECT_ID" \
+  --cluster "$PORTER_CLUSTER_ID" -f "$COMPUTE_PRIVATE_DIR/porter.yaml" \
+  --helm-overrides-file "$COMPUTE_PRIVATE_DIR/helm-overrides.yaml"
+porter apply --no-build --wait --project "$PORTER_PROJECT_ID" \
+  --cluster "$PORTER_CLUSTER_ID" -f "$COMPUTE_PRIVATE_DIR/porter.yaml" \
+  --helm-overrides-file "$COMPUTE_PRIVATE_DIR/helm-overrides.yaml"
+porter app manifests faraday-compute --project "$PORTER_PROJECT_ID" \
+  --cluster "$PORTER_CLUSTER_ID" > "$COMPUTE_PRIVATE_DIR/rendered.yaml"
+```
+
+Read the saved overrides back with `porter app yaml --helm-overrides`, and inspect
+the rendered Deployment **and running pod**. The required values are a 360-second
+termination grace, the authenticated drain exec hook and `--live` on liveness only.
+Also confirm one replica, `Recreate`, the expected image digest and unchanged private
+Service, NetworkPolicy, mounted storage, identity and environment.
+
+On 11 December 2026, `update_application` accepted a new image and full
+`helm_overrides` argument but retained the previous saved overrides. Its successful
+revision still had a 30-second grace and the old probe. The CLI procedure above
+persisted and rendered the intended settings. A successful deploy status alone is
+not proof that an override changed. See [Porter's configuration reference](https://docs.porter.run/applications/configuration-as-code/reference).
 
 ```sh
 porter app run faraday-compute --existing_pod \
