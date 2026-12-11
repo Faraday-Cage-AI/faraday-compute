@@ -1,0 +1,37 @@
+{
+  "checked_at": "2026-12-11T06:08:21.883Z",
+  "source": "https://river.ai/pricing",
+  "verification": "Rendered public pricing page; prices loaded",
+  "currency": "USD",
+  "unit": "per million tokens",
+  "preview_rates": true,
+  "training_and_sampling": [
+    {
+      "model": "Qwen/Qwen3.5-9B",
+      "listed_context": 262000,
+      "prompt": 0.66,
+      "cached": 0.132,
+      "completion": 1.99,
+      "training": 1.46
+    },
+    {
+      "model": "Qwen/Qwen3.6-35B-A3B-FP8",
+      "listed_context": 262000,
+      "prompt": 0.33,
+      "cached": 0.066,
+      "completion": 0.82,
+      "training": 1.0
+    }
+  ],
+  "checkpoint_storage_usd_per_gb_month": 0.1,
+  "dedicated_deployment_price_observed": false,
+  "matched_workload_benchmark_completed": false,
+  "faraday_price_advantage_proven": false,
+  "notes": [
+    "Rendered pricing differs from some search-engine snapshots; capture current account rates before a paid benchmark.",
+    "Sampling prices in this table are not public base-model inference prices.",
+    "River dedicated deployments use GPU-time billing; this page did not show their rates.",
+    "Faraday GPU pilot used Qwen3-0.6B and synthetic two-step stages, so it is not a same-model price comparison."
+  ],
+  "deployment_source": "https://docs.river.ai/guides/deployments/"
+}

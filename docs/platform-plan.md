@@ -39,8 +39,34 @@ The working backlog is in [Roma](https://roma.app/lists/b111a351-c86b-4cd3-9a60-
 FC-1 is the program plan; numbered titles define execution priority. Each ticket has acceptance criteria
 and dependencies. This document describes planned scope, not completed competitor parity.
 
+Per Datta, Compute build chat, 10 December 2026, the immediate customer path is
+**upload data → set a budget → train → use the evaluated model**. Hide AWS, GPU,
+storage and networking setup. The following order takes precedence over older
+VPC-first and platform-expansion work:
+
+1. **FC-39: complete the managed API and Studio journey.** A manual synthetic L4
+   run has verified LoRA SFT, reward training and GRPO. Integrate the cloud
+   lifecycle behind durable submissions, verified artifacts, held-out evaluation
+   and Faraday inference routing. Qualify restart, sign-in recovery, cancellation
+   and independent cloud cleanup before enabling production training.
+2. **FC-3: prove task quality and total cost.** Freeze the same task evaluation for
+   the owned model and eligible frontier baselines. Benchmark River separately
+   using current account prices, matched quality/latency targets and all lifecycle
+   costs. The [public pricing capture](validation/river-pricing-2026-12-10.json)
+   is research, not a price advantage result.
+3. **Reduce cost where measurements justify it.** Choose the smallest model that
+   passes the task gate; evaluate shared LoRA serving, bounded capacity retries
+   and idle shutdown. Record cold-start latency and isolate tenants. These are
+   implementation priorities, not capabilities established by the pilot.
+
+The cloud pilot uses SageMaker's independent GPU quota and native container
+network isolation. The production controller still targets Kubernetes; adding
+the SageMaker backend is part of FC-39. Do not enable the EKS profile based on
+SageMaker evidence or ask customers to work around either backend's setup.
+
 | Priority | Tickets | Deliverable |
 | --- | --- | --- |
+| P0, first | FC-39 | API data to budgeted GPU training, evaluated weights and hosted inference, with recovery and verified cleanup |
 | P0, post-training priority | FC-32–FC-34 | Reviewed traces, native tool-call SFT/RL, reward-signal checks, independent evals and bounded benchmarks |
 | P0, data foundation | FC-2 | Local ERP/Git/docs snapshots and approved, group-separated train/dev/test data |
 | P0 | FC-3 | Fair quality, latency and total-cost comparison before choosing to tune |
@@ -89,7 +115,7 @@ and [current model pricing](https://tinker-docs.thinkingmachines.ai/tinker/model
 | --- | --- | --- |
 | [Interlock platform](https://getinterlock.ai/platform) | Data, training experiments, comparisons and production improvement | Reuse the underlying engines; prove gains per workflow with independent evals |
 | [Latent docs](https://runlatent.ai/docs/) | Quality scores, calibration and actions on risky answers | Completed-response scoring first; hidden-state research only for accessible self-hosted models |
-| [Munito enterprise](https://munito.ai/enterprise) | Private inference and customer-infrastructure options | Customer-VPC deployment is P0; disconnected operations follow later |
+| [Munito enterprise](https://munito.ai/enterprise) | Private inference and customer-infrastructure options | Customer-VPC deployment is an optional P1 service; disconnected operations follow later |
 | [Munito privacy](https://docs.munito.ai/data-privacy) | Explicit retention boundaries | No raw inference capture by default; customer-owned learning requires separate opt-in |
 | [YC RFS](https://www.ycombinator.com/rfs) | Evals, expertise, feedback and portability across model generations | Keep model weights, data, graders, context and workflow configuration usable without Faraday |
 

@@ -58,6 +58,51 @@ to policy-training loop. Measure engineering effort and full cost per successful
 against the customer's strongest eligible existing setup. This is a product focus,
 not a claim that these APIs or Harbor alone create a competitive advantage.
 
+Per Datta, Compute build chat, 10 December 2026: "want to make sure this is seamless
+for people." The managed release must pass the same customer journey in Studio and
+through the API, with no operator intervention during the run:
+
+1. Upload approved examples, see validation errors beside the affected records, and
+   keep a saved draft when data or compute is not ready.
+2. Review the model, method, evaluation gate and maximum spend before starting. Keep
+   GPU selection, AWS identities, storage and network setup behind the service.
+3. Resume the same submission after a reload, expired sign-in or interrupted response.
+   Recover its run ID before allowing another paid job. Never replay an uncertain
+   write with a new identity or charge twice for a retry.
+4. Show real stages, optimizer metrics and held-out results. Capacity delays and
+   training failures must preserve the customer's inputs and give one next action.
+5. Use the evaluated model through one Faraday endpoint, download its weights, and
+   stop it with confirmed resource cleanup and visible unreconciled charges.
+
+These are release criteria, not current delivery claims. In particular, browser
+reload recovery, the production AWS managed lifecycle and stable model aliases still
+need qualification. Optional customer-VPC installation follows this standard path.
+
+Datta's further direction on 10 December 2026 is to abstract the setup and make the
+service cheaper than River. The default should ask for approved data, a task and a
+budget; Faraday recommends a compatible model and training recipe. Model choice,
+LoRA rank, cloud placement and advanced recipes remain available without being
+required setup steps. Recommendations must preserve permitted uses and feedback
+provenance; synthetic preferences cannot silently become human-feedback RLHF.
+
+Lower cost is an acceptance target, not a published price advantage. Prioritize
+small models that pass the task's quality gate, efficient LoRA training, bounded
+retries, and serving that does not require an idle dedicated GPU per customer.
+Shared adapter serving needs tenant isolation, and scaling idle capacity to zero
+needs measured restart latency. Neither capability is established by a single-GPU
+pilot. Compare complete lifecycle cost at the same quality and latency targets,
+including sampling, evaluation, storage, startup, idle time, failures and service
+overhead. Same-model efficiency and different-model task economics are separate
+comparisons. Do not convert one tiny smoke test into a per-token price claim.
+
+River's current public documentation distinguishes token-billed cloud work from
+dedicated GPU-time deployments. It already abstracts GPU placement and supports
+downloadable trained weights, so those features alone are not differentiation.
+Capture current account rates and usage receipts before a paid comparison; public
+prices are marked as preview rates. See [pricing](https://river.ai/pricing),
+[model access](https://docs.river.ai/guides/models/) and
+[deployments](https://docs.river.ai/guides/deployments/).
+
 See [managed API examples](managed-runs.md), [trace capture](trace-sdk.md) and
 [Harbor integration](harbor.md) for the concrete contracts and current limits.
 
@@ -94,8 +139,11 @@ licenses. Neither data services nor the VPC option should be required to export 
 
 This is the required product direction, not a claim that managed post-training is live. The current
 code has API ingestion, trace review, recorded-path environments, budgeted comparisons, resumable
-SFT/RL drafts, TRL/PEFT adapters, exports, inference routing and Kubernetes plans. Tiny local CPU
-training checks are distinct from qualified managed GPU operation. The [Harbor adapter](harbor.md)
+SFT/RL drafts, TRL/PEFT adapters, exports, inference routing and Kubernetes plans. A bounded,
+synthetic AWS pilot has now run LoRA SFT, reward-model training and GRPO on an NVIDIA L4,
+with two CUDA optimizer steps per stage and verified weight exports. These are runtime checks,
+not evidence of task quality, human-feedback RLHF or a production self-service journey.
+The [Harbor adapter](harbor.md)
 runs reference checks and model-driven comparisons through the existing API/CLI and Studio
 workflow. The operator image includes and enables the pinned runtime; source installs must
 enable it explicitly. It preserves request/budget/trace controls. Container qualification uses

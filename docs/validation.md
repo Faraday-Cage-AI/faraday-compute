@@ -1,5 +1,65 @@
 # Validation boundaries
 
+## December 10, 2026: AWS GPU qualification (Pacific)
+
+The bounded synthetic pilot used SageMaker in `us-east-1` with native network
+isolation and on-demand GPU compute. Its ordered instance preferences selected
+one `ml.g6.xlarge`, reporting an NVIDIA L4 and CUDA 13.0. EC2 G/VT quota remained
+zero; this used the separate SageMaker quota. No Capacity Block was purchased.
+
+- Qwen3-0.6B LoRA SFT, reward-model training and GRPO each completed two optimizer
+  steps. Device callbacks recorded CUDA for all six steps. Losses were finite,
+  each exported adapter had changed LoRA weights, and artifact hashes verified.
+- The successful job reported 195 billable seconds: estimated compute USD
+  0.061046 at the verified USD 1.127/hour rate. Including three failed GPU
+  attempts, recorded GPU training compute is estimated at USD 0.211419.
+  Capacity-wait attempts stopped before training have no returned billable-time
+  field; that absence is not an invoice-confirmed zero charge.
+- A 960,618,063-byte owned-model archive was downloaded and hashed locally. It
+  includes the merged SFT model, SFT and RL adapters, and qualification receipts.
+  The private S3 pilot copy has seven-day retention; local retention is separate.
+- Training had no AWS credentials inside its isolated container. Public,
+  metadata and pod-identity TCP probes were denied. Model and data files were
+  staged before execution; optional online Hub kernels were disabled.
+- GPU qualification exposed missing offline-kernel configuration and a missing
+  native compiler. PRs #82 and #83 fixed them. Compiler validation includes a
+  real native extension built and loaded as UID 10000 without networking;
+  the separate SageMaker pilot adapter itself ran as root. Production GPU
+  execution under the restricted worker security context remains unqualified.
+- PR #81 stops Kubernetes model work if startup probes can reach public or AWS
+  metadata destinations. Initialized, pinned CPU nodes passed the bounded
+  network checks, but a fresh-node race remains an automatic-scheduling blocker.
+  SageMaker isolation does not qualify the EKS pool.
+- After two L4 hosting capacity failures, one A10G (`ml.g5.xlarge`) served the
+  verified SFT artifact. A real request through the local Faraday ASGI API returned
+  HTTP 200 in 2.956 seconds, with 17 input and 7 output tokens. The response
+  identified CUDA and the expected artifact. Unsigned AWS access, unauthenticated
+  Faraday access, repeated request IDs and requests beyond the allowance were denied.
+- AWS Scheduler deleted the endpoint independently. Absence was verified before
+  removing its endpoint configuration, model resource and cleanup role. Both failed
+  endpoints were also removed. Conservative creation-to-verified-absence hosting
+  compute estimates total USD 1.144187, including the failed capacity attempts;
+  these are not reconciled invoices. No GPU endpoint remains from this small-model test.
+
+The [machine-readable GPU record](validation/aws-gpu-pilot-2026-12-10.json) includes
+training, owned-weight download, inference, capacity failures, isolation and cleanup
+evidence. The local API test used the real SageMaker transport and model; it did not
+exercise the deployed production Studio.
+
+This is execution and artifact evidence, not a task-quality or speed benchmark.
+Preferences were synthetic, so the RL result is not human-feedback RLHF. The
+Harbor online rollout-to-policy loop and the production API/Studio managed
+lifecycle remain open. Production Studio is still v62 with managed execution
+disabled; the pilot did not enable it or use customer data. The approved total
+pilot cap is USD 25, with USD 8.65 conservatively allocated across provider,
+infrastructure, CPU and GPU work. Those allocations are holds, not reconciled
+charges; storage, registry and shared infrastructure are accounted separately.
+
+The [River pricing capture](validation/river-pricing-2026-12-10.json) records two
+rendered public preview prices. It is not a same-model comparison to Qwen3-0.6B
+or proof that Faraday is cheaper. Account rates, representative task evaluations,
+complete usage and provider invoices are still needed for that claim.
+
 ## December 7, 2026: provider setup and request previews
 
 - **163 tests passed** locally on Python 3.12, including the optional tiny CPU training stages.

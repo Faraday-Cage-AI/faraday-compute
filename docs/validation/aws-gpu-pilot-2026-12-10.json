@@ -1,0 +1,195 @@
+{
+  "recorded_at": "2026-12-11T07:00:48.548763+00:00",
+  "scope": "Manual synthetic AWS GPU training and local Faraday ASGI API to real IAM-authenticated GPU inference; managed production lifecycle remains unqualified",
+  "gpu": {
+    "name": "NVIDIA L4",
+    "memory_bytes": 23661248512,
+    "torch": "2.14.1+cu130",
+    "cuda": "13.0"
+  },
+  "base_model": "Qwen/Qwen3-0.6B",
+  "base_model_sha256": "aa5d11166aad07d1c5a4b583ae907133dc556df8020965a7f995d48a0fc631ea",
+  "instance": "ml.g6.xlarge",
+  "region": "us-east-1",
+  "runtime_seconds": 45.921,
+  "worker_image_digest": "sha256:dae217b5ca27590b82ef7dfdc268758eb52a91565b1cdf1f68fec656d7e53649",
+  "worker_source_commit": "3a2b8005f5678fea9b4f2b922042674f4b4a0b9c",
+  "worker_merged_main_commit": "c810e12b14a9f7c667aa3b61b8266364069f2d99",
+  "pilot_adapter_only": true,
+  "pilot_container_user": "root",
+  "production_worker_security_context_qualified": false,
+  "fix_prs": [
+    81,
+    82,
+    83
+  ],
+  "training": {
+    "sft": {
+      "method": "sft",
+      "steps": 2,
+      "loss": 12.176194190979004,
+      "nonzero_lora_b_values": 688127,
+      "artifact_sha256": "639ac5315d9a65eeaa2ceb58d078930ab630107bc27db1745838d1d8615c522d",
+      "artifact_state": "requires_evaluation"
+    },
+    "reward": {
+      "method": "reward",
+      "steps": 2,
+      "loss": 0.8200470507144928,
+      "nonzero_lora_b_values": 688071,
+      "artifact_sha256": "bdf069d22359cadb17cb31fe8b9a0085912a512baea059742130b688203daeae",
+      "artifact_state": "requires_evaluation"
+    },
+    "rl": {
+      "method": "grpo",
+      "steps": 2,
+      "loss": 2.5325454771518707e-05,
+      "nonzero_lora_b_values": 688128,
+      "artifact_sha256": "cd0c84c578ae14329fca09ea78cc14758a5eb66dba432a52d217637b4c9a5a4d",
+      "artifact_state": "requires_evaluation"
+    }
+  },
+  "optimizer_devices": [
+    "cuda:0",
+    "cuda:0",
+    "cuda:0",
+    "cuda:0",
+    "cuda:0",
+    "cuda:0"
+  ],
+  "inference": {
+    "instance": "ml.g5.xlarge",
+    "inference_ami": "al2023-ami-sagemaker-inference-gpu-4-1",
+    "provision_timeout_seconds": 600,
+    "local_faraday_api_to_cloud_qualified": true,
+    "local_api_auth_denied_status": 401,
+    "local_api_idempotency_denied_status": 409,
+    "local_api_request_limit_status": 429,
+    "local_api_streaming_denied_before_hold": true,
+    "http_status": 200,
+    "gpu": "NVIDIA A10G",
+    "device": "cuda:0",
+    "artifact_sha256": "639ac5315d9a65eeaa2ceb58d078930ab630107bc27db1745838d1d8615c522d",
+    "unauthenticated": {
+      "status": 403,
+      "code": "MissingAuthenticationTokenException"
+    },
+    "request_limit": {
+      "status": 424,
+      "code": "ModelError",
+      "original_status": 429
+    },
+    "usage": {
+      "prompt_tokens": 17,
+      "completion_tokens": 7,
+      "total_tokens": 24
+    },
+    "finish_reason": "stop",
+    "response_seconds": 2.956,
+    "output_sha256": "9754f60bc26ae4190f7c197eb260217776112a30dd836e2567e83a77bb6f5517"
+  },
+  "hosting_retry_history": [
+    {
+      "instance": "ml.g6.xlarge",
+      "last_status": "Failed",
+      "minutes_until_verified_absence": 34.07,
+      "reason": "Unable to provision requested ML compute capacity due to InsufficientInstanceCapacity error. Please retry using a different ML instance type or after some time. Consider configuring InstancePools in your EndpointConfig with multiple instance types for priority-based fallback to improve capacity availability.",
+      "compute_upper_estimate_usd": 0.63986,
+      "endpoint_absent": true,
+      "delete_during_creation_rejected": true,
+      "hosting_container_logs_observed": false,
+      "invoice_reconciled": false
+    },
+    {
+      "instance": "ml.g6.2xlarge",
+      "last_status": "Failed",
+      "minutes_until_verified_absence": 14.58,
+      "reason": "Unable to provision requested ML compute capacity due to InsufficientInstanceCapacity error. Please retry using a different ML instance type or after some time. Consider configuring InstancePools in your EndpointConfig with multiple instance types for priority-based fallback to improve capacity availability.",
+      "compute_upper_estimate_usd": 0.297002,
+      "endpoint_absent": true,
+      "delete_during_creation_rejected": false,
+      "hosting_container_logs_observed": false,
+      "invoice_reconciled": false
+    }
+  ],
+  "isolation": {
+    "sagemaker_network_isolation": true,
+    "external_metadata_and_pod_identity_tcp_probes_denied": true,
+    "no_aws_credentials_in_training_container": true,
+    "public_bucket_access_blocked": true,
+    "encrypted_artifact_storage": true
+  },
+  "cleanup": {
+    "training_job_terminal": true,
+    "endpoint_absent": true,
+    "endpoint_config_deleted": true,
+    "model_resource_deleted": true,
+    "independent_aws_cleanup_verified_before_hosting": true,
+    "automatic_aws_deletion_observed": true,
+    "scheduled_delete_at": "2026-12-11T06:58:55.211137+00:00",
+    "endpoint_absence_observed_at": "2026-12-11T06:59:22.602020+00:00",
+    "verified_at": "2026-12-11T07:00:20.214836+00:00"
+  },
+  "owned_artifacts": {
+    "bytes": 960618063,
+    "sha256": "659cd8632c6d583904061cb240e9a07346edbeb04dee57c8509b0a9a456d4280",
+    "contains_sft_merged_model_and_lora": true,
+    "contains_rl_lora": true,
+    "artifact_sha256": "639ac5315d9a65eeaa2ceb58d078930ab630107bc27db1745838d1d8615c522d",
+    "download_complete": true,
+    "private_s3_retention_days": 7
+  },
+  "budget": {
+    "pilot_limit_usd": 25,
+    "conservative_holds_usd": 8.65,
+    "remaining_unallocated_usd": 16.35,
+    "gpu_training_compute_estimate_usd": 0.211419,
+    "gpu_hosting_compute_upper_estimate_usd": 1.144187,
+    "failed_gpu_attempts": [
+      {
+        "job": "faraday-gpu-20261211-sft-rl-l4",
+        "status": "Failed",
+        "billable_seconds": 145,
+        "compute_estimate_usd": 0.049219
+      },
+      {
+        "job": "faraday-gpu-20261211-sft-rl-l4-v2",
+        "status": "Failed",
+        "billable_seconds": 149,
+        "compute_estimate_usd": 0.050577
+      },
+      {
+        "job": "faraday-gpu-20261211-sft-rl-l4-v3",
+        "status": "Failed",
+        "billable_seconds": 149,
+        "compute_estimate_usd": 0.050577
+      }
+    ],
+    "capacity_wait_attempts_stopped_before_training": [
+      {
+        "job": "faraday-gpu-20261211-sft-rl",
+        "billable_seconds": null
+      },
+      {
+        "job": "faraday-gpu-20261211-sft-rl-l4-v4",
+        "billable_seconds": null
+      }
+    ],
+    "hourly_gpu_rate_usd": 1.408,
+    "invoice_reconciled": false,
+    "storage_registry_shared_infrastructure_and_prior_provider_costs_separate": true
+  },
+  "customer_data_used": false,
+  "production_studio_version": 62,
+  "production_managed_enabled": false,
+  "not_qualified": [
+    "Task quality or frontier-model advantage",
+    "Production Faraday data-to-training-to-inference API and Studio journey",
+    "Human-feedback RLHF",
+    "Online Harbor rollout-to-policy optimization",
+    "Fresh-node Kubernetes isolation readiness",
+    "Production unprivileged GPU worker security context",
+    "Customer VPC private inference endpoint",
+    "Provider invoice reconciliation"
+  ]
+}

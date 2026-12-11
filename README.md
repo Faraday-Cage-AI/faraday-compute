@@ -30,8 +30,10 @@ Apache 2.0.
 
 **Status: working developer foundation.** The bundled quoting demo uses deterministic fixtures;
 its scores demonstrate plumbing, not model quality or generalization. Local tests cover HTTP
-evaluation, export portability and tiny CPU SFT/DPO/reward/GRPO. Live model comparisons, GPU training and
-customer-cluster rollout remain unverified. [Validation details](docs/validation.md)
+evaluation, export portability and tiny CPU SFT/DPO/reward/GRPO. A synthetic AWS L4 pilot also
+completed LoRA SFT, reward-model training and GRPO with verified weight exports. Representative
+task comparisons, the production self-service lifecycle and customer-cluster rollout remain
+unqualified. [Validation details](docs/validation.md)
 
 ## Build a workflow environment
 
