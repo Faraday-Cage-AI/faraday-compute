@@ -74,7 +74,7 @@ function environmentTable(items) {
 function consoleWorkflowTable() {
   const reports = matchingWorkflowReports();
   return reports.length ? environmentReportList(reports) : consoleEmpty("comparisons", state.environmentReports.length,
-    "Compare models on a saved environment.", "", "evals");
+    "Run your model and frontier baselines on the same tasks.", button("Benchmark models", "console-compare", "", "primary"), "evals");
 }
 
 function consoleEnvironmentSummary() {
@@ -132,11 +132,6 @@ function consoleListAction(action, b) {
     $("#table-filter").focus();
   }
   if (action === "console-compare") {
-    const items = state.environments.items.filter(e => e.source_eligibility?.usable !== false);
-    if (!items.length) { navigate("environments"); return; }
-    if (items.length === 1) { compareEnvironment(items[0].id); return; }
-    showDetail("Choose an environment", "New comparison", `<div class="console-choices">${items.map(e =>
-      button(`<span><strong>${esc(e.name)}</strong><small>${e.counts.dev} development tasks · ${esc(e.evidence_kind)}</small></span>${icon("arrow")}`,
-        "env-compare", `data-id="${esc(e.id)}"`, "console-choice")).join("")}</div>`);
+    startModelComparison(b.dataset?.model || "");
   }
 }

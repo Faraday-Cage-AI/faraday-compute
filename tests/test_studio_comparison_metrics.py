@@ -47,6 +47,10 @@ assert.match(html,/Repeated trials do not increase the number of independent tes
 row.complete=false;row.throughput.complete=false;
 html=comparisonMeasurements(report);assert.ok(!html.includes('1.25'));
 assert.match(html,/Incomplete run/);
+row.request_failures=1;row.completed_cases=1;row.passed=0;
+html=comparisonMeasurements(report);
+assert.match(html,/1 request\(s\) blocked or failed/);
+assert.match(html,/Not measured/);assert.ok(!html.includes('0.0%'));
 assert.match(comparisonMeasurements({summary:[]}),/Finished \/ planned/);
 """
     )

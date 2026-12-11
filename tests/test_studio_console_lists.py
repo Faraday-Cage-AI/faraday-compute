@@ -9,6 +9,11 @@ def run(script):
     source = Path("src/faraday_compute/studio/console-lists.js").read_text()
     environments = Path("src/faraday_compute/studio/environments.js").read_text()
     source += environments[: environments.index("async function inspectEnvironment(")]
+    source += environments[
+        environments.index("function startModelComparison(") : environments.index(
+            "function compareEnvironment("
+        )
+    ]
     source += studio[studio.index("function heading(") : studio.index("function readiness(")]
     source += studio[
         studio.index("function reportTable(") : studio.index("function deploymentPage(")
@@ -21,7 +26,7 @@ const short = v => String(v || '').slice(0,10), icon = () => '', badge = esc, la
 const button = (name,action,attrs='') =>
  `<button data-action="${action}" ${attrs}>${name}</button>`;
 const state = {page:'environments', filter:'', consoleLists:newConsoleLists(),
- environments:{items:[],errors:[]}, environmentReports:[],
+ environments:{items:[],errors:[]}, environmentReports:[], endpoints:[{config:{name:'candidate'}}],
  dataTab:'snapshots', plans:[], reports:[]};
 const artifacts = {snapshots:[], datasets:[]}, art = kind => artifacts[kind];
 let writes=0, renders=0, navigation='', compared='', choices='';
@@ -95,7 +100,8 @@ assert.equal(writes,0);
 
 def test_new_comparison_only_opens_review_and_never_uses_a_blocked_source():
     run(r"""
-consoleListAction('console-compare',{});assert.equal(navigation,'environments');
+consoleListAction('console-compare',{});assert.match(choices,/Use sample tasks/);
+assert.equal(writes,0);
 state.environments.items=[environment('blocked','blocked','customer',false),environment('a','ready')];
 consoleListAction('console-compare',{});assert.equal(compared,'a');
 state.environments.items.push(environment('b','second'));

@@ -240,34 +240,53 @@ function environmentLoadTest(spec = {}) {
   return spec.repetitions > 1 || spec.concurrency > 1 || spec.warmup_cases > 0 || spec.seed > 0;
 }
 
-function compareEnvironment(id, previous = {}) {
+function startModelComparison(model = "") {
+  if (model && !state.endpoints.some(e => e.config.name === model))
+    throw new Error("This model is no longer registered. Refresh Models and try again.");
   if (!state.endpoints.length) {
-    notify(
-      "Add an inference endpoint and budget first. Then return to compare models.",
-    );
-    $("#detail-dialog").close();
-    navigate("inference");
+    showDetail("Compare with frontier models", "Evaluations",
+      `<p>Add your model and an OpenAI, Anthropic or Gemini endpoint. Then choose a workflow and review the request budget.</p><div class="button-row">${button("Add a model", "inference-setup", "", "primary")}${button("View models", "page", 'data-id="inference"')}</div>`);
     return;
   }
+  const items = state.environments.items.filter(e => e.source_eligibility?.usable !== false);
+  if (!items.length) {
+    showDetail("Choose evaluation tasks", "New comparison",
+      `<p>Import a workflow or start with the synthetic example.</p><div class="button-row">${button("Use sample tasks", "env-example", "", "primary")}${button("Import workflow", "env-import")}</div>`);
+    return;
+  }
+  const previous = model ? {models: [model]} : {};
+  if (items.length === 1) return compareEnvironment(items[0].id, previous);
+  showDetail("Choose evaluation tasks", "New comparison",
+    `<div class="console-choices">${items.map(e => button(`<span><strong>${esc(e.name)}</strong><small>${esc(e.counts.dev)} development · ${esc(e.counts.test)} held-out · ${esc(e.evidence_kind)}</small></span>${icon("arrow")}`,
+      "env-compare", `data-id="${esc(e.id)}" data-model="${esc(model)}"`, "console-choice")).join("")}</div>`);
+}
+
+function compareEnvironment(id, previous = {}) {
+  if (!state.endpoints.length) {
+    return startModelComparison();
+  }
+  const selected = state.endpoints.filter(e => (previous.models || []).includes(e.config.name));
+  const protocol = previous.protocol || (selected.length && selected.every(e => e.config.tool_calling === "native") ? "native_tools" : "json_actions");
   openForm(
-    "Compare models on this workflow",
-    "Compare your model with frontier models on the same tasks. Review quality, time and cost per passing task.",
+    "Benchmark models",
+    "Same tasks. Pass rate, latency and cost per successful task. No requests until you review the budget.",
     [
       {
         name: "models",
-        label: "Endpoints (up to four)",
+        label: "Your model and baselines (up to four)",
         type: "choices",
         value: previous.models || [],
         options: state.endpoints.map((e) => ({
           value: e.config.name,
-          label: `${e.config.name} · ${e.config.model}`,
+          label: `${e.config.name} · ${e.config.model}${["openai", "anthropic", "gemini"].includes(e.config.provider) ? " · Frontier API" : ""}`,
         })),
       },
       {
         name: "protocol",
         label: "How the model uses tools",
-        value: previous.protocol || "native_tools",
+        value: protocol,
         required: true,
+        advanced: true,
         options: [
           {
             value: "native_tools",
@@ -321,8 +340,15 @@ function compareEnvironment(id, previous = {}) {
       const plan = await post(`/v1/environments/${id}/benchmark-plan`, v);
       showEnvironmentPreview(id, plan);
     },
-    {advancedLabel: "Repeat and load-test", advancedOpen: environmentLoadTest(previous)},
+    {advancedLabel: "Tools, repeats and load test", advancedOpen: environmentLoadTest(previous)},
   );
+  const form = $("#action-form");
+  form.addEventListener("change", event => {
+    if (event.target.name !== "models") return;
+    const names = [...form.querySelectorAll('input[name="models"]:checked')].map(input => input.value);
+    if (state.endpoints.some(e => names.includes(e.config.name) && e.config.tool_calling !== "native"))
+      form.elements.protocol.value = "json_actions";
+  });
 }
 
 function comparisonCaptureSettings(plan) {
@@ -465,7 +491,7 @@ function comparisonMeasurements(r) {
   const throughput = row => row.throughput?.complete ? Number(row.throughput.trials_per_second).toLocaleString(undefined, {maximumFractionDigits: 3}) : row.complete ? "Not measured" : "Incomplete";
   return `<section class="comparison-measurements"><div class="section-title"><h3>Compare results</h3>${metrics.rows.length > 1 && r.id ? button("Compare with baseline", "env-paired-open", `data-id="${esc(r.id)}"`, "text-button") : ""}</div>
     ${load ? `<p class="hint">${esc(r.plan.unique_tasks_per_model)} independent tasks · ${esc(r.plan.spec.repetitions)} repeats · ${esc(r.plan.spec.concurrency)} concurrent · ${esc(r.plan.cases_per_model - r.plan.measured_cases_per_model)} warm-up / model</p>` : ""}
-    <div class="table-wrap"><table><thead><tr><th>Model</th><th>${load ? "Trials" : "Tasks"} passed</th><th>Rollout p50</th><th>Rollout p95</th>${load ? "<th>Trials / s</th>" : ""}<th>Token estimate / pass</th><th>Model cost / pass</th></tr></thead><tbody>${metrics.rows.map(row => `<tr><td><strong>${esc(row.model)}</strong><small>${row.complete ? "Complete" : `${esc(row.completed_cases)} / ${esc(row.planned_cases)} finished`}</small></td><td>${esc(row.passed)} / ${esc(row.planned_cases)}${row.pass_rate === null ? "" : `<small>${(row.pass_rate * 100).toFixed(1)}%</small>`}${row.coverage_gaps ? `<small>${esc(row.coverage_gaps)} outside recorded path</small>` : ""}</td><td>${timing(row, "p50")}</td><td>${timing(row, "p95")}</td>${load ? `<td>${throughput(row)}</td>` : ""}<td><strong>${estimate(row)}</strong><small>Estimate, not a charge</small></td><td><strong>${price(row)}</strong><small>Recorded ${cost(row.model_cost.recorded_charges_usd)} · held ${cost(row.model_cost.held_usd)}</small></td></tr>`).join("")}</tbody></table></div>
+    <div class="table-wrap"><table><thead><tr><th>Model</th><th>${load ? "Trials" : "Tasks"} passed</th><th>Rollout p50</th><th>Rollout p95</th>${load ? "<th>Trials / s</th>" : ""}<th>Token estimate / pass</th><th>Model cost / pass</th></tr></thead><tbody>${metrics.rows.map(row => `<tr><td><strong>${esc(row.model)}</strong><small>${row.request_failures ? `${esc(row.request_failures)} request(s) blocked or failed` : row.complete ? "Complete" : `${esc(row.completed_cases)} / ${esc(row.planned_cases)} finished`}</small></td><td>${row.request_failures && row.completed_cases === row.request_failures ? "Not measured" : `${esc(row.passed)} / ${esc(row.planned_cases)}${row.pass_rate === null ? "" : `<small>${(row.pass_rate * 100).toFixed(1)}%</small>`}`}${row.coverage_gaps ? `<small>${esc(row.coverage_gaps)} outside recorded path</small>` : ""}</td><td>${timing(row, "p50")}</td><td>${timing(row, "p95")}</td>${load ? `<td>${throughput(row)}</td>` : ""}<td><strong>${estimate(row)}</strong><small>Estimate, not a charge</small></td><td><strong>${price(row)}</strong><small>Recorded ${cost(row.model_cost.recorded_charges_usd)} · held ${cost(row.model_cost.held_usd)}</small></td></tr>`).join("")}</tbody></table></div>
     <details class="comparison-method"><summary>What these numbers include</summary><p>Rollout time covers model calls and recorded tool results. It excludes queueing, Harbor verification and live-system work. Percentiles appear only when every planned measured task has a finished timing.</p>
     ${load ? "<p>Each endpoint runs in separate batches at the selected concurrency. Throughput includes batch setup and verification time. Warm-up is excluded from quality, latency and throughput; caches are not cleared or independently verified. Repeated trials do not increase the number of independent test examples.</p>" : ""}
     <p>Token estimates use provider-reported usage and the reviewed rates, including reasoning once. They include failed attempts and warm-up, stay unknown when any usage or needed cache detail is missing, and do not release budget holds. They exclude other operating costs.</p><p>Model cost per pass includes recorded charges for failed tasks too. Warm-up charges also count. It stays unavailable until the run is complete and all request holds and outcomes are resolved. Charges are operator-reviewed, not provider-verified. Training, review, hosting, storage and other operating costs are excluded.</p><p>These are observations from this run, not proof that a model is faster, cheaper or ready for production.</p></details></section>`;
@@ -646,7 +672,8 @@ async function environmentAction(action, b) {
     $("#environment-output").innerHTML =
       `<p class="method-note">${r.checked} reference paths passed. No model called. This checks the recorded tasks and grader, not model quality.</p>`;
   }
-  if (action === "env-compare") compareEnvironment(b.dataset.id);
+  if (action === "env-compare") compareEnvironment(b.dataset.id, b.dataset.model ? {models: [b.dataset.model]} : {});
+  if (action === "env-model-benchmark") startModelComparison(b.dataset.model || "");
   if (action === "env-edit") {
     const preview = state.environmentPreview;
     if (preview && !preview.started)
