@@ -44,6 +44,8 @@ def probe_target(tmp_path):
         def log_message(self, *_args):
             pass
 
+        do_POST = do_GET
+
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -156,10 +158,37 @@ def test_container_and_porter_use_the_standalone_probe():
     command = ["python", "-m", "faraday_compute.health_probe"]
     template = json.loads(Path("deploy/porter/helm-overrides.json").read_text())
     probes = template["faraday-compute-web"]["health"]["overrides"]["probes"]
-    for name in ["readinessProbe", "livenessProbe"]:
-        assert probes[name]["exec"]["command"] == command
+    for name, args in [("readinessProbe", []), ("livenessProbe", ["--live"])]:
+        assert probes[name]["exec"]["command"] == command + args
         assert probes[name]["timeoutSeconds"] == 5
-    assert f"CMD {json.dumps(command)}" in Path("deploy/operator.Dockerfile").read_text()
+    assert (
+        f"CMD {json.dumps(command + ['--live'])}" in Path("deploy/operator.Dockerfile").read_text()
+    )
+
+
+def test_liveness_probe_uses_authenticated_loopback_and_checks_storage(probe_target):
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-S",
+            "-m",
+            "faraday_compute.health_probe",
+            "--live",
+            "--port",
+            str(probe_target.port),
+        ],
+        env=probe_target.environment,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert result.returncode == 0
+    assert probe_target.requests == [("/livez", True)]
+    (probe_target.data / ".restore-in-progress").touch()
+    from faraday_compute.health_probe import check_alive
+
+    with pytest.raises(ValueError, match="restore"):
+        check_alive(Settings(probe_target.data, token=probe_target.token), probe_target.port)
 
 
 def test_existing_host_check_command_keeps_the_same_behavior(probe_target, monkeypatch):
@@ -175,3 +204,42 @@ def test_existing_host_check_command_keeps_the_same_behavior(probe_target, monke
     probe_target.status = 503
     result = CliRunner().invoke(app, ["host", "check", "--port", str(probe_target.port)])
     assert result.exit_code == 1
+
+
+def drain_hook(target):
+    return subprocess.run(
+        [sys.executable, "-S", "-m", "faraday_compute.operator_drain", "--port", str(target.port)],
+        env=target.environment,
+        capture_output=True,
+        text=True,
+        timeout=9,
+    )
+
+
+def test_drain_hook_authenticates_without_dependencies_or_proxy_use(probe_target):
+    probe_target.body = b'{"status":"draining"}'
+    result = drain_hook(probe_target)
+    assert result.returncode == 0 and result.stdout == "draining\n" and result.stderr == ""
+    assert probe_target.requests == [("/v1/operator/drain", True)]
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (401, b"private error"),
+        (503, b"unavailable"),
+        (200, b"not json"),
+        (200, b'{"status":"ok"}'),
+        (200, b"x" * 4097),
+        (302, b"redirect"),
+    ],
+)
+def test_drain_hook_refuses_invalid_responses_without_echoing_or_redirecting(
+    probe_target, status, body
+):
+    probe_target.status, probe_target.body = status, body
+    probe_target.headers = {"Location": f"http://127.0.0.1:{probe_target.port}/redirect-target"}
+    result = drain_hook(probe_target)
+    assert result.returncode == 1 and result.stdout == "" and result.stderr == "drain failed\n"
+    assert probe_target.token not in result.stderr
+    assert probe_target.requests == [("/v1/operator/drain", True)]

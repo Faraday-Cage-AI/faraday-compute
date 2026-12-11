@@ -51,6 +51,16 @@ jobs:
           faraday-compute:check version --client -o json
       - name: Verify authentication, crash recovery and restore
         run: python3 scripts/operator_smoke.py faraday-compute:check
+      - name: Verify long requests drain and forced stops retain budget holds
+        run: |
+          docker volume create faraday-shutdown-check
+          trap 'docker volume rm faraday-shutdown-check' EXIT
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --memory 1g --cpus 1 --pids-limit 128 \
+            --tmpfs /tmp:rw,noexec,nosuid,size=64m,mode=1777 \
+            --mount type=volume,source=faraday-shutdown-check,target=/data \
+            --mount type=bind,source=${{ github.workspace }}/scripts/operator_shutdown_smoke.py,target=/check.py,readonly \
+            --entrypoint python faraday-compute:check /check.py
       - name: Verify Harbor model jobs inside the resource-limited operator image
         run: >-
           docker run --rm --network none --read-only --cap-drop ALL

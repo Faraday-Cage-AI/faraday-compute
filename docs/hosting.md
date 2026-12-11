@@ -49,6 +49,15 @@ reach it. **Do not use `docker compose down -v`**: that deletes the data volume.
 The named volume lives on the host disk; use encrypted EBS for AWS and back it up
 off-host. A container restart does not protect against losing the host volume.
 
+Compose allows 360 seconds for shutdown. On SIGTERM the server stops accepting
+connections and gives in-flight requests up to 200 seconds before worker cleanup.
+For a controlled handover, run `python -m faraday_compute.operator_drain` inside
+the container before stopping it. This authenticated hook rejects new writes
+without reserving budget, fails readiness and leaves liveness responsive. Restart
+clears the drain flag. Interrupted requests with an unknown provider outcome keep
+their holds; never retry automatically on the assumption that disconnection means
+no charge. See the [release and shutdown checks](porter-hosting.md#finish-requests-during-a-release).
+
 Apply remains disabled. No cloud credentials, model API key, Kubernetes context
 or customer data are included in the image. This image does not install `kubectl`;
 adding cluster execution requires a separately reviewed operator image and role.
@@ -120,8 +129,10 @@ Compose's 1 CPU / 1 GiB limits are operator limits, not a cloud billing cap.
 
 For an existing Kubernetes cluster, use one replica, a local block-backed
 ReadWriteOnce volume and a `Recreate` rollout strategy. Mount the whole data root
-at `/data`, set fsGroup 10000, mount the token read-only and use the exec probe
-`faraday host check`. Never run concurrent replicas or place the SQLite volume on
+at `/data`, set fsGroup 10000 and mount the token read-only. Use the exec readiness
+probe `python -m faraday_compute.health_probe`, add `--live` for liveness, and apply
+the pre-stop hook and 360-second termination grace from the Porter template.
+Never run concurrent replicas or place the SQLite volume on
 an object-storage FUSE/NFS mount. Maintain retention on the volume and test its
 restore procedure before customer data is admitted.
 

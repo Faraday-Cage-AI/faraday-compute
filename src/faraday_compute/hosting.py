@@ -17,6 +17,7 @@ import uvicorn
 from .cli_support import handled
 from .config import Settings
 from .health_probe import check_ready, check_storage
+from .operator_drain import REQUEST_GRACE_SECONDS
 
 hosting = typer.Typer(help="Run a single operator on persistent local storage.")
 
@@ -74,7 +75,14 @@ def run(host: str = "0.0.0.0", port: int = 8080):
         from .api import create_app
 
         # Access logs include caller-supplied query strings. Keep them off on the host.
-        uvicorn.run(create_app(settings), host=host, port=port, access_log=False, workers=1)
+        uvicorn.run(
+            create_app(settings),
+            host=host,
+            port=port,
+            access_log=False,
+            workers=1,
+            timeout_graceful_shutdown=REQUEST_GRACE_SECONDS,
+        )
 
 
 @hosting.command("check")

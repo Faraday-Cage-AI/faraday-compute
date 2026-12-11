@@ -22,7 +22,7 @@ services:
     cpus: 1
     mem_limit: 1g
     pids_limit: 128
-    stop_grace_period: 60s
+    stop_grace_period: 360s
     logging:
       driver: json-file
       options: { max-size: 10m, max-file: "3" }

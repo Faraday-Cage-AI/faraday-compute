@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
+from threading import Event
 from typing import Annotated
 
 import yaml
@@ -84,6 +85,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         raise ValueError("Managed compute profile must belong to this workspace")
     managed = ManagedRuns(settings, managed_profile, inference)
     controller = ManagedController(managed)
+    draining = Event()
 
     @asynccontextmanager
     async def lifespan(_):
@@ -109,11 +111,22 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     ):
         try:
-            return authentication.authenticate(request, credentials)
+            principal = authentication.authenticate(request, credentials)
         except HTTPException as exc:
             if authentication.keys is not None:
                 exc.headers = {**(exc.headers or {}), "X-Faraday-Authentication": "company"}
             raise
+        if (
+            draining.is_set()
+            and request.method not in {"GET", "HEAD", "OPTIONS"}
+            and request.url.path != "/v1/operator/drain"
+        ):
+            raise HTTPException(
+                503,
+                "Workspace is restarting. This request was not started. Try again shortly.",
+                headers={"Retry-After": "5", "X-Faraday-Request-Accepted": "false"},
+            )
+        return principal
 
     api = FastAPI(
         title="Faraday Compute",
@@ -203,7 +216,21 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
 
     @api.get("/healthz")
     def health():
+        if draining.is_set():
+            return JSONResponse(status_code=503, content={"status": "draining"})
         return {"status": "ok", "mode": "apply-enabled" if settings.apply_enabled else "plan-only"}
+
+    @api.get("/livez")
+    def live():
+        # Draining is intentional, not a reason for liveness to kill an answer.
+        return {"status": "ok"}
+
+    @api.post("/v1/operator/drain")
+    def drain():
+        # Process-local and one-way. Restarting clears it; durable run/budget state
+        # is untouched. In-flight requests already admitted above can finish.
+        draining.set()
+        return {"status": "draining"}
 
     @api.post("/v1/plans", status_code=201)
     def create(spec: ModelSpec | EvaluationSpec | TrainingSpec):
