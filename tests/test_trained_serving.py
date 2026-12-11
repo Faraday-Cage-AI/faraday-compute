@@ -145,7 +145,7 @@ def test_real_training_export_evaluation_and_inference(
     limits = ServingLimits(
         model="candidate",
         expires_at=int(time.time()) + 300,
-        max_requests=6,
+        max_requests=7,
         max_input_tokens=16,
         max_output_tokens=4,
     )
@@ -223,7 +223,7 @@ def test_real_training_export_evaluation_and_inference(
         )
     )
     with http_server(app) as url:
-        measured = evaluate(
+        truncated = evaluate(
             held_out,
             hashlib.sha256(held_out.read_bytes()).hexdigest(),
             url,
@@ -231,9 +231,21 @@ def test_real_training_export_evaluation_and_inference(
             TOKEN,
             min_score=1,
             max_tokens=1,
+            max_samples=1,
+        )
+        assert not truncated["gate_passed"] and truncated["errors"] == 1
+        assert truncated["tokens"]["completion"] == 1
+        measured = evaluate(
+            held_out,
+            hashlib.sha256(held_out.read_bytes()).hexdigest(),
+            url,
+            "candidate",
+            TOKEN,
+            min_score=1,
+            max_tokens=4,  # Leave room for the learned EOS, not just the answer token.
         )
         assert measured["gate_passed"] and measured["score"] == 1, measured
-        assert measured["total"] == 2 and measured["tokens"]["completion"] == 2
+        assert measured["total"] == 2 and measured["tokens"]["completion"] == 4
         # A completed optimizer must never be mistaken for a passing evaluation.
         rejected = tmp_path / "rejected.jsonl"
         rejected.write_text(
@@ -246,7 +258,7 @@ def test_real_training_export_evaluation_and_inference(
             "candidate",
             TOKEN,
             min_score=1,
-            max_tokens=1,
+            max_tokens=4,
         )
         assert not failed["gate_passed"] and failed["errors"] == 0 and failed["score"] == 0
         service = InferenceService(settings)

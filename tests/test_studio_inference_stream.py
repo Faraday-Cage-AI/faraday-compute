@@ -122,3 +122,60 @@ const api=async(path,opts)=>{
 """,
         chat=True,
     )
+
+
+def test_answer_is_visible_during_slow_accounting_and_failed_reads_block_new_spend():
+    run(
+        r"""
+const endpoint={config:{name:'orders',limits:{max_input_chars:1000,
+ max_concurrency:1,timeout_seconds:2}},enabled:true,credential_configured:true,
+ budget:{enabled:true,can_dispatch:true},requests_remaining:5,pending:0};
+const state={epoch:1,page:'inference',inference:newInferenceState(),endpoints:[endpoint],
+ inferenceRequests:[]};
+state.inference.model='orders';state.inference.stream=false;state.inference.draft='Synthetic task';
+const requireConnection=()=>true,notify=()=>{},refreshTraceData=async()=>{};
+const $=()=>null;
+let writes=0,reads=[],renders=[];
+const render=()=>renders.push({text:state.inference.messages.at(-1)?.content,
+ pending:state.inference.pending,blocked:inferenceBlocked(endpoint)});
+const api=async(path,options)=>{
+ if(path==='/v1/chat/completions') {
+   writes++;
+   return {choices:[{message:{role:'assistant',content:'Completed answer'}}],
+    faraday:{id:options.headers['Idempotency-Key'],status:'completed'}};
+ }
+ return new Promise((resolve,reject)=>reads.push({path,resolve,reject}));
+};
+function finish(batch,remaining=4) {
+ for(const r of batch)r.resolve(r.path.endsWith('/endpoints')?
+  [{...endpoint,requests_remaining:remaining}]:r.path.endsWith('/aliases')?{items:[]}:[]);
+}
+(async()=>{
+ const sent=sendInference({preventDefault(){}});
+ await new Promise(setImmediate);
+ assert.equal(reads.length,3);
+ assert.ok(renders.some(r=>r.text==='Completed answer'&&!r.pending&&
+  /Updating usage/.test(r.blocked)));
+ state.inference.draft='Next task';await sendInference({preventDefault(){}});
+ assert.equal(writes,1);
+ reads[0].reject(Error('PRIVATE-RESPONSE'));finish(reads.slice(1));await sent;
+ assert.equal(state.inference.messages.at(-1).content,'Completed answer');
+ assert.equal(state.inference.error,'');assert.equal(state.inference.interrupted,null);
+ assert.match(inferenceBlocked(endpoint),/Refresh usage/);
+ assert.ok(!state.inference.usageError.includes('PRIVATE'));
+ await sendInference({preventDefault(){}});assert.equal(writes,1);
+ reads=[];const recover=refreshInference();finish(reads);await recover;
+ assert.equal(inferenceBlocked(endpoint),'');assert.equal(state.inference.draft,'Next task');
+ // Newer reads win, even when the old response arrives last.
+ reads=[];const old=refreshInference(),oldReads=reads;
+ reads=[];const latest=refreshInference();finish(reads,3);await latest;
+ finish(oldReads,5);await old;assert.equal(state.endpoints[0].requests_remaining,3);
+ // A late read from a disconnected workspace cannot restore its private state.
+ reads=[];const disconnected=refreshInference();state.epoch++;
+ state.inference=newInferenceState();state.endpoints=[];finish(reads);await disconnected;
+ assert.deepEqual(state.endpoints,[]);assert.equal(state.inference.usageError,'');
+ assert.equal(writes,1);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""",
+        chat=True,
+    )

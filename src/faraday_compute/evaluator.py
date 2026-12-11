@@ -70,6 +70,29 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError("Inference endpoint redirects are disabled")
 
 
+def completed_answer(result: dict) -> str:
+    """Accept one finished text answer, never a partial answer or unfinished tool turn."""
+    choices = result.get("choices")
+    if not isinstance(choices, list) or len(choices) != 1:
+        raise ValueError("Expected one completion")
+    choice = choices[0]
+    if not isinstance(choice, dict) or choice.get("finish_reason") != "stop":
+        raise ValueError("Completion did not finish normally")
+    message = choice.get("message")
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        raise ValueError("Expected an assistant completion")
+    if (
+        message.get("tool_calls") not in (None, [])
+        or message.get("function_call") is not None
+        or message.get("refusal") not in (None, "")
+    ):
+        raise ValueError("Expected a completed text answer")
+    answer = message.get("content")
+    if not isinstance(answer, str) or not answer.strip():
+        raise ValueError("Expected a nonempty text completion")
+    return answer
+
+
 def evaluate(
     dataset: Path,
     dataset_sha256: str,
@@ -121,17 +144,23 @@ def evaluate(
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise ValueError("Response exceeds limit")
             result = json.loads(raw)
-            answer = result["choices"][0]["message"]["content"]
-            if not isinstance(answer, str):
-                raise ValueError("Expected a text completion")
-            usage = result.get("usage") or {}
+            if not isinstance(result, dict):
+                raise ValueError("Expected a completion response")
+            usage = result.get("usage")
+            if usage is None:
+                usage = {}
+            if not isinstance(usage, dict):
+                raise ValueError("Invalid token usage")
             prompt = usage.get("prompt_tokens", 0)
             completion = usage.get("completion_tokens", 0)
             if any(type(n) is not int or n < 0 for n in (prompt, completion)):
                 raise ValueError("Invalid token usage")
-            passed += int(score_answer(answer, case["expected"], metric))
+            # A rejected/truncated reply can still consume tokens. Keep valid usage
+            # even when the completion below cannot qualify for the release gate.
             prompt_tokens += prompt
             completion_tokens += completion
+            answer = completed_answer(result)
+            passed += int(score_answer(answer, case["expected"], metric))
         except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError):
             errors += 1
         finally:

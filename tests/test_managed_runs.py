@@ -353,7 +353,7 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(
                 "batch_size": 4,
                 "gradient_accumulation_steps": 1,
             },
-            evaluation={"max_samples": 4, "max_tokens": 1, "min_score": 1},
+            evaluation={"max_samples": 4, "max_tokens": 4, "min_score": 1},
             training_timeout_seconds=120,
             serving_seconds=120,
         ).model_dump(mode="json")

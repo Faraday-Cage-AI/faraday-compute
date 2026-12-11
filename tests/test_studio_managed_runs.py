@@ -235,7 +235,7 @@ let renders=0;const render=()=>{renders++;stopManagedPolling();};
  assert.match(html,/data-action="training-draft-new"/);
  assert.doesNotMatch(html,/data-action="managed-new"/);
  assert.match(html,/Compute not connected/);
- assert.ok(html.indexOf('No training runs yet')<html.indexOf('Compute not connected'));
+ assert.ok(html.indexOf('Compute not connected')<html.indexOf('No training runs yet'));
  assert.match(html,/Drafts <span class="tab-count">1/);
  state.filter='old-run-name';state.managed.filter='active';state.managed.model='tiny';
  await managedRunAction('managed-tab',{dataset:{value:'drafts'}});
