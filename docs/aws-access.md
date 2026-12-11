@@ -97,3 +97,68 @@ Before a real smoke test, record the authorized AWS account, region, model, synt
 request/output ceiling and small spending limit. Check identity and readiness first. Observe the
 runtime route, effective invocation permission, returned usage and provider billing. An actual
 private VPC/EKS install, GPU training run, rollback and restore remain separate qualification work.
+
+## Hosted execution without repeated sign-in
+
+Per Datta, Compute build chat, 11 December 2026: ordinary training and inference
+must run without asking the customer for repeated AWS MFA codes. Keep the human
+administrator's MFA for account changes. Use a dedicated workload identity for
+the service, with automatically refreshed temporary credentials.
+
+For an existing EKS cluster with the Pod Identity agent:
+
+1. Generate the endpoint's access plan and review the exact model, account,
+   permitted routing regions and network destination. Keep provisioning privileges
+   out of the inference role.
+2. Create a dedicated role trusted by `pods.eks.amazonaws.com` for
+   `sts:AssumeRole` and `sts:TagSession`. Constrain its request tags to the exact
+   cluster ARN, namespace and service account. Attach only the reviewed runtime
+   and readiness policies, after checking existing effective permissions.
+3. Associate that role with the operator's service account. Give model workers
+   their own identity; they must not inherit the operator's AWS credentials.
+4. Permit the operator to reach the Pod Identity agent at
+   `169.254.170.23:80`, regional STS, the provider control plane and its runtime.
+   Keep node metadata at `169.254.169.254` inaccessible. Preserve the operator's
+   private ingress, existing storage and authentication configuration.
+5. Redeploy the operator through its deployment manager so EKS injects the
+   credential provider configuration. Leave `aws.profile` unset in hosted
+   endpoint configuration. Do not copy local SSO caches or static keys into it.
+6. Verify the SDK uses `container-role`, STS returns the exact expected role and
+   account, readiness passes, and a bounded synthetic request completes. Repeat
+   after a pod replacement and confirm the budget ledger survives.
+
+EKS supplies the projected token and the SDK refreshes its temporary credentials.
+An association alone does not prove that routing, IAM or the running workload is
+correct. See [AWS's Pod Identity flow](https://docs.aws.amazon.com/eks/latest/userguide/pod-id-how-it-works.html)
+and [role trust requirements](https://docs.aws.amazon.com/eks/latest/userguide/pod-id-role.html).
+
+### Observed in the managed pilot
+
+On 11 December, Studio v66 and its replacement v67 completed one real Claude
+Sonnet 4.6 request each using this role. Both returned the expected synthetic
+answer. Recorded server request times were 1.663 s and 1.404 s; each used 109
+input and 5 output tokens. Their combined token estimate is **$0.0008844**.
+The separate **$0.02 hold** remains until billing reconciliation, and further
+dispatch is blocked. These are two connectivity checks, not a quality benchmark.
+
+The SDK credential refetch path was exercised by expiring the in-memory test
+credential snapshot, then successfully obtaining credentials and checking STS
+again. This was not a six-hour observation of natural expiry. No static keys or
+personal SSO profile were present in the operator. Node metadata TCP access was
+denied before and after replacement. Existing saved workspace data survived.
+
+This pilot uses the regional public AWS service route over TLS, not PrivateLink.
+The trusted operator permits HTTPS to published `AMAZON` IPv4 ranges for
+`us-east-1`, in addition to its existing Cloudflare route. This is **not a
+hostname allowlist** and includes AWS-hosted addresses beyond Bedrock. Its pinned
+range snapshot needs maintenance when AWS changes the feed. Customer-private
+installs should use the explicitly reviewed private route or a qualified egress
+gateway. Model-worker network policies were not broadened.
+
+The [sanitized qualification receipt](validation/workload-identity-2026-12-11.json)
+records the scope and measurements. The role currently authorizes bounded model
+inference, not GPU provisioning. The separately submitted SageMaker pilot jobs
+continue independently of the laptop once accepted, but a fully hosted training
+controller, automatic capacity recovery and customer self-service setup remain
+separate work. Do not describe this as complete managed training or qualified
+online RLHF/Harbor training.
