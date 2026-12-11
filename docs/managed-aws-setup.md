@@ -1,5 +1,54 @@
 # Prepare managed compute on an existing AWS cluster
 
+## GPU pilot route and production boundary
+
+The December 10 synthetic GPU qualification used SageMaker on-demand compute in
+`us-east-1`, independently of the existing EKS cluster. EC2 G/VT quota was zero;
+SageMaker had its own GPU quota. Its ordered instance preferences selected one
+`ml.g6.xlarge` with an NVIDIA L4. No Capacity Block or reserved purchase was used.
+LoRA SFT, reward-model training and GRPO each completed two CUDA optimizer steps.
+
+The training container used SageMaker network isolation, pre-staged model/data
+files and no AWS credentials. CUDA training exposed two image defects: optional
+Hub kernel downloads and a missing native compiler. PRs #82 and #83 fix those;
+the GPU run used the corrected, digest-pinned image. PR #81 separately adds a
+startup isolation tripwire to the Kubernetes managed workers.
+
+This pilot does not implement a production SageMaker backend. The operator's
+managed execution gate remains disabled. Before making this the standard path,
+integrate durable API admission, bounded provisioning and retries, verified
+artifact handoff, independent evaluation, Faraday inference routing, cancellation
+and resource reconciliation. Keep cloud configuration internal to the service.
+Synthetic reward-based RL is not human-feedback RLHF, and the Harbor online
+rollout-to-policy loop remains a separate qualification.
+
+Qualify inference independently from training. The CUDA 13 worker requires the
+explicit `al2023-ami-sagemaker-inference-gpu-4-1` inference AMI; AWS documents a
+CUDA 12.2 default for the G6 inference family. Pin the compatible AMI in each
+`ProductionVariant` instead of inferring driver compatibility from the training
+job. See [AWS's driver matrix](https://docs.aws.amazon.com/sagemaker/latest/dg/inference-gpu-drivers.html).
+
+Bound capacity provisioning separately from model download, container startup
+and the serving lease. The pilot's first endpoint failed with insufficient
+instance capacity after about 31 minutes. AWS rejected `DeleteEndpoint` while it
+was still `Creating`; the fallback therefore needed durable cleanup and cost
+accounting. The corrected attempt explicitly sets
+`VariantInstanceProvisionTimeoutInSeconds: 600`, a 600-second model download
+timeout and a 300-second startup health timeout. These are separate phases, not
+one total billing cap. See the [production variant contract](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_ProductionVariant.html).
+
+An independent deletion schedule must tolerate a non-cancellable creation state
+and retain enough budget for its retries. Verify resource absence before
+releasing a compute hold or removing that schedule. Keep all failed and uncertain
+attempts in the run record. Never tell customers that an application timeout or
+expired serving lease has already stopped cloud charges.
+
+The Kubernetes setup below is still an operator workflow. A successful isolated
+SageMaker job does not qualify the EKS pool's fresh-node isolation or automatic
+scale-from-zero behavior.
+
+## Existing Kubernetes backend
+
 Customers use **Training → New run** with data, model, method and budget. These
 commands are for the platform operator. They do not create a cluster, EFS access
 point, GPU pool, model download or training run, and they do not enable execution.
