@@ -10,6 +10,7 @@ def run(script):
     source += Path("src/faraday_compute/studio/inference-stream.js").read_text()
     source += Path("src/faraday_compute/studio/trace-live.js").read_text()
     source += Path("src/faraday_compute/studio/managed-runs.js").read_text()
+    source += Path("src/faraday_compute/studio/training-records.js").read_text()
     source += Path("src/faraday_compute/studio/console-lists.js").read_text()
     source += Path("src/faraday_compute/studio/model-inventory.js").read_text()
     traces = Path("src/faraday_compute/studio/traces.js").read_text()
@@ -32,7 +33,7 @@ def run(script):
     prelude = r"""
 const assert=require('node:assert/strict');
 const state={epoch:0,token:'',session:null,sessionIssue:'',connectionIssue:'',checkingSession:true,
- workspace:null,schemas:{},traceRetention:null,managed:newManagedState(),
+ workspace:null,schemas:{},traceRetention:null,managed:newManagedState(),trainingRecords:newTrainingRecords(),
  inference:{controller:{abort(){controllerAborts++;}}}};
 let sessionTimer,submitAction,rendered=0,nextTimer=0,controllerAborts=0;
 let reloads=0,openForm=false;
@@ -59,6 +60,7 @@ const response=(status,body,company=false)=>({status,ok:status>=200&&status<300,
  blob:async()=>{throw Error('PRIVATE-BLOB');}});
 const normal=path=>response(200,path==='/v1/session'?session:
  path==='/openapi.json'?{components:{schemas:{}},paths:{}}:
+ path==='/v1/training-records?limit=100'?{items:[],errors:[],next_cursor:null}:
  path==='/v1/traces'?{items:[],errors:[],next_cursor:null}:
  path==='/v1/trace-credentials'?{items:[],errors:[]}:
  path==='/v1/inference/trace-delivery'?{}:

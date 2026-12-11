@@ -62,6 +62,7 @@ const state = {
   plans: [],
   trainingDrafts: { items: [], errors: [], truncated: false },
   managed: newManagedState(),
+  trainingRecords: newTrainingRecords(),
   modelInventory: newModelInventory(),
   corrections: [],
   capabilities: [],
@@ -363,6 +364,7 @@ function readiness() {
 }
 function overview() {
   const drafts = state.trainingDrafts.items, runs = state.managed.items;
+  const recorded = state.trainingRecords?.items || [];
   const catalog = state.managed.catalog;
   const endpoints = state.endpoints.filter(e => e.enabled);
   const reviews = state.corrections.filter(c => c.status === "pending");
@@ -374,12 +376,13 @@ function overview() {
     : empty("Start your first model", "Add examples, choose a base model and set a budget.",
       button("New draft", "training-draft-new", "", "primary"), "training");
   return heading("Overview", "", button("Add training data", "import", "", "primary")) +
-    `<div class="stats">${stat("Datasets", art("datasets").length, `${state.environments.items.length} workflow ${state.environments.items.length === 1 ? "environment" : "environments"}`, "data")}${stat("Training runs", state.managed.error ? "—" : runs.length, `${drafts.length} saved ${drafts.length === 1 ? "draft" : "drafts"}`, "training")}${stat("Evaluations", reports, "Saved comparison reports", "evals")}${stat("Inference", endpoints.length, "Enabled endpoints · checked on request", "inference")}</div>` +
+    `<div class="stats">${stat("Datasets", art("datasets").length, `${state.environments.items.length} workflow ${state.environments.items.length === 1 ? "environment" : "environments"}`, "data")}${stat("Training runs", state.managed.error ? "—" : runs.length, `${recorded.length} recorded · ${drafts.length} saved ${drafts.length === 1 ? "draft" : "drafts"}`, "training")}${stat("Evaluations", reports, "Saved comparison reports", "evals")}${stat("Inference", endpoints.length, "Enabled endpoints · checked on request", "inference")}</div>` +
     `<div class="quick-actions">${[
       ["data", "Prepare data", "Import examples or reviewed work", "page", 'data-id="data"'],
       ["training", "Train a model", "Resume a draft or start a run", "page", 'data-id="training"'],
       ["inference", "Try inference", "Send a prompt or use the API", "page", 'data-id="inference"'],
     ].map(([i, t, d, a, attr]) => `<button class="quick-action" data-action="${a}" ${attr}><span>${icon(i)}</span><span><strong>${t}</strong><small>${d}</small></span><span class="arrow">${icon("arrow")}</span></button>`).join("")}</div>` +
+    (recorded.length ? panel("Recorded cloud training", recordedTrainingTable(recorded.slice(0, 5)), button("View recorded runs", "recorded-browse", "", "text-button")) : "") +
     `<div class="two-col"><div>${panel(runs.length ? "Training runs" : drafts.length ? "Continue a draft" : "Training", recent, '<button class="text-button" data-page="training">View training</button>')}</div><div>${panel("Workspace status", `<div class="panel-body"><dl class="status-list"><div><dt>Managed training</dt><dd>${badge(trainingStatus, !state.managed.error && catalog?.available && catalog.execution !== "local-qualification" ? "good" : "")}</dd></div><div><dt>Inference</dt><dd>${badge(`${endpoints.length} enabled`)}</dd></div><div><dt>Pending reviews</dt><dd>${reviews.length}</dd></div></dl>${!catalog?.available || state.managed.error ? `<p class="hint">${esc(state.managed.error || catalog?.reason || "Training readiness has not been checked.")}</p>` : ""}<div class="button-row">${button("Training setup", "page", 'data-id="deployment"', "text-button")}${button("Reviews", "page", 'data-id="reviews"', "text-button")}</div></div>`)}${panel("Evaluate before release", `<div class="panel-body"><p class="hint">Compare task completion, latency and cost on the same held-out examples.</p>${button("Compare models", "page", 'data-id="evals"', "text-button")}</div>`)}</div></div>`;
 }
 function dataPage() { return consoleDataPage(); }
@@ -586,6 +589,7 @@ async function refresh() {
     plans,
     trainingDrafts,
     managed,
+    trainingRecords,
     corrections,
     capabilities,
     reports,
@@ -609,6 +613,7 @@ async function refresh() {
     api("/v1/plans"),
     api("/v1/training-drafts"),
     readManagedState().catch(() => ({error: "Training runs could not be loaded. Showing the last saved state."})),
+    readTrainingRecords(),
     api("/v1/learning/corrections"),
     api("/v1/learning/capabilities"),
     api("/v1/learning/reports"),
@@ -648,6 +653,7 @@ async function refresh() {
     workspace,
     plans,
     trainingDrafts,
+    trainingRecords,
     corrections,
     capabilities,
     reports,
@@ -2546,6 +2552,8 @@ document.addEventListener("click", async (event) => {
       return await trainingDraftAction(action, b);
     if (action.startsWith("owned-"))
       return await modelInventoryAction(action, b);
+    if (action.startsWith("recorded-"))
+      return await recordedTrainingAction(action, b);
     if (action.startsWith("managed-"))
       return await managedRunAction(action, b);
     if (action === "import") {
@@ -2747,6 +2755,7 @@ function disconnect(announce = true) {
     plans: [],
     trainingDrafts: { items: [], errors: [], truncated: false },
     managed: newManagedState(),
+    trainingRecords: newTrainingRecords(),
     modelInventory: newModelInventory(),
     corrections: [],
     capabilities: [],

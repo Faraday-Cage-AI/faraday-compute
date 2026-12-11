@@ -7,6 +7,7 @@ from pathlib import Path
 def run(script):
     folder = Path("src/faraday_compute/studio")
     source = (folder / "managed-runs.js").read_text()
+    source += (folder / "training-records.js").read_text()
     source += (folder / "managed-metrics.js").read_text()
     source += (folder / "managed-run-form.js").read_text()
     source += (folder / "model-inventory.js").read_text()
@@ -14,7 +15,8 @@ def run(script):
     prelude = r"""
 const assert=require('node:assert/strict');
 const crypto=require('node:crypto').webcrypto;
-const state={epoch:1,workspace:{},page:'training',managed:newManagedState(),selected:null};
+const state={epoch:1,workspace:{},page:'training',managed:newManagedState(),
+ trainingRecords:newTrainingRecords(),selected:null};
 const elements={},$=s=>elements[s]||={innerHTML:'',textContent:'',open:false,dataset:{},
  focus(){this.focused=true;}};
 const document={hidden:false,addEventListener(){},querySelectorAll:()=>[],querySelector:()=>null};
