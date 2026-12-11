@@ -1,0 +1,25 @@
+{
+  "name": "owned-model-review",
+  "provider": "custom",
+  "model": "owned-model",
+  "model_revision": "replace-with-the-exported-artifact-sha256",
+  "data_policy_ref": "Synthetic qualification only; review before customer use",
+  "aws": {
+    "service": "sagemaker",
+    "region": "us-east-1",
+    "account_id": "123456789012",
+    "deployment": {
+      "endpoint_name": "owned-model-endpoint",
+      "endpoint_config_name": "owned-model-config",
+      "model_name": "owned-model-resource",
+      "deployment_sha256": null
+    }
+  },
+  "limits": {
+    "max_requests": 1,
+    "max_concurrency": 1,
+    "max_input_chars": 1000,
+    "max_output_tokens": 64,
+    "timeout_seconds": 60
+  }
+}

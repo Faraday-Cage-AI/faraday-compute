@@ -283,6 +283,12 @@ class InferenceService:
         request, alias = self.route_request(request)
         profile = self.endpoint(request.model)
         endpoint = InferenceEndpoint.model_validate(profile["config"])
+        if request.stream and endpoint.aws and endpoint.aws.service == "sagemaker":
+            raise InferenceError(
+                422,
+                "This hosted model supports complete replies. Set stream=false.",
+                code="streaming_unavailable",
+            )
         length = request.input_characters()
         if request.tools and endpoint.tool_calling != "native":
             raise InferenceError(
