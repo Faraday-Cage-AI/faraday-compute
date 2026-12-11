@@ -1,0 +1,101 @@
+{
+  "verified_at": "2026-12-11T17:19:55.162509+00:00",
+  "evidence_kind": "real hosted AWS requests with synthetic inputs",
+  "customer_data_used": false,
+  "studio_revisions": [
+    "v66",
+    "v67"
+  ],
+  "identity": {
+    "provider": "EKS Pod Identity",
+    "credential_method": "container-role",
+    "expected_role_and_account_verified": true,
+    "credential_refetch_exercised": true,
+    "natural_expiry_observed": false,
+    "pod_replacement_verified": true,
+    "static_keys_used": false,
+    "personal_profile_used": false,
+    "node_metadata_tcp_denied": true
+  },
+  "permissions": {
+    "runtime": "exact Claude Sonnet 4.6 US inference profile and its destination model ARNs",
+    "destination_regions": [
+      "us-east-1",
+      "us-east-2",
+      "us-west-2"
+    ],
+    "trust": "exact cluster, namespace and service account request tags",
+    "gpu_provisioning_granted": false,
+    "worker_identity_changed": false
+  },
+  "network": {
+    "aws_feed_created_at": "2026-12-11-13-37-05",
+    "aws_feed_sha256": "8d5de75cc66cca93a06f258e2024050275e178d91a3774b1146200d669811500",
+    "region": "us-east-1",
+    "prefix_count": 525,
+    "purpose": "Trusted operator AWS HTTPS and scoped Pod Identity credential agent only",
+    "not_a_hostname_allowlist": true,
+    "worker_policies_changed": false,
+    "new_paid_resources": false,
+    "all_existing_settings_preserved": true,
+    "private_link_used": false,
+    "scope": "trusted operator only",
+    "maintenance_required": "Refresh published AWS ranges; the snapshot is not a hostname allowlist"
+  },
+  "requests": [
+    {
+      "status": "completed",
+      "expected_answer": "READY",
+      "ui_answer_verified": true,
+      "elapsed_ms": 1662.844,
+      "usage": {
+        "prompt_tokens": 109,
+        "completion_tokens": 5,
+        "total_tokens": 114,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "estimated_token_cost_usd": 0.0004422,
+      "started_at": "2026-12-11T17:18:22.796449+00:00"
+    },
+    {
+      "status": "completed",
+      "expected_answer": "READY",
+      "ui_answer_verified": true,
+      "elapsed_ms": 1403.943,
+      "usage": {
+        "prompt_tokens": 109,
+        "completion_tokens": 5,
+        "total_tokens": 114,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "estimated_token_cost_usd": 0.0004422,
+      "started_at": "2026-12-11T17:21:02.449496+00:00"
+    }
+  ],
+  "budget": {
+    "total_pilot_limit_usd": 35,
+    "nested_frontier_allocation_usd": 0.5,
+    "this_check_hold_usd": 0.02,
+    "successful_token_estimate_usd": 0.0008844,
+    "additional_dispatch_blocked": true,
+    "invoice_reconciled": false,
+    "is_aws_billing_cap": false
+  },
+  "limitations": [
+    "Two smoke requests do not establish quality or a latency distribution.",
+    "Credential refetch was forced in a test process; natural long-lived expiry was not observed.",
+    "Regional public AWS routing is not PrivateLink.",
+    "Model worker cold-start isolation and managed GPU lifecycle remain separately unqualified.",
+    "Training provisioning is not granted to this inference role."
+  ],
+  "source_sha256": {
+    "workload-identity-live.json": "97a761130ec5940ee427c3ae630c5df00058155e35c03246d9b2873475b306f1",
+    "workload-identity-ui-requests.json": "4eae8e695c7ca681d4b8e5a6916b039d173cf8aa487e887339acb39348e587aa",
+    "studio-bedrock-role-applied.json": "cb550036af89079407089e4c753ad7ace77b56beb94db309d04f48b98b3b75b5",
+    "workload-identity-network/review.json": "df19e34b2750b90518ed6816f0e12f9aca0a55e69c289198f64a78fdff9da124"
+  }
+}
