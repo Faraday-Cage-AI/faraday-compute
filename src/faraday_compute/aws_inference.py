@@ -10,7 +10,7 @@ import ssl
 import threading
 import urllib.request
 from contextlib import closing
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import botocore.session
 from botocore.auth import SigV4Auth
@@ -38,6 +38,7 @@ MESSAGES = {
     "policy": "Review the endpoint policy, then register its SHA-256 in a new configuration.",
     "tls": "The runtime TLS connection failed. Check routing and TCP 443 security-group access.",
     "deployment": "The hosted deployment changed or needs review. Check it before sending data.",
+    "profile": "Bedrock routing changed or needs review. Check its destination regions.",
 }
 
 
@@ -165,16 +166,21 @@ class AwsConnection:
         if (
             details.get("modelId") != self.endpoint.model
             or details.get("modelArn") != model_arn
-            or "ON_DEMAND" not in details.get("inferenceTypesSupported", [])
+            or ("INFERENCE_PROFILE" if self.aws.inference_profile else "ON_DEMAND")
+            not in details.get("inferenceTypesSupported", [])
         ):
             raise AwsFailure("unavailable")
+        if self.aws.inference_profile:
+            from .bedrock_converse import profile_access
+
+            return profile_access(self)
         return {
             "status": "available",
             "model_id": self.endpoint.model,
             "model_arn": model_arn,
             "note": (
                 "AWS confirms availability and the exact regional on-demand model. "
-                "Invoke permission and Chat Completions support still need a bounded smoke test."
+                "Invoke permission and API support still need a bounded smoke test."
             ),
         }
 
@@ -265,6 +271,13 @@ class AwsConnection:
 
 
 def aws_request_url(endpoint):
+    if endpoint.aws.service == "bedrock" and endpoint.aws.bedrock_api == "converse":
+        identifier = (
+            endpoint.aws.inference_profile.identifier
+            if endpoint.aws.inference_profile
+            else endpoint.model
+        )
+        return endpoint.base_url + "/model/" + quote(identifier, safe="") + "/converse"
     return endpoint.base_url + (
         "/invocations" if endpoint.aws.service == "sagemaker" else "/chat/completions"
     )
@@ -304,6 +317,13 @@ class AwsCompleter(HTTPCompleter):
         self._openers = threading.local()
         self.address = None
 
+    def __call__(self, target, messages, *, tools=None):
+        if target.aws.service == "bedrock" and target.aws.bedrock_api == "converse":
+            from .bedrock_converse import complete
+
+            return complete(self, target, messages, tools=tools)
+        return super().__call__(target, messages, tools=tools)
+
     def request_url(self, target):
         return aws_request_url(target)
 
@@ -312,7 +332,7 @@ class AwsCompleter(HTTPCompleter):
         connection.identity()
         # Reconfirm the exact destination even when API/CLI callers skip Studio readiness.
         if connection.model_access()["status"] != "available":
-            raise AwsFailure("deployment")
+            raise AwsFailure("profile" if target.aws.inference_profile else "deployment")
         if target.aws.private_route:
             self.address, route = connection.private_route()
             if route["policy_review"] != "matched":
@@ -382,6 +402,10 @@ def access_plan(endpoint):
 
         return sagemaker_access_plan(endpoint)
     aws = endpoint.aws
+    if aws.inference_profile:
+        from .bedrock_converse import profile_access_plan
+
+        return profile_access_plan(endpoint)
     resource = f"arn:aws:bedrock:{aws.region}::foundation-model/{endpoint.model}"
     condition = {"StringEquals": {"aws:RequestedRegion": aws.region}}
     if aws.private_route:

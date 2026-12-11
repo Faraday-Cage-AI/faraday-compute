@@ -103,3 +103,21 @@ const fields=inferenceSetupFields(aws);
 assert.equal(fields.auth_mode,'iam');assert.equal(fields.network_mode,'private');
 assert.equal(fields['aws.private_route.policy_sha256'],'b'.repeat(64));
 """)
+
+
+def test_converse_profile_review_and_edit_preserve_all_destinations():
+    run(r"""
+const profile={identifier:'us.anthropic.claude-sonnet-4-6',
+ destination_regions:['us-east-1','us-east-2','us-west-2'],reviewed_sha256:'c'.repeat(64)};
+const aws={...config,aws:{account_id:'123456789012',region:'us-east-1',
+ bedrock_api:'converse',inference_profile:profile}};
+const fields=inferenceSetupFields(aws);
+assert.equal(fields.aws_routing,'profile');
+assert.equal(fields['aws.bedrock_api'],'converse');
+assert.equal(fields['aws.inference_profile.identifier'],profile.identifier);
+assert.equal(fields['aws.inference_profile.destination_regions'],'us-east-1, us-east-2, us-west-2');
+assert.equal(fields['aws.inference_profile.reviewed_sha256'],'c'.repeat(64));
+const summary=inferenceSetupSummary(aws);
+assert.match(summary,/Processing regions/);
+assert.match(summary,/us-west-2/);
+""")

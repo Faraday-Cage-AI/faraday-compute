@@ -121,7 +121,7 @@ function inferencePlayground() {
     endpoint = inferenceEndpoint(),
     blocked = inferenceBlocked(endpoint);
   const config = endpoint?.config;
-  const supportsStreaming = config?.aws?.service !== "sagemaker";
+  const supportsStreaming = config?.aws?.service !== "sagemaker" && config?.aws?.bedrock_api !== "converse";
   if (!supportsStreaming && !chat.pending) chat.stream = false;
   const selector = `<label class="inference-selector">Model<select id="inference-model" ${chat.pending ? "disabled" : ""}><option value="" ${chat.model ? "disabled" : "selected"}>Choose a model</option>${inferenceModelOptions()}</select></label>`;
   const welcome = `<div class="chat-welcome"><span class="chat-mark">${icon("inference")}</span><h2>${endpoint ? "Try a prompt" : "Connect a model"}</h2>${endpoint ? "" : "<p>Add a Bedrock model or an existing endpoint.</p>"}<div class="button-row">${endpoint ? button("Summarize a work order", "inference-prompt", 'data-prompt="work"') + button("Explain a function", "inference-prompt", 'data-prompt="code"') : button("Add endpoint", "inference-setup", "", "primary") + button("See a sample", "inference-sample")}</div></div>`;
@@ -446,6 +446,47 @@ async function inferenceSetup() {
       hint: "Credentials stay on the host. No AWS secret is entered here.",
     },
     {
+      name: "aws.bedrock_api",
+      label: "Bedrock interface",
+      value: "converse",
+      advanced: true,
+      options: [
+        { value: "converse", label: "Converse · Claude and other supported models" },
+        { value: "chat-completions", label: "Chat Completions · compatible models only" },
+      ],
+    },
+    {
+      name: "aws_routing",
+      label: "Model routing",
+      value: "regional",
+      options: [
+        { value: "regional", label: "One AWS region" },
+        { value: "profile", label: "Reviewed region group" },
+      ],
+      hint: "Some frontier models require a region group. Review every destination before sending data.",
+    },
+    {
+      name: "aws.inference_profile.identifier",
+      label: "Inference profile ID",
+      required: true,
+      placeholder: "us.anthropic.claude-sonnet-4-6",
+    },
+    {
+      name: "aws.inference_profile.destination_regions",
+      label: "Approved destination regions",
+      required: true,
+      placeholder: "us-east-1, us-east-2, us-west-2",
+      hint: "AWS may process requests in any listed region. Changes block new requests.",
+    },
+    {
+      name: "aws.inference_profile.reviewed_sha256",
+      label: "Reviewed routing digest",
+      advanced: true,
+      pattern: "[a-f0-9]{64}",
+      maxLength: 64,
+      hint: "The AWS check provides this digest. Review it before enabling requests.",
+    },
+    {
       name: "aws.account_id",
       label: "AWS account ID",
       required: true,
@@ -725,6 +766,8 @@ async function inferenceSetup() {
         if (key.startsWith("limits.")) setup.limits[key.slice(7)] = value;
         else if (key.startsWith("aws.private_route."))
           ((setup.aws ||= {}).private_route ||= {})[key.slice(18)] = value;
+        else if (key.startsWith("aws.inference_profile."))
+          ((setup.aws ||= {}).inference_profile ||= {})[key.slice(22)] = key.endsWith("destination_regions") ? value.split(",").map(x => x.trim()).filter(Boolean) : value;
         else if (key.startsWith("aws."))
           (setup.aws ||= {})[key.slice(4)] = value;
         else if (key.startsWith("pricing."))
@@ -736,6 +779,7 @@ async function inferenceSetup() {
             "sampling",
             "auth_mode",
             "network_mode",
+            "aws_routing",
             "capture_metadata",
           ].includes(key)
         )
@@ -774,6 +818,11 @@ function updateInferenceFields() {
   reasoning.disabled = !["openai", "gemini", "custom"].includes(provider);
   reasoning.closest("label").hidden = reasoning.disabled;
   const iam = provider === "bedrock" && form.elements.auth_mode.value === "iam";
+  const converse = iam && form.elements.namedItem("aws.bedrock_api").value === "converse";
+  const profile = converse && form.elements.aws_routing.value === "profile";
+  if (converse) form.elements.tool_calling.value = "disabled";
+  form.elements.tool_calling.disabled = frontier || converse;
+  form.elements.tool_calling.closest("label").hidden = frontier || converse;
   const privateRoute = iam && form.elements.network_mode.value === "private";
   for (const name of [
     "trace.project",
@@ -796,15 +845,24 @@ function updateInferenceFields() {
     "auth_mode",
     "aws.account_id",
     "aws.profile",
+    "aws.bedrock_api",
+    "aws_routing",
+    "aws.inference_profile.identifier",
+    "aws.inference_profile.destination_regions",
+    "aws.inference_profile.reviewed_sha256",
     "network_mode",
     "aws.private_route.vpc_id",
     "aws.private_route.endpoint_id",
     "aws.private_route.policy_sha256",
   ]) {
     const field = form.elements.namedItem(name);
-    field.disabled = name.startsWith("aws.private_route.")
+    field.disabled = name.startsWith("aws.inference_profile.")
+      ? !profile
+      : name === "aws_routing"
+        ? !converse
+        : name.startsWith("aws.private_route.")
       ? !privateRoute
-      : ["aws.account_id", "aws.profile", "network_mode"].includes(name)
+      : ["aws.account_id", "aws.profile", "aws.bedrock_api", "network_mode"].includes(name)
         ? !iam
         : name === "api_key_env"
           ? iam

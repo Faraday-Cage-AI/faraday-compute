@@ -379,7 +379,7 @@ function showEnvironmentPreview(id, plan) {
       ["Tool protocol", environmentProtocol(plan.spec.protocol)],
       ["Maximum model requests", plan.maximum_model_requests],
       ["Data origin", esc(plan.evidence_kind)],
-    ])}${workflowRulesPreview(plan)}${environmentContracts(plan)}${comparisonCaptureSettings(plan)}<h3>Data goes to</h3>${destinations.map((e) => `<div class="file-row comparison-destination"><div><strong>${esc(e.config.name)} · ${esc(e.config.model)}</strong><small>${esc(e.config.base_url)}</small><p class="hint">${esc(e.config.data_policy_ref)}</p></div></div>`).join("")}<h3>Budget allowance</h3>${Object.entries(
+    ])}${workflowRulesPreview(plan)}${environmentContracts(plan)}${comparisonCaptureSettings(plan)}<h3>Data goes to</h3>${destinations.map((e) => `<div class="file-row comparison-destination"><div><strong>${esc(e.config.name)} · ${esc(e.config.model)}</strong><small>${esc(e.config.base_url)}</small>${e.config.aws?.inference_profile ? `<small>Processing regions: ${e.config.aws.inference_profile.destination_regions.map(esc).join(", ")}</small>` : ""}<p class="hint">${esc(e.config.data_policy_ref)}</p></div></div>`).join("")}<h3>Budget allowance</h3>${Object.entries(
       plan.budgets,
     )
       .map(
