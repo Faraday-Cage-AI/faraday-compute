@@ -20,6 +20,11 @@ def run(script):
         studio.index("async function api(") : studio.index("function validationField(")
     ]
     source += studio[studio.index("async function refresh()") : studio.index("function navigate(")]
+    inference = Path("src/faraday_compute/studio/inference.js").read_text()
+    source += inference[
+        inference.index("async function refreshInference()") :
+        inference.index("function resetInferenceConversation(")
+    ]
     source += studio[
         studio.index("function disconnect(") : studio.index('$("#connect").addEventListener')
     ]
@@ -326,3 +331,24 @@ environmentReportContent=()=> 'new saved result';
     )
     result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
+
+
+def test_slow_workspace_refresh_cannot_restore_a_pre_request_allowance():
+    run(r"""
+(async()=>{
+ state.session=session;let releaseWorkspace;
+ route=async path=>path==='/v1/data/workspace'?
+  new Promise(resolve=>releaseWorkspace=resolve):
+  path==='/v1/inference/endpoints'?response(200,[{requests_remaining:5}]):normal(path);
+ const stale=refresh();
+ await new Promise(setImmediate);
+ route=async path=>path==='/v1/inference/endpoints'?
+  response(200,[{requests_remaining:4}]):normal(path);
+ await refreshInference();
+ releaseWorkspace(normal('/v1/data/workspace'));await stale;
+ assert.equal(state.endpoints[0].requests_remaining,4);
+ assert.equal(state.inference.usagePending,false);
+ assert.equal(state.inference.usageError,'');
+ assert.ok(calls.every(({options})=>!options.method||options.method==='GET'));
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")

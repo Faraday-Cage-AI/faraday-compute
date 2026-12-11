@@ -118,7 +118,19 @@ footer { padding: 14px 24px; }
 .catalog-card-actions button { justify-content: center; padding: 9px 12px; font-size: 12px; }
 .catalog-card-actions svg { width: 15px; height: 15px; }
 .catalog-footnote { font-size: 11px; color: var(--muted); margin-top: 18px; }
-.playground-actions { display: flex; justify-content: flex-end; margin: -6px 0 14px; }
+.playground-actions { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: -6px 0 14px; }
+.playground-allowance { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--muted); }
+.playground-allowance small { flex-basis: 100%; font-size: 11px; }
+.playground-actions > button { flex-shrink: 0; }
+.inference-layout.chat-focused { grid-template-columns: minmax(0, 1fr); }
+.chat-focused .chat-scroll:has(.chat-welcome) { min-height: 190px; }
+.chat-focused .chat-welcome { min-height: 160px; }
+.chat-focused .inference-selector { flex: 1; }
+.chat-focused .inference-selector select { width: min(100%, 420px); min-width: 0; flex: 1; }
+.playground-settings { margin: 0 0 24px; }
+.playground-settings > summary { cursor: pointer; padding: 14px 0; color: var(--muted); font-size: 13px; }
+.playground-settings > .aws-readiness { margin-top: 0; }
+.playground-settings .endpoint-panel { margin-bottom: 16px; }
 .playground-help { margin-top: 18px; color: var(--muted); font-size: 12px; line-height: 1.7; }
 .playground-help summary { cursor: pointer; }
 .inference-layout { gap: 20px; }

@@ -362,57 +362,25 @@ function readiness() {
   return `<dl class="status-list"><div><dt>Cluster context</dt><dd>${badge(!w ? "unknown" : w.cluster_configured ? "Configured" : "Not configured")}</dd></div><div><dt>Cluster writes</dt><dd>${badge(!w ? "unknown" : w.apply_enabled ? "Enabled" : "Disabled")}</dd></div><div><dt>Network policy</dt><dd>${badge(!w ? "unknown" : w.network_policy_verified ? "Operator attested" : "Not attested")}</dd></div></dl>`;
 }
 function overview() {
-  const pending = state.corrections.filter((c) => c.status === "pending");
-  return (
-    heading(
-      "Overview",
-      "",
-      button("Workflow environments", "page", 'data-id="environments"') +
-        button(`${icon("plus")} Add training data`, "import", "", "primary"),
-    ) +
-    `<div class="stats">${stat("Datasets", art("datasets").length, `${art("snapshots").length} source snapshots`, "data")}${stat("Training plans", plansOf("training").length, `${plansOf("training").filter((p) => p.status === "submitted").length} submitted to cluster`, "training")}${stat("Evaluation plans", plansOf("evaluation").length, `${state.reports.length} saved comparison ${state.reports.length === 1 ? "report" : "reports"}`, "evals")}${stat("Pending reviews", pending.length, `${state.capabilities.filter((c) => c.status === "active").length} active lesson sets`, "reviews")}</div>` +
+  const drafts = state.trainingDrafts.items, runs = state.managed.items;
+  const catalog = state.managed.catalog;
+  const endpoints = state.endpoints.filter(e => e.enabled);
+  const reviews = state.corrections.filter(c => c.status === "pending");
+  const trainingStatus = state.managed.error ? "Check failed" : !catalog ? "Not checked"
+    : !catalog.available ? "Not configured" : catalog.execution === "local-qualification"
+      ? "Local test only" : "Connected";
+  const reports = state.reports.length + state.environmentReports.length;
+  const recent = runs.length ? managedRunTable() : drafts.length ? trainingDraftTable()
+    : empty("Start your first model", "Add examples, choose a base model and set a budget.",
+      button("New draft", "training-draft-new", "", "primary"), "training");
+  return heading("Overview", "", button("Add training data", "import", "", "primary")) +
+    `<div class="stats">${stat("Datasets", art("datasets").length, `${state.environments.items.length} workflow ${state.environments.items.length === 1 ? "environment" : "environments"}`, "data")}${stat("Training runs", runs.length, `${drafts.length} saved ${drafts.length === 1 ? "draft" : "drafts"}`, "training")}${stat("Evaluations", reports, "Saved comparison reports", "evals")}${stat("Inference", endpoints.length, "Enabled endpoints · checked on request", "inference")}</div>` +
     `<div class="quick-actions">${[
-      ["data", "Build a dataset", "Map fields and split examples", "build", ""],
-      [
-        "training",
-        "Create a training plan",
-        "Set a model, dataset and limits",
-        "new-plan",
-        'data-kind="training"',
-      ],
-      [
-        "evals",
-        "Create an evaluation",
-        "Choose a target and threshold",
-        "new-plan",
-        'data-kind="evaluation"',
-      ],
-    ]
-      .map(
-        ([i, t, d, a, attr]) =>
-          `<button class="quick-action" data-action="${a}" ${attr}><span>${icon(i)}</span><span><strong>${t}</strong><small>${d}</small></span><span class="arrow">${icon("arrow")}</span></button>`,
-      )
-      .join("")}</div>` +
-    `<div class="two-col"><div>${panel("Recent plans", planTable(state.plans.slice(0, 7), true), '<button class="text-button" data-page="deployment">View all</button>', state.plans.length)}</div><div>${panel(
-      "Review queue",
-      pending.length
-        ? pending
-            .slice(0, 4)
-            .map(
-              (c) =>
-                `<div class="review-row"><div><button class="row-button" data-action="correction" data-id="${c.id}">${esc(c.content.lesson_key)}</button><small>${esc(c.content.workflow)}</small></div>${badge(c.status)}</div>`,
-            )
-            .join("")
-        : empty(
-            "No pending corrections",
-            "",
-            button("Record correction", "new-correction"),
-            "reviews",
-          ),
-      '<button class="text-button" data-page="reviews">View reviews</button>',
-      pending.length,
-    )}${panel("Deployment", `<div class="panel-body">${readiness()}<p class="inline-note">Configuration only. Open a submitted plan to check live status.</p></div>`, '<button class="text-button" data-page="deployment">Details</button>')}</div></div>`
-  );
+      ["data", "Prepare data", "Import examples or reviewed work", "page", 'data-id="data"'],
+      ["training", "Train a model", "Resume a draft or start a run", "page", 'data-id="training"'],
+      ["inference", "Try inference", "Send a prompt or use the API", "page", 'data-id="inference"'],
+    ].map(([i, t, d, a, attr]) => `<button class="quick-action" data-action="${a}" ${attr}><span>${icon(i)}</span><span><strong>${t}</strong><small>${d}</small></span><span class="arrow">${icon("arrow")}</span></button>`).join("")}</div>` +
+    `<div class="two-col"><div>${panel(runs.length ? "Training runs" : drafts.length ? "Continue a draft" : "Training", recent, '<button class="text-button" data-page="training">View training</button>')}</div><div>${panel("Workspace status", `<div class="panel-body"><dl class="status-list"><div><dt>Managed training</dt><dd>${badge(trainingStatus, catalog?.available && catalog.execution !== "local-qualification" ? "good" : "")}</dd></div><div><dt>Inference</dt><dd>${badge(`${endpoints.length} enabled`)}</dd></div><div><dt>Pending reviews</dt><dd>${reviews.length}</dd></div></dl>${!catalog?.available || state.managed.error ? `<p class="hint">${esc(state.managed.error || catalog?.reason || "Training readiness has not been checked.")}</p>` : ""}<div class="button-row">${button("Training setup", "page", 'data-id="deployment"', "text-button")}${button("Reviews", "page", 'data-id="reviews"', "text-button")}</div></div>`)}${panel("Evaluate before release", `<div class="panel-body"><p class="hint">Compare task completion, latency and cost on the same held-out examples.</p>${button("Compare models", "page", 'data-id="evals"', "text-button")}</div>`)}</div></div>`;
 }
 function dataPage() { return consoleDataPage(); }
 
@@ -608,6 +576,8 @@ function render() {
 }
 async function refresh() {
   const epoch = state.epoch;
+  const inference = state.inference;
+  const inferenceVersion = inference.readVersion = (inference.readVersion || 0) + 1;
   stopTraceWatch();
   const traceRead = beginTraceRead();
   const retention = traceRetentionRequest();
@@ -662,6 +632,10 @@ async function refresh() {
   ]).catch(async (error) => {
     const health = await retention;
     if (epoch === state.epoch) {
+      if (state.inference === inference && inference.readVersion === inferenceVersion) {
+        inference.usagePending = false;
+        inference.usageError = "Usage could not be updated. Refresh usage before sending another request.";
+      }
       if (currentTraceRead(traceRead)) state.traceRetention = health;
       render();
     }
@@ -681,14 +655,18 @@ async function refresh() {
     policies,
     scorecards,
     profiles,
-    endpoints,
-    inferenceRequests,
-    inferenceAliases,
     environments,
     environmentReports,
     environmentWorker,
     updated: Date.now(),
   });
+  // A slower workspace refresh must not replace post-request accounting with
+  // the older allowance it read before a newer inference request completed.
+  if (state.inference === inference && inference.readVersion === inferenceVersion) {
+    Object.assign(state, {endpoints, inferenceRequests, inferenceAliases});
+    inference.usagePending = false;
+    inference.usageError = "";
+  }
   if (schema) {
     state.schemas = schema.components.schemas;
     state.apiPaths = schema.paths;

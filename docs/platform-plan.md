@@ -113,6 +113,38 @@ onboarding, natural credential-expiry soak, human-feedback RLHF and online Harbo
 policy training still require their own qualification. They are not prerequisites
 for offering a clearly scoped managed SFT pilot, but must not be advertised as done.
 
+## Reliability and speed acceptance
+
+Per Datta, Compute build chat, 11 December 2026: reliability and speed are the core
+product requirements. Evaluate the complete journey, including unsuccessful attempts.
+
+- **Correct release decisions:** the text evaluator requires one completed assistant
+  answer with `finish_reason=stop`. Truncation, refusal and unfinished tool calls
+  fail the gate; their valid reported token usage remains counted. Native tool-task
+  success is evaluated by the workflow evaluator, not by accepting a partial text reply.
+- **Responsive, truthful Studio:** show completed replies before secondary accounting
+  reads finish. Block new submissions until usage is refreshed; retain the answer and
+  offer a read-only recovery action if that refresh fails. Older reads cannot restore
+  an outdated allowance. Show saved drafts, managed runs and actual configured endpoints
+  on Overview; a configured endpoint is not proof of availability.
+- **P0 cloud recovery:** complete the managed SageMaker backend and test lost submit
+  responses, controller restart, cancellation during every phase, insufficient capacity,
+  expired credentials and independent cleanup. Every admitted run must have one durable
+  identity and a bounded maximum lifetime. Unknown outcomes keep their cost holds.
+- **P0 operating evidence:** collect request success/error counts, p50/p95/p99 latency,
+  first-token time, queue time, time to the first optimizer step, artifact transfer time,
+  and cleanup delay. Separate provider failures from task-quality failures and browser
+  delay. A short benchmark and a currently healthy pod do not establish an uptime SLO.
+- **P1 availability:** the current operator is a single instance with durable local
+  state. Qualify backup restore, credential expiry and process restart under traffic;
+  design shared state and single-owner dispatch before adding replicas. Replica count
+  alone does not make the current local journal highly available.
+
+Prioritize queueing, image/model loading and artifact transfer before optimizer tuning:
+the recorded 8B run spent only 130.487 seconds in its training program out of 18m22s
+overall. Capacity retries must remain within the approved price and lifetime limits.
+Do not claim a speed or cost advantage over another service without a matched test.
+
 ## Reuse choices
 
 Primary sources checked 2026-12-07. Version and compatibility pins must be checked again when an optional

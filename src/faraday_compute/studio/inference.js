@@ -8,6 +8,9 @@ function newInferenceState() {
     messages: [],
     draft: "",
     pending: false,
+    usagePending: false,
+    usageError: "",
+    readVersion: 0,
     stream: true,
     controller: null,
     partial: null,
@@ -69,6 +72,8 @@ function inferenceBlocked(endpoint) {
   if (endpoint.alias?.blocker) return endpoint.alias.blocker;
   if (state.inference.interrupted && !state.inference.interrupted.reviewed)
     return "Check the interrupted request before starting a new attempt.";
+  if (state.inference.usagePending) return "Updating usage before the next request…";
+  if (state.inference.usageError) return state.inference.usageError;
   if (!endpoint.enabled)
     return "This endpoint is disabled. Ask the operator to enable it.";
   if (endpoint.credential_configured === false)
@@ -126,7 +131,7 @@ function inferencePlayground() {
   const selector = `<label class="inference-selector">Model<select id="inference-model" ${chat.pending ? "disabled" : ""}><option value="" ${chat.model ? "disabled" : "selected"}>Choose a model</option>${inferenceModelOptions()}</select></label>`;
   const welcome = `<div class="chat-welcome"><span class="chat-mark">${icon("inference")}</span><h2>${endpoint ? "Try a prompt" : "Connect a model"}</h2>${endpoint ? "" : "<p>Add a Bedrock model or an existing endpoint.</p>"}<div class="button-row">${endpoint ? button("Summarize a work order", "inference-prompt", 'data-prompt="work"') + button("Explain a function", "inference-prompt", 'data-prompt="code"') : button("Add endpoint", "inference-setup", "", "primary") + button("See a sample", "inference-sample")}</div></div>`;
   const sample = `<div class="sample-note">${badge("Simulated", "purple")} Fixed text preview. No model was called.</div>${inferenceMessage({ role: "user", content: "Summarize this work order: Replace the worn belt on line 2. Parts arrive Friday. Keep the line stopped until maintenance clears it." })}${inferenceMessage({ role: "assistant", content: "Line 2 is stopped pending a belt replacement. Parts arrive Friday. Maintenance must clear the line before it restarts." })}<div class="panel-body">${button("Use an endpoint", "inference-new", "", "primary")}</div>`;
-  const composer = `<form id="inference-form" class="chat-composer"><label for="inference-prompt" class="sr-only">Message</label><textarea id="inference-prompt" name="prompt" rows="3" required maxlength="${config?.limits.max_input_chars || 16000}" placeholder="Write a message…" ${chat.pending || !endpoint ? "disabled" : ""}>${esc(chat.draft)}</textarea><div class="composer-bottom"><span class="hint">${chat.pending ? "No automatic retries" : "⌘ / Ctrl + Enter to send"}</span>${chat.pending && chat.stream ? button("Stop stream", "inference-stop", `type="button" ${chat.stopRequested ? "disabled" : ""}`, "secondary") : `<button class="primary" type="submit" ${chat.pending || blocked ? "disabled" : ""}>${chat.pending ? "Sending…" : `${chat.interrupted?.reviewed ? "Send new request" : "Send"} ${icon("arrow")}`}</button>`}</div>${blocked ? `<p class="hint">${esc(blocked)}</p>` : ""}</form>`;
+  const composer = `<form id="inference-form" class="chat-composer"><label for="inference-prompt" class="sr-only">Message</label><textarea id="inference-prompt" name="prompt" rows="3" required maxlength="${config?.limits.max_input_chars || 16000}" placeholder="Write a message…" ${chat.pending || !endpoint ? "disabled" : ""}>${esc(chat.draft)}</textarea><div class="composer-bottom"><span class="hint">${chat.pending ? "No automatic retries" : "⌘ / Ctrl + Enter to send"}</span>${chat.pending && chat.stream ? button("Stop stream", "inference-stop", `type="button" ${chat.stopRequested ? "disabled" : ""}`, "secondary") : `<button class="primary" type="submit" ${chat.pending || blocked ? "disabled" : ""}>${chat.pending ? "Sending…" : `${chat.interrupted?.reviewed ? "Send new request" : "Send"} ${icon("arrow")}`}</button>`}</div>${blocked ? `<p class="hint" role="status">${esc(blocked)}</p>` : ""}${chat.usageError ? button("Refresh usage", "inference-refresh", `type="button" ${chat.usagePending ? "disabled" : ""}`, "text-button") : ""}</form>`;
   const interrupted = chat.interrupted
     ? `<div class="interrupted-reply">${badge("Partial reply", "warn")}${inferenceMessage({role: "user", content: chat.interrupted.prompt})}${chat.interrupted.content ? inferenceMessage({role: "assistant", content: chat.interrupted.content}) : '<p class="hint">No reply text was received.</p>'}<p class="hint">This attempt did not finish in the browser. Partial text is not included in your next conversation.</p></div>` : "";
   const pending = chat.pending
@@ -141,11 +146,10 @@ function inferencePlayground() {
     .filter((r) => !config || (endpoint.alias ? r.model === chat.model : r.endpoint === config.name))
     .slice(0, 10);
   return (
-    `<div class="playground-actions">${button("Use API", "inference-code")}</div>` +
+    `<div class="playground-actions"><div class="playground-allowance">${endpoint ? `<span>${esc(endpoint.requests_remaining)} requests left</span>${endpoint.budget ? `<span>${budgetMoney(endpoint.budget.available_usd)} available</span><small>${budgetMoney(endpoint.budget.config.reserve_per_request_usd)} held per request</small>` : ""}` : ""}</div>${button("Use API", "inference-code")}</div>` +
     (endpoint?.alias ? `<p class="method-note"><strong>${esc(chat.model)}</strong> → ${esc(config.name)} · Version ${endpoint.alias.revision} ${button("Manage name", "inference-alias-open", `data-name="${esc(chat.model)}"`, "text-button")}</p>` : "") +
-    inferenceBudgetCard(endpoint) +
-    awsReadinessCard(endpoint) +
-    `<div class="inference-layout"><section class="panel chat-panel" aria-label="Conversation"><div class="chat-toolbar">${selector}<label class="inference-mode"><input id="inference-streaming" type="checkbox" ${chat.stream ? "checked" : ""} ${chat.pending || !supportsStreaming ? "disabled" : ""} /> Stream reply</label>${button("New chat", "inference-new", chat.pending ? "disabled" : "", "text-button")}</div><div class="chat-scroll" aria-live="polite" aria-busy="${chat.pending}">${chat.sample ? sample : chat.messages.length ? chat.messages.map(inferenceMessage).join("") : chat.pending || chat.interrupted ? "" : welcome}${interrupted}${pending}</div>${error}${chat.sample ? "" : composer}<p class="chat-privacy">Conversation is sent to the selected endpoint. ${config?.trace?.consent ? `The operator also captures ${esc(config.trace.consent.fields.join(", "))} for ${config.trace.consent.retention_days} ${config.trace.consent.retention_days === 1 ? "day" : "days"} under its configured permission policy.` : "Faraday keeps request metadata; prompts and replies stay in this tab."} Reload or disconnect to clear the tab. The provider’s retention rules still apply.</p></section><aside class="panel endpoint-panel"><div class="panel-head"><h3>${config ? "Endpoint details" : "Start with a model"}</h3></div><div class="panel-body">${controls}</div></aside></div>` +
+    `<div class="inference-layout chat-focused"><section class="panel chat-panel" aria-label="Conversation"><div class="chat-toolbar">${selector}${supportsStreaming ? `<label class="inference-mode"><input id="inference-streaming" type="checkbox" ${chat.stream ? "checked" : ""} ${chat.pending ? "disabled" : ""} /> Stream reply</label>` : ""}${button("New chat", "inference-new", chat.pending ? "disabled" : "", "text-button")}</div><div class="chat-scroll" aria-live="polite" aria-busy="${chat.pending}">${chat.sample ? sample : chat.messages.length ? chat.messages.map(inferenceMessage).join("") : chat.pending || chat.interrupted ? "" : welcome}${interrupted}${pending}</div>${error}${chat.sample ? "" : composer}<p class="chat-privacy">Conversation is sent to the selected endpoint. ${config?.trace?.consent ? `The operator also captures ${esc(config.trace.consent.fields.join(", "))} for ${config.trace.consent.retention_days} ${config.trace.consent.retention_days === 1 ? "day" : "days"} under its configured permission policy.` : "Faraday keeps request metadata; prompts and replies stay in this tab."} Reload or disconnect to clear the tab. The provider’s retention rules still apply.</p></section></div>` +
+    `<details class="playground-settings" ${!endpoint ? "open" : ""}><summary>Connection, budget & limits</summary>${awsReadinessCard(endpoint)}${inferenceBudgetCard(endpoint)}<section class="panel endpoint-panel"><div class="panel-head"><h3>${config ? "Endpoint details" : "Start with a model"}</h3></div><div class="panel-body">${controls}</div></section></details>` +
     panel(
       "Recent requests",
       rows.length
@@ -157,16 +161,26 @@ function inferencePlayground() {
   );
 }
 async function refreshInference() {
-  const epoch = state.epoch;
-  const [endpoints, inferenceRequests, inferenceAliases] = await Promise.all([
-    api("/v1/inference/endpoints"),
-    api("/v1/inference/requests"),
-    api("/v1/inference/aliases"),
-  ]);
-  if (epoch === state.epoch)
+  const epoch = state.epoch, chat = state.inference, version = ++chat.readVersion;
+  const current = () => epoch === state.epoch && chat === state.inference && version === chat.readVersion;
+  chat.usagePending = true;
+  try {
+    const [endpoints, inferenceRequests, inferenceAliases] = await Promise.all([
+      api("/v1/inference/endpoints"),
+      api("/v1/inference/requests"),
+      api("/v1/inference/aliases"),
+    ]);
+    if (!current()) return;
     Object.assign(state, { endpoints, inferenceRequests, inferenceAliases });
-  // Telemetry refresh must not delay or turn a successful model response into an error.
-  refreshTraceData().catch(() => {});
+    chat.usageError = "";
+    // Telemetry is independent of the answer and request accounting.
+    refreshTraceData().catch(() => {});
+  } catch (error) {
+    if (current()) chat.usageError = "Usage could not be updated. Refresh usage before sending another request.";
+    throw error;
+  } finally {
+    if (current()) chat.usagePending = false;
+  }
 }
 function resetInferenceConversation(model = state.inference.model) {
   if (state.inference.pending) return;
@@ -218,6 +232,7 @@ async function sendInference(event) {
     return;
   }
   chat.pending = true;
+  chat.readVersion++; // Ignore metadata reads that began before this request.
   chat.error = "";
   chat.requestId = crypto.randomUUID();
   chat.partial = {content: ""};
@@ -272,12 +287,17 @@ async function sendInference(event) {
       cancelInferencePaint();
       chat.pending = false;
       chat.controller = null;
+      chat.usagePending = true;
+      // Show a completed answer immediately. Accounting reads can take much
+      // longer, but the next billable request stays blocked until they succeed.
+      if (state.page === "inference") {
+        render();
+        const scroll = $(".chat-scroll");
+        if (scroll) scroll.scrollTop = scroll.scrollHeight;
+      }
       try {
         await refreshInference();
-      } catch {
-        chat.error ||=
-          "Response received, but usage could not refresh. Check recent requests before sending again.";
-      }
+      } catch {} // Usage recovery has its own status; never relabel a received answer.
       if (epoch === state.epoch && state.page === "inference") {
         render();
         const scroll = $(".chat-scroll");

@@ -100,11 +100,11 @@ function managedTrainingPage() {
   const drafts = state.managed.tab === "drafts";
   const tabs = `<div class="training-header"><div class="console-tabs" role="group" aria-label="Training views">${button(`Runs <span id="managed-runs-count" class="tab-count">${state.managed.items.length}</span>`, "managed-tab", `data-value="runs" aria-pressed="${!drafts}"`, "")}${button(`Drafts <span class="tab-count">${state.trainingDrafts.items.length}</span>`, "managed-tab", `data-value="drafts" aria-pressed="${drafts}"`, "")}</div><div id="managed-create">${managedCreateButton()}</div></div>`;
   const plans = `<details class="detail-section managed-advanced"><summary>Advanced job plans</summary><div class="button-row">${button("New job plan", "new-job-plan", 'data-kind="training"')}</div>${planTable(plansOf("training"))}<details><summary>Training methods</summary>${trainingMethods()}</details></details>`;
-  if (drafts) return tabs + `<div id="managed-pending">${managedPendingHTML()}</div><div class="run-toolbar">${filterControl("Search drafts")}</div><div class="panel" id="filtered-table">${trainingDraftTable()}</div>` + plans;
-  return tabs + `<div id="managed-pending">${managedPendingHTML()}</div>` +
+  const availability = `<div id="managed-availability">${managedAvailability()}</div>`;
+  if (drafts) return tabs + availability + `<div id="managed-pending">${managedPendingHTML()}</div><div class="run-toolbar">${filterControl("Search drafts")}</div><div class="panel" id="filtered-table">${trainingDraftTable()}</div>` + plans;
+  return tabs + availability + `<div id="managed-pending">${managedPendingHTML()}</div>` +
     `<div class="run-toolbar"><div class="run-status-filter" role="group" aria-label="Run status">${[["all", "All"], ["active", "Active"], ["inactive", "Finished"]].map(([value, label]) => button(label, "managed-filter", `data-value="${value}" aria-pressed="${state.managed.filter === value}"`, "")).join("")}</div><label class="sr-only" for="managed-model-filter">Filter by base model</label><select id="managed-model-filter">${managedModelFilter()}</select>${filterControl("Search runs")}<div class="run-list-meta"><span id="managed-checked">${esc(managedCheckedTime())}</span>${button(icon("refresh"), "managed-refresh", 'aria-label="Refresh training runs" title="Refresh training runs"', "text-button")}</div></div>` +
-    `<div class="panel" id="filtered-table">${managedRunTable()}</div><div class="run-summary" id="managed-list-summary" role="status">${managedListSummary()}</div><p class="hint" id="managed-list-status" role="status"></p>` +
-    `<div id="managed-availability">${managedAvailability()}</div>`;
+    `<div class="panel" id="filtered-table">${managedRunTable()}</div><div class="run-summary" id="managed-list-summary" role="status">${managedListSummary()}</div><p class="hint" id="managed-list-status" role="status"></p>`;
 }
 function upsertManagedRun(run) {
   if (!run || !/^[a-f0-9]{32}$/.test(run.id) || !Number.isInteger(run.revision) ||
