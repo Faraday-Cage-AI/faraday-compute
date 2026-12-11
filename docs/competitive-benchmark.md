@@ -1,9 +1,11 @@
 # Prove lower cost and faster results
 
 Product acceptance plan, 7 December 2026, per Datta's request to beat Fireworks, Baseten and
-Bedrock on speed and cost and compare against Together AI. No competitive results have been
-measured. The current workbench includes bounded endpoint load measurements; whole-workflow
-qualification and invoice reconciliation remain unfinished.
+Bedrock on speed and cost and compare against Together AI. The
+[11 December synthetic pilot](pilot-benchmark-2026-12-11.md) measured a 4B base model,
+its LoRA candidate and Bedrock reference models. The LoRA candidate regressed. This
+does not establish a competitive hosting result: equivalent host configurations,
+representative whole workflows and invoice reconciliation remain unfinished.
 
 ## Compare five candidates on one useful workflow
 
