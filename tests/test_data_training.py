@@ -30,8 +30,11 @@ def test_only_approved_feedback_is_exported_and_never_overwritten(tmp_path):
         prepare_feedback(Path("examples/datasets/feedback.jsonl"), destination)
 
 
-@pytest.mark.parametrize("method", ["sft", "dpo", "reward"])
-def test_real_trl_training_on_tiny_local_model(tmp_path, method):
+@pytest.mark.parametrize(
+    ("method", "chat_template"),
+    [("sft", False), ("sft", True), ("dpo", False), ("reward", False)],
+)
+def test_real_trl_training_on_tiny_local_model(tmp_path, method, chat_template):
     pytest.importorskip("trl")
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
@@ -62,6 +65,10 @@ def test_real_trl_training_on_tiny_local_model(tmp_path, method):
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=raw, pad_token="<pad>", eos_token="<eos>", unk_token="<unk>"
     )
+    if chat_template:
+        tokenizer.chat_template = (
+            "{% for message in messages %}{{ message['content'] }}{% endfor %}"
+        )
     tokenizer.save_pretrained(base)
     GPT2LMHeadModel(
         GPT2Config(

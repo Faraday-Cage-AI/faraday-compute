@@ -4,7 +4,10 @@
 def prompt_tokens(tokenizer, prompt):
     if tokenizer.chat_template:
         return tokenizer.apply_chat_template(
-            [{"role": "user", "content": prompt}], add_generation_prompt=True, tokenize=True
+            [{"role": "user", "content": prompt}],
+            add_generation_prompt=True,
+            tokenize=True,
+            return_dict=False,
         )
     return tokenizer(prompt)["input_ids"]
 
