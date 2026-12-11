@@ -113,7 +113,7 @@ class HTTPCompleter:
         body = self.payload(target, messages, tools)
         data = json.dumps(body).encode()
         request = urllib.request.Request(
-            target.base_url + "/chat/completions",
+            self.request_url(target),
             data=data,
             headers=self.request_headers(target, data),
         )
@@ -174,6 +174,9 @@ class HTTPCompleter:
             ),
             finish_reason=_identifier(response["choices"][0].get("finish_reason")),
         )
+
+    def request_url(self, target):
+        return target.base_url + "/chat/completions"
 
     def request_headers(self, target, data):
         return {

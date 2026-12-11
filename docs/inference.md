@@ -76,10 +76,52 @@ uv run faraday inference requests
 The adapter uses Bedrock's `bedrock-runtime` Chat Completions route with SigV4 when `aws` is configured.
 Existing API-key endpoints remain supported; use [the API-key example](../examples/inference-bedrock.json)
 and supply `AWS_BEARER_TOKEN_BEDROCK` through the host's secret environment. Choose one authentication
-method. There is no automatic region, model, authentication or provider fallback. IAM currently accepts
+method. There is no automatic region, model, authentication or provider fallback. Bedrock IAM accepts
 regional foundation model IDs, not cross-region inference profiles, imported-model ARNs or Converse.
 Faraday's `/v1/models` lists locally registered names; it does not discover Bedrock models.
 [AWS Chat Completions reference](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html).
+
+## Your trained model on SageMaker
+
+An operator can connect an existing, network-isolated SageMaker endpoint to the same Faraday
+`/v1/chat/completions` API, budget ledger and Studio playground. Customers use its Faraday model
+name. They do not supply AWS credentials or choose a GPU for each request.
+
+Copy [the SageMaker example](../examples/inference-sagemaker-iam.json). Set the approved account,
+region, endpoint, endpoint configuration, model resource and artifact revision. The container must
+accept a non-streaming OpenAI chat payload at `/invocations` and return standard choices and usage.
+This is an operator connection to an existing deployment; it does not provision or stop hosting.
+
+1. Register the configuration and run `faraday inference check-aws owned-model-review`.
+   Without a deployment digest, the result reports `review_required` and makes no model request.
+2. Review the exact AWS deployment. Register a new Faraday name with the observed
+   `model_access.deployment_sha256`, then attach its approved budget. Configurations are immutable.
+3. Check readiness again and make one bounded request. Studio disables streaming for this connection.
+   Once qualified, a stable Faraday alias can point to it so application code keeps the same model name.
+
+Before every request, Faraday checks the account, `InService` status, expected configuration/model,
+one traffic variant, disabled data capture, container network isolation and reviewed configuration
+digest. A changed or unreviewed destination blocks dispatch. The digest includes endpoint creation
+time, detecting recreation under the same name, and hashes configuration without returning model
+environment values. It is a point-in-time check, not an attestation of mutable S3 content. Pin image
+digests and immutable model objects separately; restrict deployment updates to the operator role.
+
+`access-plan` grants invocation of only the named endpoint and describes only its named resources.
+It grants no deployment permissions. Private routing uses the optional `sagemaker.runtime` interface
+endpoint, with the same policy review, DNS and ENI checks as Bedrock. Network isolation of the model
+container and a private client route are separate controls.
+
+GPU instance time continues independently of requests and token estimates. Include provisioning,
+idle time, storage and cleanup in the hosting budget, and establish an independent shutdown before
+creating a pilot endpoint. Unknown request outcomes are never automatically retried.
+
+The December 10 qualification sent one real request through the local Faraday ASGI API to a trained
+Qwen3-0.6B model on an AWS A10G. It verified HTTP 200, the exported artifact, CUDA, account-bound
+signing, API authentication, duplicate prevention and request limits. This does not establish a
+deployed production upload-to-training-to-hosting journey or model quality.
+
+[SageMaker invocation API](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_runtime_InvokeEndpoint.html)
+and [container network isolation](https://docs.aws.amazon.com/sagemaker/latest/dg/mkt-algo-model-internet-free.html).
 
 ## AWS checks and adding a VPC later
 

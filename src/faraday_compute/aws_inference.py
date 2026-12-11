@@ -37,6 +37,7 @@ MESSAGES = {
     "dns": "Runtime DNS must resolve only to the selected VPC endpoint's network interfaces.",
     "policy": "Review the endpoint policy, then register its SHA-256 in a new configuration.",
     "tls": "The runtime TLS connection failed. Check routing and TCP 443 security-group access.",
+    "deployment": "The hosted deployment changed or needs review. Check it before sending data.",
 }
 
 
@@ -88,10 +89,11 @@ class AwsConnection:
 
     def client(self, service):
         # Fixed regional HTTPS endpoints ignore SDK endpoint overrides and environment proxies.
+        host = "api.sagemaker" if service == "sagemaker" else service
         return self.session.create_client(
             service,
             region_name=self.aws.region,
-            endpoint_url=f"https://{service}.{self.aws.region}.amazonaws.com",
+            endpoint_url=f"https://{host}.{self.aws.region}.amazonaws.com",
             aws_access_key_id=self.credentials.access_key,
             aws_secret_access_key=self.credentials.secret_key,
             aws_session_token=self.credentials.token,
@@ -135,6 +137,10 @@ class AwsConnection:
         return {"account_id": self.aws.account_id, "principal": arn}
 
     def model_access(self):
+        if self.aws.service == "sagemaker":
+            from .sagemaker_inference import deployment_access
+
+            return deployment_access(self)
         # Availability can omit the :0 revision (observed for GPT OSS). The catalog
         # must still confirm the exact requested model and regional ARN. Never
         # replace the invocation target with an availability alias or profile.
@@ -174,6 +180,7 @@ class AwsConnection:
 
     def private_route(self):
         route = self.aws.private_route
+        service = "sagemaker.runtime" if self.aws.service == "sagemaker" else "bedrock-runtime"
         try:
             with closing(self.client("ec2")) as client:
                 result = client.describe_vpc_endpoints(VpcEndpointIds=[route.endpoint_id])
@@ -187,8 +194,7 @@ class AwsConnection:
                     or endpoint.get("OwnerId") != self.aws.account_id
                     or endpoint.get("State") != "available"
                     or endpoint.get("VpcEndpointType") != "Interface"
-                    or endpoint.get("ServiceName")
-                    != f"com.amazonaws.{self.aws.region}.bedrock-runtime"
+                    or endpoint.get("ServiceName") != f"com.amazonaws.{self.aws.region}.{service}"
                     or endpoint.get("PrivateDnsEnabled") is not True
                 ):
                     raise AwsFailure("endpoint")
@@ -250,12 +256,18 @@ class AwsConnection:
     def signed_headers(self, data):
         request = AWSRequest(
             method="POST",
-            url=self.endpoint.base_url + "/chat/completions",
+            url=aws_request_url(self.endpoint),
             data=data,
             headers={"Content-Type": "application/json", "Host": self.host},
         )
-        SigV4Auth(self.credentials, "bedrock", self.aws.region).add_auth(request)
+        SigV4Auth(self.credentials, self.aws.service, self.aws.region).add_auth(request)
         return dict(request.headers.items())
+
+
+def aws_request_url(endpoint):
+    return endpoint.base_url + (
+        "/invocations" if endpoint.aws.service == "sagemaker" else "/chat/completions"
+    )
 
 
 class PinnedHTTPSConnection(http.client.HTTPSConnection):
@@ -292,12 +304,15 @@ class AwsCompleter(HTTPCompleter):
         self._openers = threading.local()
         self.address = None
 
+    def request_url(self, target):
+        return aws_request_url(target)
+
     def request_headers(self, target, data):
         connection = AwsConnection(target)
         connection.identity()
-        # Reconfirm this is an available regional foundation model, even for API/CLI callers
-        # that did not use Studio's readiness check. Inference profiles are not a fallback.
-        connection.model_access()
+        # Reconfirm the exact destination even when API/CLI callers skip Studio readiness.
+        if connection.model_access()["status"] != "available":
+            raise AwsFailure("deployment")
         if target.aws.private_route:
             self.address, route = connection.private_route()
             if route["policy_review"] != "matched":
@@ -362,6 +377,10 @@ def access_plan(endpoint):
     """Offline proposal only. Deliberately does not attach policies or select a trust principal."""
     if endpoint.aws is None:
         raise ValueError("Register an IAM endpoint before preparing an AWS access plan")
+    if endpoint.aws.service == "sagemaker":
+        from .sagemaker_inference import sagemaker_access_plan
+
+        return sagemaker_access_plan(endpoint)
     aws = endpoint.aws
     resource = f"arn:aws:bedrock:{aws.region}::foundation-model/{endpoint.model}"
     condition = {"StringEquals": {"aws:RequestedRegion": aws.region}}

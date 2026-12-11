@@ -138,6 +138,7 @@ def aws(monkeypatch, settings):
                 "get_foundation_model": {"modelDetails": state.model_details},
                 "describe_vpc_endpoints": {"VpcEndpoints": [state.endpoint]},
                 "describe_network_interfaces": {"NetworkInterfaces": state.interfaces},
+                **getattr(state, "sagemaker", {}),
             }
             assert operation in responses
 

@@ -32,11 +32,37 @@ class PrivateRoute(Contract):
     policy_sha256: Annotated[str | None, Field(pattern=r"^[a-f0-9]{64}$")] = None
 
 
+class SageMakerDeployment(Contract):
+    endpoint_name: Annotated[str, Field(pattern=r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")]
+    endpoint_config_name: Annotated[
+        str, Field(pattern=r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+    ]
+    model_name: Annotated[str, Field(pattern=r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")]
+    # Readiness can produce the digest without making an inference request.
+    deployment_sha256: Annotated[str | None, Field(pattern=r"^[a-f0-9]{64}$")] = None
+
+
 class AwsIam(Contract):
     region: Annotated[str, Field(pattern=r"^[a-z]{2}-[a-z]+-[0-9]$")]
     account_id: Annotated[str, Field(pattern=r"^[0-9]{12}$")]
     profile: Annotated[str | None, Field(pattern=r"^[A-Za-z0-9_.-]{1,100}$")] = None
     private_route: PrivateRoute | None = None
+    service: Literal["bedrock", "sagemaker"] = "bedrock"
+    deployment: SageMakerDeployment | None = None
+
+    @model_validator(mode="after")
+    def hosted_deployment(self):
+        if (self.service == "sagemaker") != (self.deployment is not None):
+            raise ValueError("SageMaker IAM requires an explicit hosted deployment")
+        return self
+
+    def runtime_url(self):
+        if self.service == "sagemaker":
+            return (
+                f"https://runtime.sagemaker.{self.region}.amazonaws.com/endpoints/"
+                + self.deployment.endpoint_name
+            )
+        return provider_url("bedrock", self.region)
 
 
 class InferenceLimits(Contract):
@@ -80,13 +106,14 @@ class InferenceEndpoint(Target):
         if self.tool_calling == "native" and not self.chat_template_ref:
             raise ValueError("Native tools require a template or provider-contract reference")
         if self.aws:
-            if self.provider != "bedrock" or self.base_url != provider_url(
-                "bedrock", self.aws.region
-            ):
-                raise ValueError("IAM requires the Bedrock runtime URL in the configured region")
+            provider = "custom" if self.aws.service == "sagemaker" else "bedrock"
+            if self.provider != provider or self.base_url != self.aws.runtime_url():
+                raise ValueError("IAM requires the exact AWS runtime URL in the configured region")
             if self.api_key_env is not None:
                 raise ValueError("Choose IAM or an API key, not both")
-            if (
+            if self.aws.service == "sagemaker" and self.completion_limit_parameter != "max_tokens":
+                raise ValueError("Hosted SageMaker chat models must use max_tokens")
+            if self.aws.service == "bedrock" and (
                 len(self.model) > 140
                 or not re.fullmatch(r"[a-z0-9-]+\.[a-z0-9.-]+(?::[a-z0-9-]+){0,2}", self.model)
                 or self.model.startswith(("us.", "eu.", "apac.", "global."))
@@ -118,9 +145,9 @@ class InferenceSetup(ProviderSelection):
                 )
             return InferenceEndpoint(
                 **self.model_dump(exclude={"region", "base_url", "completion_limit_parameter"}),
-                base_url=provider_url("bedrock", self.aws.region),
+                base_url=self.aws.runtime_url(),
                 completion_limit_parameter=self.completion_limit_parameter
-                or "max_completion_tokens",
+                or ("max_tokens" if self.aws.service == "sagemaker" else "max_completion_tokens"),
             )
         return InferenceEndpoint(
             **self.target().model_dump(),

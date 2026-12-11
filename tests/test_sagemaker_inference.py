@@ -1,0 +1,232 @@
+import json
+import urllib.error
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+from test_aws_inference import ACCOUNT, aws, chat  # noqa: F401
+
+from faraday_compute.api import create_app
+from faraday_compute.aws_inference import readiness
+from faraday_compute.inference import InferenceError, InferenceService
+from faraday_compute.inference_models import InferenceEndpoint, InferenceSetup
+
+
+def endpoint(digest=None, private=False):
+    config = {
+        "name": "aws-model",
+        "budget": "fixture-budget",
+        "provider": "custom",
+        "model": "owned-model",
+        "model_revision": "synthetic-test",
+        "data_policy_ref": "Synthetic fixtures only",
+        "aws": {
+            "region": "us-east-1",
+            "account_id": ACCOUNT,
+            "service": "sagemaker",
+            "deployment": {
+                "endpoint_name": "owned-endpoint",
+                "endpoint_config_name": "owned-config",
+                "model_name": "owned-model",
+                "deployment_sha256": digest,
+            },
+        },
+    }
+    if private:
+        from test_aws_inference import POLICY
+
+        from faraday_compute.aws_inference import policy_digest
+
+        config["aws"]["private_route"] = {
+            "vpc_id": "vpc-12345678",
+            "endpoint_id": "vpce-12345678",
+            "policy_sha256": policy_digest(POLICY),
+        }
+    return InferenceSetup.model_validate(config).endpoint()
+
+
+@pytest.fixture
+def hosted(aws):  # noqa: F811
+    prefix = f"arn:aws:sagemaker:us-east-1:{ACCOUNT}:"
+    aws.sagemaker = {
+        "describe_endpoint": {
+            "EndpointName": "owned-endpoint",
+            "EndpointArn": prefix + "endpoint/owned-endpoint",
+            "EndpointConfigName": "owned-config",
+            "EndpointStatus": "InService",
+            "CreationTime": datetime(2026, 12, 10, tzinfo=UTC),
+            "ProductionVariants": [
+                {"VariantName": "model", "CurrentWeight": 1.0, "CurrentInstanceCount": 1}
+            ],
+        },
+        "describe_endpoint_config": {
+            "EndpointConfigName": "owned-config",
+            "EndpointConfigArn": prefix + "endpoint-config/owned-config",
+            "ProductionVariants": [{"VariantName": "model", "ModelName": "owned-model"}],
+        },
+        "describe_model": {
+            "ModelName": "owned-model",
+            "ModelArn": prefix + "model/owned-model",
+            "EnableNetworkIsolation": True,
+            "PrimaryContainer": {
+                "Image": "owned@sha256:" + "a" * 64,
+                "Environment": {"PRIVATE_CANARY": "sensitive-environment-canary"},
+            },
+        },
+    }
+    aws.endpoint["ServiceName"] = "com.amazonaws.us-east-1.sagemaker.runtime"
+    return aws
+
+
+def reviewed(hosted):
+    result = readiness(endpoint())
+    assert result["model_access"]["status"] == "review_required"
+    return endpoint(result["model_access"]["deployment_sha256"])
+
+
+def test_offline_configuration_and_narrow_access_plan(hosted, settings):
+    service = InferenceService(settings)
+    config = endpoint(private=True)
+    assert config.completion_limit_parameter == "max_tokens"
+    service.register(config)
+    assert service.preview(chat())["provider_requests_made"] == 0
+    plan = service.aws_access_plan("aws-model")
+    runtime = plan["runtime_policy"]["Statement"][0]
+    assert runtime["Action"] == "sagemaker:InvokeEndpoint"
+    assert runtime["Resource"].endswith(":endpoint/owned-endpoint")
+    assert runtime["Condition"]["StringEquals"]["aws:SourceVpce"] == "vpce-12345678"
+    assert [s["Action"] for s in plan["readiness_policy"]["Statement"]][:3] == [
+        "sagemaker:DescribeEndpoint",
+        "sagemaker:DescribeEndpointConfig",
+        "sagemaker:DescribeModel",
+    ]
+    assert not hosted.calls and not hosted.http and not hosted.profiles
+    assert service.requests() == []
+
+
+def test_review_without_prompt_then_authenticated_api_dispatch(hosted, settings):
+    config = reviewed(hosted)
+    assert not hosted.http
+    result = readiness(config)
+    assert result["ready_for_smoke_test"]
+    assert "sensitive-environment-canary" not in json.dumps(result)
+    service = InferenceService(settings)
+    service.register(config)
+    with TestClient(create_app(settings)) as client:
+        assert client.post("/v1/chat/completions", json=chat().model_dump()).status_code == 401
+        client.headers["Authorization"] = f"Bearer {settings.token}"
+        response = client.post("/v1/chat/completions", json=chat().model_dump())
+        assert response.status_code == 200
+        assert response.json()["usage"]["total_tokens"] == 7
+    request = hosted.http[0][0]
+    assert request.full_url == (
+        "https://runtime.sagemaker.us-east-1.amazonaws.com/endpoints/owned-endpoint/invocations"
+    )
+    assert "/us-east-1/sagemaker/aws4_request" in request.get_header("Authorization")
+    assert json.loads(request.data)["model"] == "owned-model"
+    assert json.loads(request.data)["max_tokens"] == 512
+    assert service.requests()[0]["status"] == "completed"
+    for name, kwargs in hosted.clients:
+        if name == "sagemaker":
+            assert kwargs["endpoint_url"] == "https://api.sagemaker.us-east-1.amazonaws.com"
+            assert kwargs["config"].retries == {"total_max_attempts": 1}
+            assert kwargs["config"].proxies == {}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "missing-review",
+        "recreated",
+        "config",
+        "model",
+        "network",
+        "capture",
+        "shadow",
+        "weights",
+        "multiple",
+        "updating",
+        "environment",
+        "account",
+        "region",
+    ],
+)
+def test_changed_or_unreviewed_destination_never_receives_prompt(hosted, settings, change):
+    config = reviewed(hosted)
+    ep = hosted.sagemaker["describe_endpoint"]
+    cfg = hosted.sagemaker["describe_endpoint_config"]
+    model = hosted.sagemaker["describe_model"]
+    if change == "missing-review":
+        config = endpoint()
+    elif change == "recreated":
+        ep["CreationTime"] += timedelta(minutes=1)
+    elif change == "config":
+        ep["EndpointConfigName"] = "changed"
+    elif change == "model":
+        cfg["ProductionVariants"][0]["ModelName"] = "changed"
+    elif change == "network":
+        model["EnableNetworkIsolation"] = False
+    elif change == "capture":
+        cfg["DataCaptureConfig"] = {"EnableCapture": True}
+    elif change == "shadow":
+        cfg["ShadowProductionVariants"] = [{"ModelName": "shadow"}]
+    elif change == "weights":
+        ep["ProductionVariants"][0]["CurrentWeight"] = 0.5
+    elif change == "multiple":
+        cfg["ProductionVariants"].append({"ModelName": "another"})
+    elif change == "updating":
+        ep["EndpointStatus"] = "Updating"
+    elif change == "environment":
+        model["PrimaryContainer"]["Environment"]["PRIVATE_CANARY"] = "changed"
+    elif change == "account":
+        hosted.identity["Account"] = "999999999999"
+    elif change == "region":
+        model["ModelArn"] = model["ModelArn"].replace("us-east-1", "us-west-2")
+    service = InferenceService(settings)
+    service.register(config)
+    with pytest.raises(InferenceError):
+        service.complete(chat())
+    assert not hosted.http
+    assert service.requests()[0]["status"] == "failed"
+
+
+def test_private_route_requires_sagemaker_service(hosted):
+    config = reviewed(hosted)
+    private = endpoint(config.aws.deployment.deployment_sha256, private=True)
+    assert readiness(private)["ready_for_smoke_test"]
+    hosted.endpoint["ServiceName"] = "com.amazonaws.us-east-1.bedrock-runtime"
+    assert not readiness(private)["ready_for_smoke_test"]
+
+
+def test_streaming_rejected_before_budget_hold_or_network(hosted, settings):
+    service = InferenceService(settings)
+    service.register(endpoint())
+    with pytest.raises(InferenceError, match="stream=false") as error:
+        service.streams.start(chat().model_copy(update={"stream": True}))
+    assert error.value.before_reservation
+    assert service.requests() == [] and not hosted.http and not hosted.calls
+
+
+def test_timeout_is_not_retried_and_keeps_unknown_usage(hosted, settings):
+    service = InferenceService(settings)
+    service.register(reviewed(hosted))
+    hosted.http_error = urllib.error.URLError("timeout")
+    with pytest.raises(InferenceError):
+        service.complete(chat())
+    assert len(hosted.http) == 1
+    record = service.requests()[0]
+    assert record["status"] == "failed" and record.get("usage") is None
+
+
+@pytest.mark.parametrize("field", ["base_url", "provider", "completion_limit_parameter"])
+def test_invalid_destination_overrides_are_rejected(field):
+    values = {
+        "base_url": "https://attacker.invalid",
+        "provider": "bedrock",
+        "completion_limit_parameter": "max_completion_tokens",
+    }
+    data = endpoint().model_dump()
+    data[field] = values[field]
+    with pytest.raises(ValidationError):
+        InferenceEndpoint.model_validate(data)
