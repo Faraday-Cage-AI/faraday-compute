@@ -65,6 +65,10 @@ function managedCheckedTime() {
   return state.managed.checkedAt ? `Updated ${new Date(state.managed.checkedAt).toLocaleTimeString(undefined, {hour: "2-digit", minute: "2-digit"})}` : "";
 }
 function paintManagedList() {
+  if (state.managed.tab === "recorded") {
+    $("#filtered-table").innerHTML = recordedTrainingTable();
+    return;
+  }
   if (state.managed.tab === "drafts") {
     $("#filtered-table").innerHTML = trainingDraftTable();
     return;
@@ -91,15 +95,16 @@ function managedRunTable(items = matchingManagedRuns()) {
   }).join("")}</tbody></table></div>`;
 }
 function managedCreateButton() {
-  const run = state.managed.tab !== "drafts" && (state.managed.catalog?.available || state.managed.pending);
+  const run = state.managed.tab === "runs" && (state.managed.catalog?.available || state.managed.pending);
   return button(`${icon("plus")} ${run ? "New run" : "New draft"}`, run ? "managed-new" : "training-draft-new",
     run && state.managed.pending ? "disabled" : "", "primary");
 }
 function managedTrainingPage() {
   const drafts = state.managed.tab === "drafts";
-  const tabs = `<div class="training-header"><div class="console-tabs" role="group" aria-label="Training views">${button(`Runs <span id="managed-runs-count" class="tab-count">${state.managed.items.length}</span>`, "managed-tab", `data-value="runs" aria-pressed="${!drafts}"`, "")}${button(`Drafts <span class="tab-count">${state.trainingDrafts.items.length}</span>`, "managed-tab", `data-value="drafts" aria-pressed="${drafts}"`, "")}</div><div id="managed-create">${managedCreateButton()}</div></div>`;
+  const tabs = `<div class="training-header"><div class="console-tabs" role="group" aria-label="Training views">${button(`Runs <span id="managed-runs-count" class="tab-count">${state.managed.items.length}</span>`, "managed-tab", `data-value="runs" aria-pressed="${state.managed.tab === "runs"}"`, "")}${button(`Recorded <span class="tab-count">${state.trainingRecords?.items.length || 0}</span>`, "managed-tab", `data-value="recorded" aria-pressed="${state.managed.tab === "recorded"}"`, "")}${button(`Drafts <span class="tab-count">${state.trainingDrafts.items.length}</span>`, "managed-tab", `data-value="drafts" aria-pressed="${drafts}"`, "")}</div><div id="managed-create">${managedCreateButton()}</div></div>`;
   const plans = `<details class="detail-section managed-advanced"><summary>Advanced job plans</summary><div class="button-row">${button("New job plan", "new-job-plan", 'data-kind="training"')}</div>${planTable(plansOf("training"))}<details><summary>Training methods</summary>${trainingMethods()}</details></details>`;
   const availability = `<div id="managed-availability">${managedAvailability()}</div>`;
+  if (state.managed.tab === "recorded") return tabs + recordedTrainingNotice() + `<div class="run-toolbar">${filterControl("Search recorded runs")}${button(icon("refresh"), "recorded-refresh", 'aria-label="Refresh recorded training"', "text-button")}</div><div class="panel" id="filtered-table">${recordedTrainingTable()}</div>`;
   if (drafts) return tabs + availability + `<div id="managed-pending">${managedPendingHTML()}</div><div class="run-toolbar">${filterControl("Search drafts")}</div><div class="panel" id="filtered-table">${trainingDraftTable()}</div>` + plans;
   return tabs + availability + `<div id="managed-pending">${managedPendingHTML()}</div>` +
     `<div class="run-toolbar"><div class="run-status-filter" role="group" aria-label="Run status">${[["all", "All"], ["active", "Active"], ["inactive", "Finished"]].map(([value, label]) => button(label, "managed-filter", `data-value="${value}" aria-pressed="${state.managed.filter === value}"`, "")).join("")}</div><label class="sr-only" for="managed-model-filter">Filter by base model</label><select id="managed-model-filter">${managedModelFilter()}</select>${filterControl("Search runs")}<div class="run-list-meta"><span id="managed-checked">${esc(managedCheckedTime())}</span>${button(icon("refresh"), "managed-refresh", 'aria-label="Refresh training runs" title="Refresh training runs"', "text-button")}</div></div>` +
@@ -173,13 +178,13 @@ function stopManagedPolling() {
 function managedViewCurrent(view) {
   return managedPoll === view && view.epoch === state.epoch && connected() && !document.hidden &&
     (view.id ? $("#detail-dialog").open && state.selected?.type === "managed-run" && state.selected.id === view.id
-      : state.page === "training" && state.managed.tab !== "drafts" && !document.querySelector("dialog[open]"));
+      : state.page === "training" && state.managed.tab === "runs" && !document.querySelector("dialog[open]"));
 }
 function syncManagedPolling() {
   stopManagedPolling();
   if (!connected() || !state.workspace || document.hidden || $("#action-dialog").open) return;
   const selected = $("#detail-dialog").open && state.selected?.type === "managed-run" ? state.selected : null;
-  if (!selected && (state.page !== "training" || state.managed.tab === "drafts" || document.querySelector("dialog[open]"))) return;
+  if (!selected && (state.page !== "training" || state.managed.tab !== "runs" || document.querySelector("dialog[open]"))) return;
   const view = {id: selected?.id, epoch: state.epoch, pending: false};
   managedPoll = view;
   view.timer = setTimeout(() => pollManagedRuns(view), 2500);
@@ -306,7 +311,7 @@ document.querySelectorAll("dialog").forEach(dialog => dialog.addEventListener("c
 }));
 async function managedRunAction(action, b) {
   if (action === "managed-tab") {
-    if (!["runs", "drafts"].includes(b.dataset.value)) return;
+    if (!["runs", "drafts", "recorded"].includes(b.dataset.value)) return;
     state.managed.tab = b.dataset.value;
     state.filter = "";
     render();

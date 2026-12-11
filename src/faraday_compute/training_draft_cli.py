@@ -15,8 +15,23 @@ from .service import Service
 from .training_draft_models import TrainingDraftCreate, TrainingDraftPlan, TrainingDraftUpdate
 from .training_drafts import TrainingDrafts
 from .training_inputs import TrainingInputs, stage_inputs
+from .training_records import TrainingRecord, TrainingRecords
 
 train = typer.Typer(help="Save learning drafts, then prepare unapproved training job plans.")
+
+
+@train.command("import-record")
+@handled
+def import_record(file: Path):
+    """Record completed cloud training; does not deploy, retrain or approve a release."""
+    output(TrainingRecords(Settings.from_env()).create(TrainingRecord.model_validate(read(file))))
+
+
+@train.command("records")
+@handled
+def records():
+    """List recorded cloud runs separately from controller-managed training."""
+    output(TrainingRecords(Settings.from_env()).list())
 
 
 def read(file):
