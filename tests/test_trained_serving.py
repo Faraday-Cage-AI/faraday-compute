@@ -59,7 +59,9 @@ def test_clock_rollback_cannot_extend_a_candidate_lease(monkeypatch):
     assert caught.value.status_code == 503
 
 
-def test_real_training_export_evaluation_and_inference(tmp_path, settings, monkeypatch):
+def test_real_training_export_evaluation_and_inference(
+    tmp_path, settings, monkeypatch, offline_model_kernels
+):
     pytest.importorskip("trl")
     import torch
     from tokenizers import Tokenizer

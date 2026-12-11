@@ -196,6 +196,9 @@ def train(config: dict) -> dict:
         str(base),
         local_files_only=True,
         trust_remote_code=False,
+        # New Transformers releases enable Hub kernels by default, including
+        # when train() changes the kernel mode. Isolated workers use packaged ops.
+        use_kernels=False,
         attn_implementation="eager",
         **({"use_safetensors": True} if model_snapshot else {}),
         dtype=torch.bfloat16
@@ -299,6 +302,7 @@ def train(config: dict) -> dict:
             reward_path,
             local_files_only=True,
             trust_remote_code=False,
+            use_kernels=False,
             attn_implementation="eager",
         )
         if reward.config.num_labels != 1:
