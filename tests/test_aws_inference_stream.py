@@ -15,8 +15,9 @@ aws = _aws
 
 
 @pytest.mark.parametrize("private", [False, True])
+@pytest.mark.parametrize("reasoning_prefix", [False, True])
 def test_streaming_preserves_aws_identity_sigv4_and_private_connection(
-    aws, settings, monkeypatch, private
+    aws, settings, monkeypatch, private, reasoning_prefix
 ):
     connections = []
 
@@ -44,12 +45,18 @@ def test_streaming_preserves_aws_identity_sigv4_and_private_connection(
             )
 
         def getresponse(self):
+            text = (
+                "<reasoning>synthetic-canary</reasoning>AWS fixture text"
+                if reasoning_prefix
+                else "AWS fixture text"
+            )
             return Response(
                 b"".join(
                     wire_event(v)
                     for v in [
-                        event({"content": "AWS fixture text"}),
+                        *[event({"content": char}) for char in text],
                         event(finish="stop"),
+                        {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 20}},
                         "[DONE]",
                     ]
                 )
@@ -66,6 +73,17 @@ def test_streaming_preserves_aws_identity_sigv4_and_private_connection(
         session = service.streams.start(chat().model_copy(update={"stream": True}))
         items = collect(session)
         assert items[-1] == "[DONE]" and service.request(session.id)["status"] == "completed"
+        text = "".join(
+            item["choices"][0]["delta"].get("content", "")
+            for item in items
+            if isinstance(item, dict) and item.get("choices")
+        )
+        assert text == "AWS fixture text" and "synthetic-canary" not in json.dumps(items)
+        assert service.request(session.id)["usage"] == {
+            "prompt_tokens": 5,
+            "completion_tokens": 20,
+            "total_tokens": 25,
+        }
         connection = connections[0]
         assert connection.host == "bedrock-runtime.us-east-1.amazonaws.com"
         assert (

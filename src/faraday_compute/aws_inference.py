@@ -135,24 +135,40 @@ class AwsConnection:
         return {"account_id": self.aws.account_id, "principal": arn}
 
     def model_access(self):
+        # Availability can omit the :0 revision (observed for GPT OSS). The catalog
+        # must still confirm the exact requested model and regional ARN. Never
+        # replace the invocation target with an availability alias or profile.
+        availability_ids = {self.endpoint.model, self.endpoint.model.removesuffix(":0")}
+        model_arn = f"arn:aws:bedrock:{self.aws.region}::foundation-model/{self.endpoint.model}"
         try:
             with closing(self.client("bedrock")) as client:
                 result = client.get_foundation_model_availability(modelId=self.endpoint.model)
+                if (
+                    result.get("modelId") not in availability_ids
+                    or result.get("authorizationStatus") != "AUTHORIZED"
+                    or result.get("regionAvailability") != "AVAILABLE"
+                    or result.get("entitlementAvailability") != "AVAILABLE"
+                    or result.get("agreementAvailability", {}).get("status") != "AVAILABLE"
+                ):
+                    raise AwsFailure("unavailable")
+                details = client.get_foundation_model(modelIdentifier=self.endpoint.model).get(
+                    "modelDetails", {}
+                )
         except (BotoCoreError, ClientError, OSError) as exc:
             raise aws_failure(exc) from None
         if (
-            result.get("modelId") != self.endpoint.model
-            or result.get("authorizationStatus") != "AUTHORIZED"
-            or result.get("regionAvailability") != "AVAILABLE"
-            or result.get("entitlementAvailability") != "AVAILABLE"
-            or result.get("agreementAvailability", {}).get("status") != "AVAILABLE"
+            details.get("modelId") != self.endpoint.model
+            or details.get("modelArn") != model_arn
+            or "ON_DEMAND" not in details.get("inferenceTypesSupported", [])
         ):
             raise AwsFailure("unavailable")
         return {
             "status": "available",
+            "model_id": self.endpoint.model,
+            "model_arn": model_arn,
             "note": (
-                "AWS reports model availability. Invoke permission and Chat Completions support "
-                "still need a bounded smoke test."
+                "AWS confirms availability and the exact regional on-demand model. "
+                "Invoke permission and Chat Completions support still need a bounded smoke test."
             ),
         }
 
@@ -364,7 +380,13 @@ def access_plan(endpoint):
             # This read action does not support resource-level permissions.
             "Resource": "*",
             "Condition": {"StringEquals": {"aws:RequestedRegion": aws.region}},
-        }
+        },
+        {
+            "Effect": "Allow",
+            "Action": "bedrock:GetFoundationModel",
+            "Resource": resource,
+            "Condition": {"StringEquals": {"aws:RequestedRegion": aws.region}},
+        },
     ]
     if aws.private_route:
         checks.append(

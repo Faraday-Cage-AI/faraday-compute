@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from .chat_contract import ChatMessage
+from .completion_text import completion_text
 from .evaluator import MAX_RESPONSE_BYTES, NoRedirect, score_answer
 from .learning_models import ComparisonSpec, EvaluationSuite, Target
 from .portable_runtime import build_messages, content_digest, matching_lessons, verify_bundle
@@ -131,6 +132,8 @@ class HTTPCompleter:
         if not isinstance(raw_message, dict):
             raise ValueError("Expected an assistant message")
         text, calls = raw_message.get("content"), ()
+        if isinstance(text, str):
+            text = completion_text(target, text)
         if raw_message.get("tool_calls"):
             if not tools or raw_message.get("role", "assistant") != "assistant":
                 raise ValueError("Unexpected tool completion")

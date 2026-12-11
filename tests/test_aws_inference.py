@@ -94,6 +94,11 @@ def aws(monkeypatch, settings):
             "entitlementAvailability": "AVAILABLE",
             "agreementAvailability": {"status": "AVAILABLE"},
         },
+        model_details={
+            "modelId": MODEL,
+            "modelArn": f"arn:aws:bedrock:us-east-1::foundation-model/{MODEL}",
+            "inferenceTypesSupported": ["ON_DEMAND"],
+        },
         endpoint={
             "VpcEndpointId": "vpce-12345678",
             "VpcId": "vpc-12345678",
@@ -130,6 +135,7 @@ def aws(monkeypatch, settings):
             responses = {
                 "get_caller_identity": state.identity,
                 "get_foundation_model_availability": state.availability,
+                "get_foundation_model": {"modelDetails": state.model_details},
                 "describe_vpc_endpoints": {"VpcEndpoints": [state.endpoint]},
                 "describe_network_interfaces": {"NetworkInterfaces": state.interfaces},
             }
@@ -215,6 +221,12 @@ def test_offline_registration_preview_access_plan_and_authenticated_api(aws, set
     assert statement["Resource"] == f"arn:aws:bedrock:us-east-1::foundation-model/{MODEL}"
     assert statement["Condition"]["StringEquals"]["aws:SourceVpce"] == "vpce-12345678"
     assert plan["readiness_policy"]["Statement"][0]["Resource"] == "*"
+    assert plan["readiness_policy"]["Statement"][1] == {
+        "Effect": "Allow",
+        "Action": "bedrock:GetFoundationModel",
+        "Resource": f"arn:aws:bedrock:us-east-1::foundation-model/{MODEL}",
+        "Condition": {"StringEquals": {"aws:RequestedRegion": "us-east-1"}},
+    }
     with TestClient(create_app(settings)) as client:
         assert client.post("/v1/inference/endpoints/aws-model/readiness").status_code == 401
         client.headers["Authorization"] = f"Bearer {settings.token}"
@@ -376,6 +388,75 @@ def test_model_access_checks_are_not_paid_probes_or_fallbacks(aws, change):
     assert aws.calls[-1] == ("bedrock", "get_foundation_model_availability", {"modelId": MODEL})
 
 
+def test_canonical_bedrock_availability_preserves_the_exact_invocation_model(aws, settings):
+    # Observed from AWS on 2026-12-10: availability omits :0 while the catalog retains it.
+    aws.availability["modelId"] = MODEL.removesuffix(":0")
+    result = readiness(endpoint())
+    assert result["ready_for_smoke_test"] and result["model_requests_made"] == 0
+    assert not aws.http
+    assert aws.calls[-1] == ("bedrock", "get_foundation_model", {"modelIdentifier": MODEL})
+    service = InferenceService(settings)
+    service.register(endpoint())
+    service.complete(chat())
+    assert len(aws.http) == 1
+    assert json.loads(aws.http[0][0].data)["model"] == MODEL
+
+
+def test_bedrock_answer_excludes_reasoning_and_keeps_provider_usage(aws, settings):
+    aws.message = {"content": "<reasoning>synthetic-canary</reasoning>4"}
+    service = InferenceService(settings)
+    service.register(endpoint())
+    try:
+        result = service.complete(chat())
+        assert result["choices"][0]["message"]["content"] == "4"
+        assert result["usage"] == {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}
+        assert result["faraday"]["budget"]["held_usd"] == "0.010000"
+    finally:
+        service.close()
+
+
+def test_incomplete_bedrock_reasoning_fails_and_retains_the_budget_hold(aws, settings):
+    aws.message = {"content": "<reasoning>synthetic-canary</reas"}
+    service = InferenceService(settings)
+    service.register(endpoint())
+    try:
+        with pytest.raises(InferenceError, match="valid response") as error:
+            service.complete(chat())
+        receipt = service.request(error.value.request_id)
+        assert receipt["status"] == "failed" and receipt["usage"] is None
+        assert receipt["budget"]["held_usd"] == "0.010000"
+        assert "synthetic-canary" not in json.dumps(receipt)
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("change", ["id", "region", "model-arn", "profile-only", "denied"])
+def test_bedrock_catalog_must_confirm_exact_regional_on_demand_model(aws, change):
+    if change == "id":
+        aws.model_details["modelId"] = "openai.other-model:0"
+    elif change == "region":
+        aws.model_details["modelArn"] = f"arn:aws:bedrock:us-east-2::foundation-model/{MODEL}"
+    elif change == "model-arn":
+        aws.model_details["modelArn"] = "arn:aws:bedrock:us-east-1::foundation-model/other.model:0"
+    elif change == "profile-only":
+        aws.model_details["inferenceTypesSupported"] = ["INFERENCE_PROFILE"]
+    else:
+        aws.errors["get_foundation_model"] = "AccessDeniedException"
+    result = readiness(endpoint())
+    assert result["model_access"]["status"] == "blocked"
+    assert not result["ready_for_smoke_test"] and result["model_requests_made"] == 0
+    assert not aws.http
+
+
+@pytest.mark.parametrize("returned_id", ["openai.other-model", MODEL[:-1] + "1", "us." + MODEL])
+def test_bedrock_availability_does_not_alias_other_models_or_profiles(aws, returned_id):
+    aws.availability["modelId"] = returned_id
+    result = readiness(endpoint())
+    assert result["model_access"]["status"] == "blocked"
+    assert not result["ready_for_smoke_test"] and not aws.http
+    assert not any(call[1] == "get_foundation_model" for call in aws.calls)
+
+
 def test_private_route_observation_and_dispatch_are_pinned(aws, settings):
     config = endpoint(private=True)
     result = readiness(config)
@@ -478,7 +559,7 @@ def test_aws_attempt_limits_and_ambiguous_errors_still_count_once(aws, settings)
     with pytest.raises(InferenceError, match="allowance"):
         service.complete(chat())
     assert len(aws.http) == 1
-    assert len(aws.calls) == 2  # Identity and model availability for the one reserved attempt.
+    assert len(aws.calls) == 3  # Identity, availability and exact catalog model; one attempt.
 
 
 @pytest.mark.parametrize(
@@ -564,6 +645,17 @@ def test_actual_sdk_clients_use_fixed_regional_routes_and_modeled_read_calls(mon
                     "agreementAvailability": {"status": "AVAILABLE"},
                 },
                 {"modelId": MODEL},
+            )
+            model_stub.add_response(
+                "get_foundation_model",
+                {
+                    "modelDetails": {
+                        "modelId": MODEL,
+                        "modelArn": f"arn:aws:bedrock:us-east-1::foundation-model/{MODEL}",
+                        "inferenceTypesSupported": ["ON_DEMAND"],
+                    }
+                },
+                {"modelIdentifier": MODEL},
             )
             monkeypatch.setattr(aws_inference.botocore.session, "Session", lambda **kw: session)
             monkeypatch.setattr(
