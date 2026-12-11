@@ -54,6 +54,7 @@ trained evaluation. AWS reported **360 billable training seconds**, estimated at
 | Known GPU subtotal before fourth 4B hosting attempt | **$2.241374** |
 | Fourth 4B hosting attempt | Final cost unknown; $1.515 reserved for its full cleanup/retry window |
 | Separate Claude request through the new Faraday Converse API path | $0.00044220 token estimate; 3.4716 s; HTTP 200 |
+| All successful provider requests recorded above, including that separate request | **$0.00745012** token estimate; excludes failed calls and infrastructure |
 | Failed provider requests | Unknown; holds retained |
 | Storage, registry and shared CPU charges | Not invoice-reconciled; separately allocated |
 
@@ -63,8 +64,10 @@ returning HTTP 200 during the third check; its body was not read. The fourth
 attempt adds a Linux kernel restriction on outbound sockets and runs the worker
 as a non-root user. The restriction passed a native Linux test, including child
 processes, threads and incoming HTTP responses. That test alone does not qualify
-GPU serving. Its independent AWS deletion timer is set for **09:03 UTC**; final
-endpoint state and cleanup still require verification after SSO renewal.
+GPU serving. Its independent AWS deletion timer was set for **09:03 UTC**. That
+deadline has passed; endpoint absence and final cost remain **unverified** because
+AWS SSO expired. No further GPU resource is submitted until cleanup and remaining
+budget have been checked against AWS.
 
 The allocation ledger reserves **$17.15**, leaving **$17.85 unallocated** within
 the $35 total. Allocations are $12 for all GPU attempts, $3 for shared
@@ -75,10 +78,19 @@ Token estimates exclude other infrastructure, and no invoices are reconciled.
 ## Larger model next
 
 Qwen3-8B, revision `b968826d9c46dd6066d109eabc6255188de91218`, is downloaded
-(16.397 GB); S3 staging is underway. No 8B GPU job has started. The estimate is
+(16.397 GB). S3 staging stopped when AWS credentials expired, with **11.179 GB**
+verified uploaded. Resume checks object size and SHA-256 metadata before reusing
+each file. No 8B GPU job has started. The estimate is
 **45–75 minutes after authentication and capacity are available**, including
 staging, a bounded 20-step LoRA job, base/trained evaluation, hosted inference and
 cleanup. It is an estimate, not a measured training duration.
+
+The additional training and hosting window is allocated **$3.15625** of compute:
+up to 65 minutes for training/stop retries and 60 minutes for hosting/cleanup
+retries at the checked maximum rate of $1.515/hour. These conservative windows are
+not an expected runtime, a fixed quote or a billing cap; storage/registry are
+covered by their separate allocation. Admission counts the previous endpoint's
+whole unobserved window as possible cost until evidence narrows it.
 
 The recipe and task suite stay fixed for the size comparison. Prior test results
 have already been inspected, so this is not a fresh independent model-selection
@@ -92,9 +104,13 @@ contains per-task outcomes, token usage, timing boundaries, artifact/suite hashe
 source-receipt hashes, unknown costs and the remaining work. Private credentials,
 account identifiers and artifact locations are excluded.
 
-The model-to-workflow benchmark UI is live; the new Converse transport has passed
-a real local API request. Production AWS workload identity and managed GPU
-execution still require qualification. Human-feedback RLHF and online Harbor
+The model-to-workflow benchmark UI and Converse registration are deployed in
+**Studio v65**, with private sign-in verified on 74 routes. The new Converse
+transport passed a real local API request. Production AWS workload identity and
+managed GPU execution still require qualification. The reusable offline worker
+socket restriction is merged in [PR 89](https://github.com/Faraday-Cage-AI/faraday-compute/pull/89)
+after all 14 checks passed, including native Linux tests; that new wrapper has not
+yet been qualified on a GPU. Human-feedback RLHF and online Harbor
 policy training are separate from the earlier synthetic-reward smoke test. No
 faster/cheaper claim against River, Fireworks, Baseten, Together or Bedrock is
 supported by this pilot.

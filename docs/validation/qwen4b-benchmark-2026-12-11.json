@@ -1,5 +1,5 @@
 {
-  "recorded_at": "2026-12-11T08:47:12.905908+00:00",
+  "recorded_at": "2026-12-11T09:20:31.967621+00:00",
   "status": "partial; 4B serving and 8B execution not yet qualified",
   "evidence_kind": "synthetic",
   "customer_data_used": false,
@@ -1053,7 +1053,12 @@
     ],
     "estimate_is_not_measured": true,
     "recipe": "same fixed 20-step LoRA recipe and frozen tasks",
-    "qualification_limit": "Prior test results were inspected; this is a scaling comparison, not a fresh independent model-selection test."
+    "qualification_limit": "Prior test results were inspected; this is a scaling comparison, not a fresh independent model-selection test.",
+    "staging_status": "blocked_on_aws_sso_refresh",
+    "s3_verified_bytes": 11178952991,
+    "staging_snapshot_bytes": 16397459696,
+    "additional_training_and_hosting_window_estimate_usd": 3.15625,
+    "storage_and_registry_excluded_from_compute_estimate": true
   },
   "costs": {
     "currency": "USD",
@@ -1084,7 +1089,9 @@
       },
       "purpose": "User-requested larger 8B LoRA pilot after 4B; frozen synthetic benchmark, bounded training and hosting; no increase to total cap",
       "is_billing_cap": false
-    }
+    },
+    "successful_provider_requests_token_estimate_total": 0.00745012,
+    "current_host_cleanup_state": "Scheduled deadline passed; actual endpoint absence and final cost are unverified while AWS authentication is expired."
   },
   "limitations": [
     "Twelve synthetic classification tasks cannot establish enterprise generalization.",
@@ -1105,6 +1112,19 @@
     "qwen4b-claude-recovery.json": "f29371037a546fff07fc911b0f19b462e738ce2a358d50e1ed1dad78521f659f",
     "converse-api-smoke.json": "4c4654b38c191f11389413a926eaa328ed0dce3fc27cfe6565f7fc9c200f07b2",
     "qwen4b-host.json": "b7fc2fe67ee86815203d324422df5f987c58e9df1dc8683759d597e616c9be63",
-    "pilot-budget-allocation-8b.json": "b01680371ba1f04b97b6e3d2a5e6d242cbb6337be053ad000fa9b7a9e236ea3d"
+    "pilot-budget-allocation-8b.json": "b01680371ba1f04b97b6e3d2a5e6d242cbb6337be053ad000fa9b7a9e236ea3d",
+    "qwen8b-staging-status.json": "efa1902e27f0c6b7a802a16dd42d793642e1ba23113e47010f552ba1afe5c7ea"
+  },
+  "deployment": {
+    "studio_revision": "v65",
+    "converse_api_and_ui": "deployed and verified; local API to real AWS request passed",
+    "production_aws_identity": "not configured",
+    "managed_gpu_execution": "not qualified",
+    "worker_socket_restriction": "merged in PR 89; native Linux tests passed; not yet GPU-qualified or deployed in the serving image",
+    "pull_requests": [
+      87,
+      88,
+      89
+    ]
   }
 }
