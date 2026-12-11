@@ -58,6 +58,21 @@ jobs:
           --tmpfs /tmp:rw,noexec,nosuid,size=64m,mode=1777
           --mount type=bind,source=${{ github.workspace }}/scripts/harbor_operator_smoke.py,target=/check.py,readonly
           --entrypoint python faraday-compute:check /check.py
+  training-toolchain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build the shared training image toolchain
+        run: docker build --target toolchain -f deploy/training.Dockerfile -t faraday-training:toolchain .
+      - name: Compile and load a native extension as an isolated unprivileged worker
+        run: >-
+          docker run --rm --network none --read-only --cap-drop ALL
+          --security-opt no-new-privileges --user 10000:10000
+          --memory 256m --cpus 1 --pids-limit 64
+          --tmpfs /tmp:rw,exec,nosuid,size=64m,mode=1777
+          --mount type=bind,source=${{ github.workspace }}/scripts/training_toolchain_smoke.py,target=/check.py,readonly
+          --entrypoint python faraday-training:toolchain /check.py
   training-cpu:
     runs-on: ubuntu-latest
     timeout-minutes: 15
