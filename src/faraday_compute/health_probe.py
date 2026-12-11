@@ -27,8 +27,7 @@ def check_storage(directory: Path):
         os.fsync(stream.fileno())
 
 
-def check_ready(settings: Settings, port: int = 8080):
-    """Verify the running operator and its durable storage; never follow redirects."""
+def _check(settings: Settings, port: int, path: str):
     if not 1 <= port <= 65535:
         raise ValueError("Port must be between 1 and 65535")
     if len(settings.token) < 32:
@@ -37,7 +36,7 @@ def check_ready(settings: Settings, port: int = 8080):
     # only goes to the fixed loopback destination, even if it returns a redirect.
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
     try:
-        connection.request("GET", "/healthz", headers={"Authorization": f"Bearer {settings.token}"})
+        connection.request("GET", path, headers={"Authorization": f"Bearer {settings.token}"})
         response = connection.getresponse()
         if response.status != 200:
             raise ValueError("Operator is not ready")
@@ -52,12 +51,25 @@ def check_ready(settings: Settings, port: int = 8080):
     check_storage(settings.data_dir)
 
 
+def check_ready(settings: Settings, port: int = 8080):
+    """Require an operator accepting work and durable storage; never redirect."""
+    _check(settings, port, "/healthz")
+
+
+def check_alive(settings: Settings, port: int = 8080):
+    """Keep an operator alive while accepted work drains during termination."""
+    _check(settings, port, "/livez")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check local operator health and storage")
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument(
+        "--live", action="store_true", help="Check liveness, including while draining"
+    )
     args = parser.parse_args(argv)
     try:
-        check_ready(Settings.from_env(), args.port)
+        (check_alive if args.live else check_ready)(Settings.from_env(), args.port)
     except (OSError, ValueError, http.client.HTTPException):
         # Probe errors can include credential-file paths, socket details or bad
         # response content. Kubernetes events need only the readiness result.

@@ -65,8 +65,10 @@ displaying or sharing it. Confirm:
   and the only writable mounts are the persistent `/data` and bounded `/tmp`.
 - `/data` is a ReadWriteOnce block-backed claim. The template uses the cluster's
   default StorageClass; verify that class before admitting any customer data.
-- Readiness and liveness execute `python -m faraday_compute.health_probe`. HTTP `/healthz` requires
-  authentication and is not an anonymous Kubernetes probe.
+- Readiness executes `python -m faraday_compute.health_probe`; liveness adds `--live`.
+  Both routes require authentication and are not anonymous Kubernetes probes.
+- Pod termination grace is 360 seconds. Its exec pre-stop hook is
+  `python -m faraday_compute.operator_drain`, with shell form disabled.
 - NetworkPolicy denies ingress and egress. Verify that the cluster enforces it.
 
 On the initial Porter deployment, specifying an advanced health-check `command`
@@ -93,6 +95,34 @@ or credential-file paths. The five-second Kubernetes timeout remains unchanged.
 `faraday host check` calls the same checks, but loads the CLI first; use the small module
 for scheduled probes. Existing installations must update both the image and the **full**
 Helm override object, retaining their private networking, storage and sign-in settings.
+
+## Finish requests during a release
+
+The pre-stop hook authenticates to loopback and marks this process as draining.
+Readiness then fails, while liveness and authenticated reads remain available.
+New writes receive 503, `Retry-After: 5` and `X-Faraday-Request-Accepted: false`,
+before reserving budget or starting work. Existing requests and previously admitted
+jobs retain their state. Application inference and trace credentials cannot drain
+the operator. Draining is idempotent and resets only when the process restarts.
+
+After a five-second endpoint propagation delay, Kubernetes sends SIGTERM. The
+server allows up to 200 seconds for accepted HTTP requests, then closes background
+workers. The pod's 360-second grace includes the hook, requests and worker cleanup;
+see [Kubernetes lifecycle hooks](https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/).
+These are upper bounds, not a mandatory six-minute wait. Normal idle shutdown is
+quick. Check the rendered Deployment and new pod after every override update.
+
+CI runs `scripts/operator_shutdown_smoke.py` in the built image with external
+networking disabled. A real HTTP response stays in flight for 31 seconds after
+SIGTERM, completes once and survives restart with its budget hold. A separate
+forced kill retains the unresolved request and hold without an automatic retry.
+Unknown outcomes require reconciliation; a disconnected client does not prove
+that the provider did no work.
+
+This protects accepted work within the configured shutdown window. It does not
+provide continuous availability: the single-writer `Recreate` deployment still
+has a gap before its replacement is ready. Do not increase replicas to hide that
+gap without shared-state and worker-coordination changes.
 
 Inspect available pod slots as well as CPU and RAM before rollout. The first live
 deployment needed another small application node even though CPU was available:

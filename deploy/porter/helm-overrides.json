@@ -2,6 +2,13 @@
   "faraday-compute-web": {
     "strategy": "Recreate",
     "replicaCount": 0,
+    "terminationGracePeriodSeconds": 360,
+    "container": {
+      "lifecycle": {
+        "preStop": "python -m faraday_compute.operator_drain",
+        "preStopShellForm": false
+      }
+    },
     "pvc": {
       "enabled": true,
       "storage": "5Gi",
@@ -52,7 +59,7 @@
             "failureThreshold": 3
           },
           "livenessProbe": {
-            "exec": {"command": ["python", "-m", "faraday_compute.health_probe"]},
+            "exec": {"command": ["python", "-m", "faraday_compute.health_probe", "--live"]},
             "initialDelaySeconds": 30,
             "periodSeconds": 30,
             "timeoutSeconds": 5,

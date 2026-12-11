@@ -129,7 +129,13 @@ def main(image: str):
             probe_config = json.loads(docker("inspect", container).stdout)[0]["Config"][
                 "Healthcheck"
             ]
-            assert probe_config["Test"] == ["CMD", "python", "-m", "faraday_compute.health_probe"]
+            assert probe_config["Test"] == [
+                "CMD",
+                "python",
+                "-m",
+                "faraday_compute.health_probe",
+                "--live",
+            ]
             assert probe_config["Timeout"] == 5_000_000_000
             bad_probe = docker(
                 "exec",
