@@ -65,6 +65,10 @@ def deployment_access(connection):
         len(variants) != 1
         or len(running) != 1
         or variants[0].get("ModelName") != expected.model_name
+        or any(
+            pool.get("ModelNameOverride", expected.model_name) != expected.model_name
+            for pool in variants[0].get("InstancePools", [])
+        )
         or not variants[0].get("VariantName")
         or running[0].get("VariantName") != variants[0]["VariantName"]
         or running[0].get("CurrentWeight") != 1

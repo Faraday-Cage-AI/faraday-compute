@@ -141,6 +141,7 @@ def test_review_without_prompt_then_authenticated_api_dispatch(hosted, settings)
         "recreated",
         "config",
         "model",
+        "pool-model",
         "network",
         "capture",
         "shadow",
@@ -165,6 +166,10 @@ def test_changed_or_unreviewed_destination_never_receives_prompt(hosted, setting
         ep["EndpointConfigName"] = "changed"
     elif change == "model":
         cfg["ProductionVariants"][0]["ModelName"] = "changed"
+    elif change == "pool-model":
+        cfg["ProductionVariants"][0]["InstancePools"] = [
+            {"InstanceType": "ml.g5.xlarge", "Priority": 1, "ModelNameOverride": "changed"}
+        ]
     elif change == "network":
         model["EnableNetworkIsolation"] = False
     elif change == "capture":
