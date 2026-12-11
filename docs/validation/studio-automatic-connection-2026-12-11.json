@@ -1,0 +1,37 @@
+{
+  "recorded_at": "2026-12-11T17:56:45.391811+00:00",
+  "release": "v68",
+  "main_commit": "a00d50517ac91b6bf1e2a6c3ad8a606838bff2f2",
+  "image_digest": "sha256:6937047dbd0dab58c8ca1065b5fa80ca29eb9c9e016c577774e824cc39a939c4",
+  "pull_request": 92,
+  "pr_checks_passed": 14,
+  "main_checks_passed": 7,
+  "healthy_instances": 1,
+  "restarts": 0,
+  "saved_data_retained": true,
+  "installed_files_match_main": true,
+  "live_studio_check": {
+    "entry": "Models > Try model",
+    "readiness_ran_automatically": true,
+    "identity_verified": true,
+    "model_access_available": true,
+    "network_reachable": true,
+    "send_enabled": true,
+    "prompt_requests_submitted_by_check": 0,
+    "request_holds_used_by_check": 0
+  },
+  "synthetic_demo": {
+    "model": "Claude Sonnet 4.6",
+    "customer_data_allowed": false,
+    "max_requests": 5,
+    "allowance_usd": 0.5,
+    "hold_per_request_usd": 0.1,
+    "separate_inside_total_pilot_usd": 35
+  },
+  "training_execution_enabled": false,
+  "source_sha256": {
+    "automatic-connection-release-live.json": "19bb67aa8db3285ca8001e760abd4ddbbf7b924220f528b587e942141aaf29d9",
+    "automatic-connection-image.json": "7a79056b8a4c0d7458bbd22438af04824305651e96c845a348bb2afba86a7a1c",
+    "studio-demo-registered.json": "f27fe624832e7de424f022895c320a3046198bee43460358b13780a4c250e36e"
+  }
+}
