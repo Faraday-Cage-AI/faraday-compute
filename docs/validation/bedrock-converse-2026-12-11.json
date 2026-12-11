@@ -1,0 +1,35 @@
+{
+  "started_at": "2026-12-11T08:27:44.284520+00:00",
+  "status": "completed",
+  "model": "Claude Sonnet 4.6",
+  "transport": "Local Faraday ASGI API to real AWS Bedrock Converse",
+  "destination_regions": [
+    "us-east-1",
+    "us-east-2",
+    "us-west-2"
+  ],
+  "customer_data_used": false,
+  "automatic_retries": 0,
+  "http_status": 200,
+  "end_to_end_seconds": 3.4716,
+  "passed": true,
+  "estimated_token_cost_usd": 0.0004422,
+  "usage": {
+    "prompt_tokens": 109,
+    "completion_tokens": 5,
+    "total_tokens": 114,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    }
+  },
+  "evidence_kind": "synthetic",
+  "model_requests": 1,
+  "invoice_reconciled": false,
+  "production_studio_qualified": false,
+  "suite_sha256": "1eee384701cf4305be108408750f140d42ff63d5745062995bbada88d730f8cb",
+  "limitations": [
+    "One synthetic API plumbing check, not a quality benchmark.",
+    "Latency includes local Faraday preflight and AWS transport.",
+    "The production workload role still needs configuration."
+  ]
+}

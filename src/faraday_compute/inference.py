@@ -283,12 +283,28 @@ class InferenceService:
         request, alias = self.route_request(request)
         profile = self.endpoint(request.model)
         endpoint = InferenceEndpoint.model_validate(profile["config"])
-        if request.stream and endpoint.aws and endpoint.aws.service == "sagemaker":
+        if (
+            request.stream
+            and endpoint.aws
+            and (endpoint.aws.service == "sagemaker" or endpoint.aws.bedrock_api == "converse")
+        ):
             raise InferenceError(
                 422,
                 "This hosted model supports complete replies. Set stream=false.",
                 code="streaming_unavailable",
             )
+        if endpoint.aws and endpoint.aws.bedrock_api == "converse":
+            from .bedrock_converse import payload
+
+            try:
+                payload(
+                    endpoint,
+                    [message.wire() for message in request.messages],
+                    request.max_tokens or endpoint.limits.max_output_tokens,
+                    tools=request.tools,
+                )
+            except ValueError as exc:
+                raise InferenceError(422, str(exc), code="conversation_format") from None
         length = request.input_characters()
         if request.tools and endpoint.tool_calling != "native":
             raise InferenceError(

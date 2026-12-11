@@ -42,6 +42,22 @@ class SageMakerDeployment(Contract):
     deployment_sha256: Annotated[str | None, Field(pattern=r"^[a-f0-9]{64}$")] = None
 
 
+class BedrockInferenceProfile(Contract):
+    identifier: Annotated[
+        str, Field(pattern=r"^(us|eu|apac)\.[a-z0-9-]+\.[a-z0-9.:-]+$", max_length=140)
+    ]
+    destination_regions: list[Annotated[str, Field(pattern=r"^[a-z]{2}-[a-z]+-[0-9]$")]] = Field(
+        min_length=1, max_length=5
+    )
+    reviewed_sha256: Annotated[str | None, Field(pattern=r"^[a-f0-9]{64}$")] = None
+
+    @model_validator(mode="after")
+    def distinct_regions(self):
+        if len(set(self.destination_regions)) != len(self.destination_regions):
+            raise ValueError("Inference profile destination regions must be distinct")
+        return self
+
+
 class AwsIam(Contract):
     region: Annotated[str, Field(pattern=r"^[a-z]{2}-[a-z]+-[0-9]$")]
     account_id: Annotated[str, Field(pattern=r"^[0-9]{12}$")]
@@ -49,11 +65,19 @@ class AwsIam(Contract):
     private_route: PrivateRoute | None = None
     service: Literal["bedrock", "sagemaker"] = "bedrock"
     deployment: SageMakerDeployment | None = None
+    bedrock_api: Literal["chat-completions", "converse"] = "chat-completions"
+    inference_profile: BedrockInferenceProfile | None = None
 
     @model_validator(mode="after")
     def hosted_deployment(self):
         if (self.service == "sagemaker") != (self.deployment is not None):
             raise ValueError("SageMaker IAM requires an explicit hosted deployment")
+        if self.service == "sagemaker" and (
+            self.bedrock_api != "chat-completions" or self.inference_profile is not None
+        ):
+            raise ValueError("Bedrock options cannot be used with SageMaker")
+        if self.inference_profile and self.bedrock_api != "converse":
+            raise ValueError("Reviewed inference profiles require Bedrock Converse")
         return self
 
     def runtime_url(self):
@@ -62,6 +86,8 @@ class AwsIam(Contract):
                 f"https://runtime.sagemaker.{self.region}.amazonaws.com/endpoints/"
                 + self.deployment.endpoint_name
             )
+        if self.bedrock_api == "converse":
+            return f"https://bedrock-runtime.{self.region}.amazonaws.com"
         return provider_url("bedrock", self.region)
 
 
@@ -97,6 +123,14 @@ class InferenceEndpoint(Target):
     chat_template_sha256: Annotated[str | None, Field(pattern=r"^[a-f0-9]{64}$")] = None
 
     @model_validator(mode="after")
+    def valid_provider(self):
+        if self.aws and self.aws.service == "bedrock" and self.aws.bedrock_api == "converse":
+            if self.provider != "bedrock" or self.base_url != self.aws.runtime_url():
+                raise ValueError("Converse requires the exact regional Bedrock runtime URL")
+            return self
+        return super().valid_provider()
+
+    @model_validator(mode="after")
     def authentication(self):
         if self.tool_calling == "native" and self.provider in FRONTIER_TEXT_PROVIDERS:
             raise ValueError(
@@ -119,6 +153,14 @@ class InferenceEndpoint(Target):
                 or self.model.startswith(("us.", "eu.", "apac.", "global."))
             ):
                 raise ValueError("Use a regional foundation model ID for IAM inference")
+            if self.aws.inference_profile and (
+                self.aws.inference_profile.identifier.split(".", 1)[1] != self.model
+            ):
+                raise ValueError("The inference profile must route to this exact foundation model")
+            if self.aws.bedrock_api == "converse" and (
+                self.tool_calling != "disabled" or self.reasoning_effort is not None
+            ):
+                raise ValueError("Bedrock Converse uses text or JSON actions and default reasoning")
         elif not self.api_key_env:
             raise ValueError("Choose IAM or supply a credential variable name")
         return self

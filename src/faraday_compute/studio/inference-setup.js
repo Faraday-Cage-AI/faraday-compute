@@ -9,6 +9,7 @@ function inferenceSetupSummary(config, budget) {
     ...(config.pricing ? [["Cached input / 1M", config.pricing.cached_input_usd_per_million == null ? "All input at standard rate" : `$${esc(config.pricing.cached_input_usd_per_million)}`]] : []),
     ["Authentication", config.aws ? `AWS IAM · ${esc(config.aws.account_id)} · ${esc(config.aws.region)}` : `Host variable ${esc(config.api_key_env)}`],
     ["Network", config.aws?.private_route ? `VPC ${esc(config.aws.private_route.vpc_id)} · ${esc(config.aws.private_route.endpoint_id)}` : config.aws ? "Regional AWS endpoint; private route not required" : "Configured URL; network access not checked"],
+    ...(config.aws?.inference_profile ? [["Processing regions", config.aws.inference_profile.destination_regions.map(esc).join(", ")], ["Routing review", config.aws.inference_profile.reviewed_sha256 ? "Digest recorded; checked before every request" : "Review required before requests"]] : []),
     ["Budget", esc(budget?.config.name || config.budget || "Attach before sending")],
     ["Request allowance", String(config.limits.max_requests)],
     ["Input / output", `${config.limits.max_input_chars} characters / ${config.limits.max_output_tokens} tokens`],
@@ -76,11 +77,12 @@ function showSavedInferenceSetup(record) {
 }
 
 function inferenceSetupFields(config) {
-  const fields = {...config, sampling: config.temperature === null ? "default" : "zero", auth_mode: config.aws ? "iam" : "key", network_mode: config.aws?.private_route ? "private" : "regional", region: config.aws?.region || new URL(config.base_url).hostname.split(".")[1], capture_metadata: !!config.trace};
+  const fields = {...config, sampling: config.temperature === null ? "default" : "zero", auth_mode: config.aws ? "iam" : "key", network_mode: config.aws?.private_route ? "private" : "regional", aws_routing: config.aws?.inference_profile ? "profile" : "regional", region: config.aws?.region || new URL(config.base_url).hostname.split(".")[1], capture_metadata: !!config.trace};
   for (const group of ["limits", "pricing", "trace", "aws"])
     for (const [name, value] of Object.entries(config[group] || {}))
-      if (name !== "private_route") fields[`${group}.${name}`] = value;
+      if (!["private_route", "inference_profile"].includes(name)) fields[`${group}.${name}`] = value;
   for (const [name, value] of Object.entries(config.aws?.private_route || {})) fields[`aws.private_route.${name}`] = value;
+  for (const [name, value] of Object.entries(config.aws?.inference_profile || {})) fields[`aws.inference_profile.${name}`] = Array.isArray(value) ? value.join(", ") : value;
   return fields;
 }
 

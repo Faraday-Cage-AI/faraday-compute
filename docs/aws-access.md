@@ -12,7 +12,10 @@ and plan generation do not contact AWS. Review the selected account, region, fou
 principal, network destination and existing effective permissions. A proposed Allow does not remove
 broader permissions already granted by other policies.
 
-The runtime proposal permits only `bedrock:InvokeModel` on the exact regional foundation-model ARN.
+The default runtime proposal permits only `bedrock:InvokeModel` on the exact regional foundation-model ARN.
+For models requiring a geographic inference profile, use the explicit
+[Converse connection](aws-inference.md). Its proposal names the exact profile and
+every destination model ARN, restricting those models to invocation through that profile.
 Private mode adds `aws:SourceVpce`. Readiness separately needs `bedrock:GetFoundationModel`
 on that exact model ARN, `bedrock:GetFoundationModelAvailability` and, for private mode,
 `ec2:DescribeVpcEndpoints` and `ec2:DescribeNetworkInterfaces`. The availability and EC2 read actions
@@ -22,7 +25,7 @@ The tool does not simulate effective permissions. [AWS authorization reference](
 
 Availability responses can omit a model's `:0` revision. Faraday also checks the model catalog
 for the exact configured ID, regional ARN and on-demand support before a paid request. It does
-not rewrite the invocation model or select an inference profile. Existing workload roles need
+not rewrite the invocation model or silently select an inference profile. Existing workload roles need
 the additional scoped `GetFoundationModel` read permission. Readiness does not accept a model
 agreement or establish Chat Completions compatibility; use a bounded qualification request.
 
