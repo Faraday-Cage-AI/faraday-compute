@@ -12,6 +12,7 @@ def run(script):
     prelude = r"""
 const assert=require('node:assert/strict');
 const document={addEventListener(){}},render=()=>{},refreshTraceData=async()=>{};
+const inferenceBudgetAction=async()=>{};
 const location={origin:'https://studio.example'};
 const $=()=>({focus(){},innerHTML:''});
 const esc=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
@@ -31,7 +32,8 @@ const state={epoch:1,page:'inference',inference:newInferenceState(),endpoints:[e
 let responder=async path=>path==='/v1/inference/endpoints'?[endpoint]:
  path==='/v1/inference/aliases'?{items:[alias],errors:[]}:[];
 const api=async(path,options={})=>{
- assert.equal(options.method,undefined,'Catalog must not mutate or call models');
+ if (path.endsWith('/readiness')) assert.equal(options.method,'POST');
+ else assert.equal(options.method,undefined,'Catalog must not mutate or call models');
  assert.notEqual(path,'/v1/chat/completions');calls.push(path);return responder(path);
 };
 """
@@ -121,5 +123,47 @@ def test_quickstart_switches_copies_and_downloads_without_a_model_request():
  await assert.rejects(inferenceAction('inference-example-access',{}),/require HTTPS/);
  assert.equal(state.selected.access,false);
  assert.throws(()=>inferenceClientExamples('bad;name'),/registered model/);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+
+
+def test_trying_aws_model_checks_connection_without_dispatch_or_budget_reservation():
+    run(r"""
+(async()=>{
+ endpoint.config.aws={region:'us-east-1',account_id:'123456789012'};
+ const original=responder;
+ responder=async path=>path.endsWith('/readiness')?
+  {ready_for_smoke_test:true,state:'runtime_reachable'}:original(path);
+ await inferenceCatalogAction('inference-catalog-code',{dataset:{name:'orders'}});
+ assert.ok(!calls.some(path=>path.endsWith('/readiness')));
+ calls.length=0;
+ await inferenceCatalogAction('inference-catalog-chat',{dataset:{name:'orders'}});
+ assert.equal(calls.filter(path=>path.endsWith('/readiness')).length,1);
+ assert.ok(calls.includes('/v1/inference/endpoints/orders-v1/readiness'));
+ assert.equal(state.inference.readiness['orders-v1'].ready_for_smoke_test,true);
+ assert.equal(state.inference.checkingAws,'');
+ assert.equal(state.inference.messages.length,0);
+ assert.equal(state.inference.pending,false);
+ assert.ok(!calls.some(path=>path.includes('/budgets')||path==='/v1/chat/completions'));
+
+ // A new failed check must replace the earlier successful result and keep Send blocked.
+ endpoint.config.limits={max_concurrency:1};
+ responder=async path=>path.endsWith('/readiness')?
+  {ready_for_smoke_test:false,state:'blocked'}:original(path);
+ await inferenceCatalogAction('inference-catalog-chat',{dataset:{name:'orders'}});
+ assert.match(inferenceBlocked(endpoint),/AWS connection/);
+
+ // A disconnected session must not receive the previous check's result.
+ const chat=state.inference;
+ let finish;
+ responder=path=>path.endsWith('/readiness')?
+  new Promise(resolve=>finish=resolve):Promise.resolve(original(path));
+ const opening=inferenceCatalogAction('inference-catalog-chat',{dataset:{name:'orders'}});
+ for(let i=0;i<10&&!finish;i++) await Promise.resolve();
+ assert.equal(typeof finish,'function');
+ state.epoch++;online=false;state.inference=newInferenceState();
+ finish({ready_for_smoke_test:true});await opening;
+ assert.deepEqual(state.inference.readiness,{});
+ assert.notEqual(state.inference,chat);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """)

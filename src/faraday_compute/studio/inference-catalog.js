@@ -33,7 +33,7 @@ function inferenceCatalogCards() {
     const e = entry.endpoint, c = e?.config, status = inferenceCatalogState(entry);
     const price = value => value == null ? "Not set" : budgetMoney(value);
     const attrs = `data-name="${esc(entry.name)}" ${state.inference.pending ? "disabled" : ""}`;
-    return `<article class="inference-model-card"><div class="catalog-card-heading"><h2>${esc(entry.name)}</h2>${badge(status, status === "Configured" ? "" : "warn")}</div><p class="catalog-model">${esc(c?.model || entry.alias?.endpoint || "Target unavailable")}</p><div class="catalog-tags"><span>${entry.alias ? `Model name · v${entry.alias.revision}` : esc(c?.provider === "bedrock" ? "Amazon Bedrock" : c?.provider || "Endpoint")}</span><span>${!c ? "Capture settings unavailable" : c.trace?.consent ? "Content capture on" : "Metadata only"}</span></div><dl class="catalog-prices"><div><dt>Input / 1M</dt><dd>${price(c?.pricing?.input_usd_per_million)}</dd></div><div><dt>Output / 1M</dt><dd>${price(c?.pricing?.output_usd_per_million)}</dd></div><div><dt>Hold / request</dt><dd>${price(e?.budget?.config.reserve_per_request_usd)}</dd></div></dl><div class="catalog-allowance"><span>${e ? `${esc(e.requests_remaining)} requests left` : "Target unavailable"}</span>${entry.alias ? button("Manage name", "inference-alias-open", `data-name="${esc(entry.name)}"`, "text-button") : ""}</div><div class="catalog-card-actions">${button(`${icon("inference")} Try model`, "inference-catalog-chat", attrs, "primary")}${button(`${icon("code")} Use API`, "inference-catalog-code", attrs)}${c ? button("Benchmark", "env-model-benchmark", `data-model="${esc(c.name)}" ${state.inference.pending ? "disabled" : ""}`, "text-button") : ""}</div></article>`;
+    return `<article class="inference-model-card"><div class="catalog-card-heading"><h2>${esc(entry.name)}</h2>${badge(status, status === "Configured" ? "" : "warn")}</div><p class="catalog-model">${esc(c?.model || entry.alias?.endpoint || "Target unavailable")}</p><div class="catalog-tags"><span>${entry.alias ? `Model name · v${entry.alias.revision}` : esc(c?.provider === "bedrock" ? "Amazon Bedrock" : c?.provider || "Endpoint")}</span><span>${!c ? "Capture settings unavailable" : c.trace?.consent ? "Content capture on" : "Metadata only"}</span></div><dl class="catalog-prices"><div><dt>Input / 1M</dt><dd>${price(c?.pricing?.input_usd_per_million)}</dd></div><div><dt>Output / 1M</dt><dd>${price(c?.pricing?.output_usd_per_million)}</dd></div><div><dt>Hold / request</dt><dd>${price(e?.budget?.config.reserve_per_request_usd)}</dd></div></dl><div class="catalog-allowance"><span>${e ? `${esc(e.requests_remaining)} ${e.requests_remaining === 1 ? "request" : "requests"} left` : "Target unavailable"}</span>${entry.alias ? button("Manage name", "inference-alias-open", `data-name="${esc(entry.name)}"`, "text-button") : ""}</div><div class="catalog-card-actions">${button(`${icon("inference")} Try model`, "inference-catalog-chat", attrs, "primary")}${button(`${icon("code")} Use API`, "inference-catalog-code", attrs)}${c ? button("Benchmark", "env-model-benchmark", `data-model="${esc(c.name)}" ${state.inference.pending ? "disabled" : ""}`, "text-button") : ""}</div></article>`;
   }).join("")}</div>`;
 }
 function inferenceCatalogPage() {
@@ -67,7 +67,13 @@ async function inferenceCatalogAction(action, element) {
   if (action === "inference-catalog-code") {
     chat.view = previousView; render(); inferenceCode(); return;
   }
-  chat.view = "playground"; render(); $("#inference-prompt")?.focus();
+  chat.view = "playground"; render();
+  // A connection check sends no prompt and reserves no budget. Keep it out of
+  // catalog browsing and API examples; only check when the user tries a model.
+  if (inferenceEndpoint()?.config.aws) await inferenceAction("inference-aws-check", element);
+  if (epoch === state.epoch && opening === inferenceCatalogOpening &&
+      state.page === "inference" && connected() && chat === state.inference)
+    $("#inference-prompt")?.focus();
 }
 document.addEventListener("input", event => {
   if (event.target.id !== "inference-catalog-search") return;
