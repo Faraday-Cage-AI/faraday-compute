@@ -1,0 +1,80 @@
+{
+  "checked_at": "2026-12-11T00:49:25.679696+00:00",
+  "scope": "Local Faraday HTTP API to real AWS Bedrock; synthetic arithmetic only",
+  "provider": "AWS Bedrock",
+  "region": "us-east-1",
+  "model": "openai.gpt-oss-20b-1:0",
+  "source_branch": "codex/aws-pilot-readiness",
+  "readiness_after_fix": true,
+  "paid_provider_requests": 3,
+  "automatic_retries": 0,
+  "max_output_tokens_per_request": 512,
+  "total_pilot_limit_usd": "25.00",
+  "reserved_usd": "0.15",
+  "estimated_token_cost_usd": "0.00005787",
+  "provider_invoice_reconciled": false,
+  "runs": [
+    {
+      "result": "initial_output_format_failed",
+      "http_status": 200,
+      "streaming": false,
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 87,
+        "completion_tokens": 44,
+        "total_tokens": 131
+      },
+      "estimated_token_cost_usd": "0.00001929",
+      "elapsed_ms": 2278.187,
+      "time_to_first_answer_token_ms": null,
+      "receipt_sha256": "01574b0e9b79778a4a03c6b87e80ea84a7fc388d6a61676f738cdef514bef4f3"
+    },
+    {
+      "result": "non_streaming_passed",
+      "http_status": 200,
+      "streaming": false,
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 87,
+        "completion_tokens": 44,
+        "total_tokens": 131
+      },
+      "estimated_token_cost_usd": "0.00001929",
+      "elapsed_ms": 2480.615,
+      "time_to_first_answer_token_ms": null,
+      "receipt_sha256": "c489d96444cae908b01f94a1265c841059e85926f7862c02f7d111885d9ab780"
+    },
+    {
+      "result": "streaming_passed",
+      "http_status": 200,
+      "streaming": true,
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 87,
+        "completion_tokens": 44,
+        "total_tokens": 131
+      },
+      "estimated_token_cost_usd": "0.00001929",
+      "elapsed_ms": 2281.403,
+      "time_to_first_answer_token_ms": 2281.26,
+      "receipt_sha256": "8149e073daa93336580fb133d4554fcac526bc262a759aa84a6249cfcffbac05"
+    }
+  ],
+  "pricing": {
+    "input_usd_per_million": "0.07",
+    "output_usd_per_million": "0.30",
+    "region": "us-east-1",
+    "tier": "standard on-demand",
+    "source": "AWS Price List GetProducts, AmazonBedrock",
+    "effective_date": "2026-12-01",
+    "input_sku": "V7FNUEGYBCQ8QAW2",
+    "output_sku": "F9R4KP9PYNDYGQ9E"
+  },
+  "limitations": [
+    "Local operator, not production Studio or VPC PrivateLink qualification",
+    "No GPU training, fine-tuned model, or owned-model hosting qualified",
+    "One trivial synthetic prompt; no task quality, throughput or frontier advantage claim",
+    "Administrator SSO was used for the provider calls; least-privilege workload IAM still requires qualification",
+    "Token prices and reported usage form an estimate; invoice charges remain unreconciled"
+  ]
+}

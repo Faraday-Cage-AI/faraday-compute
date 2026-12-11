@@ -13,11 +13,26 @@ principal, network destination and existing effective permissions. A proposed Al
 broader permissions already granted by other policies.
 
 The runtime proposal permits only `bedrock:InvokeModel` on the exact regional foundation-model ARN.
-Private mode adds `aws:SourceVpce`. Readiness separately needs `bedrock:GetFoundationModelAvailability`
-and, for private mode, `ec2:DescribeVpcEndpoints` and `ec2:DescribeNetworkInterfaces`. These read actions
+Private mode adds `aws:SourceVpce`. Readiness separately needs `bedrock:GetFoundationModel`
+on that exact model ARN, `bedrock:GetFoundationModelAvailability` and, for private mode,
+`ec2:DescribeVpcEndpoints` and `ec2:DescribeNetworkInterfaces`. The availability and EC2 read actions
 require `Resource: "*"`; the proposal restricts the requested region. STS identity lookup does not need
 an identity-policy Allow. Check SCPs, boundaries, session policies and endpoint policies separately.
 The tool does not simulate effective permissions. [AWS authorization reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html).
+
+Availability responses can omit a model's `:0` revision. Faraday also checks the model catalog
+for the exact configured ID, regional ARN and on-demand support before a paid request. It does
+not rewrite the invocation model or select an inference profile. Existing workload roles need
+the additional scoped `GetFoundationModel` read permission. Readiness does not accept a model
+agreement or establish Chat Completions compatibility; use a bounded qualification request.
+
+The GPT OSS models can return a leading `<reasoning>...</reasoning>` block. Faraday removes
+that prefix from assistant content, including across streaming chunks, for the two exact
+Bedrock GPT OSS model IDs. Answer text and provider-reported token totals remain unchanged.
+An incomplete prefix fails instead of exposing it or counting it as a completed answer.
+Other providers and models keep their original content. This format is documented for
+InvokeModel and was also observed on the regional Chat Completions route during the
+10 December 2026 pilot. [AWS response format](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-openai.html).
 
 For PrivateLink, review the actual endpoint policy before registering its canonical JSON SHA-256.
 The downloadable proposal limits invocation to the selected model and account. Narrow its principal

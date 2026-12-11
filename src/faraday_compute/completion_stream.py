@@ -8,6 +8,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from .completion_text import CompletionText
 from .portability import Completion, _identifier, _token_detail
 
 MAX_STREAM_BYTES = 8 * 1024 * 1024
@@ -110,9 +111,10 @@ def event_data(response, control):
                 data.append(value)
 
 
-def completions(response, control):
+def completions(response, control, target=None):
     """Expose only validated text; require both a finish reason and [DONE]."""
     parts, chars, finish, usage = [], 0, None, None
+    text_filter = CompletionText(target)
     request_id = _identifier(response.headers.get("x-request-id")) or _identifier(
         response.headers.get("x-amzn-requestid")
     )
@@ -122,6 +124,11 @@ def completions(response, control):
         if raw == "[DONE]":
             if finish is None:
                 raise ValueError("Stream has no finish reason")
+            tail = text_filter.finish()
+            if tail:
+                parts.append(tail)
+                for start in range(0, len(tail), 4096):
+                    yield tail[start : start + 4096]
             tokens = usage or {}
             yield Completion(
                 text="".join(parts),
@@ -183,6 +190,7 @@ def completions(response, control):
             chars += len(text)
             if chars > MAX_TEXT_CHARS:
                 raise ValueError("Stream text exceeds its limit")
+            text = text_filter.feed(text)
             parts.append(text)
             # Limit queue item size independently of provider framing.
             for start in range(0, len(text), 4096):
@@ -251,7 +259,7 @@ def provider_stream(complete, target, messages, control, *, include_usage=False)
         if response.headers.get("Content-Encoding", "identity").lower() != "identity":
             raise ValueError("Compressed event streams are unsupported")
         try:
-            yield from completions(response, control)
+            yield from completions(response, control, target)
         finally:
             response.close()
     finally:
