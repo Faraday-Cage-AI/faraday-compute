@@ -80,8 +80,7 @@ function paintManagedList() {
   $("#managed-checked").textContent = managedCheckedTime();
   document.querySelectorAll('[data-action="managed-filter"]').forEach(b => b.setAttribute("aria-pressed", String(b.dataset.value === state.managed.filter)));
 }
-function managedRunTable() {
-  const items = matchingManagedRuns();
+function managedRunTable(items = matchingManagedRuns()) {
   if (!items.length) return empty(state.managed.items.length ? "No matching runs" : "No training runs yet",
     state.managed.items.length ? "Try a different filter." : state.managed.catalog?.available
       ? "Start a run with a prepared dataset." : "Save a draft now. Connect compute when you're ready to train.",

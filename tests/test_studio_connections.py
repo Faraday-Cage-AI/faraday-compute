@@ -22,8 +22,9 @@ def run(script):
     source += studio[studio.index("async function refresh()") : studio.index("function navigate(")]
     inference = Path("src/faraday_compute/studio/inference.js").read_text()
     source += inference[
-        inference.index("async function refreshInference()") :
-        inference.index("function resetInferenceConversation(")
+        inference.index("async function refreshInference()") : inference.index(
+            "function resetInferenceConversation("
+        )
     ]
     source += studio[
         studio.index("function disconnect(") : studio.index('$("#connect").addEventListener')
