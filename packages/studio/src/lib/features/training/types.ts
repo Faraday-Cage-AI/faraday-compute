@@ -1,7 +1,3 @@
-export interface Plan {
-    [key: string]: unknown;
-}
-
 export interface TrainingDrafts {
     items: Record<string, unknown>[];
     errors: unknown[];

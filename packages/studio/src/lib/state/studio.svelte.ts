@@ -10,7 +10,6 @@ import type {
     Environments,
 } from "#lib/features/environments/types.ts";
 import type {
-    Capability,
     DecisionPolicy,
     EvaluationReport,
     LoadTest,
@@ -22,7 +21,8 @@ import type {
     InferenceRequestRecord,
 } from "#lib/features/inference/types.ts";
 import { refreshModelInventory } from "#lib/features/models/inventory.ts";
-import type { Correction } from "#lib/features/reviews/types.ts";
+import type { Plan } from "#lib/features/plans/types.ts";
+import type { Capability, Correction } from "#lib/features/reviews/types.ts";
 import {
     refreshTraceData,
     traceRetentionRequest,
@@ -39,7 +39,7 @@ import {
     stopManagedPolling,
 } from "#lib/features/training/managed.ts";
 import { readTrainingRecords } from "#lib/features/training/records.ts";
-import type { Plan, TrainingDrafts } from "#lib/features/training/types.ts";
+import type { TrainingDrafts } from "#lib/features/training/types.ts";
 import { globalTimers, PollRegistry } from "#lib/polling/registry.ts";
 import { CompanySessionMachine } from "#lib/session/company.ts";
 import type { GateActionName } from "#lib/session/gate.ts";

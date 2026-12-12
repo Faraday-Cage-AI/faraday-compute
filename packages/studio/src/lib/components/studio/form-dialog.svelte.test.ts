@@ -88,6 +88,26 @@ it("passes the parsed values and closes after a successful submit", async () => 
     expect(h.studio.openForms).toBe(0);
 });
 
+it("keeps submit disabled until canSubmit accepts the live values", async () => {
+    const { onSubmit } = await openDialog({
+        canSubmit: (values: FormValues) => values.name === "ready",
+    });
+    const name = dialog().getByRole("textbox", { name: "Name" });
+
+    await name.fill("draft");
+    await expect.element(submit()).toBeDisabled();
+    await userEvent.keyboard("{Enter}");
+    expect(onSubmit).not.toHaveBeenCalled();
+    await expect.element(state()).toHaveTextContent("open");
+
+    await name.fill("ready");
+    await expect.element(submit()).toBeEnabled();
+    await submit().click();
+
+    await expect.element(state()).toHaveTextContent("closed");
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+});
+
 it("calls onClose whenever the dialog closes", async () => {
     const onClose = vi.fn();
     await openDialog({ onClose });

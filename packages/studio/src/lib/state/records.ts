@@ -1,14 +1,12 @@
 import type { ConsoleLists, Workspace } from "#lib/features/data/types.ts";
 import { newConsoleLists } from "#lib/features/data/console-lists.ts";
-import type {
-    ClusterProfile,
-    ProviderConfiguration,
-    ProviderDraft,
-} from "#lib/features/deployment/types.ts";
+import type { ClusterProfile } from "#lib/features/deployment/types.ts";
 import type {
     ApiExample,
     ApiPaths,
     ApiSchemas,
+    ProviderConfiguration,
+    ProviderDraft,
 } from "#lib/features/developer/types.ts";
 import type {
     EnvironmentPreview,
@@ -17,7 +15,6 @@ import type {
     Environments,
 } from "#lib/features/environments/types.ts";
 import type {
-    Capability,
     DecisionPolicy,
     EvaluationReport,
     LoadTest,
@@ -32,7 +29,8 @@ import type {
 } from "#lib/features/inference/types.ts";
 import { newModelInventory } from "#lib/features/models/inventory.ts";
 import type { ModelInventory } from "#lib/features/models/types.ts";
-import type { Correction } from "#lib/features/reviews/types.ts";
+import type { Plan } from "#lib/features/plans/types.ts";
+import type { Capability, Correction } from "#lib/features/reviews/types.ts";
 import { newTraceLiveState } from "#lib/features/traces/live.ts";
 import type {
     TraceCredentials,
@@ -46,7 +44,6 @@ import { newManagedState } from "#lib/features/training/managed.ts";
 import { newTrainingRecords } from "#lib/features/training/records.ts";
 import type {
     ManagedState,
-    Plan,
     TrainingDrafts,
     TrainingRecords,
 } from "#lib/features/training/types.ts";

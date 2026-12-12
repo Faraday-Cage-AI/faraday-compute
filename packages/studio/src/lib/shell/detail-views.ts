@@ -6,6 +6,7 @@ import { environmentDetailViews } from "#lib/features/environments/detail-views.
 import { evaluationDetailViews } from "#lib/features/evaluations/detail-views.ts";
 import { inferenceDetailViews } from "#lib/features/inference/detail-views.ts";
 import { modelDetailViews } from "#lib/features/models/detail-views.ts";
+import { planDetailViews } from "#lib/features/plans/detail-views.ts";
 import { reviewDetailViews } from "#lib/features/reviews/detail-views.ts";
 import { traceDetailViews } from "#lib/features/traces/detail-views.ts";
 import { trainingDetailViews } from "#lib/features/training/detail-views.ts";
@@ -41,6 +42,19 @@ export function mergeDetailViews(
 /**
  * Every feature's detail views. Each loads on first use, so a page's views stay out of
  * the first download.
+ *
+ * Views that other features open, with their params and keys. The named feature registers
+ * each one; until then the detail view says the record cannot be shown yet.
+ * - plans: `plan` and `plan-training-inputs` { id }, keys "plan:<id>" and "plan-training-inputs:<id>"
+ * - data: `artifact` { kind, id }, key "artifact:<kind>:<id>"
+ * - reviews: `correction` and `capability` { id }; `compare-help` { capability? }
+ * - evaluations: `report` and `load-test` { id }
+ * - environments: `environment` and `environment-report` { id }
+ * - training: `learning-draft`, `managed-run` and `training-record` { id }
+ * - models: `trained-model` { id }
+ * - traces: `trace` and `trace-impact` { id }; `trace-credential` { id }; `trace-linked-guide`
+ *   and `trace-otel-guide` without params
+ * Other keys are "<view>:<id>", or the view name alone for views without a record.
  */
 export const detailViews: DetailViewRegistry = mergeDetailViews([
     dataDetailViews,
@@ -50,6 +64,7 @@ export const detailViews: DetailViewRegistry = mergeDetailViews([
     evaluationDetailViews,
     inferenceDetailViews,
     modelDetailViews,
+    planDetailViews,
     reviewDetailViews,
     traceDetailViews,
     trainingDetailViews,

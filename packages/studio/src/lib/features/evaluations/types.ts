@@ -1,7 +1,3 @@
-export interface Capability {
-    [key: string]: unknown;
-}
-
 export interface EvaluationReport {
     [key: string]: unknown;
 }

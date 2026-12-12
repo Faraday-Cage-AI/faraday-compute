@@ -47,6 +47,18 @@ it("shows the requested form and clears it after a successful submit", async () 
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
 });
 
+it("keeps the submit button disabled while canSubmit refuses the values", async () => {
+    const h = await host();
+    h.studio.openForm(
+        request({ canSubmit: (values) => values.name === "approved" }),
+    );
+    const create = page.getByRole("button", { name: "Create" });
+
+    await expect.element(create).toBeDisabled();
+    await page.getByRole("textbox", { name: "Name" }).fill("approved");
+    await expect.element(create).toBeEnabled();
+});
+
 it("replaces an open form with a newer request", async () => {
     const h = await host();
     const first = request({ onClose: vi.fn() });

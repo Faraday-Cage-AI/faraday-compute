@@ -8,7 +8,8 @@
 
     `update` patches the fields from the live values, and `onChange` runs after the person
     changes a field. When the promise `onChange` returns rejects, its message shows in the
-    alert while the same opening lasts.
+    alert while the same opening lasts. `canSubmit` keeps the submit button disabled while
+    it returns false for the live values.
 
     Submitting runs native validation, parses the patched fields with `parseFields` and
     awaits `onSubmit`. While that runs every button is disabled and the dialog cannot be
@@ -55,6 +56,8 @@
          * assign to `values`. A rejected promise shows its message in the alert.
          */
         onChange?: (name: string, values: FormValues) => unknown;
+        /** Whether submitting is allowed with the live values. It must not write state. */
+        canSubmit?: (values: FormValues) => boolean;
         /** Text of the submit button. */
         submitLabel?: string;
         /** Makes the submit button destructive. */
@@ -90,6 +93,7 @@
         state: provided,
         update,
         onChange,
+        canSubmit,
         submitLabel = "Save",
         danger = false,
         advancedLabel,
@@ -112,6 +116,7 @@
     let formFields = $state<ReturnType<typeof FormFields>>();
 
     const resolved = $derived(resolveFields(fields, current.values, update));
+    const submittable = $derived(!canSubmit || canSubmit(current.values));
 
     // A pre effect, so that the opening's fields first render with its own state.
     $effect.pre(() => {
@@ -182,7 +187,7 @@
         event: SubmitEvent & { currentTarget: HTMLFormElement },
     ) {
         event.preventDefault();
-        if (busy) return;
+        if (busy || !submittable) return;
         const form = event.currentTarget;
         const isDisabled = (name: string) => disabled(form, name);
         busy = true;
@@ -259,7 +264,7 @@
                 <Button
                     type="submit"
                     variant={danger ? "destructive" : "default"}
-                    disabled={busy}
+                    disabled={busy || !submittable}
                 >
                     {#if busy}
                         <Spinner data-icon="inline-start" aria-hidden="true" />

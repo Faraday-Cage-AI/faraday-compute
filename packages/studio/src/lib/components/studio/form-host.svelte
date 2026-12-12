@@ -28,6 +28,7 @@
             state={request.state}
             update={request.update}
             onChange={request.onChange}
+            canSubmit={request.canSubmit}
             submitLabel={request.submitLabel}
             danger={request.danger}
             advancedLabel={request.advancedLabel}

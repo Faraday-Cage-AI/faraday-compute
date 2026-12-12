@@ -77,6 +77,12 @@ export interface FormRequest {
      * the message and stays open, unless it closed or reopened meanwhile.
      */
     onChange?: (name: string, values: FormValues) => unknown;
+    /**
+     * Whether submitting is allowed with the live values, such as only once a quote for the
+     * current values has arrived. The submit button stays disabled while it returns false.
+     * It is called inside `$derived`, so it must not write state. Allowed when left out.
+     */
+    canSubmit?: (values: FormValues) => boolean;
     /** Text of the submit button, "Save" by default. */
     submitLabel?: string;
     /** Makes the submit button destructive. */
