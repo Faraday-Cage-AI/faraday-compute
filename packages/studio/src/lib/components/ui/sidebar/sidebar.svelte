@@ -9,6 +9,7 @@
         side = "left",
         variant = "sidebar",
         collapsible = "offcanvas",
+        onMobileCloseAutoFocus,
         class: className,
         children,
         ...restProps
@@ -16,6 +17,8 @@
         side?: "left" | "right";
         variant?: "sidebar" | "floating" | "inset";
         collapsible?: "offcanvas" | "icon" | "none";
+        /** Runs when the phone sheet closes, before focus returns to its trigger. */
+        onMobileCloseAutoFocus?: (event: Event) => void;
     } = $props();
 
     const sidebar = useSidebar();
@@ -42,6 +45,7 @@
             data-sidebar="sidebar"
             data-slot="sidebar"
             data-mobile="true"
+            onCloseAutoFocus={onMobileCloseAutoFocus}
             class={cn(
                 "w-(--sidebar-width) bg-sidebar p-0 text-sidebar-foreground [&>button]:hidden",
                 className,
@@ -49,9 +53,9 @@
             {side}
         >
             <Sheet.Header class="sr-only">
-                <Sheet.Title>Sidebar</Sheet.Title>
+                <Sheet.Title>Navigation</Sheet.Title>
                 <Sheet.Description>
-                    Displays the mobile sidebar.
+                    Studio pages and connection.
                 </Sheet.Description>
             </Sheet.Header>
             <div class="flex h-full w-full flex-col">

@@ -1,0 +1,170 @@
+import { describe, expect, it } from "vitest";
+import { pages } from "#lib/navigation.ts";
+import {
+    searchGroups,
+    searchLimit,
+    searchWorkspace,
+    type SearchSource,
+} from "./search.ts";
+
+const empty: SearchSource = {
+    plans: [],
+    workspace: null,
+    corrections: [],
+    capabilities: [],
+};
+
+const loaded: SearchSource = {
+    plans: [{ id: "plan-1", spec: { name: "Ticket triage", kind: "sft" } }],
+    workspace: {
+        artifacts: [
+            { id: "snap-1", name: "Inventory export", kind: "snapshots" },
+            { id: "ds-1", name: "Workflow evals", kind: "datasets" },
+        ],
+    },
+    corrections: [{ id: "corr-1", content: { lesson_key: "refund-policy" } }],
+    capabilities: [{ id: "cap-1", content: { name: "Support", version: 3 } }],
+};
+
+describe("searchWorkspace", () => {
+    it("lists every page first, then plans, data, corrections and lesson sets", () => {
+        const results = searchWorkspace(loaded, "");
+        expect(results.slice(0, pages.length)).toEqual(
+            pages.map((page) => ({
+                action: "page",
+                id: page.id,
+                name: page.label,
+                type: "Page",
+                path: page.path,
+            })),
+        );
+        expect(results.slice(pages.length)).toEqual([
+            {
+                action: "plan",
+                id: "plan-1",
+                name: "Ticket triage",
+                type: "sft plan",
+            },
+        ]);
+        expect(results).toHaveLength(searchLimit);
+    });
+
+    it("labels each record type", () => {
+        const results = searchWorkspace(loaded, "-1");
+        expect(results).toEqual([
+            {
+                action: "plan",
+                id: "plan-1",
+                name: "Ticket triage",
+                type: "sft plan",
+            },
+            {
+                action: "artifact",
+                id: "snap-1",
+                name: "Inventory export",
+                type: "snapshots",
+                kind: "snapshots",
+            },
+            {
+                action: "artifact",
+                id: "ds-1",
+                name: "Workflow evals",
+                type: "datasets",
+                kind: "datasets",
+            },
+            {
+                action: "correction",
+                id: "corr-1",
+                name: "refund-policy",
+                type: "Correction",
+            },
+            {
+                action: "capability",
+                id: "cap-1",
+                name: "Support v3",
+                type: "Lesson set",
+            },
+        ]);
+    });
+
+    it("matches IDs as well as names, ignoring case", () => {
+        expect(searchWorkspace(loaded, "SNAP-1").map((r) => r.id)).toEqual([
+            "snap-1",
+        ]);
+        expect(searchWorkspace(loaded, "inventory EXPORT")[0]?.id).toBe(
+            "snap-1",
+        );
+        expect(searchWorkspace(loaded, "TRAIN").map((r) => r.name)).toEqual([
+            "Training",
+        ]);
+        // Page IDs match too: "evals" is the Evaluations page.
+        expect(searchWorkspace(empty, "evals").map((r) => r.name)).toEqual([
+            "Evaluations",
+        ]);
+        expect(searchWorkspace(loaded, "no such record")).toEqual([]);
+    });
+
+    it("returns at most 12 results", () => {
+        const plans = Array.from({ length: 30 }, (_, i) => ({
+            id: `plan-${i}`,
+            spec: { name: `Plan ${i}`, kind: "sft" },
+        }));
+        const results = searchWorkspace({ ...empty, plans }, "plan");
+        expect(results).toHaveLength(12);
+        expect(results[0]?.id).toBe("plan-0");
+        expect(results[11]?.id).toBe("plan-11");
+    });
+
+    it("falls back to the ID for missing names and skips records without one", () => {
+        const results = searchWorkspace(
+            {
+                plans: [{ id: "plan-q" }, { spec: { name: "No ID q" } }, null],
+                workspace: { artifacts: [{ id: "art-q" }, "broken"] },
+                corrections: [{ id: "corr-q", content: null }],
+                capabilities: [
+                    { id: "cap-q" },
+                    { id: "cap-y", content: { name: "Only name q" } },
+                ],
+            },
+            "q",
+        );
+        expect(results).toEqual([
+            { action: "plan", id: "plan-q", name: "plan-q", type: "Plan" },
+            {
+                action: "artifact",
+                id: "art-q",
+                name: "art-q",
+                type: "Artifact",
+                kind: "",
+            },
+            {
+                action: "correction",
+                id: "corr-q",
+                name: "corr-q",
+                type: "Correction",
+            },
+            {
+                action: "capability",
+                id: "cap-q",
+                name: "cap-q",
+                type: "Lesson set",
+            },
+            {
+                action: "capability",
+                id: "cap-y",
+                name: "Only name q",
+                type: "Lesson set",
+            },
+        ]);
+    });
+
+    it("names a heading for every action in result order", () => {
+        expect(searchGroups.map((group) => group.heading)).toEqual([
+            "Pages",
+            "Plans",
+            "Data",
+            "Corrections",
+            "Lesson sets",
+        ]);
+    });
+});

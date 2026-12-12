@@ -8,6 +8,9 @@ import { defaultClientConditions } from "vite";
 import { defineConfig } from "vitest/config";
 
 const local = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+// Parallel runs in one checkout can each use their own optimizer cache, so a run that
+// re-optimizes for a new icon cannot replace the dependencies another run is serving.
+const cacheDir = process.env.FARADAY_VITE_CACHE_DIR;
 const clientConditions = [...defaultClientConditions];
 const runes = ({ filename }: { filename: string }) =>
     filename.split(/[/\\]/).includes("node_modules") ? undefined : true;
@@ -44,6 +47,7 @@ export default defineConfig({
     test: {
         projects: [
             {
+                ...(cacheDir ? { cacheDir } : {}),
                 plugins: [
                     tailwindcss(),
                     svelte({ configFile: false, compilerOptions: { runes } }),

@@ -44,7 +44,13 @@ import { CompanySessionMachine } from "#lib/session/company.ts";
 import type { GateActionName } from "#lib/session/gate.ts";
 import type { CompanySession } from "#lib/session/types.ts";
 import { freshRecords } from "./records.ts";
-import type { Detail, Notice, PageId, StudioEnvironment } from "./types.ts";
+import type {
+    Detail,
+    FormRequest,
+    Notice,
+    PageId,
+    StudioEnvironment,
+} from "./types.ts";
 
 function browserEnvironment(): StudioEnvironment {
     return {
@@ -121,6 +127,8 @@ export class Studio {
     updated = $state(this.#initial.updated);
     connectDialogOpen = $state(false);
     detail = $state<Detail | null>(null);
+    /** The form in the shared form dialog. Set it with `openForm`. */
+    form = $state.raw<FormRequest | null>(null);
     /** Requests other than GET and HEAD that have not settled. */
     writes = $state(0);
     /** Forms open in a dialog, registered with `trackForm`. */
@@ -202,6 +210,7 @@ export class Studio {
         this.connectionIssue = "";
         Object.assign(this, freshRecords());
         this.detail = null;
+        this.form = null;
         this.connectDialogOpen = false;
         if (announce)
             this.notify("Disconnected. Token and loaded records cleared.");
@@ -301,6 +310,26 @@ export class Studio {
         stopManagedPolling(this);
         this.polls.stopScope("detail");
         this.detail = null;
+    }
+
+    /**
+     * Shows `request` in the shared form dialog, replacing any open form. When Studio is
+     * not connected it opens nothing, starts the next step towards a connection and
+     * returns false.
+     */
+    openForm(request: FormRequest): boolean {
+        if (!this.requireConnection()) return false;
+        this.nextViewGeneration();
+        stopManagedPolling(this);
+        // The trace inbox does not update behind an open dialog.
+        stopTraceWatch(this);
+        this.form = request;
+        return true;
+    }
+
+    /** Closes the shared form dialog, or only `request` when it is still the open form. */
+    closeForm(request?: FormRequest): void {
+        if (request === undefined || this.form === request) this.form = null;
     }
 
     /** Registers an open form, which blocks a sign-in reload. Call the result when it closes. */

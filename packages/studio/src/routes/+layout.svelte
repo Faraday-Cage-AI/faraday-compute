@@ -1,17 +1,44 @@
 <script lang="ts">
     import "./layout.css";
+    import { onMount } from "svelte";
     import { afterNavigate } from "$app/navigation";
-    import { asset, resolve } from "$app/paths";
     import { page } from "$app/state";
-    import { pageForRoute, pages, sections } from "#lib/navigation.ts";
+    import FormHost from "#lib/components/studio/form-host.svelte";
+    import * as Sidebar from "#lib/components/ui/sidebar/index.js";
+    import { pageForRoute } from "#lib/navigation.ts";
+    import { updatedLabel } from "#lib/session/gate.ts";
+    import AppSidebar from "#lib/shell/app-sidebar.svelte";
+    import ConnectDialog from "#lib/shell/connect-dialog.svelte";
+    import DetailHost from "#lib/shell/detail-host.svelte";
+    import NoticeRegion from "#lib/shell/notice-region.svelte";
+    import SearchPalette from "#lib/shell/search-palette.svelte";
+    import SignOutDialog from "#lib/shell/sign-out-dialog.svelte";
+    import TopBar from "#lib/shell/top-bar.svelte";
+    import WorkspaceBanners from "#lib/shell/workspace-banners.svelte";
+    import WorkspaceGate from "#lib/shell/workspace-gate.svelte";
+    import { useStudio } from "#lib/state/context.ts";
 
     let { children } = $props();
+
+    const studio = useStudio();
     let main = $state<HTMLElement>();
-    const current = $derived(pageForRoute(page.route.id));
+    let search = $state<{ show(): void }>();
+    let signOutOpen = $state(false);
+
+    const routePage = () => pageForRoute(page.route.id)?.id ?? "overview";
+
+    onMount(() => {
+        studio.pageChanged(routePage());
+        void studio.start();
+    });
 
     afterNavigate(({ from }) => {
+        if (!from) return;
+        // Stops page polls, closes the detail view and resets the filter and selection.
+        studio.pageChanged(routePage());
         // Move keyboard and screen reader focus to the new page, as the original Studio did.
-        if (from) main?.focus({ preventScroll: true });
+        main?.focus({ preventScroll: true });
+        window.scrollTo({ top: 0, left: 0, behavior: "instant" });
     });
 </script>
 
@@ -21,77 +48,27 @@
 >
     Skip to content
 </a>
-<div class="flex min-h-svh">
-    <aside
-        class="flex w-52 shrink-0 flex-col border-r bg-sidebar px-2.5 pt-4.5 pb-3.5"
-    >
-        <a
-            href={resolve("/")}
-            aria-label="Faraday Compute"
-            class="mb-7 flex items-center gap-2 px-1.5 text-[17px] font-semibold tracking-tight"
-        >
-            <img
-                src={asset("faraday-logo.svg")}
-                width="26"
-                height="26"
-                alt=""
-            />
-            <span class="leading-none">
-                FARADAY
-                <span
-                    class="block text-[10px] font-medium tracking-normal text-muted-foreground"
-                >
-                    Compute
-                </span>
-            </span>
-        </a>
-        {#each sections as section (section.id)}
-            {#if section.label}
-                <div
-                    class="px-2.5 pt-5 pb-1.5 text-[11px] font-medium text-muted-foreground"
-                >
-                    {section.label}
-                </div>
-            {/if}
-            <nav
-                aria-label={section.navigation}
-                class={[
-                    "flex flex-col gap-0.5",
-                    section.id === "resources" && "mt-auto pt-4",
-                ]}
-            >
-                {#each pages.filter((item) => item.section === section.id) as item (item.id)}
-                    <a
-                        href={resolve(item.path)}
-                        aria-current={item.id === current?.id
-                            ? "page"
-                            : undefined}
-                        class="flex min-h-9 items-center rounded-md px-2.5 text-sidebar-foreground hover:bg-muted aria-[current=page]:bg-sidebar-accent aria-[current=page]:text-sidebar-accent-foreground"
-                    >
-                        {item.label}
-                    </a>
-                {/each}
-            </nav>
-        {/each}
-    </aside>
-    <div class="flex min-w-0 flex-1 flex-col">
-        <header class="flex h-14 shrink-0 items-center border-b px-6">
-            <h1 class="truncate text-lg font-semibold tracking-tight">
-                {current?.label ?? "Faraday Compute"}
-            </h1>
-        </header>
+<Sidebar.Provider>
+    <AppSidebar onsignout={() => (signOutOpen = true)} />
+    <Sidebar.Inset class="min-w-0">
+        <TopBar onsearch={() => search?.show()} />
         <main
             id="main"
             tabindex="-1"
             bind:this={main}
-            class="w-full flex-1 p-6 outline-none"
+            class="w-full flex-1 p-4 outline-none md:p-6"
         >
-            {@render children()}
+            {#if studio.workspace}
+                <WorkspaceBanners />
+                {@render children()}
+            {:else}
+                <WorkspaceGate />
+            {/if}
         </main>
         <footer
-            class="flex justify-between border-t px-6 py-3.5 text-xs text-muted-foreground"
+            class="flex justify-between gap-4 border-t px-4 py-3.5 text-xs text-muted-foreground md:px-6"
         >
-            <span>No data loaded</span>
+            <span>{updatedLabel(studio.updated)}</span>
             <a
                 href="/docs"
                 target="_blank"
@@ -101,5 +78,12 @@
                 API reference <span aria-hidden="true">↗</span>
             </a>
         </footer>
-    </div>
-</div>
+    </Sidebar.Inset>
+    <NoticeRegion />
+    <ConnectDialog />
+    <SignOutDialog bind:open={signOutOpen} />
+    <SearchPalette bind:this={search} />
+    <DetailHost />
+    <!-- After DetailHost: a form opened from a detail view stacks above it. -->
+    <FormHost />
+</Sidebar.Provider>

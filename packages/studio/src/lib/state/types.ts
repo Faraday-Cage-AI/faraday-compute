@@ -1,4 +1,6 @@
+import type { Snippet } from "svelte";
 import type { FetchFunction } from "#lib/api/fetch.ts";
+import type { FieldSpec, FieldValues, FormKind } from "#lib/forms/index.ts";
 import type { StudioPage } from "#lib/navigation.ts";
 import type { Timers } from "#lib/polling/registry.ts";
 
@@ -38,3 +40,31 @@ export type Selected = {
     id?: string;
     [key: string]: unknown;
 } | null;
+
+/** A form for the shared form dialog, opened with `studio.openForm`. */
+export interface FormRequest {
+    title: string;
+    description?: string;
+    fields: readonly FieldSpec[];
+    /** Text of the submit button, "Save" by default. */
+    submitLabel?: string;
+    /** Makes the submit button destructive. */
+    danger?: boolean;
+    /** Text of the trigger that opens the advanced section. */
+    advancedLabel?: string;
+    /** Whether the advanced section starts open. */
+    advancedOpen?: boolean;
+    /** How validation locations map to field names, for forms that need it. */
+    kind?: FormKind;
+    /**
+     * Receives the parsed values and the form. Resolve to close the dialog; reject with an
+     * Error, such as an ApiError with `fields`, to show its message and keep the form open.
+     */
+    onSubmit: (values: FieldValues, form: HTMLFormElement) => unknown;
+    /** Content above the fields. */
+    before?: Snippet;
+    /** Content below the fields. */
+    after?: Snippet;
+    /** Called when the dialog closes, but not when another form replaces it. */
+    onClose?: () => void;
+}

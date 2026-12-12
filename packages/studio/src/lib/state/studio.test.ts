@@ -3,6 +3,7 @@ import type { Workspace } from "#lib/features/data/types.ts";
 import { managedPoll } from "#lib/features/training/managed.ts";
 import { traceWatchPoll } from "#lib/features/traces/live.ts";
 import {
+    connectHarness,
     createHarness,
     deferred,
     failure,
@@ -411,6 +412,46 @@ describe("Studio", () => {
         expect(studio.openForms).toBe(0);
     });
 
+    it("openForm shows a form only when connected and closeForm closes only the named form", () => {
+        const h = createHarness();
+        const { studio } = h;
+        studio.checkingSession = false;
+        const first = { title: "Create plan", fields: [], onSubmit: () => {} };
+        expect(studio.openForm(first)).toBe(false);
+        expect(studio.form).toBeNull();
+        expect(studio.connectDialogOpen).toBe(true);
+
+        connectHarness(h);
+        const before = studio.viewGeneration;
+        expect(studio.openForm(first)).toBe(true);
+        expect(studio.form).toBe(first);
+        expect(studio.viewGeneration).toBe(before + 1);
+
+        const second = { ...first, title: "Approve plan" };
+        expect(studio.openForm(second)).toBe(true);
+        studio.closeForm(first);
+        expect(studio.form).toBe(second);
+        studio.closeForm();
+        expect(studio.form).toBeNull();
+    });
+
+    it("openForm pauses managed and trace polls but keeps detail polls, and disconnect closes the form", () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        startPolls(h);
+        studio.openForm({ title: "Stop run", fields: [], onSubmit: () => {} });
+        expect(pollKeys.map((key) => studio.polls.has(key))).toEqual([
+            false,
+            false,
+            true,
+            true,
+            true,
+            true,
+        ]);
+
+        studio.disconnect(false);
+        expect(studio.form).toBeNull();
+    });
     it("refresh reads the OpenAPI schema only until it is loaded", async () => {
         const h = createHarness();
         const { studio } = h;

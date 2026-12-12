@@ -1,5 +1,6 @@
 import { vi } from "vitest";
 import type { ApiError } from "#lib/api/errors.ts";
+import type { Workspace } from "#lib/features/data/types.ts";
 import type { Timers } from "#lib/polling/registry.ts";
 import type { CompanySession } from "#lib/session/types.ts";
 import { Studio } from "#lib/state/studio.svelte.ts";
@@ -153,6 +154,27 @@ export function createHarness() {
 }
 
 export type Harness = ReturnType<typeof createHarness>;
+
+/**
+ * Puts the harness Studio where a successful token connection leaves it: connected, done
+ * checking the session and with `workspace` loaded. Other records stay empty until a test
+ * sets them.
+ */
+export function connectHarness(
+    harness: Harness,
+    workspace: Partial<Workspace> = {},
+): Harness {
+    const { studio } = harness;
+    studio.checkingSession = false;
+    studio.token = "t".repeat(64);
+    studio.workspace = {
+        tenant: "synthetic",
+        errors: [],
+        artifacts: [],
+        ...workspace,
+    };
+    return harness;
+}
 
 /** A response or value the test releases later. `requested` turns true once it is awaited. */
 export function deferred<T>() {
