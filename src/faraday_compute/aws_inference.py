@@ -4,12 +4,14 @@ import hashlib
 import http.client
 import ipaddress
 import json
+import os
 import re
 import socket
 import ssl
 import threading
 import urllib.request
 from contextlib import closing
+from functools import lru_cache
 from urllib.parse import quote, urlsplit
 
 import botocore.session
@@ -17,6 +19,7 @@ from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
+from botocore.loaders import create_loader
 
 from .evaluator import NoRedirect
 from .inference_models import InferenceEndpoint
@@ -78,6 +81,14 @@ def policy_digest(policy):
     ).hexdigest()
 
 
+@lru_cache(maxsize=4)
+def _sdk_models(pid, thread_id):
+    # Botocore parses large local JSON service definitions for each fresh session.
+    # Keep only those definitions, bounded and isolated by process and worker thread.
+    # Never reuse clients, credential snapshots, STS results or deployment decisions.
+    return create_loader()
+
+
 class AwsConnection:
     def __init__(self, endpoint: InferenceEndpoint):
         self.endpoint = endpoint
@@ -111,6 +122,14 @@ class AwsConnection:
     def identity(self):
         try:
             self.session = botocore.session.Session(profile=self.aws.profile)
+            if (
+                self.aws.service == "sagemaker"
+                and self.aws.profile is None
+                and not self.session.get_config_variable("data_path")
+            ):
+                self.session.register_component(
+                    "data_loader", _sdk_models(os.getpid(), threading.get_ident())
+                )
             self.session.set_config_variable("region", self.aws.region)
             self.session.set_config_variable("sts_regional_endpoints", "regional")
             credentials = self.session.get_credentials()

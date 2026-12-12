@@ -273,6 +273,9 @@ class ManagedController:
                 elif phase == "evaluating":
                     self.evaluate_and_publish(run)
                 else:
+                    if self.serving_exhausted(run):
+                        self.stopping(identifier, "Serving request limit reached", "stopped")
+                        return
                     if not getattr(self.backend, "uses_iam", False):
                         os.environ[self.credential_name(identifier)] = self.token(identifier)
                     operation = self.job_operation(run, "candidate")
@@ -342,6 +345,17 @@ class ManagedController:
     @staticmethod
     def operation_name(role, contract):
         return f"{role}/{contract['kind']}"
+
+    def serving_exhausted(self, run):
+        # The request ledger is append-only. Once all slots have been consumed
+        # and settled, this worker cannot accept another inference request.
+        with self.store.connection() as db:
+            counts = db.execute(
+                "SELECT COUNT(*) AS used, COUNT(*) FILTER (WHERE status='pending') AS pending "
+                "FROM inference_requests WHERE endpoint=?",
+                (run["result"]["endpoint"]["model"],),
+            ).fetchone()
+        return counts["used"] >= run["request"]["serving_requests"] and not counts["pending"]
 
     def dispatch(self, run, role, deadline):
         if role == "training":

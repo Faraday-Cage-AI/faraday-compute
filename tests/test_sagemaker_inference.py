@@ -105,6 +105,55 @@ def test_offline_configuration_and_narrow_access_plan(hosted, settings):
     assert service.requests() == []
 
 
+def test_warm_sdk_keeps_identity_and_deployment_checks_per_request(hosted, settings):
+    from botocore.credentials import Credentials
+
+    config = reviewed(hosted)
+    hosted.calls.clear()
+    hosted.clients.clear()
+    hosted.loaders.clear()
+    service = InferenceService(settings)
+    try:
+        service.register(config)
+        service.complete(chat())
+        hosted.credentials = Credentials("ASIASECOND", "test-only", "rotated")
+        hosted.sagemaker["describe_model"]["EnableNetworkIsolation"] = False
+        with pytest.raises(InferenceError):
+            service.complete(chat())
+        assert len(hosted.http) == 1
+        assert len(hosted.loaders) == 2 and hosted.loaders[0] is hosted.loaders[1]
+        assert [kw["aws_access_key_id"] for svc, kw in hosted.clients if svc == "sts"] == [
+            "ASIAFIRST",
+            "ASIASECOND",
+        ]
+        for op in (
+            "get_caller_identity",
+            "describe_endpoint",
+            "describe_endpoint_config",
+            "describe_model",
+        ):
+            assert sum(name == op for _, name, _ in hosted.calls) == 2
+    finally:
+        service.close()
+
+
+def test_custom_data_path_uses_session_loader(hosted):
+    hosted.data_path = "/custom/sdk/definitions"
+    reviewed(hosted)
+    assert not hosted.loaders
+
+
+def test_sdk_model_cache_is_bounded_and_worker_local():
+    from faraday_compute.aws_inference import _sdk_models
+
+    first = _sdk_models(1, 1)
+    assert _sdk_models(1, 1) is first
+    assert _sdk_models(2, 1) is not first and _sdk_models(1, 2) is not first
+    for i in range(8):
+        _sdk_models(2, i)
+    assert _sdk_models.cache_info().currsize <= 4
+
+
 def test_review_without_prompt_then_authenticated_api_dispatch(hosted, settings):
     config = reviewed(hosted)
     assert not hosted.http

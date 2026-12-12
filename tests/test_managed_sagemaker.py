@@ -532,6 +532,43 @@ def test_training_export_eval_gate_iam_publication_and_endpoint_cleanup(
     assert sum(Decimal(x["held_usd"]) for x in runs.get(run["id"])["compute"]) == 4
 
 
+def test_last_request_stops_worker_only_after_settlement(aws_managed, monkeypatch):
+    from faraday_compute import inference
+
+    runs, backend, cloud, request = aws_managed
+    bounded = request.model_copy(update={"serving_requests": 1})
+    run, key = evaluating((runs, backend, cloud, bounded), monkeypatch)
+    identifier = run["id"]
+    runs.controller.tick(identifier)
+    original = runs.get(identifier)
+    model = original["progress"]["endpoint"]["model"]
+
+    def invoke(target, messages):
+        runs.controller.tick(identifier)
+        assert runs.get(identifier)["phase"] == "serving"
+        assert cloud.objects[key]["EndpointStatus"] == "InService"
+        raise TimeoutError("provider outcome unknown")
+
+    monkeypatch.setattr(inference, "AwsCompleter", lambda _: invoke)
+    with pytest.raises(InferenceError) as lost:
+        runs.inference.complete(
+            ChatRequest(model=model, messages=[{"role": "user", "content": "x"}])
+        )
+    assert lost.value.status == 502
+    runs.controller.tick(identifier)
+    assert runs.get(identifier)["phase"] == "stopping"
+    assert not runs.inference.endpoint(model)["enabled"]
+    runs.controller.tick(identifier)
+    assert cloud.objects[key]["EndpointStatus"] == "Deleting"
+    cloud.objects.pop(key)
+    for _ in range(5):
+        runs.controller.tick(identifier)
+    final = runs.get(identifier)
+    assert final["phase"] == "stopped" and final["compute"] == original["compute"]
+    assert final["progress"]["reason"] == "Serving request limit reached"
+    assert len(runs.inference.requests()) == 1
+
+
 def test_restart_with_active_endpoint_and_stop_during_inference(aws_managed, monkeypatch):
     from faraday_compute import inference
 
