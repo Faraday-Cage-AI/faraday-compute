@@ -61,6 +61,15 @@ def test_sagemaker_contract_keeps_limits_and_redacts_request_errors():
         assert client.get("/openapi.json").status_code == 404
 
 
+def test_oversize_batch_is_rejected_before_worker_dispatch():
+    runtime = Runtime()
+    with TestClient(application(runtime)) as client:
+        response = client.post("/invocations", json={"cases": ["x" * 2_097_152]})
+        assert response.status_code == 413
+        assert runtime.calls == 0
+        assert len(response.content) < 150
+
+
 def test_worker_rejects_credentials_without_importing_or_echoing_them():
     marker = "synthetic-private-key"
     result = subprocess.run(

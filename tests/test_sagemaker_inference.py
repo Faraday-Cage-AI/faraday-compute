@@ -1,3 +1,4 @@
+import io
 import json
 import urllib.error
 from datetime import UTC, datetime, timedelta
@@ -83,6 +84,67 @@ def reviewed(hosted):
     result = readiness(endpoint())
     assert result["model_access"]["status"] == "review_required"
     return endpoint(result["model_access"]["deployment_sha256"])
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["none", "reorder", "wrong-model", "partial", "duplicate", "oversize", "usage", "missing"],
+)
+def test_signed_batch_pins_one_deployment_and_matches_each_reply(hosted, monkeypatch, change):
+    from faraday_compute.aws_inference import AwsCompleter, AwsFailure
+    from faraday_compute.evaluator import MAX_RESPONSE_BYTES
+    from faraday_compute.portability import CompletionSettings
+
+    config = reviewed(hosted)
+    client = AwsCompleter(CompletionSettings((config,), 12, 30))
+    bodies = [{"messages": [{"role": "user", "content": s}]} for s in ("red", "green")]
+    sent = []
+
+    def invoke(request):
+        sent.append(request)
+        assert request.full_url == config.base_url + "/invocations"
+        assert request.get_header("Authorization").startswith("AWS4-HMAC-SHA256")
+        rows = json.loads(request.data)["cases"]
+        assert len({r["id"] for r in rows}) == 2
+        assert [r["request"]["messages"] for r in rows] == [b["messages"] for b in bodies]
+        assert all(r["request"]["max_tokens"] == 12 for r in rows)
+        replies = [
+            {
+                "id": r["id"],
+                "response": {
+                    "model": config.model,
+                    "ordinal": i,
+                    "usage": {"prompt_tokens": 7, "completion_tokens": 2, "total_tokens": 9},
+                },
+            }
+            for i, r in enumerate(rows)
+        ]
+        if change == "usage":
+            replies[0]["response"]["usage"]["total_tokens"] = 10
+        if change == "missing":
+            del replies[0]["response"]["usage"]
+        if change == "reorder":
+            replies.reverse()
+        if change == "wrong-model":
+            replies[1]["response"]["model"] = "other"
+        if change == "partial":
+            replies.pop()
+        if change == "duplicate":
+            replies[0] = replies[1]
+        if change == "oversize":
+            return io.BytesIO(b"X" * (MAX_RESPONSE_BYTES + 1))
+        return io.BytesIO(json.dumps({"results": replies}).encode())
+
+    monkeypatch.setattr(client, "open_request", invoke)
+    if change == "none":
+        assert [r["ordinal"] for r in client.evaluate_batch(config, bodies)] == [0, 1]
+    else:
+        with pytest.raises(ValueError):
+            client.evaluate_batch(config, bodies)
+    hosted.sagemaker["describe_model"]["EnableNetworkIsolation"] = False
+    with pytest.raises(AwsFailure):
+        client.evaluate_batch(config, bodies)
+    assert len(sent) == 1
 
 
 def test_offline_configuration_and_narrow_access_plan(hosted, settings):

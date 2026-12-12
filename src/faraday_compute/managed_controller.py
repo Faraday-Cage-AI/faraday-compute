@@ -441,7 +441,11 @@ class ManagedController:
             generation_timeout_seconds=request["evaluation"]["request_timeout_seconds"],
         )
         folder = self.runs.files.folder(run["id"])
-        write_once(folder / "control/limits.json", encode(limits.model_dump(mode="json")))
+        # Only the reviewed SageMaker deployment may opt in to evaluation batches.
+        write_once(
+            folder / "control/limits.json",
+            encode(limits.model_dump(mode="json", exclude={"evaluation_batch_size"})),
+        )
         write_once(
             folder / "control/candidate.json",
             encode({"artifact_sha256": run["result"]["artifact"]["sha256"]}),
@@ -523,7 +527,10 @@ class ManagedController:
                 **run["request"]["evaluation"],
                 before_request=authorized,
                 **(
-                    {"completion": self.backend.completion(run)}
+                    {
+                        "completion": self.backend.completion(run),
+                        "batch_size": self.backend.aws.evaluation_width(run),
+                    }
                     if getattr(self.backend, "uses_iam", False)
                     else {}
                 ),

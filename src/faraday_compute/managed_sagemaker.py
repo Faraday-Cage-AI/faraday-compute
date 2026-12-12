@@ -478,6 +478,8 @@ class SageMakerBackend:
         )
 
         def call(body):
+            if isinstance(body, list):
+                return complete.evaluate_batch(endpoint, body)
             result = complete(endpoint, body["messages"])
             return {
                 "choices": [

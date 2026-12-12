@@ -37,6 +37,77 @@ def test_dataset_mismatch_is_rejected_before_requests(tmp_path):
         load_cases(path, "0" * 64, 100, "exact_match")
 
 
+@pytest.mark.parametrize("failure", [None, "timeout", "partial", "truncated"])
+def test_batch_gate_counts_each_case_and_never_replays(tmp_path, failure):
+    path, digest = dataset(tmp_path)
+    calls, guards = [], []
+
+    def complete(body):
+        group = body if isinstance(body, list) else [body]
+        calls.append([r["messages"][0]["content"] for r in group])
+        assert all(set(r) == {"messages", "model", "temperature", "max_tokens"} for r in group)
+        answer = {
+            "choices": [
+                {"finish_reason": "stop", "message": {"role": "assistant", "content": "yes"}}
+            ],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+        }
+        if not isinstance(body, list):
+            return answer
+        if failure == "timeout":
+            raise TimeoutError("private")
+        if failure == "partial":
+            return [answer]
+        if failure == "truncated":
+            return [answer, {**answer, "choices": [{"finish_reason": "length"}]}]
+        return [answer, answer]
+
+    result = evaluate(
+        path,
+        digest,
+        "https://test",
+        "model",
+        "",
+        min_score=0,
+        before_request=lambda: guards.append(True),
+        completion=complete,
+        batch_size=2,
+    )
+    assert calls == [["0", "1"], ["2"]] and len(guards) == 2
+    assert result["total"] == 3 and result["batch_size"] == 2
+    assert result["batches"] == 2 and result["evaluation_elapsed_ms"] >= 0
+    assert result["errors"] == {None: 0, "timeout": 2, "partial": 2, "truncated": 1}[failure]
+    assert result["passed"] == 3 - result["errors"]
+    assert result["gate_passed"] is (failure is None)
+    counted = 1 if failure in ("timeout", "partial") else 3
+    assert result["tokens"] == {"prompt": 5 * counted, "completion": 2 * counted}
+    assert "private" not in json.dumps(result)
+
+
+def test_stop_before_next_batch_prevents_dispatch(tmp_path):
+    path, digest = dataset(tmp_path)
+    sent = []
+
+    def guard():
+        if sent:
+            raise RuntimeError("stopped")
+
+    with pytest.raises(RuntimeError, match="stopped"):
+        evaluate(
+            path,
+            digest,
+            "https://test",
+            "model",
+            "",
+            batch_size=2,
+            before_request=guard,
+            completion=sent.append,
+        )
+    assert len(sent) == 1 and len(sent[0]) == 2
+    with pytest.raises(ValueError, match="managed evaluation worker"):
+        evaluate(path, digest, "https://test", "model", "secret", batch_size=2)
+
+
 def test_evaluation_over_real_http_counts_failures_and_emits_only_aggregates(tmp_path):
     path, digest = dataset(tmp_path)
     captured = []

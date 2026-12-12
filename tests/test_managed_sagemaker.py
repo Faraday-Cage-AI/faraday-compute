@@ -499,6 +499,57 @@ def evaluating(aws_managed, monkeypatch, pass_gate=True):
     return run, endpoint_key
 
 
+def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(
+    aws_managed, monkeypatch
+):
+    from faraday_compute.aws_inference import AwsCompleter
+
+    runs, backend, cloud, _ = aws_managed
+    aws = backend.aws
+    assert "evaluation_batch_size" not in runs.profile.model_dump(mode="json")["compute"]["aws"]
+    aws.evaluation_batch_size = 32
+    assert runs.profile.model_dump(mode="json")["compute"]["aws"]["evaluation_batch_size"] == 32
+    original = backend.completion
+    run, _ = evaluating(aws_managed, monkeypatch)
+    active = runs.journal.get(run["id"])
+    width = aws.evaluation_width(active)
+    assert 1 < width < 32
+    contract = next(item for name, item in cloud.calls if name == "create_model")
+    env = contract["PrimaryContainer"]["Environment"]
+    assert json.loads(env["FARADAY_SERVING_LIMITS"])["evaluation_batch_size"] == width
+    mock = backend.completion(active)
+    monkeypatch.setattr(backend, "completion", original)
+    sizes = []
+
+    def batch(client, endpoint, bodies):
+        sizes.append(len(bodies))
+        return [mock(body) for body in bodies]
+
+    def single(client, endpoint, messages):
+        from faraday_compute.portability import Completion
+
+        sizes.append(1)
+        response = mock({"messages": messages})
+        return Completion(
+            text=response["choices"][0]["message"]["content"],
+            finish_reason="stop",
+            prompt_tokens=10,
+            completion_tokens=3,
+        )
+
+    monkeypatch.setattr(AwsCompleter, "evaluate_batch", batch)
+    monkeypatch.setattr(AwsCompleter, "__call__", single)
+    runs.controller.tick(run["id"])
+    saved = runs.journal.get(run["id"])
+    assert saved["phase"] == "serving"
+    result = saved["result"]["evaluation"]
+    n = result["total"]
+    assert 1 < max(sizes) <= width and sum(sizes) == n
+    assert result["batch_size"] == width and result["passed"] == n
+    assert result["tokens"] == {"prompt": n * 10, "completion": n * 3}
+    assert not runs.inference.requests()
+
+
 @pytest.mark.parametrize("pass_gate", [True, False])
 def test_training_export_eval_gate_iam_publication_and_endpoint_cleanup(
     aws_managed, monkeypatch, pass_gate

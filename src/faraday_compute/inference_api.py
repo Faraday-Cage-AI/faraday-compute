@@ -27,7 +27,7 @@ class InferenceBodyLimit:
             scope["type"] != "http"
             or scope.get("method") not in {"POST", "PATCH"}
             or not (
-                scope.get("path") == "/v1/chat/completions"
+                scope.get("path") in {"/v1/chat/completions", "/invocations"}
                 or scope.get("path", "").startswith("/v1/inference/")
                 or scope.get("path", "").startswith("/v1/environments/")
                 or scope.get("path", "").startswith("/v1/traces")

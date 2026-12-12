@@ -79,6 +79,18 @@ validated by `managed_sagemaker_models.SageMakerCompute`:
   supported non-thinking model such as Qwen3. The setting is frozen in the
   deployment contract and SFT training contract, so both use the same assistant
   prefix. Benchmark base and trained models with the same mode.
+- Optional `compute.aws.evaluation_batch_size` groups held-out prompts from a
+  single run into one signed invocation. It defaults to 1. Pin a serving image
+  built with batch support before enabling it in a new profile. Start with 4
+  and compare scores, token totals, peak GPU memory and elapsed evaluation time
+  against the same model and dataset at 1. Interactive chat stays single-request.
+  The operator limits batches to 32 prompts and reduces the width until the
+  padded input and output bounds fit 8,192 tokens, falling back to single
+  requests for longer contexts. The worker counts each prompt against its
+  allowance, including failed generations. Each response must match its case
+  and model. Stop takes effect between invocations. An incomplete batch fails
+  the gate without a retry. The report counts the full wait for each case
+  in a batch. Use wall time across the whole evaluation to measure throughput.
 
 The API's workload role must use automatically renewed container, instance or web
 identity credentials. Personal SSO and static keys are rejected for provisioning.
