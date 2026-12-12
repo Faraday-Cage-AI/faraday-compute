@@ -41,3 +41,40 @@ export interface TraceLiveState {
     /** Milliseconds until the next retry while retrying. */
     delay: number | null;
 }
+
+/** The capture policy an application credential is issued for. */
+export type TraceCapturePolicy = {
+    project: string;
+    workflow: string;
+    source_kind: string;
+    source_ref: string;
+    evidence_kind: string;
+    consent?: {
+        fields: string[];
+        retention_days?: number;
+        redaction_ref?: string;
+        policy?: Record<string, unknown>;
+        [key: string]: unknown;
+    } | null;
+    [key: string]: unknown;
+};
+
+/** An application credential as `/v1/trace-credentials` returns it, without its secret. */
+export type TraceCredential = {
+    id: string;
+    name: string;
+    status: string;
+    capture: TraceCapturePolicy;
+    used: number;
+    max_records: number;
+    records_per_minute: number;
+    expires_at: string;
+    created_at?: string;
+    created_by?: string;
+    last_used_at?: string | null;
+    events?: unknown[];
+    [key: string]: unknown;
+};
+
+/** The response of issuing a credential: the record and its one-time secret. */
+export type IssuedTraceCredential = TraceCredential & { token: string };
