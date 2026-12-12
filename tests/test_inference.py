@@ -605,3 +605,73 @@ def test_cli_register_preview_and_ask(settings, wire, tmp_path, monkeypatch):
     file.write_text('{"name": "private-prompt-canary!"}')
     invalid = runner.invoke(app, ["inference", "register", str(file)])
     assert invalid.exit_code == 1 and "private-prompt-canary" not in invalid.output
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_one_reply_key_is_bound_and_not_persisted(connected, wire, settings, provider, monkeypatch):
+    import io
+
+    from faraday_compute.portability import HTTPCompleter
+    from faraday_compute.provider_config import PROVIDERS
+
+    service, client = connected
+    preset = PROVIDERS[provider]
+    monkeypatch.delenv(preset["api_key_env"], raising=False)
+    service.register(
+        config(
+            wire,
+            name="own-key",
+            provider=provider,
+            base_url=preset["base_url"],
+            api_key_env=preset["api_key_env"],
+            completion_limit_parameter=preset["completion_limit_parameter"],
+        )
+    )
+    seen = []
+
+    def send(self, req):
+        assert req.full_url == preset["base_url"] + "/chat/completions"
+        seen.append(req.get_header("Authorization"))
+        assert b"private-provider-canary" not in req.data
+        assert not any("faraday-provider" in key.lower() for key in req.headers)
+        return io.BytesIO(
+            json.dumps(
+                {
+                    "choices": [
+                        {"finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}
+                    ],
+                    "usage": {"prompt_tokens": 4, "completion_tokens": 1},
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr(HTTPCompleter, "open_request", send)
+    body = request(model="own-key").model_dump(mode="json")
+    key = "private-provider-canary"
+    headers = {"X-Faraday-Provider": provider, "X-Faraday-Provider-Key": key}
+    path = "/v1/chat/completions"
+    other = "openai" if provider == "anthropic" else "anthropic"
+    for b, h in [
+        (body, {"X-Faraday-Provider-Key": key}),
+        (body, {"X-Faraday-Provider": provider}),
+        (body, headers | {"X-Faraday-Provider": other}),
+        (body, headers | {"X-Faraday-Provider-Key": key + ",other"}),
+        (body | {"stream": True}, headers),
+        (body | {"model": "test-model"}, headers),
+    ]:
+        rejected = client.post(path, headers=h, json=b)
+        assert rejected.status_code == 422 and key not in rejected.text
+    assert not seen and not service.requests()
+    answer = client.post(path, headers=headers, json=body)
+    assert answer.status_code == 200 and key not in answer.text
+    assert seen == ["Bearer " + key]
+    assert client.post(path, json=body).status_code == 503
+    assert len(service.requests()) == 1
+    monkeypatch.setenv(preset["api_key_env"], "host-fixture")
+    assert client.post(path, json=body).status_code == 200
+    assert seen == ["Bearer " + key, "Bearer host-fixture"]
+    assert client.post(path, headers=headers, json=body).status_code != 200
+    assert len(seen) == 2 and len(service.requests()) == 2
+    assert all(
+        key.encode() not in p.read_bytes() for p in settings.data_dir.rglob("*") if p.is_file()
+    )

@@ -4,12 +4,63 @@ Per Datta, Compute build chat, 10 December 2026: compare models on completed
 tasks using the same evaluations, including cost. A provider's token price is
 not the cost of getting a task done.
 
+## Use your own key
+
+For an approved direct OpenAI or Anthropic endpoint, open **Inference →
+Playground**, select the model and turn streaming off. Enter your provider key
+in the masked field. A key supplied there pays for one reply. The workspace
+still checks its own permissions, request limits and budget. Without a personal
+key, a configured endpoint uses the operator credential.
+
+The key passes through the workspace to the named provider. Use a trusted HTTPS
+workspace and suppress request headers in proxy logs and telemetry. The input
+clears on submission. Faraday omits the key from endpoint records, receipts,
+saved messages, traces and exports. Do not enter it in a prompt or endpoint
+setup field. Streaming, aliases and background jobs cannot use this header.
+
+For a benchmark, use an authenticated `httpx.Client` named `client` with the
+approved workspace origin, redirects disabled and no automatic retries. Supply
+each key through the calling process's secret manager. Keep the workspace
+authorization header. Send the provider and key together on each request.
+
+```python
+import os
+from uuid import uuid4
+
+
+def benchmark_case(client, provider, endpoint, prompt):
+    variable = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}[provider]
+    request_id = str(uuid4())
+    print("Receipt", request_id)
+    reply = client.post(
+        "/v1/chat/completions",
+        headers={
+            "Idempotency-Key": request_id,
+            "X-Faraday-Provider": provider,
+            "X-Faraday-Provider-Key": os.environ[variable],
+        },
+        json={
+            "model": endpoint,
+            "messages": [{"role": "user", "content": prompt}],
+            "stream": False,
+            "max_tokens": 96,
+        },
+    )
+    reply.raise_for_status()
+    return reply.json()
+```
+
+Use the same approved inputs for each endpoint. Save each request ID before
+the next attempt. Look up interrupted requests at
+`GET /v1/inference/requests/{id}` before deciding whether to spend again.
+A shared scheduled comparison still requires operator credentials.
+
 ## Set up once
 
 In **Inference → Add endpoint**, choose OpenAI, Anthropic, Google Gemini,
 Bedrock, Together, Fireworks, Baseten or a private endpoint. Enter the exact
-model and revision, data permission and shared budget. Keep API keys in the
-host's secret manager; Studio accepts variable names only. Saving a setup
+model and revision, data permission and shared budget. For shared credentials, use the
+host's secret manager. Endpoint settings take a variable name only. Saving a setup
 does not send requests, open network access or register the destination.
 Approve the saved version on the operator host when ready.
 

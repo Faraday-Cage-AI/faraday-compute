@@ -187,3 +187,49 @@ function finish(batch,remaining=4) {
 """,
         chat=True,
     )
+
+
+def test_playground_scopes_an_unsaved_key_to_one_direct_request():
+    run(
+        r"""
+ globalThis.isSecureContext=true;
+ const input={value:"one-request-fixture"};
+ const $=s=>s==="#inference-private-key"?input:null;
+ const endpoint={enabled:true,credential_configured:false,requests_remaining:3,
+   budget:{enabled:true,can_dispatch:true,pending:0},
+   config:{name:"example-endpoint",provider:"openai",base_url:"https://api.openai.com/v1",
+           limits:{timeout_seconds:1,max_input_chars:500}}};
+ const state={inference:{...newInferenceState(),stream:false,model:endpoint.config.name,
+   draft:"synthetic prompt"},endpoints:[endpoint],epoch:1,page:"inference"};
+ const notify=()=>{},requireConnection=()=>true,render=()=>{};
+ let count=0;
+ const api=async(path,opts)=>{
+    if(path.endsWith("/aliases"))return {items:[]};
+    if(path!="/v1/chat/completions")return [];
+    count++;
+    assert.equal(opts.headers["X-Faraday-Provider"],"openai");
+    assert.equal(opts.headers["X-Faraday-Provider-Key"],"one-request-fixture");
+    assert.equal(input.value,"");
+    assert.doesNotMatch(opts.body,/one-request-fixture/);
+    return {choices:[{message:{role:"assistant",content:"ok"}}],faraday:{}};
+ };
+(async()=>{
+ assert.match(inferenceKeyField(endpoint),/type="password"/);
+ assert.doesNotMatch(inferenceKeyField(endpoint),/one-request-fixture/);
+ assert.equal(inferenceKeyField({...endpoint,alias:{}}),"");
+ assert.equal(inferenceKeyField({...endpoint,config:{...endpoint.config,base_url:"https://example.invalid/v1"}}),"");
+ globalThis.isSecureContext=false;
+ assert.equal(inferenceKeyField(endpoint),"");
+ globalThis.isSecureContext=true;
+ const event={preventDefault(){}};
+ await sendInference(event);
+ assert.equal(count,1);assert.equal(input.value,"");
+ assert.equal(state.inference.messages[1].content,"ok");
+ assert.doesNotMatch(JSON.stringify(state),/one-request-fixture/);
+ state.endpoints=[endpoint];state.inference.usagePending=false;state.inference.draft="next";
+ await sendInference(event);
+ assert.equal(count,1);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""",
+        chat=True,
+    )
