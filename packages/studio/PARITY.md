@@ -65,11 +65,11 @@ committed. Regenerate them from `origin/main` with synthetic data (`POST /v1/dat
 | B13 | Developer tools → "Start with a working request": examples and limits from OpenAPI; trace (timing or content), outcome, JSONL/CSV import, environment tasks; download JSON and copy matching cURL; never submits or includes credentials | pending | |
 | B14 | Example trace/outcome IDs and outcome observation time stay fixed until disconnect/reload; timing-only example does not permit outcomes | pending | |
 | B15 | Header search and Cmd/Ctrl+K search names and IDs | pending | |
-| B16 | Logo and favicon use `faraday-logo.svg`, still served at `/studio/faraday-logo.svg` | pending | |
-| B17 | Navigating stops polling, closes the detail view, resets the filter and selection, focuses `<main>` and scrolls to the top | pending | |
-| B18 | Footer shows the last update time and links to `/docs` (API reference) | pending | |
+| B16 | Logo and favicon use `faraday-logo.svg`, still served at `/studio/faraday-logo.svg` | test | `tests/test_studio_workflows.py::test_studio_bundles_brand_asset_without_external_dependencies`; favicon link in `src/app.html` |
+| B17 | Navigating stops polling, closes the detail view, resets the filter and selection, focuses `<main>` and scrolls to the top | pending | Focus only so far: `e2e/shell.e2e.ts` (navigating moves focus to the main content). Polling, detail, filter and scroll land with the shell and pages |
+| B18 | Footer shows the last update time and links to `/docs` (API reference) | pending | `/docs` link only so far: `src/routes/layout.svelte.test.ts` |
 | B19 | Notices appear in a `role=status` region | pending | |
-| B20 | Old `/studio/#page` links land on the matching page; unknown hashes land on Overview | pending | |
+| B20 | Old `/studio/#page` links land on the matching page; unknown hashes land on Overview | test | `e2e/shell.e2e.ts` (old #page links open the matching page and unknown names open Overview), desktop and 390 px |
 
 ## C. Session and recovery
 
@@ -131,21 +131,28 @@ committed. Regenerate them from `origin/main` with synthetic data (`POST /v1/dat
 
 | ID | Behavior | Status | Evidence |
 | --- | --- | --- | --- |
-| E01 | CSP equals today's policy plus `sha256-` hashes for SvelteKit's inline startup script in `script-src` only | pending | |
-| E02 | No inline `style` attributes in Studio code; no CSP violations in any e2e test | pending | |
-| E03 | `{@html}` banned by lint; untrusted text is escaped by Svelte | pending | |
+| E01 | CSP equals today's policy plus `sha256-` hashes for SvelteKit's inline startup script in `script-src` only | test | `tests/test_studio_assets.py::test_csp_allows_exactly_the_inline_startup_script`, `::test_csp_hashes_inline_script_after_newline_normalization`, `::test_page_without_inline_script_keeps_the_base_policy`, `::test_served_page_is_the_startup_snapshot_matching_its_csp`; `tests/test_source_api.py::test_studio_is_public_but_every_data_operation_requires_auth`; operator smoke (`studio_csp_hash_and_immutable_asset`) |
+| E02 | No inline `style` attributes in Studio code; no CSP violations in any e2e test | test | ESLint `no-restricted-syntax` rejects `style` attributes in Svelte markup; the `e2e/fixtures.ts` guard fails every e2e test on a CSP violation. SvelteKit's route announcer carries a static inline style (upstream sveltejs/kit#11747, still open), so `vite.config.ts` removes it at build time and `layout.css` styles `#svelte-announcer` (checked in `e2e/shell.e2e.ts`) |
+| E03 | `{@html}` banned by lint; untrusted text is escaped by Svelte | pending | `svelte/no-at-html-tags` is an ESLint error. Escaping component tests land with the pages |
 | E04 | Storage limited to `faraday.sidebar.compact` and the sign-in handoff timestamp; Studio writes no cookies | pending | |
-| E05 | Only same-origin requests; no external fonts, CDNs or analytics | pending | |
-| E06 | `_app/immutable` assets cached as immutable; HTML, `_app/version.json` and the logo revalidate | pending | |
-| E07 | `/studio/index.html` redirects to `/studio/`; POST returns 405; traversal returns 404 | pending | |
-| E08 | Missing build returns 503 "Studio is not built. Run `make studio`."; API and CLI keep working; serve logs a warning | pending | |
-| E09 | Wheel from `uv build` contains `faraday_compute/studio/200.html` and `_app/`; a build without them fails with the guard message | pending | |
-| E10 | Operator image builds the Studio in a Node stage and the smoke test checks the CSP hash and an immutable asset | pending | |
+| E05 | Only same-origin requests; no external fonts, CDNs or analytics | test | The `e2e/fixtures.ts` guard fails any e2e test that requests another origin; ESLint limits `fetch`, `XMLHttpRequest`, `WebSocket` and `EventSource` to `#lib/api`; `tests/test_studio_workflows.py::test_studio_bundles_brand_asset_without_external_dependencies` |
+| E06 | `_app/immutable` assets cached as immutable; HTML, `_app/version.json` and the logo revalidate | test | `tests/test_studio_assets.py::test_immutable_assets_are_cached_and_everything_else_revalidates`; `tests/test_source_api.py::test_studio_is_public_but_every_data_operation_requires_auth`; operator smoke |
+| E07 | `/studio/index.html` redirects to `/studio/`; POST returns 405; traversal returns 404 | test | `tests/test_studio_assets.py::test_index_redirects_and_other_methods_are_rejected`, `::test_path_traversal_never_leaves_the_studio_directory`, `::test_extensionless_paths_fall_back_to_the_spa_page` |
+| E08 | Missing build returns 503 "Studio is not built. Run `make studio`."; API and CLI keep working; serve logs a warning | test | `tests/test_studio_assets.py::test_unbuilt_studio_answers_503_while_the_api_works` (missing and empty directory), `::test_serve_warns_when_studio_is_not_built_and_still_starts` (`serve` and `studio`) |
+| E09 | Wheel from `uv build` contains `faraday_compute/studio/200.html` and `_app/`; a build without them fails with the guard message | manual | 12 Dec 2026: `uv build` produced an sdist and a wheel that both contain `200.html`, `faraday-logo.svg`, `_app/version.json` and 27 `_app` files. A copy of the tree without the build failed `uv build` with the guard message; an editable install of that copy succeeded |
+| E10 | Operator image builds the Studio in a Node stage and the smoke test checks the CSP hash and an immutable asset | test | CI `operator-container` job runs `scripts/operator_smoke.py` (`studio_csp_hash_and_immutable_asset`). Local run on 12 Dec 2026: image built, no Node runtime in the final image, smoke passed |
 
 ## F. Legacy test scenarios
 
 The 22 files below loaded the old scripts into `node` and cannot survive the rewrite. Each
 scenario is ported (Vitest unit, Vitest component or Playwright e2e) or dropped with a reason.
+
+The five Python files that run generated code against live receivers (`test_studio_inference_sdk.py`,
+`test_studio_trace_sdk.py`, `test_studio_trace_otel.py`, `test_studio_api_examples.py` and
+`test_trace_connection.py`) keep their tests and now import the ES modules in `src/lib/codegen`
+through the `codegen()` helper in `test_studio_trace_sdk.py`. Before the old generators were
+deleted, 26,102 generated examples were compared between the old and new modules with no
+differences.
 
 | Legacy test | Port | Status |
 | --- | --- | --- |
@@ -211,7 +218,7 @@ scenario is ported (Vitest unit, Vitest component or Playwright e2e) or dropped 
 | `test_studio_model_inventory::test_server_search_paginates_and_late_replies_cannot_replace_current_query` | | pending |
 | `test_studio_model_inventory::test_failed_reads_keep_snapshot_and_never_claim_an_empty_or_complete_inventory` | | pending |
 | `test_studio_model_inventory::test_model_details_escape_content_and_inference_rechecks_availability_without_sending` | | pending |
-| `test_studio_trace_links::test_copied_example_links_real_http_handoff_with_separate_service_policies` | Kept in Python against `src/lib/codegen` (live receiver) | pending |
+| `test_studio_trace_links::test_copied_example_links_real_http_handoff_with_separate_service_policies` | Kept in Python against `src/lib/codegen` (live receiver) | test |
 | `test_studio_trace_links::test_related_view_shows_children_after_parents_and_handles_missing_parents_and_cycles` | | pending |
 | `test_studio_trace_links::test_related_response_cannot_reopen_closed_or_replaced_detail_or_changed_session` | | pending |
 | `test_studio_trace_live::test_a_slow_older_refresh_cannot_replace_the_newer_inbox` | | pending |
@@ -257,4 +264,4 @@ Each must be ported with its tests before merge.
 
 | Commit | Summary | Ported in | Status |
 | --- | --- | --- | --- |
-| — | None yet | | |
+| — | None yet. Last checked against `origin/main` at `091b93f` on 12 Dec 2026 | | |

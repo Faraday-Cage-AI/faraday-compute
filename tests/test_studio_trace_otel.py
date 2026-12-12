@@ -5,37 +5,19 @@ import json
 import os
 import subprocess
 import sys
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from test_studio_trace_sdk import codegen
 from test_studio_trace_sdk import receiver as receiver
 from test_telemetry_instrumentation import policy
 
 from faraday_compute.trace_credentials import TraceCredentialSpec
 from faraday_compute.trace_relationships import related
 
-ROOT = Path(__file__).resolve().parents[1]
-
 
 def javascript(expression, fields):
-    generator = r"""
-const fs = require('fs'), vm = require('vm');
-const params = JSON.parse(fs.readFileSync(0, 'utf8'));
-const source = fs.readFileSync('src/faraday_compute/studio/trace-otel.js', 'utf8') + '\n' +
-    fs.readFileSync('src/faraday_compute/studio/trace-otel-node.js', 'utf8');
-process.stdout.write(vm.runInNewContext(source + '\n' + params.expression, {
-  fields:params.fields, document:{addEventListener:()=>{}},
-}));
-"""
-    return subprocess.run(
-        ["node", "-e", generator],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        input=json.dumps(dict(expression=expression, fields=fields)),
-        timeout=10,
-    )
+    return codegen(["trace-otel.js"], expression, dict(fields=fields), check=False)
 
 
 def fields(mode="metadata", operations="orders.review\ninventory.read"):

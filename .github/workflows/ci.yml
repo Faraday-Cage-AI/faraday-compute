@@ -147,6 +147,39 @@ jobs:
           assert not report.findall(".//skipped"), "Training integration checks cannot be skipped"
           print(f"Verified {len(cases)} training integration cases with no skips")
           PY
+  studio-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: packages/studio
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: packages/studio/package-lock.json
+      - run: python -m pip install uv==0.9.18
+      - run: uv sync --locked --dev
+        working-directory: .
+      - run: npm ci --ignore-scripts
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:component
+      - run: npm run test:e2e
+      - name: Upload Playwright reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: studio-playwright
+          path: |
+            packages/studio/playwright-report
+            packages/studio/test-results
+          if-no-files-found: ignore
+          retention-days: 7
   test:
     name: test (${{ matrix.python }})
     runs-on: ubuntu-latest
@@ -171,7 +204,9 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-          cache-dependency-path: packages/telemetry-node/package-lock.json
+          cache-dependency-path: |
+            packages/telemetry-node/package-lock.json
+            packages/studio/package-lock.json
       - run: npm ci --prefix packages/telemetry-node --ignore-scripts
       - run: npm test --prefix packages/telemetry-node
       - run: npm run typecheck --prefix packages/telemetry-node
@@ -185,24 +220,11 @@ jobs:
           python deploy/aws/template.py > /tmp/aws-operator.json
           uvx cfn-lint==1.62.0 /tmp/aws-operator.json
           bash -n deploy/aws/bootstrap.sh
-      - run: node --check src/faraday_compute/studio/console-lists.js
-      - run: node --check src/faraday_compute/studio/studio.js
-      - run: node --check src/faraday_compute/studio/studio-session.js
-      - run: node --check src/faraday_compute/studio/traces.js
-      - run: node --check src/faraday_compute/studio/trace-links.js
-      - run: node --check src/faraday_compute/studio/trace-otel.js
-      - run: node --check src/faraday_compute/studio/trace-otel-node.js
-      - run: node --check src/faraday_compute/studio/trace-outcomes.js
-      - run: node --check src/faraday_compute/studio/trace-credentials.js
-      - run: node --check src/faraday_compute/studio/training-drafts.js
-      - run: node --check src/faraday_compute/studio/api-examples.js
-      - run: node --check src/faraday_compute/studio/environments.js
-      - run: node --check src/faraday_compute/studio/workflow-costs.js
-      - run: node --check src/faraday_compute/studio/workflow-evaluations.js
-      - run: node --check src/faraday_compute/studio/workflow-comparisons.js
-      - run: node --check src/faraday_compute/studio/managed-metrics.js
-      - run: node --check src/faraday_compute/studio/inference.js
-      - run: node --check src/faraday_compute/studio/inference-budget.js
+      - run: npm ci --prefix packages/studio --ignore-scripts
+      - run: npm run check --prefix packages/studio
+      - run: npm run lint --prefix packages/studio
+      - run: npm run test:unit --prefix packages/studio
+      - run: npm run build --prefix packages/studio
       - name: Verify the serving socket policy after dropping root privileges
         if: matrix.python == '3.12'
         run: >-

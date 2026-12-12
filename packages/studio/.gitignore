@@ -1,0 +1,8 @@
+node_modules/
+/.svelte-kit/
+/test-results/
+/playwright-report/
+/blob-report/
+__screenshots__/
+# Legacy Studio screenshots used for the parity checklist; regenerate them from origin/main.
+/reference/

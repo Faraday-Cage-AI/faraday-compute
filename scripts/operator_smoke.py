@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import secrets
 import subprocess
 import tempfile
@@ -53,7 +54,13 @@ def main(image: str):
             docker("volume", "create", volume)
         origin = ""
 
-        def request(path: str, data=None, authenticated: bool = True, expected: int = 200):
+        def request(
+            path: str,
+            data=None,
+            authenticated: bool = True,
+            expected: int = 200,
+            response_headers: dict | None = None,
+        ):
             headers = {"Authorization": f"Bearer {token}"} if authenticated else {}
             if data is not None:
                 headers["Content-Type"] = "application/json"
@@ -64,9 +71,11 @@ def main(image: str):
             )
             try:
                 with urllib.request.urlopen(req, timeout=20) as response:
-                    status, body = response.status, response.read()
+                    status, body, headers = response.status, response.read(), response.headers
             except urllib.error.HTTPError as exc:
-                status, body = exc.code, exc.read()
+                status, body, headers = exc.code, exc.read(), exc.headers
+            if response_headers is not None:
+                response_headers.update((key.lower(), value) for key, value in headers.items())
             assert status == expected, (path, status, body[:500])
             return json.loads(body) if body.startswith((b"{", b"[")) else body
 
@@ -150,7 +159,25 @@ def main(image: str):
             assert bad_probe.returncode == 1 and bad_probe.stderr.strip() == "not ready"
             request("/v1/environments", authenticated=False, expected=401)
             request("/healthz", authenticated=False, expected=401)
-            assert b"Faraday" in request("/studio/", authenticated=False)
+            studio_headers: dict = {}
+            studio_page = request("/studio/", authenticated=False, response_headers=studio_headers)
+            assert b"Faraday" in studio_page
+            script_src = next(
+                directive
+                for directive in studio_headers["content-security-policy"].split(";")
+                if directive.strip().startswith("script-src")
+            )
+            assert "'sha256-" in script_src, script_src
+            studio_asset = re.search(rb"_app/immutable/[^\"'\s?#)]+\.js", studio_page)
+            assert studio_asset, "Studio page references no immutable script"
+            asset_headers: dict = {}
+            request(
+                "/studio/" + studio_asset.group().decode(),
+                authenticated=False,
+                response_headers=asset_headers,
+            )
+            assert "max-age=31536000" in asset_headers["cache-control"], asset_headers
+            assert "immutable" in asset_headers["cache-control"], asset_headers
             environment = request("/v1/environments/example", {}, expected=201)
             environments = request("/v1/environments")
             learning_draft = request(
@@ -235,6 +262,7 @@ def main(image: str):
                         "status": "passed",
                         "image": image,
                         "unauthorized_status": 401,
+                        "studio_csp_hash_and_immutable_asset": True,
                         "ephemeral_storage_rejected": True,
                         "concurrent_operator_rejected": True,
                         "live_backup_rejected": True,

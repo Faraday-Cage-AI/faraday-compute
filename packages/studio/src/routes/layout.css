@@ -1,0 +1,123 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+/* Faraday brand tokens carried over from the original Studio stylesheet. Light mode only. */
+:root {
+    --radius: 9px;
+    --background: #ffffff;
+    --foreground: #202938;
+    --card: #ffffff;
+    --card-foreground: #202938;
+    --popover: #ffffff;
+    --popover-foreground: #202938;
+    --primary: #315dd1;
+    --primary-foreground: #ffffff;
+    --primary-hover: #254cb5;
+    --secondary: #f3f4f7;
+    --secondary-foreground: #474e5c;
+    --muted: #f7f8fb;
+    --muted-foreground: #667085;
+    --accent: #edf2fd;
+    --accent-foreground: #315dd1;
+    --destructive: #b33443;
+    --destructive-soft: #fff4f4;
+    --border: #e6e8ee;
+    --input: #dde0e8;
+    --ring: #315dd1;
+    /* Status colours are darkened from the original badges to meet WCAG AA on their tints. */
+    --success: #2f7a56;
+    --success-soft: #f0faf5;
+    --warning: #86651f;
+    --warning-soft: #fff9ee;
+    --info: #6a5bb5;
+    --info-soft: #f4f2ff;
+    --chart-1: #315dd1;
+    --chart-2: #2f7a56;
+    --chart-3: #86651f;
+    --chart-4: #6a5bb5;
+    --chart-5: #b33443;
+    --sidebar: #fcfcfd;
+    --sidebar-foreground: #485368;
+    --sidebar-primary: #315dd1;
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #edf2fd;
+    --sidebar-accent-foreground: #315dd1;
+    --sidebar-border: #e6e8ee;
+    --sidebar-ring: #315dd1;
+    color-scheme: light;
+}
+
+@theme inline {
+    --font-sans:
+        Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    --radius-sm: calc(var(--radius) - 4px);
+    --radius-md: calc(var(--radius) - 2px);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) + 4px);
+    --color-background: var(--background);
+    --color-foreground: var(--foreground);
+    --color-card: var(--card);
+    --color-card-foreground: var(--card-foreground);
+    --color-popover: var(--popover);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-primary: var(--primary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary-hover: var(--primary-hover);
+    --color-secondary: var(--secondary);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-muted: var(--muted);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-accent: var(--accent);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-destructive: var(--destructive);
+    --color-destructive-soft: var(--destructive-soft);
+    --color-border: var(--border);
+    --color-input: var(--input);
+    --color-ring: var(--ring);
+    --color-success: var(--success);
+    --color-success-soft: var(--success-soft);
+    --color-warning: var(--warning);
+    --color-warning-soft: var(--warning-soft);
+    --color-info: var(--info);
+    --color-info-soft: var(--info-soft);
+    --color-chart-1: var(--chart-1);
+    --color-chart-2: var(--chart-2);
+    --color-chart-3: var(--chart-3);
+    --color-chart-4: var(--chart-4);
+    --color-chart-5: var(--chart-5);
+    --color-sidebar: var(--sidebar);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar-primary: var(--sidebar-primary);
+    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+    --color-sidebar-accent: var(--sidebar-accent);
+    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar-ring: var(--sidebar-ring);
+}
+
+@layer base {
+    /* SvelteKit's route announcer. vite.config.ts removes its inline style for the CSP. */
+    #svelte-announcer {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+    /* 87.5% keeps the original 14px base while respecting a larger browser font setting. */
+    html {
+        font-size: 87.5%;
+    }
+    * {
+        @apply border-border outline-ring/50;
+    }
+    body {
+        @apply bg-background font-sans text-foreground antialiased;
+        font-synthesis: none;
+    }
+}

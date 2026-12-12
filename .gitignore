@@ -20,3 +20,4 @@ kubeconfig*
 node_modules/
 *.tgz
 /packages/studio/reference/
+/src/faraday_compute/studio/

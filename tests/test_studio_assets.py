@@ -1,93 +1,214 @@
+import base64
 import hashlib
-import os
 import re
 from pathlib import Path
 
+import pytest
+import uvicorn
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from typer.testing import CliRunner
 
+from faraday_compute import api as api_module
+from faraday_compute import cli as cli_module
 from faraday_compute.api import create_app
-from faraday_compute.studio_assets import StudioFiles
+from faraday_compute.cli import app
+from faraday_compute.studio_assets import IMMUTABLE, NOT_BUILT, StudioFiles
+
+SCRIPT = '\n\t{\n\t\t__sveltekit_x = { base: "/studio" };\n\t\tkit.start(app, element);\n\t}\n'
+PAGE = (
+    "<!doctype html><html><head><title>Faraday Compute</title>"
+    '<link rel="icon" href="/studio/faraday-logo.svg" type="image/svg+xml" />'
+    '<link rel="modulepreload" href="/studio/_app/immutable/entry/start.abc.js">'
+    '<script src="/studio/_app/immutable/entry/start.abc.js"></script>'
+    f'</head><body><div class="contents"><script>{SCRIPT}</script></div></body></html>'
+)
+POLICY_REST = [
+    "default-src 'self'",
+    "style-src 'self'",
+    "connect-src 'self'",
+    "img-src 'self' data:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+]
 
 
-def test_every_bundled_asset_uses_its_content_version(settings):
-    with TestClient(create_app(settings)) as client:
-        page = client.get("/studio/")
-        references = re.findall(r'(?:src|href)="\./([^"?]+)\?v=([a-f0-9]{16})"', page.text)
-        assert {name for name, _ in references} == {
-            "studio.css",
-            "console.css",
-            "console-lists.js",
-            "studio.js",
-            "studio-session.js",
-            "inference.js",
-            "inference-budget.js",
-            "inference-access.js",
-            "inference-code.js",
-            "inference-stream.js",
-            "inference-setup.js",
-            "inference-aliases.js",
-            "inference-catalog.js",
-            "environments.js",
-            "workflow-costs.js",
-            "workflow-evaluations.js",
-            "workflow-comparisons.js",
-            "environment-workflow.js",
-            "traces.js",
-            "trace-live.js",
-            "trace-links.js",
-            "trace-otel.js",
-            "trace-otel-node.js",
-            "trace-outcomes.js",
-            "trace-credentials.js",
-            "training-drafts.js",
-            "training-records.js",
-            "managed-runs.js",
-            "managed-metrics.js",
-            "managed-run-form.js",
-            "model-inventory.js",
-            "api-examples.js",
-            "faraday-logo.svg",
-        }
-        for name, digest in references:
-            response = client.get(f"/studio/{name}?v={digest}")
-            assert response.status_code == 200
-            assert hashlib.sha256(response.content).hexdigest().startswith(digest)
-        assert page.text == client.get("/studio/index.html").text
-        assert client.post("/studio/").status_code == 405
+def sha256_source(script: str) -> str:
+    return "'sha256-" + base64.b64encode(hashlib.sha256(script.encode()).digest()).decode() + "'"
 
 
-def test_upgrade_changes_asset_url_even_when_file_size_and_timestamp_match(tmp_path):
-    (tmp_path / "index.html").write_text('<script src="./studio.js?v=4"></script>')
-    script = tmp_path / "studio.js"
-    script.write_text('console.log("old")')
-    stat = script.stat()
-
-    def client():
-        api = FastAPI()
-        api.mount("/studio", StudioFiles(tmp_path))
-        return TestClient(api)
-
-    with client() as before:
-        old = before.get("/studio/")
-        old_script = before.get("/studio/studio.js")
-    script.write_text('console.log("new")')
-    os.utime(script, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-    with client() as after:
-        new = after.get("/studio/", headers={"If-None-Match": old_script.headers["etag"]})
-        assert new.status_code == 200
-        assert new.text != old.text
-        assert (tmp_path / "index.html").read_text().endswith('?v=4"></script>')
-        assert "etag" not in new.headers
+def build(directory: Path, page: str | bytes = PAGE) -> Path:
+    immutable = directory / "_app" / "immutable" / "entry"
+    immutable.mkdir(parents=True)
+    (immutable / "start.abc.js").write_text("export function start() {}")
+    (directory / "_app" / "version.json").write_text('{"version":"1"}')
+    (directory / "faraday-logo.svg").write_text('<svg aria-label="Faraday"></svg>')
+    page_path = directory / "200.html"
+    page_path.write_bytes(page if isinstance(page, bytes) else page.encode())
+    return directory
 
 
-def test_versioning_preserves_static_path_protection_and_external_links(tmp_path):
-    public = tmp_path / "public"
-    public.mkdir()
-    (public / "index.html").write_text('<a href="https://example.com">Docs</a>')
-    (tmp_path / "private.txt").write_text("must-not-be-served")
+def studio_client(directory: Path) -> TestClient:
+    """Mount Studio with the same header middleware the operator API applies."""
+    studio = StudioFiles(directory)
     api = FastAPI()
-    api.mount("/studio", StudioFiles(Path(public)))
-    with TestClient(api) as client:
-        assert 'href="https://example.com"' in client.get("/studio/").text
-        assert client.get("/studio/%2e%2e/private.txt").status_code == 404
+
+    @api.middleware("http")
+    async def headers(request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/studio"):
+            path = request.url.path.removeprefix("/studio")
+            response.headers.update(studio.headers(path, response.status_code))
+        return response
+
+    api.mount("/studio", studio)
+    return TestClient(api, follow_redirects=False)
+
+
+def directives(response) -> dict[str, str]:
+    policy = response.headers["content-security-policy"]
+    return {part.split(" ", 1)[0]: part for part in policy.split("; ")}
+
+
+def test_extensionless_paths_fall_back_to_the_spa_page(tmp_path):
+    with studio_client(build(tmp_path / "studio")) as client:
+        for path in ["/studio/", "/studio/training", "/studio/training/", "/studio/a/b"]:
+            response = client.get(path)
+            assert response.status_code == 200, path
+            assert response.content == PAGE.encode()
+            assert response.headers["content-type"].startswith("text/html")
+            assert response.headers["cache-control"] == "no-cache"
+        assert client.head("/studio/training").status_code == 200
+
+
+def test_csp_allows_exactly_the_inline_startup_script(tmp_path):
+    with studio_client(build(tmp_path / "studio")) as client:
+        found = directives(client.get("/studio/"))
+        assert found["script-src"] == f"script-src 'self' {sha256_source(SCRIPT)}"
+        assert sorted(found.values()) == sorted([found["script-src"], *POLICY_REST])
+        assert found["style-src"] == "style-src 'self'"
+        policy = client.get("/studio/").headers["content-security-policy"]
+        assert policy.count("'sha256-") == 1
+
+
+def test_csp_hashes_inline_script_after_newline_normalization(tmp_path):
+    page = PAGE.replace(SCRIPT, "\r\n{ a(); }\r b();\r\n").encode()
+    with studio_client(build(tmp_path / "studio", page)) as client:
+        response = client.get("/studio/")
+        assert response.content == page
+        assert directives(response)["script-src"] == (
+            f"script-src 'self' {sha256_source(chr(10) + '{ a(); }' + chr(10) + ' b();' + chr(10))}"
+        )
+
+
+def test_page_without_inline_script_keeps_the_base_policy(tmp_path):
+    page = '<html><script src="/studio/_app/immutable/entry/start.abc.js"></script></html>'
+    with studio_client(build(tmp_path / "studio", page)) as client:
+        assert directives(client.get("/studio/"))["script-src"] == "script-src 'self'"
+
+
+def test_served_page_is_the_startup_snapshot_matching_its_csp(tmp_path):
+    directory = build(tmp_path / "studio")
+    with studio_client(directory) as client:
+        (directory / "200.html").write_text(PAGE.replace(SCRIPT, "alert(1)"))
+        for path in ["/studio/", "/studio/training", "/studio/200.html"]:
+            response = client.get(path)
+            assert response.content == PAGE.encode()
+            assert sha256_source(SCRIPT) in directives(response)["script-src"]
+            assert sha256_source("alert(1)") not in response.headers["content-security-policy"]
+
+
+def test_immutable_assets_are_cached_and_everything_else_revalidates(tmp_path):
+    with studio_client(build(tmp_path / "studio")) as client:
+        asset = client.get("/studio/_app/immutable/entry/start.abc.js")
+        assert asset.status_code == 200 and "start" in asset.text
+        assert asset.headers["cache-control"] == IMMUTABLE
+        missing = client.get("/studio/_app/immutable/x.js")
+        assert missing.status_code == 404 and missing.headers["cache-control"] == "no-cache"
+        assert client.get("/studio/_app/immutable/entry").status_code == 404
+        assert client.get("/studio/_app/other").status_code == 404
+        assert client.get("/studio/_app").status_code == 404
+        assert client.get("/studio/missing.css").status_code == 404
+        assert client.get("/studio/missing.js").status_code == 404
+        for path in ["/studio/_app/version.json", "/studio/faraday-logo.svg"]:
+            response = client.get(path)
+            assert response.status_code == 200, path
+            assert response.headers["cache-control"] == "no-cache"
+
+
+def test_index_redirects_and_other_methods_are_rejected(tmp_path):
+    with studio_client(build(tmp_path / "studio")) as client:
+        redirect = client.get("/studio/index.html")
+        assert redirect.is_redirect
+        assert redirect.headers["location"] == "http://testserver/studio/"
+        assert redirect.headers["cache-control"] == "no-cache"
+        proxied = TestClient(client.app, root_path="/proxy", follow_redirects=False)
+        location = proxied.get("/proxy/studio/index.html").headers["location"]
+        assert location == "http://testserver/proxy/studio/"
+        assert client.post("/studio/").status_code == 405
+        assert client.post("/studio/training").status_code == 405
+
+
+def test_path_traversal_never_leaves_the_studio_directory(tmp_path):
+    build(tmp_path / "studio")
+    (tmp_path / "private.txt").write_text("must-not-be-served")
+    (tmp_path / "private").write_text("must-not-be-served")
+    with studio_client(tmp_path / "studio") as client:
+        for path in [
+            "/studio/%2e%2e/private.txt",
+            "/studio/%2e%2e/private",
+            "/studio/_app/%2e%2e/%2e%2e/private",
+        ]:
+            response = client.get(path)
+            assert response.status_code == 404, path
+            assert "must-not-be-served" not in response.text
+
+
+@pytest.mark.parametrize("variant", ["missing", "empty"])
+def test_unbuilt_studio_answers_503_while_the_api_works(settings, tmp_path, monkeypatch, variant):
+    directory = tmp_path / "studio"
+    if variant == "empty":
+        directory.mkdir()
+        (directory / "faraday-logo.svg").write_text("<svg></svg>")
+    monkeypatch.setattr(api_module, "STUDIO_DIRECTORY", directory)
+    headers = {"Authorization": f"Bearer {settings.token}"}
+    with TestClient(create_app(settings)) as client:
+        for path in ["/studio/", "/studio/faraday-logo.svg", "/studio/_app/immutable/x.js"]:
+            response = client.get(path)
+            assert response.status_code == 503, path
+            assert response.text == NOT_BUILT
+            assert response.headers["cache-control"] == "no-cache"
+        assert client.get("/openapi.json").status_code == 200
+        assert client.get("/v1/session", headers=headers).status_code == 200
+
+
+def test_operator_app_serves_the_configured_build(settings, tmp_path, monkeypatch):
+    monkeypatch.setattr(api_module, "STUDIO_DIRECTORY", build(tmp_path / "studio"))
+    with TestClient(create_app(settings)) as client:
+        page = client.get("/studio/training")
+        assert page.status_code == 200 and page.content == PAGE.encode()
+        assert page.headers["referrer-policy"] == "no-referrer"
+        assert page.headers["x-content-type-options"] == "nosniff"
+        assert sha256_source(SCRIPT) in directives(page)["script-src"]
+        src = re.search(r'href="(/studio/_app/immutable/[^"]+)"', page.text).group(1)
+        assert client.get(src).headers["cache-control"] == IMMUTABLE
+
+
+@pytest.mark.parametrize("command", ["serve", "studio"])
+def test_serve_warns_when_studio_is_not_built_and_still_starts(tmp_path, monkeypatch, command):
+    calls = []
+    monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: calls.append((args, kwargs)))
+    monkeypatch.setenv("FARADAY_API_TOKEN", "t" * 40)
+    monkeypatch.setenv("FARADAY_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(cli_module, "STUDIO_DIRECTORY", tmp_path / "missing")
+    result = CliRunner().invoke(app, [command])
+    assert result.exit_code == 0, result.output
+    assert NOT_BUILT in result.stderr and "API still starts" in result.stderr
+    assert calls and calls[0][0] == ("faraday_compute.api:create_app",)
+
+    calls.clear()
+    monkeypatch.setattr(cli_module, "STUDIO_DIRECTORY", build(tmp_path / "studio"))
+    result = CliRunner().invoke(app, [command])
+    assert result.exit_code == 0, result.output
+    assert NOT_BUILT not in result.output and len(calls) == 1
