@@ -45,3 +45,52 @@ const post=async(url,body)=>{writes++;return {url,spec:body};};
     )
     result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
+
+
+def test_personal_keys_stay_out_of_preview_and_are_cleared_together():
+    source = Path("src/faraday_compute/studio/environments.js").read_text()
+    script = (
+        r"""
+const assert = require("node:assert/strict");
+const state={endpoints:["openai","anthropic"].map(provider=>({
+  credential_configured:false,config:{name:provider,provider,model:"fixture"}
+}))};
+const html={}, esc=String, inferenceKeyProvider=e=>e.config.provider;
+const form={addEventListener:()=>{}};
+const $=s=>s==="#action-form"?form:html[s];
+let submit,plan;
+const openForm=(_title,_desc,_fields,_action,callback)=>submit=callback;
+const post=async(url,body)=>{
+  assert.ok(!JSON.stringify(body).includes("one-use"));
+  return {spec:body};
+};
+"""
+        + source
+        + r"""
+(async()=>{
+ globalThis.isSecureContext=true;
+ showEnvironmentPreview=(id,p)=>plan=p;
+ compareEnvironment("review");
+ await submit({models:["openai","anthropic"]});
+ assert.deepEqual(plan.spec.personal_providers,["openai","anthropic"]);
+ const markup=comparisonKeyFields(plan);
+ assert.match(markup,/OpenAI API key/);assert.match(markup,/Anthropic API key/);
+ assert.equal(markup.match(/type="password"/g).length,2);
+ const preview={runId:"test-id",plan};
+ const a=html["#comparison-openai-key"]={value:"one-use-1",focus(){}};
+ const b=html["#comparison-anthropic-key"]={value:"",focus(){}};
+ assert.throws(()=>comparisonHeaders(preview),/Anthropic/);
+ assert.equal(a.value,"one-use-1");
+ b.value="one-use-2";
+ globalThis.isSecureContext=false;
+ assert.throws(()=>comparisonHeaders(preview),/secure/);
+ globalThis.isSecureContext=true;
+ assert.deepEqual(comparisonHeaders(preview),{"Idempotency-Key":"test-id",
+   "X-Faraday-OpenAI-Key":"one-use-1","X-Faraday-Anthropic-Key":"one-use-2"});
+ assert.equal(a.value+b.value,"");assert.ok(a.disabled && b.disabled);
+ assert.ok(!JSON.stringify(preview).includes("one-use"));
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+    )
+    result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr

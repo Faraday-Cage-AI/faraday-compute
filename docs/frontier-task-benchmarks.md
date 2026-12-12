@@ -6,6 +6,32 @@ not the cost of getting a task done.
 
 ## Use your own key
 
+### Workflow benchmarks
+
+Select **Inference → Models → Benchmark**, choose the models and preview the
+request limit. For direct OpenAI or Anthropic endpoints without a workspace key,
+Studio asks for a masked key per provider on the review screen. Choose JSON
+actions. Each key pays for all selected models from that provider in this run.
+Check the destinations, data and cost limits before submitting.
+
+For the API, include `"personal_providers": ["openai", "anthropic"]` in the
+normal `POST /v1/environments/{id}/benchmark-plan` payload. Include only
+providers whose calls you want to pay for. Use approved direct endpoints.
+Never send credentials with the preview. After reviewing the plan, submit
+its unchanged spec with `approved: true`, `approved_plan` set to the returned
+`approval_digest` and a new `Idempotency-Key` UUID to
+`POST /v1/environments/{id}/runs`. Pass only the selected headers
+`X-Faraday-OpenAI-Key` and/or `X-Faraday-Anthropic-Key`. Use a trusted HTTPS
+workspace and exclude request headers from access logs and telemetry.
+
+The worker keeps these keys in process memory while queued and running.
+They are excluded from reports, plans and the queue database. Cancelling
+stops new work. Calls already authorized may finish. A restart interrupts
+unfinished comparisons without replay. Inspect the run ID before retrying.
+Workspace permissions, model limits, trace rules and budget holds still apply.
+
+### One reply
+
 For an approved direct OpenAI or Anthropic endpoint, open **Inference →
 Playground**, select the model and turn streaming off. Enter your provider key
 in the masked field. A key supplied there pays for one reply. The workspace
@@ -16,7 +42,7 @@ The key passes through the workspace to the named provider. Use a trusted HTTPS
 workspace and suppress request headers in proxy logs and telemetry. The input
 clears on submission. Faraday omits the key from endpoint records, receipts,
 saved messages, traces and exports. Do not enter it in a prompt or endpoint
-setup field. Streaming, aliases and background jobs cannot use this header.
+setup field. Streaming and aliases cannot use this header. For workflow benchmarks, use the separate per-run headers below.
 
 For a benchmark, use an authenticated `httpx.Client` named `client` with the
 approved workspace origin, redirects disabled and no automatic retries. Supply

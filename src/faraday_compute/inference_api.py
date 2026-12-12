@@ -19,6 +19,21 @@ from .inference_setups import SetupCreate, SetupReview, SetupUpdate
 from .inference_stream import InferenceStreamResponse
 from .trace_context import TraceContext
 
+RUN_KEY_HEADERS = {"openai": "X-Faraday-OpenAI-Key", "anthropic": "X-Faraday-Anthropic-Key"}
+
+
+def read_personal_key(provider: str, values: list[str]) -> SecretStr:
+    if (
+        len(values) != 1
+        or provider not in RUN_KEY_HEADERS
+        or not 1 <= len(values[0]) <= 1024
+        or (values[0].startswith("sk-ant-") and provider != "anthropic")
+        or (values[0].startswith("sk-proj-") and provider != "openai")
+        or any(not 33 <= ord(c) <= 126 or c == "," for c in values[0])
+    ):
+        raise HTTPException(422, "Provide one matching provider and key.")
+    return SecretStr(values[0])
+
 
 def inference_router(service: InferenceService, draining) -> APIRouter:
     router = APIRouter(prefix="/v1", tags=["Inference"])
@@ -277,22 +292,17 @@ def inference_router(service: InferenceService, draining) -> APIRouter:
         providers = request.headers.getlist("x-faraday-provider")
         keys = request.headers.getlist("x-faraday-provider-key")
         options = {}
+        if any(header in request.headers for header in RUN_KEY_HEADERS.values()):
+            raise HTTPException(422, "Use the single-reply provider headers.")
         if providers or keys:
-            if (
-                len(keys) != 1
-                or len(providers) != 1
-                or providers[0] not in ("openai", "anthropic")
-                or not 1 <= len(keys[0]) <= 1024
-                or (keys[0].startswith("sk-ant-") and providers[0] != "anthropic")
-                or (keys[0].startswith("sk-proj-") and providers[0] != "openai")
-                or any(not 33 <= ord(c) <= 126 or c == "," for c in keys[0])
-            ):
+            if len(providers) != 1:
                 raise HTTPException(422, "Provide one matching provider and key.")
+            secret = read_personal_key(providers[0], keys)
             if body.stream or x_faraday_alias_digest:
                 raise HTTPException(
                     422, "Use a direct endpoint with stream=false for your own key."
                 )
-            options["provider_key"] = (providers[0], SecretStr(keys[0]))
+            options["provider_key"] = (providers[0], secret)
         if body.stream:
             if x_faraday_queue_seconds:
                 raise HTTPException(422, "Waiting for a slot requires stream=false.")

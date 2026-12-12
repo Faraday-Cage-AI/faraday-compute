@@ -396,3 +396,114 @@ def test_background_comparison_uses_real_http_and_preserves_full_results(
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+def personal_benchmark(service, monkeypatch):
+    from faraday_compute.inference_models import InferenceEndpoint
+    from faraday_compute.provider_config import PROVIDERS
+
+    for provider in ("openai", "anthropic"):
+        preset = PROVIDERS[provider]
+        monkeypatch.delenv(preset["api_key_env"], raising=False)
+        service.inference.register(
+            InferenceEndpoint(
+                name="personal-" + provider,
+                budget="workflow",
+                provider=provider,
+                model="fixture",
+                model_revision="fixture",
+                base_url=preset["base_url"],
+                api_key_env=preset["api_key_env"],
+                completion_limit_parameter=preset["completion_limit_parameter"],
+                data_policy_ref="Synthetic only",
+            )
+        )
+    return choices(
+        models=["personal-openai", "personal-anthropic", "baseline"],
+        max_cases=1,
+        personal_providers=["openai", "anthropic"],
+    )
+
+
+def test_comparison_keys_match_review_and_do_not_reach_storage(benchmark, settings, monkeypatch):
+    from faraday_compute.inference import HTTPCompleter
+
+    service, manifest, calls, _ = benchmark
+    spec = personal_benchmark(service, monkeypatch)
+    path = f"/v1/environments/{manifest['id']}"
+    sent = []
+
+    class CheckKey(HTTPCompleter):
+        def __init__(self, config, *, request_key=None):
+            super().__init__(config)
+            provider = config.targets[0].provider
+            assert (request_key.get_secret_value() if request_key else None) == (
+                None if provider == "custom" else "only-this-run-" + provider
+            )
+            sent.append(provider)
+
+    monkeypatch.setattr("faraday_compute.inference.HTTPCompleter", CheckKey)
+    keys = {
+        "X-Faraday-OpenAI-Key": "only-this-run-openai",
+        "X-Faraday-Anthropic-Key": "only-this-run-anthropic",
+    }
+    rid = str(uuid.uuid4())
+    ident = {"Idempotency-Key": rid}
+    with TestClient(
+        create_app(settings), headers={"Authorization": f"Bearer {settings.token}"}
+    ) as client:
+        data = spec.model_dump(mode="json")
+        preview = client.post(path + "/benchmark-plan", json=data).json()
+        assert not preview["blockers"] and not sent
+        assert client.post(path + "/benchmark-plan", json=data, headers=keys).status_code == 422
+        ordinary = client.post(
+            path + "/benchmark-plan", json=data | {"personal_providers": []}
+        ).json()
+        assert ordinary["blockers"] and preview["approval_digest"] != ordinary["approval_digest"]
+        body = {**data, "approved": True, "approved_plan": preview["approval_digest"]}
+        for extra in (
+            {},
+            {"X-Faraday-OpenAI-Key": "one"},
+            keys | {"X-Faraday-OpenAI-Key": "sk-ant-fake"},
+            keys | {"X-Faraday-Anthropic-Key": "one,two"},
+            keys | {"X-Faraday-Provider-Key": "unexpected"},
+        ):
+            reply = client.post(path + "/runs", json=body, headers=ident | extra)
+            assert reply.status_code == 422 and "only-this-run" not in reply.text
+        assert (
+            client.post(
+                path + "/runs",
+                json=body | {"approved_plan": ordinary["approval_digest"]},
+                headers=ident | keys,
+            ).status_code
+            == 409
+        )
+        assert not sent
+        reply = client.post(path + "/runs", json=body, headers=ident | keys)
+        assert reply.status_code == 202 and "only-this-run" not in reply.text
+        report = finished(service, rid)
+        assert report["status"] == "completed" and all(c["passed"] for c in report["cases"])
+        assert (
+            len(calls) == 6 and sorted(sent) == ["anthropic"] * 2 + ["custom"] * 2 + ["openai"] * 2
+        )
+        assert "only-this-run" not in json.dumps(report)
+        assert client.post(path + "/runs", json=body, headers=ident | keys).status_code == 409
+    with service.store.connection() as db:
+        assert "only-this-run" not in "\n".join(db.iterdump())
+
+
+def test_cancel_drops_pending_keys_and_never_uses_another_run(paused, monkeypatch):
+    from pydantic import SecretStr
+
+    worker, manifest, _, _, entered, release = paused
+    spec = personal_benchmark(worker.service, monkeypatch)
+    plan = worker.service.plan(manifest["id"], spec)
+    submit(worker, manifest)
+    assert entered.wait(3)
+    rid = str(uuid.uuid4())
+    keys = {p: SecretStr("only-this-run-" + p) for p in spec.personal_providers}
+    worker.submit(manifest["id"], spec, plan["approval_digest"], rid, "test", provider_keys=keys)
+    assert rid in worker._pending_keys
+    assert worker.stop(rid)["execution"]["state"] == "cancelled"
+    assert not worker._pending_keys
+    release.set()

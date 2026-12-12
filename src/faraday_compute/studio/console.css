@@ -293,3 +293,8 @@ footer { padding: 14px 24px; }
 .provider-key label { display: grid; gap: 4px; margin: 10px 0 4px; }
 .provider-key input { min-width: 0; width: 100%; }
 .provider-key small { display: block; line-height: 1.45; }
+
+.comparison-keys { display: grid; gap: 12px; margin: 20px 0; }
+.comparison-keys h3, .comparison-keys p { margin: 0; }
+.comparison-keys label { display: grid; gap: 6px; font-weight: 500; }
+.comparison-keys input { width: 100%; }

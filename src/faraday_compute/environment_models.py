@@ -73,9 +73,14 @@ class EnvironmentBenchmark(Contract):
     seed: int = Field(default=0, ge=0, le=2**32 - 1)
     deadline_seconds: int = Field(default=600, ge=1, le=600)
     evaluation_policy_id: UUID | None = None
+    personal_providers: list[Literal["openai", "anthropic"]] = Field(
+        default_factory=list, max_length=2
+    )
 
     @model_validator(mode="after")
     def unique_models(self):
+        if len(self.personal_providers) != len(set(self.personal_providers)):
+            raise ValueError("Choose each personal provider once")
         if len(self.models) != len(set(self.models)):
             raise ValueError("Choose distinct endpoint names for the benchmark")
         return self

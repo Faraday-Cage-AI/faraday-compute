@@ -337,6 +337,9 @@ function compareEnvironment(id, previous = {}) {
     async (v) => {
       if (!v.models.length || v.models.length > 4)
         throw new Error("Select one to four endpoints.");
+      const providers = state.endpoints.filter(e => v.models.includes(e.config.name) &&
+        e.credential_configured === false && inferenceKeyProvider(e)).map(e => e.config.provider);
+      if (providers.length) v.personal_providers = [...new Set(providers)];
       const plan = await post(`/v1/environments/${id}/benchmark-plan`, v);
       showEnvironmentPreview(id, plan);
     },
@@ -354,6 +357,36 @@ function compareEnvironment(id, previous = {}) {
 function comparisonCaptureSettings(plan) {
   if (!plan.capture_contracts) return '<p class="hint">Trace recording settings were not saved in this older report.</p>';
   return `<section class="comparison-capture-settings"><h3>Trace recording</h3>${Object.entries(plan.capture_contracts).map(([name, capture]) => `<div class="file-row"><div><strong>${esc(name)}</strong><small>${capture.mode === "off" ? "Capture off" : capture.mode === "metadata" ? "Timing and outcome only" : "Selected content: " + esc(traceFieldLabels(capture.fields))}${capture.mode === "off" ? "" : " · " + capture.retention_days + " day retention"}</small></div>${badge("Evaluation evidence")}</div>`).join("")}<p class="hint">Captured comparison requests stay out of training approval and managed exports. Capture is best-effort; reports can link only to records that reached the inbox. This does not change provider logging or its retention.</p></section>`;
+}
+
+const comparisonProviders = new Map([["openai", "OpenAI"], ["anthropic", "Anthropic"]]);
+
+function comparisonKeyFields(plan) {
+  const providers = plan.spec.personal_providers || [];
+  if (!providers.length) return "";
+  return `<section class="comparison-keys"><h3>Keys for this run</h3>
+    <p class="hint">Your provider bills all calls to its models in this comparison. Keys stay in workspace memory until the run ends.</p>
+    ${providers.map(provider => `<label>${comparisonProviders.get(provider)} API key
+      <input id="comparison-${esc(provider)}-key" type="password" required maxlength="1024" autocomplete="off" spellcheck="false" autocapitalize="none" /></label>`).join("")}</section>`;
+}
+
+function comparisonHeaders(preview) {
+  const headers = { "Idempotency-Key": preview.runId };
+  const inputs = [];
+  for (const provider of preview.plan.spec.personal_providers || []) {
+    const label = comparisonProviders.get(provider);
+    if (!label || globalThis.isSecureContext !== true)
+      throw new Error("Use a secure workspace to submit personal keys.");
+    const input = $(`#comparison-${provider}-key`);
+    if (!input?.value || /[^!-~]|,/.test(input.value) || input.value.length > 1024) {
+      input?.focus();
+      throw new Error(`Enter your ${label} key without spaces.`);
+    }
+    headers[`X-Faraday-${label}-Key`] = input.value;
+    inputs.push(input);
+  }
+  for (const input of inputs) { input.value = ""; input.disabled = true; }
+  return headers;
 }
 
 function showEnvironmentPreview(id, plan) {
@@ -388,7 +421,7 @@ function showEnvironmentPreview(id, plan) {
       )
       .join(
         "",
-      )}<p class="hint">Holds are conservative allowances, not quoted prices. Usage estimates do not release funds. Review provider charges in Inference.</p><p class="method-note">These are local configuration checks, not a network or model test. The selected endpoints receive task inputs, tool definitions and revealed recorded results. Reference answers stay on this instance. Confirm that each destination is permitted for this data.</p>${plan.blockers.length || plan.test_used ? "" : !plan.worker?.accepting ? `<p class="method-note">Refresh the preview when the worker has a free slot. Nothing has been submitted.</p>` : `<label class="check-label"><input id="environment-approval" type="checkbox" />I approve these destinations, recording settings and request allowance.</label><div class="detail-actions">${button("Run comparison", "env-run", "", "primary")}</div>`}<div class="detail-actions comparison-preview-actions">${button("Refresh preview", "env-recheck", "", "secondary")}${button("Edit comparison", "env-edit", "", "secondary")}</div>`,
+      )}<p class="hint">Holds are conservative allowances, not quoted prices. Usage estimates do not release funds. Review provider charges in Inference.</p><p class="method-note">These are local configuration checks, not a network or model test. The selected endpoints receive task inputs, tool definitions and revealed recorded results. Reference answers stay on this instance. Confirm that each destination is permitted for this data.</p>${plan.blockers.length || plan.test_used ? "" : !plan.worker?.accepting ? `<p class="method-note">Refresh the preview when the worker has a free slot. Nothing has been submitted.</p>` : `${comparisonKeyFields(plan)}<label class="check-label"><input id="environment-approval" type="checkbox" />I approve these destinations, recording settings and request allowance.</label><div class="detail-actions">${button("Run comparison", "env-run", "", "primary")}</div>`}<div class="detail-actions comparison-preview-actions">${button("Refresh preview", "env-recheck", "", "secondary")}${button("Edit comparison", "env-edit", "", "secondary")}</div>`,
   );
 
   $("#detail-dialog").scrollTop = 0;
@@ -716,6 +749,7 @@ async function environmentAction(action, b) {
       throw new Error(
         "Review and approve destinations and the request allowance first.",
       );
+    const headers = comparisonHeaders(preview);
     preview.started = true;
     $('[data-action="env-edit"]').disabled = true;
     $('[data-action="env-recheck"]').disabled = true;
@@ -727,7 +761,7 @@ async function environmentAction(action, b) {
     try {
       await api(`/v1/environments/${preview.id}/runs`, {
         method: "POST",
-        headers: { "Idempotency-Key": preview.runId },
+        headers,
         body: json({ ...preview.plan.spec, approved: true, approved_plan: preview.plan.approval_digest }),
       });
       accepted = true;
