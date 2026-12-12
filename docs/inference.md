@@ -220,6 +220,14 @@ not replay a response, because responses are not stored. Omit the header to let 
 The response includes standard text choices and usage plus `faraday` request metadata. A complete usage
 record is required to show tokens or a token-cost estimate; missing usage is `null`, never zero.
 
+For an AWS runtime HTTP failure, look up the request ID before resubmitting.
+The gateway returns 502 and records a `failure_code` on the receipt.
+AWS 429 maps to `aws_throttled`, 408 or 504 to `aws_runtime_timeout` and
+503 to `aws_runtime_busy`. Other 4xx and 5xx responses use `aws_runtime_rejected`
+and `aws_runtime_error` respectively. An unexpected HTTP error uses
+`aws_runtime_http`. Faraday discards the provider's error body and keeps the
+original attempt against the allowance. A new call can incur another charge.
+
 ### Stream a text reply
 
 Per Datta, Compute build chat, 7 December 2026 and Roma FC-30: make inference feel

@@ -558,6 +558,37 @@ def test_private_tls_preserves_hostname_and_does_not_resolve_again(monkeypatch):
     assert calls == [("10.1.2.3", 443), "bedrock-runtime.us-east-1.amazonaws.com", "closed"]
 
 
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (429, "aws_throttled"),
+        (408, "aws_runtime_timeout"),
+        (504, "aws_runtime_timeout"),
+        (503, "aws_runtime_busy"),
+        (500, "aws_runtime_error"),
+        (400, "aws_runtime_rejected"),
+        (302, "aws_runtime_http"),
+    ],
+)
+@pytest.mark.parametrize("private", [False, True])
+def test_runtime_http_error_is_classified_without_retry_or_data(
+    aws, settings, private, status, code
+):
+    service = InferenceService(settings)
+    service.register(endpoint(private=private))
+    body = io.BytesIO(b"secret-body-canary")
+    aws.http_error = urllib.error.HTTPError(
+        "https://secret-canary", status, "message-canary", {"x-error": "header-canary"}, body
+    )
+    with pytest.raises(InferenceError) as error:
+        service.complete(chat())
+    assert error.value.status == 502 and error.value.code == code
+    receipt = service.request(error.value.request_id)
+    assert receipt["failure_code"] == code and receipt["status"] == "failed"
+    assert "canary" not in str(error.value) + str(receipt)
+    assert body.closed and len(aws.http) == 1 and len(service.requests()) == 1
+
+
 def test_aws_attempt_limits_and_ambiguous_errors_still_count_once(aws, settings):
     service = InferenceService(settings)
     service.register(endpoint(limits={"max_requests": 1}))
