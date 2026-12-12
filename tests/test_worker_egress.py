@@ -47,69 +47,6 @@ def test_existing_threads_fail_before_descriptors_are_closed(monkeypatch):
 
 
 @pytest.mark.skipif(
-    platform.system() != "Linux" or platform.machine() != "x86_64" or os.geteuid() != 0,
-    reason="The real root-to-worker transition requires a dedicated root Linux process",
-)
-def test_root_drop_preserves_cuda_thread_metadata_and_network_fence():
-    # Reproduce the exact setuid failure without requiring a GPU: CUDA names its
-    # native threads by writing procfs. Running only as an existing non-root user
-    # misses this SageMaker startup path.
-    broken = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import os\nfrom pathlib import Path\n"
-            "os.setgroups([]); os.setgid(10000); os.setuid(10000)\n"
-            "p=Path(f'/proc/self/task/{os.getpid()}/comm')\n"
-            "assert p.stat().st_uid == 0\n"
-            "try: p.write_text('cuda-test')\n"
-            "except PermissionError: print('reproduced')\n"
-            "else: raise AssertionError('Expected the root-owned procfs regression')",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    assert broken.returncode == 0 and broken.stdout.strip() == "reproduced", broken.stderr
-    source = """
-import ctypes, errno, json, os, resource, socket, threading
-from pathlib import Path
-from faraday_compute.worker_egress import lock_egress
-proof = lock_egress()
-assert os.getuid() == os.geteuid() == 10000
-assert resource.getrlimit(resource.RLIMIT_CORE) == (0, 0)
-assert proof['own_thread_metadata_writable']
-failures = []
-def check():
-    try:
-        p = Path(f'/proc/self/task/{threading.get_native_id()}/comm')
-        assert p.stat().st_uid == 10000
-        before = p.read_text()
-        p.write_text('cuda-test')
-        assert p.read_text().strip() == 'cuda-test'
-        p.write_text(before)
-        try: socket.create_connection(('169.254.170.2', 80), timeout=1)
-        except OSError as error: assert error.errno == errno.EPERM
-        else: raise AssertionError('Outbound connection escaped')
-        libc = ctypes.CDLL(None, use_errno=True)
-        for number in (101, 310, 311, 438):
-            assert libc.syscall(number, -1, 0, 0, 0, 0, 0) == -1
-            assert ctypes.get_errno() == errno.EPERM
-    except BaseException as error:
-        failures.append(type(error).__name__)
-check()
-t = threading.Thread(target=check); t.start(); t.join()
-assert not failures, failures
-print(json.dumps(proof))
-"""
-    fixed = subprocess.run(
-        [sys.executable, "-c", source], capture_output=True, text=True, timeout=10
-    )
-    assert fixed.returncode == 0, fixed.stderr
-    assert json.loads(fixed.stdout)["effective_capabilities"] == 0
-
-
-@pytest.mark.skipif(
     platform.system() != "Linux" or platform.machine() != "x86_64",
     reason="The syscall policy must be exercised on native Linux x86_64",
 )
@@ -122,6 +59,16 @@ def test_kernel_blocks_outbound_and_descendants_but_serves_inbound():
     with socket.create_connection(address, timeout=2):
         pass
     fd = control.detach()
+    # CUDA needs to create a local sequenced-packet socket. A live abstract Unix
+    # listener proves the fence still denies connecting, not just a missing path.
+    unix_address = f"\0faraday-egress-{os.getpid()}-{time.monotonic_ns()}"
+    unix_control = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    unix_control.bind(unix_address)
+    unix_control.listen(5)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+        client.connect(unix_address)
+    unix_fd = unix_control.detach()
+    expected_uid = 10000 if os.geteuid() == 0 else os.geteuid()
     pid = os.fork()
     if pid == 0:
         try:
@@ -129,6 +76,11 @@ def test_kernel_blocks_outbound_and_descendants_but_serves_inbound():
             proof = lock_egress()
             with pytest.raises(OSError):
                 os.fstat(fd)
+            with pytest.raises(OSError):
+                os.fstat(unix_fd)
+            assert proof["uid"] == expected_uid
+            assert proof["effective_capabilities"] == 0
+            assert proof["policy_version"] == "linux-x86_64-v2"
 
             def denied():
                 for target in (address, ("169.254.170.2", 80), ("1.1.1.1", 443)):
@@ -139,10 +91,17 @@ def test_kernel_blocks_outbound_and_descendants_but_serves_inbound():
                     (socket.AF_INET, socket.SOCK_DGRAM),
                     (socket.AF_INET6, socket.SOCK_DGRAM),
                     (socket.AF_INET, socket.SOCK_RAW),
+                    (socket.AF_UNIX, socket.SOCK_STREAM),
+                    (socket.AF_UNIX, socket.SOCK_DGRAM),
                 ):
                     with pytest.raises(OSError) as exc:
                         socket.socket(family, kind)
                     assert exc.value.errno == errno.EPERM
+                for flags in (0, socket.SOCK_CLOEXEC, socket.SOCK_NONBLOCK):
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET | flags) as local:
+                        with pytest.raises(OSError) as exc:
+                            local.connect(unix_address)
+                        assert exc.value.errno == errno.EPERM
 
             denied()
             import ctypes
@@ -199,6 +158,7 @@ def test_kernel_blocks_outbound_and_descendants_but_serves_inbound():
         except BaseException:
             os._exit(1)
     os.close(fd)
+    os.close(unix_fd)
     waited = False
     try:
         observed = None

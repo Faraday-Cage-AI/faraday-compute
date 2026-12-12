@@ -4,7 +4,6 @@ import ctypes
 import errno
 import os
 import platform
-import resource
 import stat
 from pathlib import Path
 
@@ -62,14 +61,20 @@ def lock_egress():
         (JEQ, 0, 1, 0),
         (RET, 0, 0, ALLOW),
         (RET, 0, 0, DENY),
-        # socket: only ordinary IPv4/IPv6 TCP sockets may be created.
-        (JEQ, 0, 8, 41),
+        # CUDA 13 creates local AF_UNIX SOCK_SEQPACKET sockets at startup.
+        # Permit creation only; connect, sendmsg and addressed sendto remain
+        # denied. IPv4/IPv6 retain the original TCP-only listener contract.
+        (JEQ, 0, 12, 41),
         (LD, 0, 0, 16),
+        (JEQ, 5, 0, 1),
         (JEQ, 1, 0, 2),
-        (JEQ, 0, 4, 10),
+        (JEQ, 0, 7, 10),
         (LD, 0, 0, 24),
         (AND, 0, 0, 0xF),
-        (JEQ, 0, 1, 1),
+        (JEQ, 3, 4, 1),
+        (LD, 0, 0, 24),
+        (AND, 0, 0, 0xF),
+        (JEQ, 0, 1, 5),
         (RET, 0, 0, ALLOW),
         (RET, 0, 0, DENY),
         (RET, 0, 0, ALLOW),
@@ -94,15 +99,6 @@ def lock_egress():
         os.setgroups([])
         os.setgid(10000)
         os.setuid(10000)
-        # setuid resets dumpability, leaving /proc/self/task/*/comm owned by
-        # root. CUDA writes its own thread names during initialization. Restore
-        # ordinary same-UID procfs ownership after the irreversible UID drop.
-        # This is not a filesystem sandbox: isolate each worker in its container.
-        # Keep ordinary core files disabled; host piped-core handlers need their
-        # own policy. The socket/ptrace/pidfd filters remain unchanged.
-        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-        if libc.prctl(4, 1, 0, 0, 0) != 0:  # PR_SET_DUMPABLE / SUID_DUMP_USER
-            raise RuntimeError("Cannot restore worker-owned process metadata")
     if os.geteuid() == 0:
         raise RuntimeError("Model worker must not remain root")
     capabilities = [
@@ -112,18 +108,10 @@ def lock_egress():
     ]
     if len(capabilities) != 1 or int(capabilities[0], 16):
         raise RuntimeError("Model worker must not retain Linux capabilities")
-    # Fail before model loading if the host still prevents CUDA thread naming.
-    thread_name = Path(f"/proc/self/task/{os.getpid()}/comm")
-    try:
-        name = thread_name.read_bytes()
-        thread_name.write_bytes(name)
-    except OSError:
-        raise RuntimeError("Worker cannot update its own CUDA thread metadata") from None
     return {
-        "policy_version": "linux-x86_64-v1",
+        "policy_version": "linux-x86_64-v2",
         "seccomp_installed": True,
         "outbound_connect_denied": True,
         "uid": os.geteuid(),
         "effective_capabilities": 0,
-        "own_thread_metadata_writable": True,
     }

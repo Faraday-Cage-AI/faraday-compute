@@ -43,23 +43,18 @@ logs record the artifact hash, GPU, request limit and expiry without prompts or
 credential values. Invalid requests and generation exceptions return generic
 errors. Access logging and interactive API docs are disabled.
 
-SageMaker starts the entrypoint as root. Dropping to UID 10000 resets Linux
-dumpability and can leave the process's own `/proc/self/task/*/comm` files owned
-by root. CUDA writes those files to name its threads; the live qualification
-failed with CUDA error 304 at initialization. The worker restores normal
-same-UID process-file ownership after dropping privileges, disables ordinary
-core files, and checks its own thread metadata before importing the runtime.
-The seccomp socket, ptrace and foreign-descriptor restrictions stay in place.
-Keep workers in separate containers; this is not isolation between mutually
-untrusted processes sharing a UID. Hosts using a piped core-dump handler must
-separately prohibit retention of model-worker memory.
+CUDA 13 creates an `AF_UNIX` / `SOCK_SEQPACKET` socket during initialization.
+The original policy denied that creation, causing CUDA error 304 on the AWS L4
+qualification worker. Policy `linux-x86_64-v2` permits creating this local socket
+type, including its close-on-exec/nonblocking flags. It still denies connecting
+any socket, `sendmsg`, addressed `sendto`, UDP, raw sockets and foreign-process
+access. IPv4 and IPv6 remain TCP-only for the inference listener.
 
-CI exercises both the broken bare `setuid` transition and the corrected worker
-as root on Linux, including a new native thread and blocked outbound/foreign
-process access. A CPU-only test is not a substitute for the subsequent CUDA run.
-See [Linux dumpability](https://man7.org/linux/man-pages/man2/PR_SET_DUMPABLE.2const.html),
-[procfs ownership](https://man7.org/linux/man-pages/man5/proc_pid.5.html) and
-[NVIDIA's CUDA thread-name compatibility fix](https://github.com/NVIDIA/OpenShell/pull/1522).
+Native Linux CI checks this boundary both as an ordinary user and after the
+root-to-UID-10000 transition used by SageMaker. A reachable Unix socket is the
+negative control: creation must succeed while connecting must return `EPERM`.
+Threads and child processes must inherit the restrictions, and inbound HTTP must
+still work. These tests do not replace an actual GPU initialization and completion.
 
 ## AWS contract and limits
 
