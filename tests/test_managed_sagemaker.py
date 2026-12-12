@@ -3,10 +3,12 @@
 import copy
 import io
 import json
+import runpy
 import tarfile
 import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -217,6 +219,73 @@ def aws_managed(settings, tmp_path):
     )
     yield runs, backend, cloud, request
     inference.close()
+
+
+@pytest.mark.parametrize("method", ["sft", "dpo"])
+def test_managed_example_preserves_reviewed_request(aws_managed, tmp_path, method):
+    execute = runpy.run_path(str(Path("examples/managed_lora.py")))["execute"]
+    runs, _, cloud, request = aws_managed
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def principal(request, call_next):
+        request.state.principal = {}
+        return await call_next(request)
+
+    app.include_router(managed_router(runs))
+    plan = tmp_path / "example-plan.json"
+    options = SimpleNamespace(
+        action="preview",
+        name="example",
+        dataset=request.source.id,
+        model=None,
+        method=method,
+        rank=8,
+        steps=24,
+        requests=5,
+        metric="json_match",
+        plan=plan,
+    )
+    with TestClient(app, base_url="https://example.test") as client:
+
+        def invoke(action):
+            return execute(client, SimpleNamespace(action=action, plan=plan))
+
+        assert invoke("catalog")["available"]
+        preview = execute(client, options)
+        assert preview["request"]["recipe"]["method"] == method
+        assert preview["reserved"] is False and plan.stat().st_mode & 0o777 == 0o600
+        with pytest.raises(FileExistsError):
+            execute(client, options)
+        with TestClient(app, base_url="https://different.test") as other:
+            with pytest.raises(ValueError, match="another workspace"):
+                execute(other, SimpleNamespace(action="submit", plan=plan))
+        assert not runs.list()["items"] and not cloud.calls
+        run = invoke("submit")
+        assert run["request"] == preview["request"]
+        assert invoke("submit") == invoke("status") == run
+        assert invoke("metrics")["run_id"] == run["id"]
+        assert invoke("stop")["stop_requested"]
+        assert len(runs.list()["items"]) == 1 and not cloud.calls
+
+
+def test_managed_example_connection(monkeypatch):
+    connection = runpy.run_path(str(Path("examples/managed_lora.py")))["connection"]
+    monkeypatch.setenv("FARADAY_API_TOKEN", "only-for-test")
+    monkeypatch.delenv("CF_ACCESS_CLIENT_SECRET", raising=False)
+    monkeypatch.setenv("CF_ACCESS_CLIENT_ID", "example")
+    for origin in ("http://test", "https://u:test@host", "https://host/path", "https://host?q=1"):
+        monkeypatch.setenv("FARADAY_WORKSPACE", origin)
+        with pytest.raises(ValueError, match="HTTPS workspace"):
+            connection()
+    monkeypatch.setenv("FARADAY_WORKSPACE", "https://example.test")
+    with pytest.raises(ValueError, match="both company access"):
+        connection()
+    monkeypatch.setenv("CF_ACCESS_CLIENT_SECRET", "example-secret")
+    with connection() as client:
+        assert not client.follow_redirects and not client.trust_env
+        assert client.headers["Authorization"] == "Bearer only-for-test"
+        assert client.headers["CF-Access-Client-Secret"] == "example-secret"
 
 
 @pytest.mark.parametrize("method", ["sft", "dpo"])

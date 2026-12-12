@@ -90,6 +90,42 @@ print(checked(client.get(path))["phase"])
 | Retrieve a request receipt | `GET /v1/inference/requests/{request_id}` |
 | End the run early | `POST /v1/managed-runs/{id}/stop` |
 
+## Run the Python example
+
+Use [managed_lora.py](../examples/managed_lora.py) from a trusted operator shell in
+this checkout. Set `FARADAY_WORKSPACE` to the approved HTTPS origin and supply
+`FARADAY_API_TOKEN` through your secret manager. On an approved Cloudflare service
+route, also set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`. Browser sign-in
+and inference-only tokens cannot authenticate this example.
+
+Use a prepared dataset ID from Studio or the data API. These commands check
+availability and create a private local plan. They allocate no compute.
+
+```bash
+uv run examples/managed_lora.py catalog
+uv run examples/managed_lora.py preview run-plan.json "$DATASET_ID" --method sft --rank 16 --metric json_match
+```
+
+For preference pairs, use `--method dpo` and a new plan filename. Choose
+`--model` if the catalog has more than one compatible entry. Review the resolved
+recipe, evaluation, serving limits and both holds. Use only plans you created
+and reviewed. Plans contain workspace and dataset identifiers. Keep them private.
+
+**Submit starts billable work.** A retry with the same file keeps the original
+run ID. Use status first after a dropped connection. Metrics can remain
+`not_reported` until SageMaker returns the training output.
+
+```bash
+uv run examples/managed_lora.py submit run-plan.json
+uv run examples/managed_lora.py status run-plan.json
+uv run examples/managed_lora.py metrics run-plan.json
+```
+
+When the phase is `serving`, send [inference requests](inference.md) to
+`progress.endpoint.model`. To finish early, run
+`uv run examples/managed_lora.py stop run-plan.json` and check status until
+shutdown is confirmed.
+
 ## Serve a saved model
 
 Open **Models**, choose a stopped model with a passing evaluation, then select
