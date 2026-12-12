@@ -440,7 +440,7 @@ class SageMakerBackend:
             },
             limits={
                 "max_requests": run["request"]["serving_requests"],
-                "max_concurrency": 1,
+                "max_concurrency": self.aws.inference_width(run),
                 "max_output_tokens": run["request"]["evaluation"]["max_tokens"],
                 "timeout_seconds": run["request"]["evaluation"]["request_timeout_seconds"],
             },
@@ -449,6 +449,7 @@ class SageMakerBackend:
     def candidate_ready(self, run):
         from .aws_inference import AwsConnection, AwsFailure
 
+        startup = {}
         for contract in run["result"]["candidate_operations"]:
             if contract["kind"] not in {"Model", "EndpointConfig", "Job"}:
                 continue
@@ -458,6 +459,14 @@ class SageMakerBackend:
             ):
                 return False
             self.owned(contract, current)
+            if contract["kind"] == "Job":
+                created, ready = current.get("CreationTime"), current.get("LastModifiedTime")
+                if (
+                    isinstance(created, datetime)
+                    and isinstance(ready, datetime)
+                    and ready >= created
+                ):
+                    startup["endpoint_startup_ms"] = round((ready - created).total_seconds() * 1000)
         connection = AwsConnection(self.endpoint(run, "0" * 64))
         try:
             connection.identity()
@@ -467,7 +476,7 @@ class SageMakerBackend:
                 raise ProviderWait() from None
             raise
         self.runs.controller.save(
-            run["id"], result={"deployment_sha256": checked["deployment_sha256"]}
+            run["id"], result={"deployment_sha256": checked["deployment_sha256"], **startup}
         )
         return True
 
@@ -489,6 +498,7 @@ class SageMakerBackend:
                 return complete.evaluate_batch(endpoint, body)
             result = complete(endpoint, body["messages"])
             return {
+                "worker_metrics": getattr(result, "worker_metrics", None),
                 "choices": [
                     {
                         "finish_reason": result.finish_reason,

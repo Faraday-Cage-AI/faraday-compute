@@ -30,6 +30,7 @@ class Completion:
     reasoning_tokens: int | None = None
     finish_reason: str | None = None
     tool_calls: tuple[dict, ...] = ()
+    worker_metrics: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -173,6 +174,9 @@ class HTTPCompleter:
                 usage, "completion_tokens_details", "reasoning_tokens", "completion_tokens"
             ),
             finish_reason=_identifier(response["choices"][0].get("finish_reason")),
+            worker_metrics=response.get("worker_metrics")
+            if getattr(getattr(target, "aws", None), "service", None) == "sagemaker"
+            else None,
         )
 
     def request_url(self, target):

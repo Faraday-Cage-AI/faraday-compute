@@ -490,3 +490,26 @@ function notify(){}
  assert.deepEqual(writes[0],writes[1]);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
+
+
+def test_serving_performance_and_warm_session_shortcut_use_real_measurements():
+    run(r"""
+const p=record("stopped");
+state.managed.catalog={available:true,execution:"aws-sagemaker"};
+p.progress={artifact:{kind:"causal-lm"},evaluation:{gate_passed:true,score:1,min_score:0.9}};
+assert.equal(managedPerformance(p.progress),"");
+const active={...record("serving"),serving_from:p.id,id:"b".repeat(32)};
+active.progress={endpoint_startup_ms:309456,endpoint:{max_concurrency:4},
+ lease_expires_at:Date.now()/1000+120, evaluation:{worker_metrics:{runtime_load_ms:15470,
+ weights_load_ms:3310,peak_allocated_bytes:1610612736,internal:"private"}}};
+state.managed.items=[active,p];
+const live=managedProgressHTML(p);
+assert.match(live,/managed-inference" data-id="b{32}"/);
+assert.doesNotMatch(live,/Serve again/);
+active.stop_requested=true;
+assert.doesNotMatch(managedProgressHTML(p),/managed-inference/);
+const perf=managedPerformance(active.progress);
+const values=["309.46 s","15.47","3.31 s","1.50 GiB","Concurrent request limit: 4"];
+for (const expected of values) assert.ok(perf.includes(expected),perf);
+assert.doesNotMatch(perf,/private/);
+""")

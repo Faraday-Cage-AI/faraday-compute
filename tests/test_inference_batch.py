@@ -1,0 +1,128 @@
+"""Concurrency, fault isolation and lease boundaries with no accelerator dependency."""
+
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from faraday_compute.inference_batch import InferenceBatcher
+from faraday_compute.trained_serving import ServingLimits, ServingRequest, TrainedModel
+
+
+def worker(width=4):
+    runtime = object.__new__(TrainedModel)
+    runtime.limits = ServingLimits(
+        model="synthetic",
+        expires_at=int(time.time()) + 90,
+        max_input_tokens=32,
+        max_output_tokens=8,
+        inference_batch_size=width,
+    )
+    runtime.context_limit = 40
+    runtime.lease_deadline = time.monotonic() + 90
+    runtime.tokenizer_lock = threading.Lock()
+    runtime.batcher = InferenceBatcher(width)
+    runtime.batcher.window_seconds = 0.25
+    runtime.calls = []
+    runtime._inputs = lambda req: {
+        "input_ids": SimpleNamespace(shape=(1, len(req.messages[0].content)))
+    }
+
+    def generate(requests, *, prepared, deadline):
+        assert time.monotonic() < deadline <= runtime.lease_deadline
+        assert len({r.max_tokens for r in requests}) == 1
+        runtime.calls.append(len(requests))
+        return [
+            {"text": req.messages[0].content, "tokens": row["input_ids"].shape[-1]}
+            for req, row in zip(requests, prepared, strict=True)
+        ]
+
+    runtime._generate = generate
+    return runtime
+
+
+def request(content, limit=4):
+    return ServingRequest(
+        model="synthetic", messages=[{"role": "user", "content": content}], max_tokens=limit
+    )
+
+
+def together(runtime, requests):
+    barrier = threading.Barrier(len(requests))
+
+    def call(req):
+        barrier.wait(timeout=5)
+        try:
+            return runtime.complete(req)
+        except HTTPException as exc:
+            return exc.status_code
+
+    with ThreadPoolExecutor(max_workers=len(requests)) as pool:
+        return list(pool.map(call, requests, timeout=8))
+
+
+def test_mixed_output_limits_never_share_generation_and_keep_per_caller_results():
+    runtime = worker()
+    prompts = ["a", "bb", "ccc", "dddd"]
+    rows = together(runtime, [request(p, 1 + i % 2) for i, p in enumerate(prompts)])
+    assert rows == [{"text": p, "tokens": len(p)} for p in prompts]
+    assert runtime.calls == [2, 2]
+
+
+def test_bad_row_does_not_consume_another_callers_allowance():
+    runtime = worker()
+    rows = together(runtime, [request("ok"), request("x" * 33), request("a", 9), request("b")])
+    assert rows == [{"text": "ok", "tokens": 2}, 422, 422, {"text": "b", "tokens": 1}]
+    assert runtime.calls == [2]
+
+
+def test_batch_failure_wakes_waiters_without_retry_or_leaking_other_prompts():
+    runtime = worker()
+    original = runtime._generate
+
+    def fail(*args, **kwargs):
+        original(*args, **kwargs)
+        raise RuntimeError("private prompt")
+
+    runtime._generate = fail
+    assert together(runtime, [request(str(i)) for i in range(4)]) == [503] * 4
+    assert runtime.calls == [4] and not runtime.batcher.queue and not runtime.batcher.running
+    runtime._generate = original
+    assert together(runtime, [request(str(i)) for i in range(4)])[0]["text"] == "0"
+    assert runtime.calls == [4, 4]
+
+
+def test_slots_include_running_requests_and_overload_does_not_block():
+    runtime = worker(2)
+    original = runtime._generate
+    busy, release = threading.Event(), threading.Event()
+
+    def blocked(*args, **kwargs):
+        busy.set()
+        assert release.wait(4)
+        return original(*args, **kwargs)
+
+    runtime._generate = blocked
+    with ThreadPoolExecutor(2) as pool:
+        calls = [pool.submit(runtime.complete, request(str(i))) for i in range(2)]
+        try:
+            assert busy.wait(3)
+            with pytest.raises(HTTPException) as rejected:
+                runtime.complete(request("excess"))
+            assert rejected.value.status_code == 429
+        finally:
+            release.set()
+        assert [f.result(timeout=3)["text"] for f in calls] == ["0", "1"]
+    assert runtime.calls == [2]
+
+
+def test_queued_work_does_not_outlive_lease():
+    runtime = worker()
+    runtime.lease_deadline = time.monotonic() + 0.05
+    with pytest.raises(HTTPException) as expired:
+        runtime.complete(request("one"))
+    assert expired.value.status_code in (503, 504)
+    assert not runtime.calls and not runtime.batcher.queue

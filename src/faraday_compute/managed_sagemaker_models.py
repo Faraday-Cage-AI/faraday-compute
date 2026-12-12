@@ -31,6 +31,7 @@ class SageMakerCompute(StrictModel):
     synthetic_only: bool = False
     enable_thinking: bool | None = None
     evaluation_batch_size: int = Field(default=1, ge=1, le=32, strict=True)
+    inference_batch_size: int = Field(default=1, ge=1, le=8, strict=True)
     max_artifact_bytes: int = Field(default=4 * 1024**3, strict=True, ge=1024, le=64 * 1024**3)
     inference_ami: Literal["al2023-ami-sagemaker-inference-gpu-4-1"] = (
         "al2023-ami-sagemaker-inference-gpu-4-1"
@@ -42,13 +43,22 @@ class SageMakerCompute(StrictModel):
         data = handler(self)
         if self.evaluation_batch_size == 1:
             data.pop("evaluation_batch_size", None)
+        if self.inference_batch_size == 1:
+            data.pop("inference_batch_size", None)
         return data
 
     def evaluation_width(self, run):
+        return self._width(run, self.evaluation_batch_size)
+
+    def inference_width(self, run):
+        return self._width(run, min(self.inference_batch_size, run["request"]["serving_requests"]))
+
+    @staticmethod
+    def _width(run, desired):
         request = run["request"]
         tokens = request["recipe"]["max_length"] + request["evaluation"]["max_tokens"]
         # Bound the worst-case padded generation, even if one prompt is unusually long.
-        return max(1, min(self.evaluation_batch_size, 8192 // tokens))
+        return max(1, min(desired, 8192 // tokens))
 
     @model_validator(mode="after")
     def scoped_roles(self):
