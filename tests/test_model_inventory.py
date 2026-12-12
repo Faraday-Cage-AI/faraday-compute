@@ -12,7 +12,7 @@ from test_managed_runs import managed as managed
 from test_training_artifact import output as output
 
 from faraday_compute.api import create_app
-from faraday_compute.inference_models import InferenceEndpoint
+from faraday_compute.inference_models import AwsIam, InferenceEndpoint, SageMakerDeployment
 from faraday_compute.managed_api import managed_router
 from faraday_compute.model_inventory import ModelInventory
 from faraday_compute.source_data import encode, sha
@@ -21,7 +21,7 @@ from faraday_compute.store import Conflict
 from faraday_compute.training_artifact import binding_for, finalize
 
 
-def saved_model(managed, output, *, name="owned-model", serving=False):
+def saved_model(managed, output, *, name="owned-model", serving=False, iam=False):
     runs, request = managed
     request = request.model_copy(update={"id": uuid4(), "name": name})
     identifier = runs.submit(request, "tester")["id"]
@@ -70,13 +70,28 @@ def saved_model(managed, output, *, name="owned-model", serving=False):
                 db, runs.journal.get(identifier, db), phase=phase, result=result
             )
         if serving:
+            aws = (
+                AwsIam(
+                    region="us-east-1",
+                    account_id="123456789012",
+                    service="sagemaker",
+                    deployment=SageMakerDeployment(
+                        endpoint_name="synthetic-endpoint",
+                        endpoint_config_name="synthetic-config",
+                        model_name="synthetic-model",
+                    ),
+                )
+                if iam
+                else None
+            )
             endpoint = InferenceEndpoint(
                 name=f"managed-{identifier}",
                 provider="custom",
                 model="synthetic-model",
-                base_url="http://127.0.0.1:9999/v1",
+                base_url=aws.runtime_url() if aws else "http://127.0.0.1:9999/v1",
                 model_revision=artifact["model"]["sha256"],
-                api_key_env="INVENTORY_TEST_KEY",
+                api_key_env=None if aws else "INVENTORY_TEST_KEY",
+                aws=aws,
                 data_policy_ref="Synthetic fixture only",
                 budget=runs.profile.inference_budget,
             )
@@ -269,6 +284,32 @@ def test_availability_uses_current_controller_budget_identity_and_lease(
                 db.execute("UPDATE inference_budgets SET enabled=0")
             else:
                 db.execute("UPDATE inference_endpoints SET enabled=0")
+    result = inventory.get(identifier)
+    assert result["serving"]["state"] == state and not result["serving"]["available"]
+    assert not runs.inference.requests()
+
+
+@pytest.mark.parametrize(
+    "change,state",
+    [("budget", "budget_unavailable"), ("endpoint", "paused"), ("expiry", "expired")],
+)
+def test_iam_model_needs_no_api_key_but_retains_serving_limits(
+    managed, output, monkeypatch, change, state
+):
+    runs, _ = managed
+    monkeypatch.delenv("INVENTORY_TEST_KEY", raising=False)
+    identifier, _, _ = saved_model(managed, output, serving=True, iam=True)
+    inventory = ModelInventory(runs)
+    item = inventory.get(identifier)
+    assert item["serving"]["available"]
+    assert runs.inference.endpoint(item["serving"]["model"])["credential_configured"] is None
+    with runs.store.connection() as db:
+        if change == "expiry":
+            runs.journal.save(db, runs.journal.get(identifier, db), result={"lease_expires_at": 1})
+        elif change == "budget":
+            db.execute("UPDATE inference_budgets SET enabled=0")
+        else:
+            db.execute("UPDATE inference_endpoints SET enabled=0")
     result = inventory.get(identifier)
     assert result["serving"]["state"] == state and not result["serving"]["available"]
     assert not runs.inference.requests()
