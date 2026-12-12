@@ -64,8 +64,8 @@ export function formatIssues(
 }
 
 /**
- * The first field with an issue that is present and enabled, to focus. `advanced` says
- * whether the form must open its advanced section to show it.
+ * The first field with an issue that is present, shown and enabled, to focus. `advanced`
+ * says whether the field sits in a collapsed section.
  */
 export function firstInvalidField(
     issues: readonly FieldIssue[],
@@ -75,7 +75,7 @@ export function firstInvalidField(
 ): { name: string; advanced: boolean } | null {
     for (const issue of issues) {
         const f = fieldFor(issue.loc, fields, kind);
-        if (f && !isDisabled(f.name))
+        if (f && !f.hidden && !f.disabled && !isDisabled(f.name))
             return { name: f.name, advanced: Boolean(f.advanced) };
     }
     return null;

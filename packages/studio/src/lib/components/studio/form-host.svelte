@@ -25,6 +25,9 @@
             title={request.title}
             description={request.description}
             fields={request.fields}
+            state={request.state}
+            update={request.update}
+            onChange={request.onChange}
             submitLabel={request.submitLabel}
             danger={request.danger}
             advancedLabel={request.advancedLabel}

@@ -1,5 +1,6 @@
 import { defaultFetch } from "#lib/api/fetch.ts";
 import { api, type ApiOptions } from "#lib/api/request.ts";
+import { json } from "#lib/format/index.ts";
 import type { Workspace } from "#lib/features/data/types.ts";
 import type { ClusterProfile } from "#lib/features/deployment/types.ts";
 import type { OpenApiDocument } from "#lib/features/developer/types.ts";
@@ -52,6 +53,18 @@ import type {
     StudioEnvironment,
 } from "./types.ts";
 
+function saveFile(blob: Blob, filename: string): void {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    // Revoking the URL at once can cancel the download before the browser reads it.
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
 function browserEnvironment(): StudioEnvironment {
     return {
         fetch: defaultFetch,
@@ -59,6 +72,7 @@ function browserEnvironment(): StudioEnvironment {
         assign: (url) => location.assign(url),
         online: () =>
             typeof navigator === "undefined" || navigator.onLine !== false,
+        save: saveFile,
         timers: globalTimers,
     };
 }
@@ -75,6 +89,10 @@ export class Studio {
     readonly polls: PollRegistry;
     readonly #company: CompanySessionMachine;
     readonly #initial = freshRecords();
+    // Not a SvelteMap: values are read once, outside $derived, and are $state proxies
+    // themselves. Pages remount after a disconnect, so nothing keeps a cleared value.
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity
+    readonly #connectionState = new Map<string, object>();
     #viewGeneration = 0;
     #noticeTimer: unknown;
 
@@ -178,6 +196,32 @@ export class Studio {
         );
     }
 
+    /**
+     * State a feature keeps for this connection only, such as cached form choices. The
+     * first call for `key` stores `create()`; disconnecting drops every value. Keys start
+     * with the feature name, such as "training.draftModels". Call it when a component
+     * starts or from an event handler, not inside `$derived`.
+     */
+    connectionState<T extends object>(key: string, create: () => T): T {
+        const existing = this.#connectionState.get(key);
+        if (existing) return existing as T;
+        const value = $state(create());
+        this.#connectionState.set(key, value);
+        return value;
+    }
+
+    /** Downloads `blob` as `filename` and says so in the notice. */
+    saveBlob(blob: Blob, filename: string): void {
+        this.env.save(blob, filename);
+        this.notify(`Export prepared: ${filename}`);
+    }
+
+    /** Downloads `value` as indented JSON. `newline` ends the file with a line break. */
+    saveJson(value: unknown, filename: string, { newline = false } = {}): void {
+        const text = json(value) + (newline ? "\n" : "");
+        this.saveBlob(new Blob([text], { type: "application/json" }), filename);
+    }
+
     start(): Promise<void> {
         return this.connectCompanySession();
     }
@@ -209,6 +253,7 @@ export class Studio {
         this.sessionIssue = "";
         this.connectionIssue = "";
         Object.assign(this, freshRecords());
+        this.#connectionState.clear();
         this.detail = null;
         this.form = null;
         this.connectDialogOpen = false;

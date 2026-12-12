@@ -3,7 +3,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import { ApiError } from "#lib/api/errors.ts";
-import type { FieldSpec, FieldValues } from "#lib/forms/index.ts";
+import {
+    FormState,
+    type FieldSpec,
+    type FieldValues,
+    type FormValues,
+} from "#lib/forms/index.ts";
 import { studioContext } from "#lib/state/context.ts";
 import BlocksDialog from "#lib/test/blocks-dialog.svelte";
 import { createHarness, deferred } from "#lib/test/studio-harness.ts";
@@ -279,4 +284,137 @@ it("renders the before and after content around the fields", async () => {
     expect(text.indexOf("After the fields")).toBeGreaterThan(
         text.indexOf("Note"),
     );
+});
+
+it("opens a group's named section to focus a field a rejection names", async () => {
+    const { onSubmit } = await openDialog({
+        fields: [
+            { name: "title", label: "Title", value: "a" },
+            {
+                name: "temp_0",
+                label: "Temperature",
+                group: "Candidate 1",
+                advanced: "Request options",
+            },
+        ],
+    });
+    onSubmit.mockRejectedValue(
+        new ApiError("Temperature: Too high", {
+            status: 422,
+            fields: [{ loc: ["body", "temp_0"], msg: "Too high" }],
+        }),
+    );
+    const options = dialog().getByRole("button", { name: "Request options" });
+    await expect.element(options).toHaveAttribute("aria-expanded", "false");
+
+    await submit().click();
+
+    await expect
+        .element(dialog().getByRole("alert"))
+        .toHaveTextContent("Temperature: Too high");
+    await expect.element(options).toHaveAttribute("aria-expanded", "true");
+    await expect
+        .element(dialog().getByRole("textbox", { name: "Temperature" }))
+        .toHaveFocus();
+});
+
+it("submits the fields an update leaves shown", async () => {
+    const { onSubmit } = await openDialog({
+        fields: [
+            { name: "name", label: "Name", required: true },
+            { name: "note", label: "Note", value: "n" },
+        ],
+        update: (values) => ({ note: { hidden: values.name === "hide" } }),
+    });
+
+    await dialog().getByRole("textbox", { name: "Name" }).fill("hide");
+    await expect
+        .element(dialog().getByRole("textbox", { name: "Note" }))
+        .not.toBeInTheDocument();
+    await submit().click();
+
+    await expect.element(state()).toHaveTextContent("closed");
+    expect(onSubmit.mock.calls[0][0]).toEqual({ name: "hide" });
+});
+
+it("keeps a provided state's entries across openings", async () => {
+    const kept = new FormState();
+    await openDialog({ state: kept });
+
+    await dialog().getByRole("textbox", { name: "Name" }).fill("draft");
+    await dialog().getByRole("button", { name: "Cancel" }).click();
+    await expect.element(state()).toHaveTextContent("closed");
+    await page.getByRole("button", { name: "Open form" }).click();
+
+    await expect
+        .element(dialog().getByRole("textbox", { name: "Name" }))
+        .toHaveValue("draft");
+    expect(kept.values).toEqual({ name: "draft", note: "" });
+});
+
+it("shows the message of an onChange that rejects and stays open", async () => {
+    const onChange = vi.fn<(name: string, values: FormValues) => Promise<void>>(
+        async (name) => {
+            await Promise.resolve();
+            throw new Error(`Could not load the ${name} catalog.`);
+        },
+    );
+    await openDialog({
+        fields: [{ name: "provider", label: "Provider", options: ["a", "b"] }],
+        onChange,
+    });
+
+    await userEvent.selectOptions(
+        dialog().getByRole("combobox", { name: "Provider" }),
+        "b",
+    );
+
+    await expect
+        .element(dialog().getByRole("alert"))
+        .toHaveTextContent("Could not load the provider catalog.");
+    expect(onChange).toHaveBeenCalledWith("provider", expect.anything());
+    expect(onChange.mock.calls[0][1]).toEqual({ provider: "b" });
+    await expect.element(state()).toHaveTextContent("open");
+});
+
+it("ignores an onChange rejection that settles after the dialog reopened", async () => {
+    const gate = deferred<void>();
+    let rejected = false;
+    await openDialog({
+        fields: [{ name: "provider", label: "Provider", options: ["a", "b"] }],
+        onChange: () =>
+            gate.wait().then(() => {
+                rejected = true;
+                throw new Error("Late.");
+            }),
+    });
+
+    await userEvent.selectOptions(
+        dialog().getByRole("combobox", { name: "Provider" }),
+        "b",
+    );
+    await dialog().getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("button", { name: "Open form" }).click();
+    await expect.element(dialog()).toBeVisible();
+    gate.resolve();
+    await expect.poll(() => rejected).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(dialog().getByRole("alert").element().textContent?.trim()).toBe("");
+});
+
+it("gives the before and after content the live values", async () => {
+    await openDialog({ live: true });
+
+    await expect
+        .element(dialog().getByTestId("before-values"))
+        .toHaveTextContent("Before:");
+    await dialog().getByRole("textbox", { name: "Name" }).fill("plan-a");
+
+    await expect
+        .element(dialog().getByTestId("before-values"))
+        .toHaveTextContent("Before: plan-a");
+    await expect
+        .element(dialog().getByTestId("after-values"))
+        .toHaveTextContent("After: plan-a");
 });

@@ -56,6 +56,40 @@ describe("Studio", () => {
         expect(studio.notice.visible).toBe(false);
     });
 
+    it("downloads files and announces each export", async () => {
+        const h = createHarness();
+
+        h.studio.saveJson({ a: 1 }, "targets.json", { newline: true });
+        h.studio.saveJson([1], "report.json");
+        h.studio.saveBlob(new Blob(["zip"]), "inputs.zip");
+
+        expect(h.downloads.map((file) => file.filename)).toEqual([
+            "targets.json",
+            "report.json",
+            "inputs.zip",
+        ]);
+        expect(h.downloads[0].blob.type).toBe("application/json");
+        expect(await h.downloads[0].blob.text()).toBe('{\n  "a": 1\n}\n');
+        expect(await h.downloads[1].blob.text()).toBe("[\n  1\n]");
+        expect(h.studio.notice).toEqual({
+            message: "Export prepared: inputs.zip",
+            error: false,
+            visible: true,
+        });
+    });
+
+    it("keeps feature state for one connection and drops it on disconnect", () => {
+        const { studio } = createHarness();
+        const cache = () => ({ items: [] as string[] });
+        const first = studio.connectionState("test.cache", cache);
+        first.items.push("kept");
+        expect(studio.connectionState("test.cache", cache)).toBe(first);
+        expect(studio.connectionState("test.other", cache)).not.toBe(first);
+
+        studio.disconnect(false);
+        expect(studio.connectionState("test.cache", cache).items).toEqual([]);
+    });
+
     it("start opens the workspace from the company session", async () => {
         const h = createHarness();
         await h.studio.start();

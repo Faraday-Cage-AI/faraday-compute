@@ -163,6 +163,34 @@ describe("firstInvalidField", () => {
         ).toEqual({ name: "compute_budget.max_cost", advanced: true });
     });
 
+    it("skips hidden and disabled fields", () => {
+        const issues = [
+            { loc: ["body", "name"], msg: "x" },
+            { loc: ["body", "source"], msg: "x" },
+            { loc: ["body", "blank"], msg: "x" },
+        ];
+        const patched = fields.map((f) =>
+            f.name === "name"
+                ? { ...f, hidden: true }
+                : f.name === "source"
+                  ? { ...f, disabled: true }
+                  : f,
+        );
+        expect(firstInvalidField(issues, patched)).toEqual({
+            name: "blank",
+            advanced: false,
+        });
+    });
+
+    it("reports a named section as advanced", () => {
+        expect(
+            firstInvalidField(
+                [{ loc: ["body", "t"], msg: "x" }],
+                [{ name: "t", label: "T", group: "G", advanced: "Options" }],
+            ),
+        ).toEqual({ name: "t", advanced: true });
+    });
+
     it("reports regular fields as not advanced", () => {
         expect(
             firstInvalidField([{ loc: ["body", "name"], msg: "x" }], fields),

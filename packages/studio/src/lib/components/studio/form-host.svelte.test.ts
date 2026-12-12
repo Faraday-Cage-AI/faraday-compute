@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import FormHost from "#lib/components/studio/form-host.svelte";
+import { FormState } from "#lib/forms/index.ts";
 import { studioContext } from "#lib/state/context.ts";
 import type { FormRequest } from "#lib/state/types.ts";
 import { connectHarness, createHarness } from "#lib/test/studio-harness.ts";
@@ -91,4 +92,41 @@ it("disconnecting closes the form", async () => {
 
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
     expect(h.studio.form).toBeNull();
+});
+
+it("passes the state, update and onChange through", async () => {
+    const h = await host();
+    const kept = new FormState();
+    const onChange = vi.fn();
+    const form = () =>
+        request({
+            fields: [
+                { name: "mode", label: "Mode", options: ["a", "b"] },
+                { name: "extra", label: "Extra" },
+            ],
+            state: kept,
+            update: (values) => ({ extra: { hidden: values.mode !== "b" } }),
+            onChange,
+        });
+    h.studio.openForm(form());
+
+    await expect
+        .element(page.getByRole("textbox", { name: "Extra" }))
+        .not.toBeInTheDocument();
+    await userEvent.selectOptions(
+        page.getByRole("combobox", { name: "Mode" }),
+        "b",
+    );
+    await expect
+        .element(page.getByRole("textbox", { name: "Extra" }))
+        .toBeVisible();
+    expect(onChange).toHaveBeenCalledWith("mode", expect.anything());
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect.poll(() => h.studio.form).toBeNull();
+
+    h.studio.openForm(form());
+    await expect
+        .element(page.getByRole("combobox", { name: "Mode" }))
+        .toHaveValue("b");
+    expect(kept.values.mode).toBe("b");
 });

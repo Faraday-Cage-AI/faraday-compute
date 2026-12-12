@@ -3,16 +3,21 @@
     The generic action dialog: a title, optional description, the fields of a form and
     Cancel and submit buttons. Callers check `studio.requireConnection()` before they open
     it. While open, it counts as an open form for `studio.trackForm()`, which blocks the
-    company sign-in reload. Each opening starts from the field defaults with no error.
+    company sign-in reload. Each opening starts with no error, from the field defaults or,
+    when `state` is given, from the entries it kept, seeding only the missing ones.
 
-    Submitting runs native validation, parses the fields with `parseFields` and awaits
-    `onSubmit`. While that runs every button is disabled and the dialog cannot be closed.
-    Success closes the dialog. A rejection shows the error message in an alert and focuses
-    the first field its `fields` issues point at, opening the advanced section first when
-    needed.
+    `update` patches the fields from the live values, and `onChange` runs after the person
+    changes a field. When the promise `onChange` returns rejects, its message shows in the
+    alert while the same opening lasts.
+
+    Submitting runs native validation, parses the patched fields with `parseFields` and
+    awaits `onSubmit`. While that runs every button is disabled and the dialog cannot be
+    closed. Success closes the dialog. A rejection shows the error message in an alert and
+    focuses the first shown field its `fields` issues point at, opening its collapsed
+    section first when needed.
 -->
 <script lang="ts">
-    import { flushSync, tick, untrack, type Snippet } from "svelte";
+    import { tick, untrack, type Snippet } from "svelte";
     import XIcon from "@lucide/svelte/icons/x";
     import FormFields from "#lib/components/studio/form-fields.svelte";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -20,12 +25,16 @@
     import { Spinner } from "#lib/components/ui/spinner/index.js";
     import {
         firstInvalidField,
+        FormState,
         issueFieldName,
         parseFields,
+        resolveFields,
         type FieldIssue,
         type FieldSpec,
+        type FieldUpdate,
         type FieldValues,
         type FormKind,
+        type FormValues,
     } from "#lib/forms/index.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
@@ -35,7 +44,17 @@
         open?: boolean;
         title: string;
         description?: string;
+        /** Every field the form can show. Hide fields with `update` rather than leaving them out. */
         fields: readonly FieldSpec[];
+        /** Keeps the entries between openings. Each opening uses a fresh state otherwise. */
+        state?: FormState;
+        /** Patches the fields from the live values. It must not write state. */
+        update?: FieldUpdate;
+        /**
+         * Called after the person changes a field, not for programmatic writes. It may
+         * assign to `values`. A rejected promise shows its message in the alert.
+         */
+        onChange?: (name: string, values: FormValues) => unknown;
         /** Text of the submit button. */
         submitLabel?: string;
         /** Makes the submit button destructive. */
@@ -55,10 +74,10 @@
             values: FieldValues,
             form: HTMLFormElement,
         ) => unknown | Promise<unknown>;
-        /** Content above the fields. */
-        before?: Snippet;
-        /** Content below the fields. */
-        after?: Snippet;
+        /** Content above the fields. It receives the live values. */
+        before?: Snippet<[FormValues]>;
+        /** Content below the fields. It receives the live values. */
+        after?: Snippet<[FormValues]>;
         /** Called after the dialog closes, for any reason. */
         onClose?: () => void;
     }
@@ -68,6 +87,9 @@
         title,
         description,
         fields,
+        state: provided,
+        update,
+        onChange,
         submitLabel = "Save",
         danger = false,
         advancedLabel,
@@ -86,6 +108,19 @@
     let invalid = $state<string[]>([]);
     let advanced = $state(false);
     let opening = $state(0);
+    let current = $state.raw(new FormState());
+    let formFields = $state<ReturnType<typeof FormFields>>();
+
+    const resolved = $derived(resolveFields(fields, current.values, update));
+
+    // A pre effect, so that the opening's fields first render with its own state.
+    $effect.pre(() => {
+        if (!open) return;
+        untrack(() => {
+            current = provided ?? new FormState();
+            current.seed(fields);
+        });
+    });
 
     $effect(() => {
         if (!open) return;
@@ -121,6 +156,22 @@
         );
     }
 
+    const message = (reason: unknown) =>
+        reason instanceof Error ? reason.message : String(reason);
+
+    function changed(name: string) {
+        if (!onChange) return;
+        const at = opening;
+        const report = (reason: unknown) => {
+            if (open && opening === at) error = message(reason);
+        };
+        try {
+            Promise.resolve(onChange(name, current.values)).catch(report);
+        } catch (reason) {
+            report(reason);
+        }
+    }
+
     function issues(reason: unknown): readonly FieldIssue[] {
         if (typeof reason !== "object" || reason === null) return [];
         const value = (reason as { fields?: unknown }).fields;
@@ -138,16 +189,19 @@
         error = "";
         invalid = [];
         try {
-            const values = parseFields(new FormData(form), fields, isDisabled);
+            const values = parseFields(
+                new FormData(form),
+                resolved,
+                isDisabled,
+            );
             await onSubmit(values, form);
             open = false;
         } catch (reason) {
-            error = reason instanceof Error ? reason.message : String(reason);
+            error = message(reason);
             const found = issues(reason);
             invalid = found.map((issue) => issueFieldName(issue.loc, kind));
-            const target = firstInvalidField(found, fields, kind, isDisabled);
-            if (target) {
-                if (target.advanced) flushSync(() => (advanced = true));
+            const target = firstInvalidField(found, resolved, kind, isDisabled);
+            if (target && formFields?.reveal(target.name)) {
                 await tick();
                 const element = control(form, target.name);
                 if (element instanceof HTMLElement) element.focus();
@@ -177,14 +231,17 @@
                 {/if}
             </Dialog.Header>
             {#key opening}
-                {@render before?.()}
+                {@render before?.(current.values)}
                 <FormFields
-                    {fields}
+                    bind:this={formFields}
+                    fields={resolved}
+                    state={current}
+                    onChange={changed}
                     {advancedLabel}
                     {invalid}
                     bind:advancedOpen={advanced}
                 />
-                {@render after?.()}
+                {@render after?.(current.values)}
             {/key}
             <p
                 role="alert"

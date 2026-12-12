@@ -5,9 +5,9 @@
     type Props = Omit<
         ComponentProps<typeof FormDialog>,
         "open" | "before" | "after"
-    > & { extra?: boolean };
+    > & { extra?: boolean; live?: boolean };
 
-    let { extra = false, ...rest }: Props = $props();
+    let { extra = false, live = false, ...rest }: Props = $props();
     let open = $state(false);
 </script>
 
@@ -20,6 +20,15 @@
         {/snippet}
         {#snippet after()}
             <p>After the fields</p>
+        {/snippet}
+    </FormDialog>
+{:else if live}
+    <FormDialog bind:open {...rest}>
+        {#snippet before(values)}
+            <p data-testid="before-values">Before: {values.name}</p>
+        {/snippet}
+        {#snippet after(values)}
+            <p data-testid="after-values">After: {values.name}</p>
         {/snippet}
     </FormDialog>
 {:else}

@@ -133,6 +133,26 @@ describe("parseFields", () => {
             a: "x",
         });
     });
+
+    it("skips notes and hidden or disabled fields", () => {
+        const fields: FieldSpec[] = [
+            { name: "intro", label: "Read this.", type: "note" },
+            { name: "a", label: "A", required: true, hidden: true },
+            { name: "b", label: "B", type: "checkbox", disabled: true },
+            { name: "c", label: "C", type: "choices", hidden: true },
+            { name: "d", label: "D", type: "json", disabled: true },
+            { name: "e", label: "E", hidden: false, disabled: false },
+        ];
+        const data = form([
+            ["intro", "x"],
+            ["a", "x"],
+            ["b", "on"],
+            ["c", "y"],
+            ["d", "{"],
+            ["e", "kept"],
+        ]);
+        expect(parseFields(data, fields)).toEqual({ e: "kept" });
+    });
 });
 
 describe("nestFields", () => {

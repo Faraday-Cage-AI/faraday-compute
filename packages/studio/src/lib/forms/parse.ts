@@ -5,7 +5,8 @@ export type FieldValues = Record<string, unknown>;
 /**
  * Reads submitted values for the given fields. "choices" gives every checked value,
  * checkboxes give booleans, "number" gives a number and "json" is parsed. Empty
- * optional values and disabled fields are left out. Throws when JSON is invalid.
+ * optional values, notes and hidden or disabled fields are left out. `isDisabled` also
+ * leaves out fields whose controls are disabled. Throws when JSON is invalid.
  */
 export function parseFields(
     data: FormData,
@@ -14,7 +15,8 @@ export function parseFields(
 ): FieldValues {
     const result: FieldValues = {};
     for (const f of fields) {
-        if (isDisabled(f.name)) continue;
+        if (f.type === "note" || f.hidden || f.disabled || isDisabled(f.name))
+            continue;
         if (f.type === "choices") {
             result[f.name] = data.getAll(f.name);
             continue;

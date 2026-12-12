@@ -110,6 +110,8 @@ export function createHarness() {
         route: (async (path) => normal(path)) as Route,
         reloads: 0,
         assigned: [] as string[],
+        /** Files the Studio offered for download, in order. */
+        downloads: [] as { blob: Blob; filename: string }[],
         online: true,
         controllerAborts: 0,
         studio: undefined as unknown as Studio,
@@ -147,6 +149,9 @@ export function createHarness() {
             harness.assigned.push(url);
         },
         online: () => harness.online,
+        save: (blob, filename) => {
+            harness.downloads.push({ blob, filename });
+        },
         timers: fakeTimers,
     });
     harness.trackController();

@@ -1,6 +1,13 @@
 import type { Snippet } from "svelte";
 import type { FetchFunction } from "#lib/api/fetch.ts";
-import type { FieldSpec, FieldValues, FormKind } from "#lib/forms/index.ts";
+import type {
+    FieldSpec,
+    FieldUpdate,
+    FieldValues,
+    FormKind,
+    FormState,
+    FormValues,
+} from "#lib/forms/index.ts";
 import type { StudioPage } from "#lib/navigation.ts";
 import type { Timers } from "#lib/polling/registry.ts";
 
@@ -12,6 +19,8 @@ export interface StudioEnvironment {
     reload(): void;
     assign(url: string): void;
     online(): boolean;
+    /** Offers `blob` to the person as a download named `filename`. */
+    save(blob: Blob, filename: string): void;
     timers: Timers;
 }
 
@@ -45,7 +54,29 @@ export type Selected = {
 export interface FormRequest {
     title: string;
     description?: string;
+    /**
+     * Every field the form can show during this opening. Hide fields with `update` and
+     * `hidden` rather than leaving them out.
+     */
     fields: readonly FieldSpec[];
+    /**
+     * Keeps the entries between openings, such as a setup draft. Missing entries are
+     * seeded from the field defaults when the form opens. A fresh state is used otherwise.
+     */
+    state?: FormState;
+    /**
+     * Patches fields from the live values, such as hiding, disabling or narrowing them.
+     * It is called inside `$derived`, so it must not write state. It runs again when the
+     * values or any other state it reads change, such as a catalog that loads later.
+     */
+    update?: FieldUpdate;
+    /**
+     * Called after the person changes a field: a select change, a checkbox or choice
+     * toggle, or a text-like field's `change` commit, but not for programmatic writes. It
+     * may assign `values.x = ...`. When it returns a promise that rejects, the dialog shows
+     * the message and stays open, unless it closed or reopened meanwhile.
+     */
+    onChange?: (name: string, values: FormValues) => unknown;
     /** Text of the submit button, "Save" by default. */
     submitLabel?: string;
     /** Makes the submit button destructive. */
@@ -61,10 +92,10 @@ export interface FormRequest {
      * Error, such as an ApiError with `fields`, to show its message and keep the form open.
      */
     onSubmit: (values: FieldValues, form: HTMLFormElement) => unknown;
-    /** Content above the fields. */
-    before?: Snippet;
-    /** Content below the fields. */
-    after?: Snippet;
+    /** Content above the fields. It receives the live values. */
+    before?: Snippet<[FormValues]>;
+    /** Content below the fields. It receives the live values. */
+    after?: Snippet<[FormValues]>;
     /** Called when the dialog closes, but not when another form replaces it. */
     onClose?: () => void;
 }

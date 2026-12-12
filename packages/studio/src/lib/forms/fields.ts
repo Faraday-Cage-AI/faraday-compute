@@ -6,7 +6,9 @@ export type FieldType =
     | "checkbox"
     | "choices"
     | "textarea"
-    | "json";
+    | "json"
+    /** A paragraph of text, the field's `label`. Never submitted. */
+    | "note";
 
 export type FieldOption = string | { value: string | number; label: string };
 
@@ -30,8 +32,21 @@ export interface FieldSpec {
     readonly?: boolean;
     /** Select options, or the checkboxes of a "choices" field. String options are shown through labelStatus. */
     options?: readonly FieldOption[];
-    /** Shown in the form's collapsed advanced section. */
-    advanced?: boolean;
+    /** Rendered disabled and left out of the submitted values. */
+    disabled?: boolean;
+    /** Not rendered or submitted. Its value is kept and shown again when it returns. */
+    hidden?: boolean;
+    /**
+     * Announces changes to the hint, or to a note's text, as a polite live region. The
+     * hint element is rendered even while empty, so that later text is announced.
+     */
+    live?: boolean;
+    /**
+     * Puts the field in a collapsed section. `true` is the form's main advanced section;
+     * a string is a separate section with that label. A grouped field's section is nested
+     * at the end of its group's fieldset.
+     */
+    advanced?: boolean | string;
     hint?: string;
     placeholder?: string;
     min?: number | string;
@@ -44,6 +59,11 @@ export interface FieldSpec {
     /** Legend of the fieldset the field is grouped under. */
     group?: string;
 }
+
+/** Changes to a field that can follow the form's values. */
+export type FieldPatch = Partial<
+    Omit<FieldSpec, "name" | "type" | "value" | "group" | "advanced">
+>;
 
 export const slugField = (
     name: string,
