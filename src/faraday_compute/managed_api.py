@@ -7,15 +7,17 @@ import stat
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
-from .managed_models import ManagedDraftRunCreate, ManagedRunCreate
+from .managed_models import ManagedDraftRunCreate, ManagedRunCreate, ServeSavedModel
+from .managed_serving import SavedServing
 from .model_snapshot import plain_path
 
 
 def managed_router(runs):
+    saved = SavedServing(runs)
     router = APIRouter(prefix="/v1/managed-runs", tags=["Managed training"])
 
     def actor(request):
@@ -56,6 +58,18 @@ def managed_router(runs):
     @router.post("/{identifier}/stop")
     def stop(identifier: UUID, request: Request):
         return call(runs.stop, identifier.hex, actor(request))
+
+    @router.get("/{identifier}/serve")
+    def quote(
+        identifier: UUID,
+        serving_seconds: int = Query(900, ge=1, le=86400),
+        serving_requests: int = Query(1, ge=1, le=9999),
+    ):
+        return call(saved.quote, identifier.hex, serving_seconds, serving_requests)
+
+    @router.post("/{identifier}/serve", status_code=202)
+    def serve(identifier: UUID, body: ServeSavedModel, request: Request):
+        return call(saved.submit, identifier.hex, body, actor(request))
 
     @router.get("/{identifier}/events")
     def events(identifier: UUID):

@@ -50,6 +50,14 @@ class ManagedRecipe(StrictModel):
         return self
 
 
+class ServeSavedModel(StrictModel):
+    id: UUID
+    quote_sha256: Digest
+    serving_seconds: int = Field(strict=True, ge=1, le=86400)
+    serving_requests: int = Field(strict=True, ge=1, le=9999)
+    max_serving_usd: USD
+
+
 class ManagedRunCreate(StrictModel):
     id: UUID = Field(default_factory=uuid4)
     name: Slug

@@ -7,7 +7,7 @@ import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from .managed_files import read_file
 from .model_snapshot import inspect_model, plain_path, regular_digest
@@ -218,7 +218,41 @@ class SageMakerStorage:
         finally:
             obj["Body"].close()
 
+    def check_saved_archive(self, run):
+        """Match the completed upload's server checksum, never just user metadata."""
+        link = run["serving_from"]
+        digest, size = link["archive_sha256"], link["archive_bytes"]
+        owner = {"tenant": run["tenant"], "id": link["run_id"]}
+        key = f"{self.prefix(owner)}/serving/{digest}/model.tar.gz"
+        try:
+            head = self.backend.client("s3").head_object(
+                Bucket=self.aws.bucket,
+                Key=key,
+                ChecksumMode="ENABLED",
+                ExpectedBucketOwner=self.aws.account_id,
+            )
+        except (ClientError, BotoCoreError, OSError):
+            raise Conflict("Could not verify the saved serving archive") from None
+        if (
+            head.get("ChecksumSHA256") != base64.b64encode(bytes.fromhex(digest)).decode()
+            or head.get("ContentLength") != size
+            or head.get("Metadata", {}).get("sha256") != digest
+            or head.get("ServerSideEncryption") not in {"AES256", "aws:kms"}
+        ):
+            raise Conflict("The saved serving archive failed verification")
+        return {
+            "kind": "Archive",
+            "run_id": run["id"],
+            "role": "candidate",
+            "key": key,
+            "sha256": digest,
+            "bytes": size,
+            "source_run_id": link["run_id"],
+        }
+
     def serving_archive(self, run):
+        if "serving_from" in run:
+            return self.check_saved_archive(run)
         folder = self.runs.files.folder(run["id"])
         artifact = self.runs.files.artifact(run, run["result"]["artifact"]["sha256"])
         archive = folder / "serving.tar.gz"

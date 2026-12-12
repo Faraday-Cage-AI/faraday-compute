@@ -8,21 +8,28 @@ import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
+from uuid import uuid4
 
 import botocore.session
 import pytest
 from botocore.exceptions import ClientError, ReadTimeoutError
 from botocore.validate import validate_parameters
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from test_managed_runs import create_budget, profile, request_for
 
 from faraday_compute.inference_models import ChatRequest, InferenceError
+from faraday_compute.managed_api import managed_router
 from faraday_compute.managed_controller import ManagedController
-from faraday_compute.managed_models import ManagedProfile
+from faraday_compute.managed_models import ManagedProfile, ServeSavedModel
 from faraday_compute.managed_runs import ManagedRuns
 from faraday_compute.managed_sagemaker import SageMakerBackend
 from faraday_compute.managed_sagemaker_storage import extract_artifact
+from faraday_compute.managed_serving import SavedServing
+from faraday_compute.model_inventory import ModelInventory
 from faraday_compute.model_snapshot import inspect_model
 from faraday_compute.source_demo import run_data_demo
+from faraday_compute.source_eligibility import SourceBlocked
 from faraday_compute.store import Conflict
 
 ACCOUNT = "123456789012"
@@ -60,7 +67,8 @@ class Cloud:
                 assert request["IfNoneMatch"] == "*"
                 assert len(request["Body"].read()) == request["ContentLength"]
                 self.data[request["Key"]] = {
-                    k: request[k] for k in ("ContentLength", "Metadata", "ServerSideEncryption")
+                    k: request[k]
+                    for k in ("ContentLength", "Metadata", "ServerSideEncryption", "ChecksumSHA256")
                 }
                 return {}
             if operation == "get_public_access_block":
@@ -862,3 +870,169 @@ def test_training_entrypoint_checks_hash_paths_and_rl_reward_before_runtime_impo
     monkeypatch.setenv("FARADAY_TRAINING_CONFIG_SHA256", sha(path.read_bytes()))
     with pytest.raises(ValueError, match="verified reward channel"):
         load_config(path)
+
+
+@pytest.fixture
+def stopped_model(aws_managed, monkeypatch):
+    runs, _, cloud, _ = aws_managed
+    run, key = evaluating(aws_managed, monkeypatch)
+    parent = run["id"]
+    runs.controller.tick(parent)
+    assert runs.get(parent)["phase"] == "serving"
+    runs.stop(parent, "operator")
+    runs.controller.tick(parent)
+    cloud.objects.pop(key)
+    for _ in range(5):
+        runs.controller.tick(parent)
+    assert runs.get(parent)["phase"] == "stopped"
+    cloud.calls.clear()
+    return runs, cloud, parent
+
+
+def review_session(runs, parent, seconds=900, requests=3):
+    quote = SavedServing(runs).quote(parent, seconds, requests)
+    return ServeSavedModel(
+        id=uuid4(),
+        **{
+            k: quote[k]
+            for k in ("serving_seconds", "serving_requests", "max_serving_usd", "quote_sha256")
+        },
+    )
+
+
+def test_serve_route_is_a_read_then_idempotent_admission(stopped_model):
+    runs, cloud, parent = stopped_model
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def principal(request, call_next):
+        request.state.principal = {}
+        return await call_next(request)
+
+    app.include_router(managed_router(runs))
+    path = f"/v1/managed-runs/{parent}/serve"
+    with TestClient(app) as client:
+        assert client.get(path + "?serving_seconds=0").status_code == 422
+        quote = client.get(path + "?serving_requests=3").json()
+        body = {
+            k: quote[k]
+            for k in ("serving_seconds", "serving_requests", "max_serving_usd", "quote_sha256")
+        }
+        body["id"] = str(uuid4())
+        assert client.post(path, json={**body, "model": "override"}).status_code == 422
+        response = client.post(path, json=body)
+        assert response.status_code == 202
+        assert response.json()["serving_from"] == parent
+        assert client.post(path, json=body).json() == response.json()
+    assert not cloud.calls
+
+
+def test_serving_only_session_rechecks_gate_without_a_training_job(stopped_model):
+    runs, cloud, parent = stopped_model
+    previous = runs.get(parent)
+    service = SavedServing(runs)
+    body = review_session(runs, parent)
+    assert not cloud.calls
+    child = service.submit(parent, body, "operator")
+    assert service.submit(parent, body, "operator") == child
+    assert child["serving_from"] == parent and child["request"]["max_training_usd"] == "0"
+    assert [row["stage"] for row in child["compute"]] == ["serving"]
+    with pytest.raises(Conflict, match="already has"):
+        service.submit(parent, body.model_copy(update={"id": uuid4()}), "operator")
+    with pytest.raises(Conflict, match="different choices"):
+        service.submit(parent, body.model_copy(update={"serving_seconds": 100}), "operator")
+    identifier = child["id"]
+    for _ in range(3):
+        runs.controller.tick(identifier)
+    current = runs.get(identifier)
+    assert current["phase"] == "candidate", current
+    assert "evaluation" not in current["progress"] and "endpoint" not in current["progress"]
+    assert runs.artifact(identifier) == runs.artifact(parent)
+    endpoint = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
+    cloud.objects[endpoint]["EndpointStatus"] = "InService"
+    runs.controller.tick(identifier)
+    assert runs.get(identifier)["phase"] == "evaluating"
+    runs.controller.tick(identifier)
+    stored = runs.get(identifier)
+    assert stored["phase"] == "serving" and stored["progress"]["evaluation"]["gate_passed"]
+    assert stored["progress"]["endpoint"] != previous["progress"]["endpoint"]
+    assert stored["progress"]["artifact"] == previous["progress"]["artifact"]
+    inventory = ModelInventory(runs)
+    assert [item["id"] for item in inventory.list()["items"]] == [parent]
+    assert inventory.get(parent)["serving_session"] == identifier
+    assert inventory.get(parent)["serving"] == inventory.get(identifier)["serving"]
+    assert inventory.get(parent)["serving"]["available"]
+    names = [op for op, _ in cloud.calls]
+    assert names.count("create_endpoint") == 1 and names.index("create_schedule") < names.index(
+        "create_endpoint"
+    )
+    assert "create_training_job" not in names and "put_object" not in names
+    assert any(
+        op == "head_object" and item.get("ChecksumMode") == "ENABLED" for op, item in cloud.calls
+    )
+    runs.stop(identifier, "operator")
+    runs.controller.tick(identifier)
+    cloud.objects.pop(endpoint)
+    for _ in range(5):
+        runs.controller.tick(identifier)
+    assert runs.get(identifier)["phase"] == "stopped" and runs.get(parent) == previous
+    assert "serving_session" not in inventory.get(parent)
+    assert not inventory.get(parent)["serving"]["available"]
+    assert service.submit(parent, body, "operator") == runs.get(identifier)
+    assert review_session(runs, parent).id != body.id
+
+
+@pytest.mark.parametrize("change", ["checksum", "absent", "unencrypted", "size"])
+def test_bad_saved_archive_never_launches_compute(stopped_model, change):
+    runs, cloud, parent = stopped_model
+    body = review_session(runs, parent)
+    key = next(k for k in cloud.data if "/serving/" in k)
+    if change == "absent":
+        cloud.data.pop(key)
+    else:
+        cloud.data[key].update(
+            {
+                "checksum": {"ChecksumSHA256": "other"},
+                "unencrypted": {"ServerSideEncryption": None},
+                "size": {"ContentLength": 1},
+            }[change]
+        )
+    child = SavedServing(runs).submit(parent, body, "operator")
+    for _ in range(4):
+        runs.controller.tick(child["id"])
+    assert runs.get(child["id"])["phase"] == "failed"
+    assert not any(name.startswith(("create_", "put_")) for name, _ in cloud.calls)
+
+
+def test_saved_model_rechecks_consent_between_quote_and_submission(stopped_model, monkeypatch):
+    runs, cloud, parent = stopped_model
+    body = review_session(runs, parent)
+
+    def deny(*args, **kwargs):
+        raise SourceBlocked("Consent was withdrawn")
+
+    monkeypatch.setattr(runs.drafts.eligibility, "require", deny)
+    with pytest.raises(SourceBlocked):
+        SavedServing(runs).submit(parent, body, "operator")
+    assert not cloud.calls
+    assert not ModelInventory(runs).get(parent)["access"]["allowed"]
+
+
+def test_serving_quote_pins_cost_model_and_budget(stopped_model):
+    runs, cloud, parent = stopped_model
+    service = SavedServing(runs)
+    body = review_session(runs, parent)
+    for updates in (
+        {"max_serving_usd": Decimal(0)},
+        {"quote_sha256": "0" * 64},
+        {"serving_requests": 2},
+        {"serving_seconds": 100},
+    ):
+        with pytest.raises(Conflict, match="Review the current"):
+            service.submit(parent, body.model_copy(update=updates), "operator")
+    with pytest.raises(Conflict, match="inference budget"):
+        review_session(runs, parent, requests=1001)
+    runs.profile.max_reserved_usd = Decimal("4")
+    with pytest.raises(Conflict, match="Compute budget"):
+        service.submit(parent, body, "operator")
+    assert not cloud.calls

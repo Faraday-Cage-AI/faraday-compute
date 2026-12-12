@@ -443,3 +443,50 @@ def test_draft_model_refresh_preserves_edits_and_is_safe_when_offline_or_superse
  assert.equal(writes.length,0);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """)
+
+
+def test_serve_again_uses_only_the_latest_quote_and_preserves_interrupted_submission():
+    run(r"""
+let send, changed, fields={}, waiting;
+function openForm(title, description, inputs, action, submit) {
+ assert.equal(action,'Start serving');
+ send=submit;
+ for(const field of inputs) fields[field.name]={value:field.value,checkValidity:()=>true,
+     addEventListener:(event,handler)=>{changed=handler;}};
+ $('#action-form').elements={namedItem:name=>fields[name]};
+ $('#action-dialog').open=true; $('#action-dialog').close=function(){this.open=false};
+ $('#serving-cost').isConnected=true;
+}
+function render(){}
+function notify(){}
+(async()=>{
+ const parent=record('stopped'), id=parent.id;
+ state.managed.catalog={execution:'aws-sagemaker',available:true,time_limits:{serving_seconds:900}};
+ parent.progress={artifact:{kind:'causal-lm'},evaluation:{gate_passed:true,score:1,min_score:1}};
+ assert.match(managedProgressHTML(parent),/Serve again/);
+ const path='/v1/managed-runs/'+id+'/serve';
+ const quote={run_id:id,serving_seconds:900,serving_requests:5,max_serving_usd:'1.236250',
+  inference_reserve_per_request_usd:'0.01',quote_sha256:'b'.repeat(64)};
+ responder=()=>new Promise(resolve=>{waiting=resolve});
+ const opened=openSavedServing(id);
+ assert.equal($('#action-submit').disabled,true);
+ fields.serving_requests.value=3;changed();
+ await assert.rejects(send({serving_seconds:900,serving_requests:3}),/current cost/);
+ responder=async()=>({...quote,serving_requests:3,quote_sha256:'c'.repeat(64)});
+ await [...timers.values()].at(-1)();
+ waiting(quote);await opened;
+ assert.equal($('#action-submit').disabled,false);
+ assert.match($('#serving-cost').textContent,/1.23625/);
+ assert.equal(writes.length,0);
+ assert.equal(reads[1].path,path+'?serving_seconds=900&serving_requests=3');
+ responder=async()=>{throw Error('interrupted')};
+ await send({serving_seconds:900,serving_requests:3});
+ const body=JSON.parse(writes[0].options.body);
+ assert.equal(body.quote_sha256,'c'.repeat(64));
+ assert.equal(body.serving_requests,3);
+ assert.equal(writes[0].path,path);
+ await assert.rejects(openSavedServing(id),/previous submission/);
+ await submitManagedRun(null,true);
+ assert.deepEqual(writes[0],writes[1]);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")

@@ -277,6 +277,13 @@ class SageMakerBackend:
         if contract["kind"] == "Archive":
             if uid == contract["sha256"]:
                 return {**contract, "uid": uid}
+            if "source_run_id" in contract:
+                # Recover a pending intent with a fresh read. Never upload or
+                # overwrite the training run's object from a serving session.
+                run = self.runs.journal.get(contract["run_id"])
+                if contract != self.storage.check_saved_archive(run):
+                    raise Conflict("The saved archive contract changed")
+                return {**contract, "uid": contract["sha256"]}
             self.storage.upload(
                 self.runs.files.folder(contract["run_id"]) / "serving.tar.gz",
                 contract["key"],

@@ -14,6 +14,7 @@ from .evaluator import NoRedirect, evaluate
 from .inference_models import InferenceEndpoint
 from .managed_backend import KubernetesBackend, LocalQualification
 from .managed_files import read_file, write_once
+from .managed_serving import SavedServing
 from .managed_store import TERMINAL
 from .managed_wait import ProviderWait, ShutdownGuardLost
 from .source_data import encode, sha
@@ -195,6 +196,13 @@ class ManagedController:
             phase = run["phase"]
             if phase == "queued":
                 self.save(identifier, phase="staging")
+            elif phase == "staging" and "serving_from" in run:
+                try:
+                    staged = SavedServing(self.runs).stage(run)
+                except (Conflict, KeyError, OSError, ValueError):
+                    self.stopping(identifier, "Could not verify the saved model or its source")
+                    return
+                self.save(identifier, phase="candidate", result=staged)
             elif phase == "staging":
                 staged = self.runs.files.stage(run)
                 self.save(
@@ -359,6 +367,8 @@ class ManagedController:
 
     def dispatch(self, run, role, deadline):
         if role == "training":
+            if "serving_from" in run:
+                raise Conflict("Serving sessions cannot submit training")
             config = read_file(self.runs.files.folder(run["id"]) / "control/training.json")
             if sha(config) != run["result"]["training_input"]["config_sha256"]:
                 raise Conflict("Staged training configuration changed; dispatch is blocked")
