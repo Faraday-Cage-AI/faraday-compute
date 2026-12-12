@@ -40,9 +40,10 @@ response = client.get(path, params={"serving_seconds": 900, "serving_requests": 
 response.raise_for_status()
 quote = response.json()
 print(quote["max_serving_usd"], quote["inference_reserve_per_request_usd"])
-body = {key: quote[key] for key in (
-    "serving_seconds", "serving_requests", "max_serving_usd", "quote_sha256"
-)}
+body = {
+    key: quote[key]
+    for key in ("serving_seconds", "serving_requests", "max_serving_usd", "quote_sha256")
+}
 body["id"] = str(uuid4())
 ```
 
