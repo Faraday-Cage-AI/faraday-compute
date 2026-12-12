@@ -51,7 +51,7 @@ committed. Regenerate them from `origin/main` with synthetic data (`POST /v1/dat
 | ID | Behavior | Status | Evidence |
 | --- | --- | --- | --- |
 | B01 | Sidebar order: Overview, Training, Models, Inference; then Data & evaluation (Data with count, Trace inbox, Environments, Evaluations); Workspace (Reviews with count, Deployment); Developer tools in the footer | pending | |
-| B02 | Sidebar collapses to icons; the only local-storage value is `faraday.sidebar.compact` | pending | |
+| B02 | Sidebar collapses to icons; the only local-storage value is `faraday.sidebar.compact` | pending | Component only so far: `src/lib/components/ui/sidebar/sidebar.svelte.test.ts` (collapses to icons, stores `faraday.sidebar.compact`, writes no cookie, survives blocked storage). The app sidebar lands with the shell |
 | B03 | On phones, navigation opens from the header; training rows become cards | pending | |
 | B04 | Data, Environments and Evaluations share the compact tab and list layout | pending | |
 | B05 | Data has project and text filters | pending | |
@@ -76,26 +76,26 @@ committed. Regenerate them from `origin/main` with synthetic data (`POST /v1/dat
 | ID | Behavior | Status | Evidence |
 | --- | --- | --- | --- |
 | C01 | Token mode: the operator token stays in tab memory only, never in a URL, storage or cookie; reload requires reconnecting | pending | |
-| C02 | Disconnect clears the token and loaded records | pending | |
-| C03 | Company sign-in opens the workspace automatically and survives a reload without a token | pending | |
-| C04 | Session shape validated (`cloudflare_access`, email, tenant, role `operator`, `expires_at`); header shows the signed-in email | pending | |
-| C05 | Writes through a company session send `X-Faraday-CSRF: 1`; explicit invalid bearer credentials never fall back to cookies | pending | |
-| C06 | Expiry clears loaded records; when idle, reopens the current page through company sign-in at most once per minute per tab (timestamp in session storage only) | pending | |
-| C07 | The handoff never runs during a write, a streaming request or an open form, or after an access denial or identity change | pending | |
-| C08 | Disabled browser storage falls back to "Continue with company sign-in" | pending | |
-| C09 | No submitted request is replayed | pending | |
+| C02 | Disconnect clears the token and loaded records | test | `src/lib/state/studio.test.ts` (disconnect stops every poll, aborts a stream, resets records and bumps the epoch) |
+| C03 | Company sign-in opens the workspace automatically and survives a reload without a token | pending | Opening only so far: `src/lib/state/studio.test.ts` (start opens the workspace from the company session). Reload lands with the shell |
+| C04 | Session shape validated (`cloudflare_access`, email, tenant, role `operator`, `expires_at`); header shows the signed-in email | pending | Validation and label only so far: `src/lib/state/studio.test.ts` (rejects an unexpected session response without retrying), `src/lib/session/gate.test.ts` (connectionStatus shows the signed-in email). The header lands with the shell |
+| C05 | Writes through a company session send `X-Faraday-CSRF: 1`; explicit invalid bearer credentials never fall back to cookies | test | `src/lib/api/request.test.ts` (sends the CSRF header and no token in session mode; sends the token, JSON headers and caller headers last in token mode), `src/lib/state/connections.test.ts` (authentication denials do not retry and local token mode remains available); server: `tests/test_access.py::test_explicit_invalid_bearer_does_not_fall_back_to_cookie_identity`, `tests/test_inference_recovery.py::test_company_actor_csrf_and_application_credential_boundaries` |
+| C06 | Expiry clears loaded records; when idle, reopens the current page through company sign-in at most once per minute per tab (timestamp in session storage only) | test | `src/lib/state/connections.test.ts` (expiry during workspace load clears records and rejects late reads; session handoff is bounded and never redirects a write or open form) |
+| C07 | The handoff never runs during a write, a streaming request or an open form, or after an access denial or identity change | test | `src/lib/state/connections.test.ts` (session handoff is bounded and never redirects a write or open form: open form, pending stream, outstanding write, denial, changed tenant, offline) |
+| C08 | Disabled browser storage falls back to "Continue with company sign-in" | pending | State and label only so far: `src/lib/state/connections.test.ts` (blocked storage branch of the handoff test), `src/lib/session/gate.test.ts` (asks for company sign-in after a session issue). The screen lands with the shell |
+| C09 | No submitted request is replayed | test | `src/lib/state/connections.test.ts` (api never retries writes or exposes malformed response content; the handoff test checks no write is sent again) |
 | C10 | Authentication and network failures show a focused recovery screen, not empty counters or dead controls | pending | |
-| C11 | Network/5xx failures while opening retry only the session and workspace reads, after 2, 5, 15 and 30 seconds | pending | |
-| C12 | A verified session keeps its expiry timer while the workspace is unavailable | pending | |
-| C13 | Repeated failure offers "Retry connection" and "Check company sign-in" (reloads the page), with no token prompt. The label follows the old code; `docs/studio.md` still says "Reload page" and is updated in step 6 | pending | |
-| C14 | Invalid/expired identity stops retries and clears loaded data | pending | |
-| C15 | A changed account or tenant during recovery requires reopening | pending | |
-| C16 | Disconnect and sign-out cancel pending recovery; responses from an older connection cannot reopen the workspace | pending | |
+| C11 | Network/5xx failures while opening retry only the session and workspace reads, after 2, 5, 15 and 30 seconds | test | `src/lib/state/connections.test.ts` (session and workspace recover without replacing valid identity or writing; recovery stops after bounded reads and explicit retry starts a new check) |
+| C12 | A verified session keeps its expiry timer while the workspace is unavailable | test | `src/lib/state/connections.test.ts` (session and workspace recover without replacing valid identity or writing) |
+| C13 | Repeated failure offers "Retry connection" and "Check company sign-in" (reloads the page), with no token prompt. The label follows the old code; `docs/studio.md` still says "Reload page" and is updated in step 6 | pending | Labels only so far: `src/lib/session/gate.test.ts` (offers a retry and a sign-in check for a connection issue). The screen lands with the shell |
+| C14 | Invalid/expired identity stops retries and clears loaded data | test | `src/lib/state/connections.test.ts` (authentication denials do not retry and local token mode remains available; expiry during workspace load clears records and rejects late reads) |
+| C15 | A changed account or tenant during recovery requires reopening | test | `src/lib/state/connections.test.ts` (identity change during recovery clears the old workspace), `src/lib/session/gate.test.ts` (explains a reopening session) |
+| C16 | Disconnect and sign-out cancel pending recovery; responses from an older connection cannot reopen the workspace | test | `src/lib/state/connections.test.ts` (disconnect cancels retry and late session cannot clobber a new connection; late workspace response preserves a newer inbox read), `src/lib/state/studio.test.ts` (signOut clears the workspace silently, then leaves through Access logout) |
 | C17 | An open comparison retries interrupted report reads on the same schedule, keeps the last saved result with a visible message, stops after the final attempt or a non-transient error; "Refresh report" starts a fresh read | pending | |
-| C18 | Writes are never automatically retried, including when the response body is lost or malformed | pending | |
-| C19 | "Sign out" explains that it ends Cloudflare Access sessions across the company's apps before redirecting to the logout endpoint | pending | |
-| C20 | Every page waits for a workspace; an empty workspace offers a synthetic example and is never confused with a workspace that has not connected | pending | |
-| C21 | 422 details map to field errors and focus the invalid field; `X-Faraday-Request-Accepted: false` on 503 is surfaced | pending | |
+| C18 | Writes are never automatically retried, including when the response body is lost or malformed | test | `src/lib/state/connections.test.ts` (api never retries writes or exposes malformed response content), `src/lib/api/request.test.ts` (transportError distinguishes a failed read from a write with an unknown outcome) |
+| C19 | "Sign out" explains that it ends Cloudflare Access sessions across the company's apps before redirecting to the logout endpoint | pending | Identity line only so far: `src/lib/session/gate.test.ts` (signOutIdentity). The dialog lands with the shell |
+| C20 | Every page waits for a workspace; an empty workspace offers a synthetic example and is never confused with a workspace that has not connected | pending | Gate states only so far: `src/lib/session/gate.test.ts` (workspaceGate). Page rendering lands with the shell and pages |
+| C21 | 422 details map to field errors and focus the invalid field; `X-Faraday-Request-Accepted: false` on 503 is surfaced | pending | Request layer only so far: `src/lib/api/request.test.ts` (joins validation issues into labelled lines and keeps them as fields; marks a write refused while the workspace restarts as not accepted), `src/lib/forms/validation.test.ts`. Focusing the field lands with the page forms |
 
 ## D. Page workflows
 
@@ -132,9 +132,9 @@ committed. Regenerate them from `origin/main` with synthetic data (`POST /v1/dat
 | ID | Behavior | Status | Evidence |
 | --- | --- | --- | --- |
 | E01 | CSP equals today's policy plus `sha256-` hashes for SvelteKit's inline startup script in `script-src` only | test | `tests/test_studio_assets.py::test_csp_allows_exactly_the_inline_startup_script`, `::test_csp_hashes_inline_script_after_newline_normalization`, `::test_page_without_inline_script_keeps_the_base_policy`, `::test_served_page_is_the_startup_snapshot_matching_its_csp`; `tests/test_source_api.py::test_studio_is_public_but_every_data_operation_requires_auth`; operator smoke (`studio_csp_hash_and_immutable_asset`) |
-| E02 | No inline `style` attributes in Studio code; no CSP violations in any e2e test | test | ESLint `no-restricted-syntax` rejects `style` attributes in Svelte markup; the `e2e/fixtures.ts` guard fails every e2e test on a CSP violation. SvelteKit's route announcer carries a static inline style (upstream sveltejs/kit#11747, still open), so `vite.config.ts` removes it at build time and `layout.css` styles `#svelte-announcer` (checked in `e2e/shell.e2e.ts`) |
+| E02 | No inline `style` attributes in Studio code; no CSP violations in any e2e test | test | ESLint `no-restricted-syntax` rejects `style` attributes in Svelte markup; the `e2e/fixtures.ts` guard fails every e2e test on a CSP violation. SvelteKit's route announcer carries a static inline style (upstream sveltejs/kit#11747, still open), so `vite.config.ts` removes it at build time and `layout.css` styles `#svelte-announcer` (checked in `e2e/shell.e2e.ts`). bits-ui's Command wrappers carry a static `style="display: contents;"`, which a second `vite.config.ts` plugin swaps for `data-faraday-contents` (styled in `layout.css`); the build fails if that markup changes. e2e coverage for Command arrives with the search palette |
 | E03 | `{@html}` banned by lint; untrusted text is escaped by Svelte | pending | `svelte/no-at-html-tags` is an ESLint error. Escaping component tests land with the pages |
-| E04 | Storage limited to `faraday.sidebar.compact` and the sign-in handoff timestamp; Studio writes no cookies | pending | |
+| E04 | Storage limited to `faraday.sidebar.compact` and the sign-in handoff timestamp; Studio writes no cookies | pending | ESLint limits storage APIs and `document.cookie` to `#lib/storage.ts`; the sidebar component test checks its key and that no cookie is written; `src/lib/state/connections.test.ts` checks the handoff stores one timestamp. The e2e storage and cookie check lands with the shell |
 | E05 | Only same-origin requests; no external fonts, CDNs or analytics | test | The `e2e/fixtures.ts` guard fails any e2e test that requests another origin; ESLint limits `fetch`, `XMLHttpRequest`, `WebSocket` and `EventSource` to `#lib/api`; `tests/test_studio_workflows.py::test_studio_bundles_brand_asset_without_external_dependencies` |
 | E06 | `_app/immutable` assets cached as immutable; HTML, `_app/version.json` and the logo revalidate | test | `tests/test_studio_assets.py::test_immutable_assets_are_cached_and_everything_else_revalidates`; `tests/test_source_api.py::test_studio_is_public_but_every_data_operation_requires_auth`; operator smoke |
 | E07 | `/studio/index.html` redirects to `/studio/`; POST returns 405; traversal returns 404 | test | `tests/test_studio_assets.py::test_index_redirects_and_other_methods_are_rejected`, `::test_path_traversal_never_leaves_the_studio_directory`, `::test_extensionless_paths_fall_back_to_the_spa_page` |
@@ -158,17 +158,17 @@ differences.
 | --- | --- | --- |
 | `test_studio_benchmark_entry::test_benchmark_entry_preserves_model_and_uses_compatible_protocol` | | pending |
 | `test_studio_comparison_metrics::test_result_table_distinguishes_partial_unreviewed_and_measured_evidence` | | pending |
-| `test_studio_connections::test_session_and_workspace_recover_without_replacing_valid_identity_or_writing` | | pending |
-| `test_studio_connections::test_recovery_stops_after_bounded_reads_and_explicit_retry_starts_a_new_check` | | pending |
-| `test_studio_connections::test_disconnect_cancels_retry_and_late_session_cannot_clobber_a_new_connection` | | pending |
-| `test_studio_connections::test_expiry_during_workspace_load_clears_records_and_rejects_late_reads` | | pending |
-| `test_studio_connections::test_session_handoff_is_bounded_and_never_redirects_a_write_or_open_form` | | pending |
-| `test_studio_connections::test_authentication_denials_do_not_retry_and_local_token_mode_remains_available` | | pending |
-| `test_studio_connections::test_identity_change_during_recovery_clears_the_old_workspace` | | pending |
-| `test_studio_connections::test_api_never_retries_writes_or_exposes_malformed_response_content` | | pending |
-| `test_studio_connections::test_late_workspace_response_preserves_a_newer_inbox_read` | | pending |
-| `test_studio_connections::test_comparison_read_recovery_is_bounded_resets_on_success_and_stops_after_navigation` | | pending |
-| `test_studio_connections::test_slow_workspace_refresh_cannot_restore_a_pre_request_allowance` | | pending |
+| `test_studio_connections::test_session_and_workspace_recover_without_replacing_valid_identity_or_writing` | `src/lib/state/connections.test.ts` (same name) | test |
+| `test_studio_connections::test_recovery_stops_after_bounded_reads_and_explicit_retry_starts_a_new_check` | `src/lib/state/connections.test.ts` (same name) | test |
+| `test_studio_connections::test_disconnect_cancels_retry_and_late_session_cannot_clobber_a_new_connection` | `src/lib/state/connections.test.ts` (same name) | test |
+| `test_studio_connections::test_expiry_during_workspace_load_clears_records_and_rejects_late_reads` | `src/lib/state/connections.test.ts` (same name) | test |
+| `test_studio_connections::test_session_handoff_is_bounded_and_never_redirects_a_write_or_open_form` | `src/lib/state/connections.test.ts` (same name) | test |
+| `test_studio_connections::test_authentication_denials_do_not_retry_and_local_token_mode_remains_available` | `src/lib/state/connections.test.ts` (same name) | test |
+| `test_studio_connections::test_identity_change_during_recovery_clears_the_old_workspace` | `src/lib/state/connections.test.ts` (same name) | test |
+| `test_studio_connections::test_api_never_retries_writes_or_exposes_malformed_response_content` | `src/lib/state/connections.test.ts` (same name) | test |
+| `test_studio_connections::test_late_workspace_response_preserves_a_newer_inbox_read` | `src/lib/state/connections.test.ts` (same name) | test |
+| `test_studio_connections::test_comparison_read_recovery_is_bounded_resets_on_success_and_stops_after_navigation` | With Environments (step 5); needs the comparison report view | pending |
+| `test_studio_connections::test_slow_workspace_refresh_cannot_restore_a_pre_request_allowance` | `src/lib/state/connections.test.ts` (same name) | test |
 | `test_studio_console_lists::test_environment_filters_keep_blocked_records_visible_and_escape_names` | | pending |
 | `test_studio_console_lists::test_comparison_search_and_status_do_not_treat_partial_runs_as_success` | | pending |
 | `test_studio_console_lists::test_data_project_filter_and_tab_changes_remain_local` | | pending |
@@ -215,20 +215,20 @@ differences.
 | `test_studio_managed_runs::test_bound_form_shows_reviewed_choices_and_no_infrastructure_or_retyping_fields` | | pending |
 | `test_studio_managed_runs::test_draft_model_choices_support_native_methods_and_preserve_unavailable_selections` | | pending |
 | `test_studio_managed_runs::test_draft_model_refresh_preserves_edits_and_is_safe_when_offline_or_superseded` | | pending |
-| `test_studio_model_inventory::test_server_search_paginates_and_late_replies_cannot_replace_current_query` | | pending |
-| `test_studio_model_inventory::test_failed_reads_keep_snapshot_and_never_claim_an_empty_or_complete_inventory` | | pending |
+| `test_studio_model_inventory::test_server_search_paginates_and_late_replies_cannot_replace_current_query` | Partly: pagination in `src/lib/features/models/inventory.test.ts`; query changes land with Models | pending |
+| `test_studio_model_inventory::test_failed_reads_keep_snapshot_and_never_claim_an_empty_or_complete_inventory` | Partly: data layer in `src/lib/features/models/inventory.test.ts`; wording lands with Models | pending |
 | `test_studio_model_inventory::test_model_details_escape_content_and_inference_rechecks_availability_without_sending` | | pending |
 | `test_studio_trace_links::test_copied_example_links_real_http_handoff_with_separate_service_policies` | Kept in Python against `src/lib/codegen` (live receiver) | test |
 | `test_studio_trace_links::test_related_view_shows_children_after_parents_and_handles_missing_parents_and_cycles` | | pending |
 | `test_studio_trace_links::test_related_response_cannot_reopen_closed_or_replaced_detail_or_changed_session` | | pending |
-| `test_studio_trace_live::test_a_slow_older_refresh_cannot_replace_the_newer_inbox` | | pending |
+| `test_studio_trace_live::test_a_slow_older_refresh_cannot_replace_the_newer_inbox` | Partly: `src/lib/features/traces/live.test.ts` (applies only the latest read for the current connection); live loop lands with Trace inbox | pending |
 | `test_studio_trace_live::test_live_reads_are_serial_bounded_and_only_use_metadata_routes` | | pending |
 | `test_studio_trace_live::test_updates_stop_while_hidden_offline_or_reviewing_and_resume_with_a_fresh_check` | | pending |
 | `test_studio_trace_live::test_an_early_failure_waits_for_the_slow_batch_before_scheduling_a_retry` | | pending |
 | `test_studio_trace_live::test_pause_navigation_and_disconnect_ignore_an_inflight_snapshot` | | pending |
 | `test_studio_trace_live::test_failures_keep_the_last_snapshot_then_stop_until_explicit_retry` | | pending |
 | `test_studio_trace_live::test_success_resets_failure_backoff_and_access_errors_are_not_retried` | | pending |
-| `test_studio_trace_live::test_malformed_success_response_does_not_replace_valid_records` | | pending |
+| `test_studio_trace_live::test_malformed_success_response_does_not_replace_valid_records` | Partly: `src/lib/features/traces/live.test.ts` (accepts only well-formed inbox pages); live loop lands with Trace inbox | pending |
 | `test_studio_trace_live::test_history_preserves_loaded_rows_and_integrity_errors_until_returning_to_latest` | | pending |
 | `test_studio_trace_live::test_older_history_read_cannot_restore_data_after_disconnect_or_a_new_latest_read` | | pending |
 | `test_studio_trace_live::test_live_rerender_preserves_search_selection_and_scroll` | | pending |
@@ -237,7 +237,7 @@ differences.
 | `test_studio_training_metrics::test_stale_replies_and_missing_history_cannot_reopen_or_fake_progress` | | pending |
 | `test_studio_training_metrics::test_temporarily_unavailable_metrics_keep_the_last_observations` | | pending |
 | `test_studio_training_records::test_receipt_is_inspectable_without_a_serving_action_and_untrusted_text_is_escaped` | | pending |
-| `test_studio_training_records::test_history_failure_keeps_last_record_and_late_read_cannot_cross_session` | | pending |
+| `test_studio_training_records::test_history_failure_keeps_last_record_and_late_read_cannot_cross_session` | Partly: `src/lib/features/training/records.test.ts` (keeps the saved records with a notice when recorded training cannot be read); history lands with Training | pending |
 | `test_studio_workflow_comparisons::test_unknowns_small_groups_and_escaping_are_explicit` | | pending |
 | `test_studio_workflow_comparisons::test_closed_replaced_or_disconnected_results_never_reopen` | | pending |
 | `test_studio_workflow_comparisons::test_change_baseline_and_export_keep_exact_snapshot_without_dispatch` | | pending |
@@ -255,7 +255,7 @@ differences.
 | `test_studio_workflow::test_failed_activity_keeps_data_and_failed_data_offers_retry` | | pending |
 | `test_studio_workflow::test_next_actions_respect_permissions_incomplete_data_and_existing_runs` | | pending |
 | `test_studio_workflow::test_partial_synthetic_results_cost_holds_and_plan_state_are_not_success` | | pending |
-| `test_studio_workspace_gate::test_every_page_waits_for_a_workspace_and_saved_environments_come_first` | | pending |
+| `test_studio_workspace_gate::test_every_page_waits_for_a_workspace_and_saved_environments_come_first` | Partly: gate states in `src/lib/session/gate.test.ts`; page rendering and saved-environments order land with the shell and Environments | pending |
 
 ## G. Port log
 
