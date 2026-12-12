@@ -81,7 +81,7 @@ async function openManagedRun(draft = null) {
     number("evaluation.request_timeout_seconds", "Evaluation request timeout (seconds)", 30, 1, 120),
     number("training_timeout_seconds", "Training time limit (seconds)", trainingTime, 1, maxTraining),
     number("serving_seconds", "Evaluation + serving time limit (seconds)", servingTime, 1, maxServing),
-    number("serving_requests", "Inference request allowance", 100, 1, 10000),
+    number("serving_requests", "Inference request allowance", Math.min(100, catalog.inference_allowance?.remaining_requests || 100), 1, 10000),
   ];
   const bound = new Set(["name", "source", "model", "recipe.method", "recipe.max_steps"]);
   const summary = draft ? `<section class="managed-draft-summary"><strong>${esc(draft.spec.name)}</strong><span>Revision ${esc(draft.revision)}</span>${kv([
@@ -100,7 +100,7 @@ async function openManagedRun(draft = null) {
       try { await inspectManagedRun(run.id); }
       catch { notify("Run saved. Open it from Training runs to check progress.", true); }
     } else notify("Submission interrupted. Check its status before starting another run.", true);
-  }, {extra: summary + `<div class="managed-form-summary"><span>${catalog.execution === "local-qualification" ? "Local CPU · Synthetic data only" : `${managedMoney(rate.hourly_usd)} / compute hour`}</span><p id="managed-cost-summary"></p><small>Compute only. Storage and shared infrastructure are separate.</small></div>`});
+  }, {extra: summary + `<div class="managed-form-summary"><span>${catalog.execution === "local-qualification" ? "Local CPU · Synthetic data only" : `${managedMoney(rate.hourly_usd)} / compute hour`}</span><p id="managed-cost-summary"></p><small>Storage and shared infrastructure are separate.</small>${catalog.execution === "local-qualification" ? "" : managedAllowance(catalog)}</div>`});
   $("#action-form").dataset.managedRun = "true";
   $("#action-form").dataset.managedDraftMethod = draft?.spec.method || "";
   updateManagedRunFields();

@@ -70,8 +70,28 @@ class ManagedRuns:
     def catalog(self):
         if not self.profile:
             return {"available": False, "reason": "Managed compute is not configured", "models": []}
+        with self.store.connection() as db:
+            db.execute("BEGIN")
+            compute = self.journal.capacity(db, self.profile)
+            try:
+                budget = self.inference.budgets.summary(db, self.profile.inference_budget)
+            except KeyError:
+                budget = None
+            requests = None
+            if budget and budget["config"]["project"] == self.profile.project:
+                unit = budget["config"]["reserve_per_request_usd"]
+                requests = {
+                    "enabled": budget["enabled"],
+                    "available_usd": budget["available_usd"],
+                    "per_request_usd": unit,
+                    "remaining_requests": int(Decimal(budget["available_usd"]) // Decimal(unit)),
+                }
         return {
             "available": bool(self.controller and self.controller.accepting()),
+            "compute_allowance": compute,
+            "inference_allowance": requests,
+            "synthetic_only": self.profile.compute.backend == "local-qualification"
+            or bool(self.profile.compute.aws and self.profile.compute.aws.synthetic_only),
             "profile": self.profile.name,
             "execution": self.profile.compute.backend,
             "project": self.profile.project,
@@ -193,6 +213,10 @@ class ManagedRuns:
             raise Conflict("The managed inference budget is paused or belongs to another project")
         rate = self.profile.compute.full_hourly_usd
         aws = self.profile.compute.aws
+        if aws and request.recipe.method != "reward":
+            per_request = Decimal(budget["config"]["reserve_per_request_usd"])
+            if per_request * request.serving_requests > Decimal(budget["available_usd"]):
+                raise Conflict("The inference budget cannot cover this request count")
         if aws and (
             (not serving_from and request.training_timeout_seconds > aws.max_training_seconds)
             or request.serving_seconds > aws.max_serving_seconds

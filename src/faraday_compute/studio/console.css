@@ -140,6 +140,14 @@ footer { padding: 14px 24px; }
 #filtered-table:has(> .empty), #model-inventory-table:has(> .empty) { border-color: transparent; }
 .managed-setup > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .managed-setup details { margin: 0; }
+.managed-allowance {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 24px;
+  padding: 12px 0; border-top: 1px solid var(--border); color: var(--muted);
+  font-size: 13px; line-height: 1.5; font-variant-numeric: tabular-nums;
+}
+.managed-allowance span { font-weight: 400; }
+.managed-allowance strong { margin-left: 4px; color: var(--text); font-weight: 600; }
+.managed-form-summary .managed-allowance { margin-top: 12px; padding-bottom: 0; }
 .managed-setup details[open] { flex-basis: 100%; }
 .quickstart-options { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .quickstart-connection { margin: 12px 0; font-size: 12px; }
