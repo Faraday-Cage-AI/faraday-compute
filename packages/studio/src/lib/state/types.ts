@@ -15,9 +15,15 @@ export interface StudioEnvironment {
 
 /** The record shown in the detail view. */
 export interface Detail {
+    /** Identity of the open record, such as "plan:<id>". Late reads compare it before writing. */
     key: string;
     title: string;
+    /** The small heading above the title, such as the record type. */
     label: string;
+    /** The entry in `#lib/shell/detail-views.ts` that renders the body. */
+    view: string;
+    /** What that view needs to find its record, such as `{ id }`. */
+    params?: Record<string, string>;
 }
 
 export interface Notice {

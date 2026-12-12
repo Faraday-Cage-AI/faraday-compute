@@ -111,7 +111,12 @@ describe("Studio", () => {
         startPolls(h);
         studio.selected = { type: "managed-run", id: "a" };
         studio.filter = "query";
-        studio.openDetail({ key: "run:a", title: "Run", label: "SFT" });
+        studio.openDetail({
+            key: "run:a",
+            title: "Run",
+            label: "SFT",
+            view: "managed-run",
+        });
         Object.assign(studio.traceLive, {
             history: true,
             needsCheck: false,
@@ -176,11 +181,19 @@ describe("Studio", () => {
         const { studio } = h;
         startPolls(h);
         const before = studio.viewGeneration;
-        studio.openDetail({ key: "run:a", title: "Run", label: "SFT" });
+        studio.openDetail({
+            key: "run:a",
+            title: "Run",
+            label: "SFT",
+            view: "managed-run",
+            params: { id: "a" },
+        });
         expect(studio.detail).toEqual({
             key: "run:a",
             title: "Run",
             label: "SFT",
+            view: "managed-run",
+            params: { id: "a" },
         });
         expect(studio.viewGeneration).toBe(before + 1);
         expect(pollKeys.map((key) => studio.polls.has(key))).toEqual([
@@ -215,7 +228,7 @@ describe("Studio", () => {
         studio.managed.items = [{ id: "run" }];
         studio.inference.messages = [{ role: "user" }];
         studio.connectDialogOpen = true;
-        studio.openDetail({ key: "k", title: "t", label: "l" });
+        studio.openDetail({ key: "k", title: "t", label: "l", view: "v" });
         const epoch = studio.epoch;
         const generation = studio.viewGeneration;
         const managed = studio.managed;
