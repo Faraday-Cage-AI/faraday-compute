@@ -1,6 +1,8 @@
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 import { playwright } from "@vitest/browser-playwright";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultClientConditions } from "vite";
 import { defineConfig } from "vitest/config";
@@ -9,6 +11,32 @@ const local = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const clientConditions = [...defaultClientConditions];
 const runes = ({ filename }: { filename: string }) =>
     filename.split(/[/\\]/).includes("node_modules") ? undefined : true;
+
+// Vite reloads the test page when it meets a dependency it has not optimized yet, which
+// loads a second Svelte runtime and fails the tests in flight. Listing the UI libraries
+// and every lucide icon the sources import keeps the optimized set complete, and a new
+// icon changes the optimizer's config hash, so Vite rebuilds its cache before testing.
+function browserDependencies(): string[] {
+    const icons = new Set<string>();
+    for (const entry of readdirSync(local("./src"), {
+        recursive: true,
+        withFileTypes: true,
+    })) {
+        if (!entry.isFile() || !/\.(svelte|ts|js)$/.test(entry.name)) continue;
+        const source = readFileSync(join(entry.parentPath, entry.name), "utf8");
+        for (const [, icon] of source.matchAll(
+            /["'](@lucide\/svelte\/icons\/[\w-]+)["']/g,
+        ))
+            icons.add(icon);
+    }
+    return [
+        "bits-ui",
+        "clsx",
+        "tailwind-merge",
+        "tailwind-variants",
+        ...[...icons].sort(),
+    ];
+}
 
 // Component tests compile Svelte without Kit's development server, so the $app modules
 // components use are replaced by the test doubles in src/lib/test.
@@ -38,6 +66,7 @@ export default defineConfig({
                     __SVELTEKIT_APP_DIR__: JSON.stringify("_app"),
                     __SVELTEKIT_HASH_ROUTING__: "false",
                 },
+                optimizeDeps: { include: browserDependencies() },
                 test: {
                     name: "client",
                     expect: { requireAssertions: true },

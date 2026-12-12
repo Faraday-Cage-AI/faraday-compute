@@ -109,6 +109,18 @@
         clip-path: inset(50%);
         white-space: nowrap;
     }
+    /* bits-ui command wrappers. vite.config.ts swaps their inline style for this attribute. */
+    [data-faraday-contents] {
+        display: contents;
+    }
+    /* Sidebar widths, set here because the CSP blocks the registry's inline styles. */
+    [data-slot="sidebar-wrapper"] {
+        --sidebar-width: 16rem;
+        --sidebar-width-icon: 3rem;
+    }
+    [data-slot="sidebar"][data-mobile="true"] {
+        --sidebar-width: 18rem;
+    }
     /* 87.5% keeps the original 14px base while respecting a larger browser font setting. */
     html {
         font-size: 87.5%;

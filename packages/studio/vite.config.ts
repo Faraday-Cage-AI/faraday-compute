@@ -62,9 +62,42 @@ function announcerWithoutInlineStyle(): Plugin {
     };
 }
 
+// bits-ui's command components wrap items and groups in a div with a static
+// style="display: contents;", which the Studio CSP (style-src 'self') blocks. The
+// attribute is replaced by data-faraday-contents, which layout.css styles instead.
+function bitsCommandWithoutInlineStyle(): Plugin {
+    const directory = "/bits-ui/dist/bits/command/components/";
+    const files = [
+        "command-item.svelte",
+        "command-link-item.svelte",
+        "command-group-items.svelte",
+    ];
+    const attribute = 'style="display: contents;"';
+    return {
+        name: "faraday:bits-command-without-inline-style",
+        enforce: "pre",
+        transform(code, id) {
+            const path = id.split("?")[0];
+            const file = files.find((name) => path.endsWith(directory + name));
+            if (!file) return;
+            if (code.split(attribute).length !== 2) {
+                this.error(
+                    `bits-ui's ${file} no longer contains ${attribute} exactly once. Check whether it still needs an inline style before changing this plugin.`,
+                );
+            }
+            // Only the attribute's text changes, so no line moves and the source map stays valid.
+            return {
+                code: code.replace(attribute, "data-faraday-contents"),
+                map: null,
+            };
+        },
+    };
+}
+
 export default defineConfig({
     plugins: [
         announcerWithoutInlineStyle(),
+        bitsCommandWithoutInlineStyle(),
         tailwindcss(),
         sveltekit({
             compilerOptions: {
