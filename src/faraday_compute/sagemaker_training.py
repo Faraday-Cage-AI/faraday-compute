@@ -36,6 +36,7 @@ def load_config(path=Path("/opt/ml/input/data/control/training.json")):
 def main():
     from .isolated_worker import reject_aws_credentials
     from .model_snapshot import plain_path
+    from .worker_cache import prepare_worker_cache
     from .worker_egress import lock_egress
 
     reject_aws_credentials()
@@ -45,7 +46,7 @@ def main():
     if os.geteuid() == 0:
         os.chown(output, 10000, 10000)
         os.chmod(output.parent, 0o755)
-    os.environ.update(HF_HOME="/tmp/huggingface", HOME="/tmp", TMPDIR="/tmp")
+    prepare_worker_cache()
     proof = lock_egress()
     print(json.dumps({"worker_socket_restriction": proof}), file=sys.stderr, flush=True)
     import torch

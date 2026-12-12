@@ -11,6 +11,7 @@ import sys
 import time
 import traceback
 import urllib.request
+from pathlib import Path
 
 import pytest
 
@@ -77,7 +78,15 @@ def test_kernel_blocks_outbound_and_descendants_but_serves_inbound():
     if pid == 0:
         try:
             signal.alarm(20)
+            from faraday_compute.worker_cache import prepare_worker_cache
+
+            prepare_worker_cache()
             proof = lock_egress()
+            for key in ("TRITON_CACHE_DIR", "TORCHINDUCTOR_CACHE_DIR", "HF_HOME", "TMPDIR"):
+                cache = Path(os.environ[key])
+                assert cache.stat().st_uid == expected_uid
+                assert cache.stat().st_mode & 0o777 == 0o700
+                (cache / "worker-write-check").write_text("private writable runtime cache")
             with pytest.raises(OSError):
                 os.fstat(fd)
             with pytest.raises(OSError):
