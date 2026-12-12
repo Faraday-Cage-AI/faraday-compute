@@ -120,8 +120,9 @@ def _sdk_models(pid, slot):
 
 
 class AwsConnection:
-    def __init__(self, endpoint: InferenceEndpoint):
+    def __init__(self, endpoint: InferenceEndpoint, *, loader_slot=None):
         self.endpoint = endpoint
+        self._loader_slot = loader_slot
         self.aws = endpoint.aws
         self.timeout = min(endpoint.limits.timeout_seconds, 10)
         self.host = urlsplit(endpoint.base_url).hostname
@@ -149,17 +150,17 @@ class AwsConnection:
             ),
         )
 
-    def identity(self, *, loader_slot=None):
+    def identity(self):
         try:
             self.session = botocore.session.Session(profile=self.aws.profile)
             if (
-                loader_slot is not None
+                self._loader_slot is not None
                 and self.aws.service == "sagemaker"
                 and self.aws.profile is None
                 and not self.session.get_config_variable("data_path")
             ):
                 self.session.register_component(
-                    "data_loader", _sdk_models(os.getpid(), loader_slot)
+                    "data_loader", _sdk_models(os.getpid(), self._loader_slot)
                 )
             self.session.set_config_variable("region", self.aws.region)
             self.session.set_config_variable("sts_regional_endpoints", "regional")
@@ -422,8 +423,8 @@ class AwsCompleter(HTTPCompleter):
 
     def request_headers(self, target, data):
         with _loader_slot(target.aws) as slot:
-            connection = AwsConnection(target)
-            connection.identity(loader_slot=slot)
+            connection = AwsConnection(target, loader_slot=slot)
+            connection.identity()
             # Reconfirm the exact destination even when callers skip Studio readiness.
             if connection.model_access()["status"] != "available":
                 raise AwsFailure("profile" if target.aws.inference_profile else "deployment")
