@@ -77,11 +77,17 @@ def _token_detail(usage: dict, group: str, key: str, total_key: str) -> int | No
 
 
 class HTTPCompleter:
-    def __init__(self, spec: ComparisonSpec | CompletionSettings):
+    def __init__(self, spec: ComparisonSpec | CompletionSettings, *, request_key=None):
         self.spec = spec
         self.keys = {}
+        if request_key is not None and len(spec.targets) != 1:
+            raise ValueError("A request key is limited to a single endpoint")
         for target in spec.targets:
-            key = os.getenv(target.api_key_env, "")
+            key = (
+                request_key.get_secret_value()
+                if request_key is not None
+                else os.getenv(target.api_key_env, "")
+            )
             if not key:
                 raise ValueError(
                     f"Set {target.api_key_env} before starting any evaluation requests"

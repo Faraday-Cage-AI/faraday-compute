@@ -1,5 +1,9 @@
 # Inference on AWS
 
+[Use a personal OpenAI or Anthropic key for one reply](frontier-task-benchmarks.md#use-your-own-key)
+in the playground or through the API. The selected provider bills the supplied key.
+
+
 Per Datta, product chat, 7 December 2026: start with AWS and defer broader cloud setup.
 Studio's **Inference → Add endpoint** starts with Amazon Bedrock. Choose a private AWS endpoint
 when your own model is already reachable. An existing endpoint does not require a new GPU cluster.

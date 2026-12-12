@@ -67,6 +67,21 @@ function inferenceCaptureDetails(config) {
       : "Off. Request accounting still records metadata.";
   return `<div class="endpoint-details"><span class="eyebrow">Trace capture</span><p>${description}</p>${consent ? `<small>Permission: ${esc(consent.policy.rights_ref)} · ${esc(consent.policy.approved_by)}</small>` : ""}</div>`;
 }
+function inferenceKeyProvider(endpoint) {
+  if (!endpoint || endpoint.alias || endpoint.config.aws || globalThis.isSecureContext !== true) return "";
+  const {provider, base_url} = endpoint.config;
+  if (provider === "openai" && base_url === "https://api.openai.com/v1") return "OpenAI";
+  if (provider === "anthropic" && base_url === "https://api.anthropic.com/v1") return "Anthropic";
+  return "";
+}
+function inferenceKeyField(endpoint) {
+  const provider = inferenceKeyProvider(endpoint);
+  if (!provider || state.inference.pending || state.inference.stream) return "";
+  const needed = endpoint.credential_configured === false;
+  return `<details class="provider-key" ${needed ? "open" : ""}><summary>${needed ? provider + " key required" : "Use your own " + provider + " key"}</summary>
+    <label>API key<input type="password" id="inference-private-key" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="1024" ${needed ? "required" : ""}></label>
+    <small>Sent through this workspace to ${provider} for one reply. Billed to your provider account. Faraday doesn’t save the key.</small></details>`;
+}
 function inferenceBlocked(endpoint) {
   if (!endpoint) return state.inferenceAliases?.items.find(a => a.name === state.inference.model)?.blocker || "Add an endpoint to send your first request.";
   if (endpoint.alias?.blocker) return endpoint.alias.blocker;
@@ -76,7 +91,7 @@ function inferenceBlocked(endpoint) {
   if (state.inference.usageError) return state.inference.usageError;
   if (!endpoint.enabled)
     return "This endpoint is disabled. Ask the operator to enable it.";
-  if (endpoint.credential_configured === false)
+  if (endpoint.credential_configured === false && !inferenceKeyProvider(endpoint))
     return `Set ${endpoint.config.api_key_env} on the operator host and restart the server.`;
   if (!endpoint.budget) return "Set up a budget before sending a request.";
   if (!endpoint.budget.enabled)
@@ -129,12 +144,12 @@ function inferencePlayground() {
     endpoint = inferenceEndpoint(),
     blocked = inferenceBlocked(endpoint);
   const config = endpoint?.config;
-  const supportsStreaming = config?.aws?.service !== "sagemaker" && config?.aws?.bedrock_api !== "converse";
+  const supportsStreaming = !(inferenceKeyProvider(endpoint) && endpoint.credential_configured === false) && config?.aws?.service !== "sagemaker" && config?.aws?.bedrock_api !== "converse";
   if (!supportsStreaming && !chat.pending) chat.stream = false;
   const selector = `<label class="inference-selector">Model<select id="inference-model" ${chat.pending ? "disabled" : ""}><option value="" ${chat.model ? "disabled" : "selected"}>Choose a model</option>${inferenceModelOptions()}</select></label>`;
   const welcome = `<div class="chat-welcome"><span class="chat-mark">${icon("inference")}</span><h2>${endpoint ? "Try a prompt" : "Connect a model"}</h2>${endpoint ? "" : "<p>Add a Bedrock model or an existing endpoint.</p>"}<div class="button-row">${endpoint ? button("Summarize a work order", "inference-prompt", 'data-prompt="work"') + button("Explain a function", "inference-prompt", 'data-prompt="code"') : button("Add endpoint", "inference-setup", "", "primary") + button("See a sample", "inference-sample")}</div></div>`;
   const sample = `<div class="sample-note">${badge("Simulated", "purple")} Fixed text preview. No model was called.</div>${inferenceMessage({ role: "user", content: "Summarize this work order: Replace the worn belt on line 2. Parts arrive Friday. Keep the line stopped until maintenance clears it." })}${inferenceMessage({ role: "assistant", content: "Line 2 is stopped pending a belt replacement. Parts arrive Friday. Maintenance must clear the line before it restarts." })}<div class="panel-body">${button("Use an endpoint", "inference-new", "", "primary")}</div>`;
-  const composer = `<form id="inference-form" class="chat-composer"><label for="inference-prompt" class="sr-only">Message</label><textarea id="inference-prompt" name="prompt" rows="3" required maxlength="${config?.limits.max_input_chars || 16000}" placeholder="Write a message…" ${chat.pending || !endpoint ? "disabled" : ""}>${esc(chat.draft)}</textarea><div class="composer-bottom"><span class="hint">${chat.pending ? "No automatic retries" : "⌘ / Ctrl + Enter to send"}</span>${chat.pending && chat.stream ? button("Stop stream", "inference-stop", `type="button" ${chat.stopRequested ? "disabled" : ""}`, "secondary") : `<button class="primary" type="submit" ${chat.pending || blocked ? "disabled" : ""}>${chat.pending ? "Sending…" : `${chat.interrupted?.reviewed ? "Send new request" : "Send"} ${icon("arrow")}`}</button>`}</div>${blocked ? `<p class="hint" role="status">${esc(blocked)}</p>` : ""}${chat.usageError ? button("Refresh usage", "inference-refresh", `type="button" ${chat.usagePending ? "disabled" : ""}`, "text-button") : ""}</form>`;
+  const composer = `<form id="inference-form" class="chat-composer" autocomplete="off">${inferenceKeyField(endpoint)}<label for="inference-prompt" class="sr-only">Message</label><textarea id="inference-prompt" name="prompt" rows="3" required maxlength="${config?.limits.max_input_chars || 16000}" placeholder="Write a message…" ${chat.pending || !endpoint ? "disabled" : ""}>${esc(chat.draft)}</textarea><div class="composer-bottom"><span class="hint">${chat.pending ? "No automatic retries" : "⌘ / Ctrl + Enter to send"}</span>${chat.pending && chat.stream ? button("Stop stream", "inference-stop", `type="button" ${chat.stopRequested ? "disabled" : ""}`, "secondary") : `<button class="primary" type="submit" ${chat.pending || blocked ? "disabled" : ""}>${chat.pending ? "Sending…" : `${chat.interrupted?.reviewed ? "Send new request" : "Send"} ${icon("arrow")}`}</button>`}</div>${blocked ? `<p class="hint" role="status">${esc(blocked)}</p>` : ""}${chat.usageError ? button("Refresh usage", "inference-refresh", `type="button" ${chat.usagePending ? "disabled" : ""}`, "text-button") : ""}</form>`;
   const interrupted = chat.interrupted
     ? `<div class="interrupted-reply">${badge("Partial reply", "warn")}${inferenceMessage({role: "user", content: chat.interrupted.prompt})}${chat.interrupted.content ? inferenceMessage({role: "assistant", content: chat.interrupted.content}) : '<p class="hint">No reply text was received.</p>'}<p class="hint">This attempt did not finish in the browser. Partial text is not included in your next conversation.</p></div>` : "";
   const pending = chat.pending
@@ -143,7 +158,7 @@ function inferencePlayground() {
     ? `<div class="inference-error" role="alert"><strong>Request needs attention</strong><p>${esc(chat.error)}</p>${chat.requestId ? `<span class="mono">${esc(chat.requestId)}</span><div>${button("Check request", "inference-check", "", "text-button")}</div>` : ""}</div>`
     : "";
   const controls = config
-    ? `<div class="endpoint-status">${badge(endpoint.enabled ? "Enabled" : "Disabled", endpoint.enabled ? "good" : "")}${badge(config.aws ? "AWS IAM" : endpoint.credential_configured ? "Key configured" : "Key missing", config.aws || endpoint.credential_configured ? "" : "warn")}</div><p class="hint">${config.aws ? "Identity is checked again on every request." : "Configuration only. Availability is checked when you send."}</p><div class="endpoint-details"><span class="eyebrow">Destination</span><strong>${esc(config.model)}</strong><code>${esc(config.base_url)}</code><small>Revision: ${esc(config.model_revision)}</small></div><div class="request-allowance"><strong>${endpoint.requests_remaining}</strong><span>requests left <small>of ${config.limits.max_requests} total</small></span></div><dl class="inference-limits"><dt>Output ceiling</dt><dd>${config.limits.max_output_tokens.toLocaleString()} tokens</dd><dt>Conversation limit</dt><dd>${config.limits.max_input_chars.toLocaleString()} characters</dd><dt>In flight</dt><dd>${endpoint.pending} / ${config.limits.max_concurrency}</dd></dl><div class="endpoint-details"><span class="eyebrow">Data permission</span><p>${esc(config.data_policy_ref)}</p></div>${inferenceCaptureDetails(config)}<p class="hint">${config.pricing ? `Token estimate uses operator rates reviewed ${esc(config.pricing.reviewed_on)}. Source: ${esc(config.pricing.source)}. Other charges may apply.` : "No token prices configured. Cost stays unknown."}</p><p class="hint">Failed requests count and keep their budget hold. The local allowance does not cap your provider bill.</p>`
+    ? `<div class="endpoint-status">${badge(endpoint.enabled ? "Enabled" : "Disabled", endpoint.enabled ? "good" : "")}${badge(config.aws ? "AWS IAM" : endpoint.credential_configured ? "Key configured" : inferenceKeyProvider(endpoint) ? "Use your key" : "Key missing", config.aws || endpoint.credential_configured ? "" : "warn")}</div><p class="hint">${config.aws ? "Identity is checked again on every request." : "Configuration only. Availability is checked when you send."}</p><div class="endpoint-details"><span class="eyebrow">Destination</span><strong>${esc(config.model)}</strong><code>${esc(config.base_url)}</code><small>Revision: ${esc(config.model_revision)}</small></div><div class="request-allowance"><strong>${endpoint.requests_remaining}</strong><span>requests left <small>of ${config.limits.max_requests} total</small></span></div><dl class="inference-limits"><dt>Output ceiling</dt><dd>${config.limits.max_output_tokens.toLocaleString()} tokens</dd><dt>Conversation limit</dt><dd>${config.limits.max_input_chars.toLocaleString()} characters</dd><dt>In flight</dt><dd>${endpoint.pending} / ${config.limits.max_concurrency}</dd></dl><div class="endpoint-details"><span class="eyebrow">Data permission</span><p>${esc(config.data_policy_ref)}</p></div>${inferenceCaptureDetails(config)}<p class="hint">${config.pricing ? `Token estimate uses operator rates reviewed ${esc(config.pricing.reviewed_on)}. Source: ${esc(config.pricing.source)}. Other charges may apply.` : "No token prices configured. Cost stays unknown."}</p><p class="hint">Failed requests count and keep their budget hold. The local allowance does not cap your provider bill.</p>`
     : `<ol class="inference-steps"><li><strong>Choose your endpoint</strong><span>Amazon Bedrock first. Your private AWS endpoint when ready.</span></li><li><strong>Set a shared budget</strong><span>Start small. Review holds and charges as you go.</span></li><li><strong>Register once, use anywhere</strong><span>Studio, CLI and API share the same limits.</span></li></ol>`;
   const rows = state.inferenceRequests
     .filter((r) => !config || (endpoint.alias ? r.model === chat.model : r.endpoint === config.name))
@@ -220,6 +235,25 @@ async function sendInference(event) {
   }
   const content = chat.draft;
   if (!content.trim()) return;
+  const providerHeaders = {};
+  if (inferenceKeyProvider(endpoint)) {
+    const input = $("#inference-private-key");
+    const key = input?.value || "";
+    if (!key && endpoint.credential_configured === false) {
+      notify("Enter your provider key for this reply.", true);
+      input?.focus();
+      return;
+    }
+    if (key) {
+      if (chat.stream || /[^!-~]|,/.test(key)) {
+        notify("Turn streaming off and check the key for spaces.", true);
+        return;
+      }
+      providerHeaders["X-Faraday-Provider"] = endpoint.config.provider;
+      providerHeaders["X-Faraday-Provider-Key"] = key;
+      input.value = "";
+    }
+  }
   const messages = [
     ...chat.messages.map(({ role, content }) => ({ role, content })),
     { role: "user", content },
@@ -248,7 +282,7 @@ async function sendInference(event) {
       method: "POST",
       raw: chat.stream,
       signal: chat.controller.signal,
-      headers: { "Idempotency-Key": chat.requestId,
+      headers: { "Idempotency-Key": chat.requestId, ...providerHeaders,
         ...(!chat.stream ? {"X-Faraday-Queue-Seconds": "15"} : {}),
         ...(endpoint.alias ? {"X-Faraday-Alias-Digest": endpoint.alias.digest} : {}) },
       timeoutMs:
@@ -617,7 +651,7 @@ async function inferenceSetup() {
       required: true,
       value: "PRIVATE_MODEL_API_KEY",
       pattern: "[A-Z][A-Z0-9_]{0,100}",
-      hint: "A variable name only. Set the actual key on the operator host.",
+      hint: "Variable name only. OpenAI and Anthropic also accept a key per reply in the playground.",
     },
     {
       name: "region",

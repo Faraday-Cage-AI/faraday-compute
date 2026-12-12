@@ -1,10 +1,11 @@
-"""Authenticated operator inference. Registration and credentials stay on the host."""
+"""Authenticated inference with operator or single-request provider credentials."""
 
 import sqlite3
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
+from pydantic import SecretStr
 from starlette.concurrency import run_in_threadpool
 
 from .aws_inference import access_plan as aws_access_plan
@@ -222,6 +223,23 @@ def inference_router(service: InferenceService, draining) -> APIRouter:
         openapi_extra={
             "parameters": [
                 {
+                    "name": "X-Faraday-Provider",
+                    "in": "header",
+                    "required": False,
+                    "schema": {"type": "string", "enum": ["openai", "anthropic"]},
+                    "description": "Direct provider for the optional one-request key.",
+                },
+                {
+                    "name": "X-Faraday-Provider-Key",
+                    "in": "header",
+                    "required": False,
+                    "schema": {"type": "string", "format": "password", "writeOnly": True},
+                    "description": (
+                        "Only for a matching direct provider with stream=false. "
+                        "The provider bills this credential. Never log it."
+                    ),
+                },
+                {
                     "name": "traceparent",
                     "in": "header",
                     "required": False,
@@ -231,7 +249,7 @@ def inference_router(service: InferenceService, draining) -> APIRouter:
                         "policy. Invalid context is ignored. It does not enable capture, grant "
                         "access, change budget checks or forward context to the model provider."
                     ),
-                }
+                },
             ],
         },
     )
@@ -255,6 +273,26 @@ def inference_router(service: InferenceService, draining) -> APIRouter:
             if request.state.principal["method"] == "inference_credential"
             else None
         )
+        # Read directly to keep provider credentials out of validation records and chat payloads.
+        providers = request.headers.getlist("x-faraday-provider")
+        keys = request.headers.getlist("x-faraday-provider-key")
+        options = {}
+        if providers or keys:
+            if (
+                len(keys) != 1
+                or len(providers) != 1
+                or providers[0] not in ("openai", "anthropic")
+                or not 1 <= len(keys[0]) <= 1024
+                or (keys[0].startswith("sk-ant-") and providers[0] != "anthropic")
+                or (keys[0].startswith("sk-proj-") and providers[0] != "openai")
+                or any(not 33 <= ord(c) <= 126 or c == "," for c in keys[0])
+            ):
+                raise HTTPException(422, "Provide one matching provider and key.")
+            if body.stream or x_faraday_alias_digest:
+                raise HTTPException(
+                    422, "Use a direct endpoint with stream=false for your own key."
+                )
+            options["provider_key"] = (providers[0], SecretStr(keys[0]))
         if body.stream:
             if x_faraday_queue_seconds:
                 raise HTTPException(422, "Waiting for a slot requires stream=false.")
@@ -277,6 +315,7 @@ def inference_router(service: InferenceService, draining) -> APIRouter:
             parent=TraceContext.from_headers(request.headers),
             application=application,
             expected_alias_digest=x_faraday_alias_digest,
+            **options,
         )
         if application:
             result["faraday"] = service.credentials.receipt(result["faraday"])

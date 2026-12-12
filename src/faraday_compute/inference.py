@@ -20,6 +20,7 @@ from .inference_traces import InferenceTraces
 from .learning import LearningService
 from .portability import CompletionSettings, HTTPCompleter
 from .portable_runtime import content_digest
+from .provider_config import PROVIDERS
 from .store import Conflict, now
 
 
@@ -345,17 +346,20 @@ class InferenceService:
         application=None,
         expected_alias_digest=None,
         admission_check=None,
+        provider_key=None,
     ) -> dict:
         if request.stream:
             raise InferenceError(422, "Use the streaming response path for this request")
         request_id = str(uuid.UUID(request_id)) if request_id else str(uuid.uuid4())
         request, alias = self.route_request(request, expected_alias_digest)
+        if provider_key and alias:
+            raise InferenceError(422, "Choose the direct provider endpoint to use your own key")
         if application:
             request = self.credentials.prepare(application, request)
         try:
             with self.recovery.guard(request_id):
                 return self._complete_guarded(
-                    request, request_id, parent, application, alias, admission_check
+                    request, request_id, parent, application, alias, admission_check, provider_key
                 )
         except RunnerActive:
             raise InferenceError(
@@ -369,21 +373,50 @@ class InferenceService:
             ) from None
 
     def _complete_guarded(
-        self, request, request_id, parent, application=None, alias=None, admission_check=None
+        self,
+        request,
+        request_id,
+        parent,
+        application=None,
+        alias=None,
+        admission_check=None,
+        provider_key=None,
     ):
-        endpoint, complete = self._prepare(request, request_id, application, alias, admission_check)
+        endpoint, complete = self._prepare(
+            request, request_id, application, alias, admission_check, provider_key
+        )
         with self.traces.capture(endpoint, request, request_id, parent=parent) as trace:
             return self._dispatch(endpoint, request, request_id, complete, trace)
 
-    def _prepare(self, request, request_id, application=None, alias=None, admission_check=None):
+    def _prepare(
+        self,
+        request,
+        request_id,
+        application=None,
+        alias=None,
+        admission_check=None,
+        provider_key=None,
+    ):
         try:
             preview = self.preview(request)
             endpoint = InferenceEndpoint.model_validate(preview["endpoint"]["config"])
+            options = {}
+            if provider_key:
+                provider, secret = provider_key
+                if (
+                    provider not in ("openai", "anthropic")
+                    or endpoint.provider != provider
+                    or endpoint.aws
+                    or endpoint.base_url != PROVIDERS[provider]["base_url"]
+                ):
+                    raise InferenceError(422, "The key must match an approved provider endpoint")
+                options["request_key"] = secret
             try:
                 complete = (AwsCompleter if endpoint.aws else HTTPCompleter)(
                     CompletionSettings(
                         (endpoint,), preview["max_output_tokens"], endpoint.limits.timeout_seconds
-                    )
+                    ),
+                    **options,
                 )
             except ValueError:
                 raise InferenceError(

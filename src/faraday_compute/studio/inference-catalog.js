@@ -18,8 +18,10 @@ function inferenceCatalogEntries() {
 function inferenceCatalogState(entry) {
   const e = entry.endpoint;
   if (entry.alias && !entry.alias.enabled || e && !e.enabled) return "Paused";
-  if (entry.alias?.blocker || !e || e.credential_configured === false ||
+  if (entry.alias?.blocker || !e ||
       !e.budget?.enabled || !e.budget.can_dispatch || !e.requests_remaining) return "Needs attention";
+  if (e.credential_configured === false)
+    return !entry.alias && inferenceKeyProvider(e) ? "Use your key" : "Needs attention";
   return "Configured"; // Configuration is not a live provider health check.
 }
 function inferenceCatalogCards() {
