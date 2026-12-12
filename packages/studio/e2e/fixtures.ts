@@ -44,14 +44,37 @@ export const test = base.extend<{ guard: void }>({
             await use();
 
             if (!page.isClosed() && page.url().startsWith(origin)) {
+                // Dialogs and sheets fade in and out, and a half-faded element fails the
+                // contrast check, so check the page once finite animations have ended.
+                await page.evaluate(async () => {
+                    await Promise.all(
+                        document
+                            .getAnimations()
+                            .filter(
+                                (animation) =>
+                                    animation.effect?.getTiming().iterations !==
+                                    Infinity,
+                            )
+                            .map((animation) =>
+                                animation.finished.catch(() => undefined),
+                            ),
+                    );
+                    await new Promise((resolve) =>
+                        requestAnimationFrame(resolve),
+                    );
+                });
                 const { violations } = await new AxeBuilder({ page }).analyze();
                 for (const violation of violations) {
                     if (
                         violation.impact === "serious" ||
                         violation.impact === "critical"
                     ) {
+                        const targets = violation.nodes
+                            .slice(0, 5)
+                            .map((node) => node.target.join(" "))
+                            .join(", ");
                         problems.push(
-                            `Accessibility: ${violation.id} (${violation.help})`,
+                            `Accessibility: ${violation.id} (${violation.help}) at ${targets}`,
                         );
                     }
                 }

@@ -8,6 +8,7 @@
     import { Button } from "#lib/components/ui/button/index.js";
     import * as Card from "#lib/components/ui/card/index.js";
     import { useStudio } from "#lib/state/context.ts";
+    import CodeBlock from "./code-block.svelte";
 
     interface Props {
         title: string;
@@ -61,7 +62,6 @@
         </Card.Action>
     </Card.Header>
     <Card.Content>
-        <pre
-            class="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">{code}</pre>
+        <CodeBlock {code} />
     </Card.Content>
 </Card.Root>

@@ -8,6 +8,7 @@
     import * as Collapsible from "#lib/components/ui/collapsible/index.js";
     import { json } from "#lib/format/index.ts";
     import { cn } from "#lib/utils.js";
+    import CodeBlock from "./code-block.svelte";
 
     interface Props {
         value: unknown;
@@ -32,9 +33,6 @@
         {title}
     </Collapsible.Trigger>
     <Collapsible.Content>
-        <pre
-            class="mt-2 max-h-96 overflow-auto rounded-md bg-muted p-3 font-mono text-xs">{json(
-                value,
-            )}</pre>
+        <CodeBlock class="mt-2 max-h-96" code={json(value)} />
     </Collapsible.Content>
 </Collapsible.Root>
