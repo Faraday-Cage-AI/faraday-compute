@@ -184,6 +184,7 @@ class InferenceService:
         application=None,
         request=None,
         alias=None,
+        admission_check=None,
     ):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -220,6 +221,8 @@ class InferenceService:
                     "This model already has its allowed requests in flight. Check recent requests.",
                     code="endpoint_busy",
                 )
+            if admission_check:
+                admission_check()
             budget = self.budgets.reserve(db, endpoint.name, request_id)
             if application:
                 self.credentials.consume(db, application, request, request_id, budget)
@@ -341,6 +344,7 @@ class InferenceService:
         parent=None,
         application=None,
         expected_alias_digest=None,
+        admission_check=None,
     ) -> dict:
         if request.stream:
             raise InferenceError(422, "Use the streaming response path for this request")
@@ -350,7 +354,9 @@ class InferenceService:
             request = self.credentials.prepare(application, request)
         try:
             with self.recovery.guard(request_id):
-                return self._complete_guarded(request, request_id, parent, application, alias)
+                return self._complete_guarded(
+                    request, request_id, parent, application, alias, admission_check
+                )
         except RunnerActive:
             raise InferenceError(
                 409, "This request still has an active local runner. Wait and refresh.", request_id
@@ -362,12 +368,14 @@ class InferenceService:
                 request_id,
             ) from None
 
-    def _complete_guarded(self, request, request_id, parent, application=None, alias=None):
-        endpoint, complete = self._prepare(request, request_id, application, alias)
+    def _complete_guarded(
+        self, request, request_id, parent, application=None, alias=None, admission_check=None
+    ):
+        endpoint, complete = self._prepare(request, request_id, application, alias, admission_check)
         with self.traces.capture(endpoint, request, request_id, parent=parent) as trace:
             return self._dispatch(endpoint, request, request_id, complete, trace)
 
-    def _prepare(self, request, request_id, application=None, alias=None):
+    def _prepare(self, request, request_id, application=None, alias=None, admission_check=None):
         try:
             preview = self.preview(request)
             endpoint = InferenceEndpoint.model_validate(preview["endpoint"]["config"])
@@ -391,6 +399,7 @@ class InferenceService:
                 application=application,
                 request=request,
                 alias=alias,
+                admission_check=admission_check,
             )
         except InferenceError as error:
             # This invocation did not acquire a new reservation. An existing ID

@@ -6,12 +6,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from .aws_inference import access_plan as aws_access_plan
 from .inference import InferenceService
 from .inference_aliases import AliasCreate, AliasPromote, AliasRollback, AliasState
 from .inference_budget import BudgetBinding, BudgetState, InferenceBudget, ReconcileCharge
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceSetup
+from .inference_queue import InferenceQueue
 from .inference_recovery import UnknownOutcomeReview
 from .inference_setups import SetupCreate, SetupReview, SetupUpdate
 from .inference_stream import InferenceStreamResponse
@@ -79,8 +81,9 @@ class InferenceBodyLimit:
         return await self.app(scope, limited_receive, send)
 
 
-def inference_router(service: InferenceService) -> APIRouter:
+def inference_router(service: InferenceService, draining) -> APIRouter:
     router = APIRouter(prefix="/v1", tags=["Inference"])
+    queue = InferenceQueue(draining)
 
     def setup_call(fn, *args, **kwargs):
         try:
@@ -294,12 +297,20 @@ def inference_router(service: InferenceService) -> APIRouter:
             ],
         },
     )
-    def complete(
+    async def complete(
         body: ChatRequest,
         request: Request,
         response: Response,
         idempotency_key: Annotated[UUID | None, Header()] = None,
         x_faraday_alias_digest: Annotated[str | None, Header(pattern=r"^[a-f0-9]{64}$")] = None,
+        x_faraday_queue_seconds: Annotated[
+            int,
+            Header(
+                ge=0,
+                le=15,
+                description="Maximum wait for a free slot before non-streaming inference.",
+            ),
+        ] = 0,
     ):
         application = (
             request.state.principal.get("credential_id")
@@ -307,8 +318,11 @@ def inference_router(service: InferenceService) -> APIRouter:
             else None
         )
         if body.stream:
+            if x_faraday_queue_seconds:
+                raise HTTPException(422, "Waiting for a slot requires stream=false.")
             return InferenceStreamResponse(
-                service.streams.start(
+                await run_in_threadpool(
+                    service.streams.start,
                     body,
                     str(idempotency_key) if idempotency_key else None,
                     parent=TraceContext.from_headers(request.headers),
@@ -316,9 +330,12 @@ def inference_router(service: InferenceService) -> APIRouter:
                     expected_alias_digest=x_faraday_alias_digest,
                 )
             )
-        result = service.complete(
+        result = await queue.complete(
+            service,
+            request,
             body,
             str(idempotency_key) if idempotency_key else None,
+            x_faraday_queue_seconds,
             parent=TraceContext.from_headers(request.headers),
             application=application,
             expected_alias_digest=x_faraday_alias_digest,

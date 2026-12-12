@@ -81,11 +81,14 @@ function inferenceBlocked(endpoint) {
   if (!endpoint.budget) return "Set up a budget before sending a request.";
   if (!endpoint.budget.enabled)
     return "This budget is paused. Review charges before resuming.";
-  if (!endpoint.budget.can_dispatch)
+  const budget = endpoint.budget;
+  const canWait = !state.inference.stream && budget.pending >= budget.config?.max_concurrency &&
+    Number(budget.available_usd) >= Number(budget.config?.reserve_per_request_usd);
+  if (!budget.can_dispatch && !canWait)
     return "Budget unavailable. Review held funds and shared requests in flight.";
   if (!endpoint.requests_remaining)
     return "Request allowance reached. Review usage with the operator.";
-  if (endpoint.pending >= endpoint.config.limits.max_concurrency)
+  if (state.inference.stream && endpoint.pending >= endpoint.config.limits.max_concurrency)
     return "A request is still in flight. Refresh to check its status.";
   if (
     endpoint.config.aws &&
@@ -246,9 +249,10 @@ async function sendInference(event) {
       raw: chat.stream,
       signal: chat.controller.signal,
       headers: { "Idempotency-Key": chat.requestId,
+        ...(!chat.stream ? {"X-Faraday-Queue-Seconds": "15"} : {}),
         ...(endpoint.alias ? {"X-Faraday-Alias-Digest": endpoint.alias.digest} : {}) },
       timeoutMs:
-        (endpoint.config.limits.timeout_seconds +
+        (endpoint.config.limits.timeout_seconds + (chat.stream ? 0 : 15) +
           (endpoint.config.aws ? 65 : 5)) *
         1000,
       body: JSON.stringify({ model: chat.model, messages, stream: chat.stream,
@@ -278,7 +282,9 @@ async function sendInference(event) {
     chat.error = chat.stopRequested
       ? "Stream stopped. The provider may still finish or charge for this request. Check its outcome before another attempt."
       : error.message;
-    if (chat.stopRequested || !error.status || error.status >= 500) {
+    if (error.notAdmitted) {
+      chat.requestId = "";
+    } else if (chat.stopRequested || !error.status || error.status >= 500) {
       chat.interrupted = {requestId: chat.requestId, prompt: content,
         content: chat.partial?.content || "", reviewed: false};
     }

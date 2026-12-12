@@ -171,6 +171,7 @@ async function apiRequest(path, options = {}) {
     );
     error.fields = Array.isArray(detail) ? detail : [];
     error.requestId = body.request_id;
+    error.notAdmitted = response.headers?.get?.("X-Faraday-Request-Accepted") === "false";
     error.comparisonAdmission = body.comparison_admission;
     error.status = response.status;
     error.retryableRead = (!options.method || options.method === "GET") &&

@@ -77,6 +77,7 @@ const $=selector=>selector==='#inference-stream-text'?output:selector==='.chat-s
 const api=async(path,opts)=>{
  if(path==='/v1/chat/completions'){
   calls++;options=opts;const id=opts.headers['Idempotency-Key'];
+  assert.equal(opts.headers['X-Faraday-Queue-Seconds'],undefined);
   const body=new ReadableStream({start(c){streamController=c;
    opts.signal.addEventListener('abort',()=>c.error(new Error('aborted')));
     c.enqueue(new TextEncoder().encode(encode(chunk(id,{content:'<img onerror=bad>partial'}))));}});
@@ -141,6 +142,8 @@ const render=()=>renders.push({text:state.inference.messages.at(-1)?.content,
 const api=async(path,options)=>{
  if(path==='/v1/chat/completions') {
    writes++;
+   assert.equal(options.headers['X-Faraday-Queue-Seconds'],'15');
+   assert.equal(options.timeoutMs,22000);
    return {choices:[{message:{role:'assistant',content:'Completed answer'}}],
     faraday:{id:options.headers['Idempotency-Key'],status:'completed'}};
  }
@@ -151,6 +154,11 @@ function finish(batch,remaining=4) {
   [{...endpoint,requests_remaining:remaining}]:r.path.endsWith('/aliases')?{items:[]}:[]);
 }
 (async()=>{
+ const busy={...endpoint,pending:1,budget:{enabled:true,can_dispatch:false,
+   config:{max_concurrency:1,reserve_per_request_usd:'0.01'},available_usd:'0.01',pending:1}};
+ assert.ok(!inferenceBlocked(busy));
+ busy.budget.available_usd='0.00';
+ assert.match(inferenceBlocked(busy),/Budget/);
  const sent=sendInference({preventDefault(){}});
  await new Promise(setImmediate);
  assert.equal(reads.length,3);
