@@ -40,6 +40,9 @@ class ManagedRuns:
                 raise Conflict("Managed model is not serving")
         except (Conflict, KeyError, OSError, ValueError):
             raise InferenceError(403, "This managed model is no longer available") from None
+        backend = self.controller.backend
+        if getattr(backend, "uses_iam", False) and not backend.guard_current(identifier):
+            raise InferenceError(503, "Checking automatic shutdown. Retry shortly.")
 
     def source(self, request, db=None):
         source = self.drafts._source(

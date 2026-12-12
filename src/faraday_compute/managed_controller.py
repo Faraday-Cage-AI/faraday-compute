@@ -15,7 +15,7 @@ from .inference_models import InferenceEndpoint
 from .managed_backend import KubernetesBackend, LocalQualification
 from .managed_files import read_file, write_once
 from .managed_store import TERMINAL
-from .managed_wait import ProviderWait
+from .managed_wait import ProviderWait, ShutdownGuardLost
 from .source_data import encode, sha
 from .store import Conflict
 from .trained_serving import ServingLimits, validate_token
@@ -284,6 +284,10 @@ class ManagedController:
                         != "running"
                     ):
                         self.stopping(identifier, "Serving worker is unavailable")
+                    elif getattr(self.backend, "uses_iam", False):
+                        self.backend.verify_serving_guard(run)
+        except ShutdownGuardLost:
+            self.stopping(identifier, "The automatic shutdown schedule is missing or changed")
         except ProviderWait:
             # Read uncertainty is retried within the original phase deadline.
             # Dispatch retries require an explicit, durable rejection receipt.
@@ -299,6 +303,19 @@ class ManagedController:
                 endpoint = run["result"].get("endpoint", {}).get("model")
                 if endpoint:
                     db.execute("UPDATE inference_endpoints SET enabled=0 WHERE name=?", (endpoint,))
+                if run["stop_requested"] and run["phase"] not in TERMINAL | {
+                    "stopping",
+                    "attention",
+                }:
+                    # A stop can commit while a provider read or evaluation is in flight.
+                    # Reconcile its recorded operations without publishing or retrying.
+                    self.journal.save(
+                        db,
+                        run,
+                        phase="stopping",
+                        result={"reason": "Stopped by request", "final_phase": "stopped"},
+                    )
+                    return
                 if run["phase"] not in TERMINAL | {"attention"}:
                     target = "stopping" if run["phase"] == "queued" else "attention"
                     response = getattr(error, "response", {})
@@ -450,6 +467,8 @@ class ManagedController:
         return "FARADAY_MANAGED_" + identifier.upper()
 
     def evaluate_and_publish(self, run):
+        if getattr(self.backend, "uses_iam", False):
+            self.backend.verify_serving_guard(run)
         identifier = run["id"]
         dataset, digest = self.runs.files.held_out(run)
         name = "evaluation"
@@ -504,6 +523,7 @@ class ManagedController:
             self.stopping(identifier, "Held-out evaluation did not pass", "evaluation_failed")
             return
         if getattr(self.backend, "uses_iam", False):
+            self.backend.verify_serving_guard(run, force=True)
             endpoint = self.backend.endpoint(run)
         else:
             endpoint = self.http_endpoint(run)
