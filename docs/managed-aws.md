@@ -12,6 +12,84 @@ The [12 December cloud proof](managed-cloud-proof-2026-12-12.md) records one rea
 managed SFT run through evaluated API/Studio inference and automatic shutdown,
 with remaining reliability and method qualifications identified separately.
 
+## Train through the API
+
+Choose **Training → New training run** in Studio or use an authenticated
+HTTP client. Both routes use the same JSON. **Check run & view API request**
+validates the form and shows the exact submission. **Copy JSON** keeps the run ID.
+Changing a field clears the preview. Submit through either Studio or the API.
+
+| Training objective | Method | Data in the prepared dataset |
+| --- | --- | --- |
+| Learn from example answers | `sft` | `train.sft.jsonl` with prompt and completion |
+| Learn from preferences | `dpo` | `train.dpo.jsonl` with prompt, chosen and rejected |
+
+Both train a LoRA adapter. Set `lora_rank` from 1 to 128 (default 16).
+DPO uses offline pairs, which can be synthetic or human-reviewed when policy
+allows. Reward-model training and GRPO have separate input and provenance
+requirements. Only use methods listed for the chosen model.
+
+The example assumes an authenticated `httpx.Client` called `client` with its base
+URL set to the workspace origin. Use a workspace identity with training access.
+An inference-only key cannot start training. A synthetic workspace can use
+`POST /v1/data/demo`. For approved exports, see [company data](company-data.md)
+and use `POST /v1/data/imports` followed by `POST /v1/data/datasets`.
+
+```python
+def checked(response):
+    response.raise_for_status()
+    return response.json()
+
+
+catalog = checked(client.get("/v1/managed-runs/catalog"))
+print(catalog["training_options"], catalog["compute_allowance"])
+dataset = checked(client.post("/v1/data/demo"))["dataset"]["id"]
+preview = checked(
+    client.post(
+        "/v1/managed-runs/prepare",
+        json={
+            "name": "inventory-v1",
+            "dataset": dataset,
+            "method": "sft",
+            "lora_rank": 16,
+            "metric": "json_match",
+            "max_steps": 64,
+            "serving_requests": 5,
+        },
+    )
+)
+print(preview["training_file"], preview["counts"])
+print(preview["compute_hold_usd"], preview["inference_hold_usd"])
+submission = preview["request"]
+```
+
+For DPO change `method` to `"dpo"` and supply a dataset with preference pairs.
+Specify `model` when multiple models support a method. The short form caps each
+stage at 900 seconds or the workspace maximum, whichever is lower. The default
+evaluation is exact match. To change advanced settings, edit the full submission
+and send it back to `/prepare` to check it. A preview reserves nothing. Admission
+rechecks the data, model, permissions, limits and remaining funds.
+
+Save the complete submission before dispatch. The following call starts
+billable work when compute is enabled. If the connection drops, replay the same
+body with the same ID.
+
+```python
+run = checked(client.post("/v1/managed-runs", json=submission))
+path = "/v1/managed-runs/" + run["id"]
+print(checked(client.get(path))["phase"])
+```
+
+| Action | API |
+| --- | --- |
+| Poll phase and evaluation | `GET /v1/managed-runs/{id}` |
+| Inspect training steps and transitions | `GET /v1/managed-runs/{id}/metrics` and `/events` |
+| Inspect the export | `GET /v1/managed-runs/{id}/artifact` |
+| Download an approved file | `GET /v1/managed-runs/{id}/files/adapter/{filename}` or `/files/merged/{filename}` |
+| Send a prompt once the phase is `serving` | `POST /v1/chat/completions` with `progress.endpoint.model` and a fresh idempotency key |
+| Retrieve a request receipt | `GET /v1/inference/requests/{request_id}` |
+| End the run early | `POST /v1/managed-runs/{id}/stop` |
+
 ## Serve a saved model
 
 Open **Models**, choose a stopped model with a passing evaluation, then select

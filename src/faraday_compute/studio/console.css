@@ -148,6 +148,11 @@ footer { padding: 14px 24px; }
 .managed-allowance span { font-weight: 400; }
 .managed-allowance strong { margin-left: 4px; color: var(--text); font-weight: 600; }
 .managed-form-summary .managed-allowance { margin-top: 12px; padding-bottom: 0; }
+.managed-api-preview { grid-column: 1 / -1; min-width: 0; border-top: 1px solid var(--border); padding-top: 12px; }
+.managed-api-preview small { display: block; color: var(--muted); line-height: 1.6; }
+.managed-api-preview code { display: block; margin: 12px 0 6px; font-size: 12px; }
+.managed-api-preview pre { max-height: 220px; overflow: auto; margin-bottom: 0; white-space: pre; }
+.managed-api-preview [hidden] { display: none; }
 .managed-setup details[open] { flex-basis: 100%; }
 .quickstart-options { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .quickstart-connection { margin: 12px 0; font-size: 12px; }

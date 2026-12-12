@@ -11,7 +11,12 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
-from .managed_models import ManagedDraftRunCreate, ManagedRunCreate, ServeSavedModel
+from .managed_models import (
+    ManagedDraftRunCreate,
+    ManagedRunCreate,
+    ManagedRunOptions,
+    ServeSavedModel,
+)
 from .managed_serving import SavedServing
 from .model_snapshot import plain_path
 
@@ -34,6 +39,11 @@ def managed_router(runs):
     @router.get("/catalog")
     def catalog():
         return call(runs.catalog)
+
+    @router.post("/prepare")
+    def prepare(body: ManagedRunOptions | ManagedRunCreate):
+        """Check a compact LoRA recipe or a complete run. No reservation or GPU allocation."""
+        return call(runs.prepare, body)
 
     @router.get("")
     def listing():

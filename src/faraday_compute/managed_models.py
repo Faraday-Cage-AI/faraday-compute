@@ -50,6 +50,20 @@ class ManagedRecipe(StrictModel):
         return self
 
 
+class ManagedRunOptions(StrictModel):
+    """Short form for a no-spend LoRA preview. The server resolves the model and allowances."""
+
+    id: UUID = Field(default_factory=uuid4)
+    name: Slug
+    dataset: Digest
+    method: Literal["sft", "dpo"]
+    model: Name | None = None
+    lora_rank: int = Field(default=16, strict=True, ge=1, le=128)
+    max_steps: int = Field(default=64, strict=True, ge=1, le=10000)
+    metric: Literal["exact_match", "contains", "json_match"] = "exact_match"
+    serving_requests: int = Field(default=5, strict=True, ge=1, le=9900)
+
+
 class ServeSavedModel(StrictModel):
     id: UUID
     quote_sha256: Digest

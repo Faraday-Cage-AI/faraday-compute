@@ -53,6 +53,67 @@ const record=(phase='training',revision=1)=>({id:'a'.repeat(32),revision,phase,
     assert result.returncode == 0, result.stderr
 
 
+def test_training_objective_selects_compatible_models_and_keeps_custom_rate():
+    run(r"""
+const c=state.managed.catalog={models:[
+ {name:'first',kind:'causal-lm',methods:['sft']},
+ {name:'pair',kind:'causal-lm',methods:['dpo']},
+ {name:'score',kind:'reward-model',methods:['reward']}],
+ compute_rate:{hourly_usd:'1.515',run_overhead_usd:'0.1',cleanup_seconds:1800}};
+assert.deepEqual(managedObjectives(c),['sft','dpo']);
+assert.deepEqual(compatibleModels(c,'dpo'),['pair']);
+const inputs={}, item=name=>inputs[name]||={value:'',dataset:{},closest:()=>({})};
+const form=$('#action-form');form.dataset.managedRun='true';form.elements={namedItem:item};
+item('recipe.method').value='sft';item('recipe.learning_rate').value='0.0002';
+item('training_timeout_seconds').value='900';item('serving_seconds').value='900';
+updateManagedRunFields();
+assert.equal(item('model').value,'first');
+item('recipe.method').value='dpo';updateManagedRunFields();
+assert.equal(item('model').value,'pair');
+assert.equal(Number(item('recipe.learning_rate').value),0.00005);
+item('recipe.learning_rate').value='0.0001';item('recipe.method').value='sft';
+updateManagedRunFields();
+assert.equal(item('model').value,'first');
+assert.equal(item('recipe.learning_rate').value,'0.0001');
+assert.equal(item('feedback_origin').disabled,true);
+""")
+
+
+def test_preview_copies_the_same_request_and_invalidates_on_change():
+    run(r"""
+(async()=>{
+ const values={name:'adapter',source:'b'.repeat(64),model:'tiny','recipe.method':'sft',
+   training_timeout_seconds:900,serving_seconds:900,serving_requests:5,
+   'recipe.lora_rank':16,max_training_usd:'2',max_serving_usd:'1'};
+ let dialog=$('#action-dialog'),form=$('#action-form'),events={},copied=[];
+ dialog.open=true;dialog.addEventListener=(name,f)=>events[name]=f;
+ form.addEventListener=(name,f)=>events[name]=f;form.reportValidity=()=>true;
+ let preview={parentElement:{}},info={};
+ document.createElement=()=>({isConnected:true,querySelector:k=>k==='pre'?preview:info});
+ $('#action-fields').append=()=>{};
+ for(const id of ['check-run','copy-run']) $('#'+id).addEventListener=(_,f)=>events[id]=f;
+ const nav={clipboard:{writeText:async v=>copied.push(v)}};
+ Object.defineProperty(globalThis,'navigator',{value:nav,configurable:true});
+ globalThis.parseFields=()=>values;
+ globalThis.notify=()=>{};
+ responder=async (path,options)=>({request:JSON.parse(options.body),training_file:'train.sft.jsonl',
+    compute_hold_usd:'3',inference_hold_usd:'0.05',reserved:false});
+ addManagedPreview([], 'same-id', state.epoch);
+ await events['check-run']();
+ assert.equal(writes.length,1);assert.equal(writes[0].path,'/v1/managed-runs/prepare');
+ assert.equal(writes[0].options.body,JSON.stringify(managedRunRequest(values,'same-id')));
+ assert.equal($('#copy-run').hidden,false);await events['copy-run']();
+ assert.deepEqual(JSON.parse(copied[0]),JSON.parse(writes[0].options.body));
+ values['recipe.lora_rank']=8;events.input();
+ assert.equal($('#copy-run').hidden,true);assert.equal(preview.textContent,'');
+ let resolve;responder=()=>new Promise(r=>resolve=r);
+ const wait=events['check-run']();events.change();resolve({request:{id:'same-id'},reserved:false});
+ await wait;assert.equal(preview.textContent,'');assert.equal(copied.length,1);
+ assert.ok(writes.every(w=>w.path.endsWith('/prepare')));
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+
+
 def test_compute_and_request_headroom_render_even_when_exhausted():
     run(r"""
 const catalog={available:true, execution:'aws-sagemaker', synthetic_only:true,
