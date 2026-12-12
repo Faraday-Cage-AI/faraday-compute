@@ -4,10 +4,22 @@ Final workflow comparisons support [frozen evaluation criteria](workflow-evaluat
 Open an environment's Evaluation rules, prepare a final test and set its criteria before running.
 
 Studio is the operator console bundled with the Python package. It uses the same plan, data and
-review stores as the CLI. No frontend build service, external fonts or analytics are required.
-Local script, stylesheet and logo URLs include content hashes computed when the operator starts.
-Upgrades therefore load new assets even if a gateway or browser cached the previous version.
-Restart the operator after changing bundled assets; the HTML keeps revalidation headers.
+review stores as the CLI. Its source is a SvelteKit app in `packages/studio`. Wheels and the
+operator image include the built files, so the runtime needs no frontend build service, external
+fonts or analytics. In a source checkout, run `make setup` once and `make studio` (Node.js 22.17+).
+Until Studio is built, `/studio/` answers 503 with "Studio is not built. Run `make studio`.", the
+API and CLI keep working, and `faraday serve` and `faraday studio` log a warning.
+
+Built file names carry content hashes. Files under `/studio/_app/immutable/` are cached for a year.
+The page, `_app/version.json` and the logo are revalidated on every load, so an upgrade takes effect
+even if a gateway or browser cached the previous version. The Content Security Policy allows
+Studio's startup script by its hash, which the operator reads from the build when it starts.
+Restart the operator after rebuilding Studio.
+
+Each page has its own address: `/studio/` (Overview), `/studio/training`, `/studio/models`,
+`/studio/inference`, `/studio/data`, `/studio/traces`, `/studio/environments`, `/studio/evals`,
+`/studio/reviews`, `/studio/deployment` and `/studio/developer`. Older links such as
+`/studio/#training` open the matching page; an unknown page name opens Overview.
 
 ```bash
 export FARADAY_API_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"

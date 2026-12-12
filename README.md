@@ -165,6 +165,8 @@ The included Compose setup binds only to loopback; remote access needs a private
 
 With the same operator token configured, run `uv run faraday studio` and open
 [Faraday Studio](http://127.0.0.1:8080/studio/). Connect using your instance's token.
+In a source checkout, build Studio first with `make studio` (run `make setup` once; Node.js 22.17+).
+Wheels and the operator image already include it.
 The console imports ERP data, builds datasets, creates training/evaluation/serving plans, reviews
 corrections, manages lesson-set versions, and exports artifacts. Plan details include manifests,
 audit events, live status and results. Approval and cluster submission are separate actions.
