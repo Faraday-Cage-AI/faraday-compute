@@ -131,6 +131,8 @@ def serving_contracts(backend, run, deadline):
         limits["enable_thinking"] = aws.enable_thinking
     if (width := aws.evaluation_width(run)) > 1:
         limits["evaluation_batch_size"] = width
+    if (width := aws.inference_width(run)) > 1:
+        limits["inference_batch_size"] = width
     model = {
         "ModelName": name,
         "ExecutionRoleArn": aws.execution_role_arn,

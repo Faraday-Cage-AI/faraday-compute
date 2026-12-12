@@ -157,6 +157,7 @@ def evaluate(
         return [json.loads(raw)]
 
     failures = (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError)
+    measurements = {}
     evaluation_started = time.perf_counter()
     for offset in range(0, len(cases), batch_size):
         group = cases[offset : offset + batch_size]
@@ -176,6 +177,17 @@ def evaluate(
             try:
                 if not isinstance(result, dict):
                     raise ValueError("Expected a completion response")
+                worker = result.get("worker_metrics")
+                if completion is not None and isinstance(worker, dict):
+                    # Retain only bounded numeric measurements from the managed worker.
+                    for key, bound in (
+                        ("runtime_load_ms", 86_400_000),
+                        ("weights_load_ms", 86_400_000),
+                        ("peak_allocated_bytes", 2**40),
+                    ):
+                        value = worker.get(key)
+                        if type(value) is int and 0 < value <= bound:
+                            measurements[key] = max(measurements.get(key, 0), value)
                 usage = result.get("usage")
                 if usage is None:
                     usage = {}
@@ -201,6 +213,7 @@ def evaluate(
     score = passed / len(cases)
     return {
         "schema_version": 1,
+        **({"worker_metrics": measurements} if measurements else {}),
         **(
             {
                 "batch_size": batch_size,

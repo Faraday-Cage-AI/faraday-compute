@@ -152,17 +152,38 @@ function managedRunMessage(r) {
     stopping: "Waiting for worker cleanup.",
   })[r.phase] || "Check the recorded activity.";
 }
+function managedPerformance(p) {
+  const worker = p.evaluation?.worker_metrics;
+  const entries = [];
+  for (const [label, value] of [
+    ["AWS endpoint startup", p.endpoint_startup_ms],
+    ["Worker initialization", worker?.runtime_load_ms],
+    ["Loading model files", worker?.weights_load_ms],
+  ]) {
+    if (Number.isSafeInteger(value) && value > 0) entries.push([label, (value / 1000).toFixed(2) + " s"]);
+  }
+  if (Number.isSafeInteger(worker?.peak_allocated_bytes) && worker.peak_allocated_bytes > 0) {
+    entries.push(["Peak PyTorch GPU memory", (worker.peak_allocated_bytes / 2 ** 30).toFixed(2) + " GiB"]);
+  }
+  if (p.endpoint?.max_concurrency > 1) entries.push(["Concurrent request limit", esc(p.endpoint.max_concurrency)]);
+  if (!entries.length) return "";
+  return '<section class="managed-evaluation"><h3>Serving performance</h3>' + kv(entries) +
+    (p.endpoint_startup_ms && worker?.runtime_load_ms ? '<small>Endpoint startup includes worker initialization and model loading.</small>' : "") +
+    '</section>';
+}
 function managedProgressHTML(r) {
   const p = r.progress, ev = p.evaluation, t = p.training;
   const isServing = r.phase === "serving" && !r.stop_requested;
   const canServe = !r.serving_from && r.phase === "stopped" && ev?.gate_passed &&
     p.artifact?.kind === "causal-lm" && state.managed.catalog?.available && state.managed.catalog.execution === "aws-sagemaker";
   const session = canServe && state.managed.items.find(x => x.serving_from === r.id && managedActive(x));
+  const warm = session && session.phase === "serving" && !session.stop_requested && session.progress.lease_expires_at * 1000 > Date.now();
   return `<div class="managed-status">${managedBadge(r)}<span class="hint">${esc(timestamp(r.updated_at))}</span></div><p>${esc(managedRunMessage(r))}</p>` +
     (p.reason ? `<p class="alert-box">${esc(p.reason)}</p>` : "") +
-    `<div class="managed-stages">${[["Training", r.serving_from ? "Reused" : t ? `${t.steps} steps` : Number.isInteger(p.training_metrics?.steps) ? `${p.training_metrics.steps} steps reported` : "Awaiting result", !!t || !!r.serving_from], ["Weights", p.artifact ? "Verified" : r.serving_from ? "Checking" : "Awaiting export", !!p.artifact], ["Evaluation", ev ? `${ev.passed} / ${ev.total} passed` : r.request.recipe.method === "reward" ? "Not a chat model" : "Awaiting result", !!ev?.gate_passed], ["Inference", isServing ? "Serving" : "Not serving", isServing]].map(([label, value, done]) => `<div class="${done ? "complete" : ""}"><small>${label}</small><strong>${esc(value)}</strong></div>`).join("")}</div>` +
-    `<div class="button-row">${session ? button("View session", "managed-open", `data-id="${esc(session.id)}"`, "primary") : canServe ? button("Serve again", "managed-serve", `data-id="${r.id}"`, "primary") : ""}${isServing ? button("Try model", "managed-inference", `data-id="${r.id}"`, "primary") : ""}${p.artifact ? button("Model files", "managed-files", `data-id="${r.id}"`) : ""}${button("Activity", "managed-events", `data-id="${r.id}"`)}${managedActive(r) ? button(r.stop_requested ? "Stopping…" : "Stop run", "managed-stop", `data-id="${r.id}" ${r.stop_requested ? "disabled" : ""}`, "text-button") : ""}</div>` +
+    `<div class="managed-stages">${[["Training", r.serving_from ? "Reused" : t ? `${t.steps} steps` : Number.isInteger(p.training_metrics?.steps) ? `${p.training_metrics.steps} steps reported` : "Awaiting result", !!t || !!r.serving_from], ["Weights", p.artifact ? "Verified" : r.serving_from ? "Checking" : "Awaiting export", !!p.artifact], ["Evaluation", ev ? `${ev.passed} / ${ev.total} passed` : r.request.recipe.method === "reward" ? "Not a chat model" : "Awaiting result", !!ev?.gate_passed], ["Inference", isServing || warm ? "Serving" : "Not serving", isServing || warm]].map(([label, value, done]) => `<div class="${done ? "complete" : ""}"><small>${label}</small><strong>${esc(value)}</strong></div>`).join("")}</div>` +
+    `<div class="button-row">${warm ? button("Try model", "managed-inference", `data-id="${esc(session.id)}"`, "primary") : ""}${session ? button("View session", "managed-open", `data-id="${esc(session.id)}"`, warm ? "" : "primary") : canServe ? button("Serve again", "managed-serve", `data-id="${r.id}"`, "primary") : ""}${isServing ? button("Try model", "managed-inference", `data-id="${r.id}"`, "primary") : ""}${p.artifact ? button("Model files", "managed-files", `data-id="${r.id}"`) : ""}${button("Activity", "managed-events", `data-id="${r.id}"`)}${managedActive(r) ? button(r.stop_requested ? "Stopping…" : "Stop run", "managed-stop", `data-id="${r.id}" ${r.stop_requested ? "disabled" : ""}`, "text-button") : ""}</div>` +
     (ev ? `<section class="managed-evaluation"><h3>Evaluation</h3>${kv([["Score", `${(ev.score * 100).toFixed(1)}%`], ["Required", `${(ev.min_score * 100).toFixed(1)}%`], ["Metric", esc(labelStatus(ev.metric))], ["Cases / errors", `${esc(ev.total)} / ${esc(ev.errors)}`], ...(ev.batch_size ? [["Evaluation batches", `${esc(ev.batches)} · up to ${esc(ev.batch_size)} cases each`], ["Evaluation time", `${(Number(ev.evaluation_elapsed_ms) / 1000).toFixed(2)} s`]] : [])])}</section>` : "") +
+    managedPerformance(p) +
     (t ? `<p class="hint">${esc(t.steps)} optimizer steps · Loss ${Number(t.training_loss).toPrecision(4)}${t.learning_kind ? ` · ${esc(labelStatus(t.learning_kind))}` : ""}</p>` : "") +
     (isServing && p.lease_expires_at ? `<p class="hint">Serving ends ${esc(timestamp(p.lease_expires_at * 1000))}. Request allowance: ${esc(r.request.serving_requests)}.</p>` : "");
 }

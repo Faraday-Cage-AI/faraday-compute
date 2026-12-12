@@ -124,7 +124,7 @@ validated by `managed_sagemaker_models.SageMakerCompute`:
   single run into one signed invocation. It defaults to 1. Pin a serving image
   built with batch support before enabling it in a new profile. Start with 4
   and compare scores, token totals, peak GPU memory and elapsed evaluation time
-  against the same model and dataset at 1. Interactive chat stays single-request.
+  against the same model and dataset at 1.
   The operator limits batches to 32 prompts and reduces the width until the
   padded input and output bounds fit 8,192 tokens, falling back to single
   requests for longer contexts. The worker counts each prompt against its
@@ -132,6 +132,35 @@ validated by `managed_sagemaker_models.SageMakerCompute`:
   and model. Stop takes effect between invocations. An incomplete batch fails
   the gate without a retry. The report counts the full wait for each case
   in a batch. Use wall time across the whole evaluation to measure throughput.
+- Optional `compute.aws.inference_batch_size` controls simultaneous chat calls on
+  one SageMaker worker. The default is 1. A value of 4 enables up to four pending
+  calls. The operator caps this at eight, the session request count and 8,192
+  padded tokens across the batch. The inference budget and each application key
+  can impose a lower concurrency limit. Use a new profile with a compatible pinned
+  worker image. Existing profiles keep their single-request behavior.
+
+Clients keep using `POST /v1/chat/completions` with a distinct idempotency key
+for each prompt. The gateway reserves each request independently. The worker
+waits up to 15 ms to combine calls with the same output limit on the same model.
+Each caller receives only its own response and token counts. Queue time counts
+toward the generation deadline. When the session reaches its request limit,
+automatic shutdown waits for pending calls to settle. The separate AWS lease
+deadline still applies. An uncertain generation is never replayed automatically.
+
+To use an already running model, read `GET /v1/trained-models/{training_run_id}`.
+When `serving.available` is true, use `serving.model` for chat. Studio's **Try
+model** action opens that session without starting another GPU or extending
+the lease. If a session is still loading, check `serving_session` for the ID to
+watch in Training.
+
+For new deployments Studio shows measured AWS endpoint startup when the
+provider supplies both timestamps. This includes worker initialization, which
+includes tokenizer and model loading. Do not add those durations. The worker
+verifies the local artifact while initializing the installed runtime and checks
+the files again after loading. Peak GPU memory covers PyTorch allocations on the
+worker through evaluation. Driver and other non-PyTorch memory are excluded.
+These optional metrics need no additional AWS permissions. Omitted metrics
+mean no measurement was available.
 
 The API's workload role must use automatically renewed container, instance or web
 identity credentials. Personal SSO and static keys are rejected for provisioning.

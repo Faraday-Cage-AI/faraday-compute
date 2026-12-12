@@ -472,6 +472,9 @@ def evaluating(aws_managed, monkeypatch, pass_gate=True):
     runs.controller.tick(run["id"])
     endpoint_key = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
     cloud.objects[endpoint_key]["EndpointStatus"] = "InService"
+    cloud.objects[endpoint_key]["LastModifiedTime"] = cloud.objects[endpoint_key][
+        "CreationTime"
+    ] + timedelta(milliseconds=217518)
 
     # The deployment digest is already exercised against real AWS response
     # structures in test_sagemaker_inference. This test never sends model requests.
@@ -488,6 +491,7 @@ def evaluating(aws_managed, monkeypatch, pass_gate=True):
     monkeypatch.setattr(aws_inference, "AwsConnection", Connection)
     runs.controller.tick(run["id"])
     assert runs.get(run["id"])["phase"] == "evaluating"
+    assert runs.get(run["id"])["progress"]["endpoint_startup_ms"] == 217518
     path, _ = runs.files.held_out(runs.journal.get(run["id"]))
     cases = {v["input"]: v["expected"] for v in map(json.loads, path.read_text().splitlines())}
 
@@ -531,7 +535,18 @@ def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(
 
     def batch(client, endpoint, bodies):
         sizes.append(len(bodies))
-        return [mock(body) for body in bodies]
+        return [
+            {
+                **mock(body),
+                "worker_metrics": {
+                    "runtime_load_ms": 5000,
+                    "weights_load_ms": True,
+                    "peak_allocated_bytes": 1024 + index,
+                    "private": "discard this",
+                },
+            }
+            for index, body in enumerate(bodies)
+        ]
 
     def single(client, endpoint, messages):
         from faraday_compute.portability import Completion
@@ -554,6 +569,10 @@ def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(
     n = result["total"]
     assert 1 < max(sizes) <= width and sum(sizes) == n
     assert result["batch_size"] == width and result["passed"] == n
+    assert result["worker_metrics"] == {
+        "runtime_load_ms": 5000,
+        "peak_allocated_bytes": 1024 + max(sizes) - 1,
+    }
     assert result["tokens"] == {"prompt": n * 10, "completion": n * 3}
     assert not runs.inference.requests()
 
@@ -1036,3 +1055,80 @@ def test_serving_quote_pins_cost_model_and_budget(stopped_model):
     with pytest.raises(Conflict, match="Compute budget"):
         service.submit(parent, body, "operator")
     assert not cloud.calls
+
+
+def test_concurrent_iam_calls_keep_separate_holds_and_drain_before_auto_stop(
+    aws_managed, monkeypatch
+):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from faraday_compute import inference
+    from faraday_compute.portability import Completion
+
+    runs, backend, cloud, request = aws_managed
+    aws = backend.aws
+    assert "inference_batch_size" not in runs.profile.model_dump(mode="json")["compute"]["aws"]
+    aws.inference_batch_size = 8
+    bounded = request.model_copy(update={"serving_requests": 3})
+    run, key = evaluating((runs, backend, cloud, bounded), monkeypatch)
+    identifier = run["id"]
+    runs.controller.tick(identifier)
+    model = runs.get(identifier)["progress"]["endpoint"]["model"]
+    settings = runs.inference.endpoint(model)["config"]["limits"]
+    assert settings["max_concurrency"] == 3
+    contract = next(item for name, item in cloud.calls if name == "create_model")
+    env = contract["PrimaryContainer"]["Environment"]
+    limits = json.loads(env["FARADAY_SERVING_LIMITS"])
+    assert limits["inference_batch_size"] == 3 and "evaluation_batch_size" not in limits
+    assert (
+        aws.inference_width(
+            {
+                "request": {
+                    "serving_requests": 8,
+                    "recipe": {"max_length": 8192},
+                    "evaluation": {"max_tokens": 1},
+                }
+            }
+        )
+        == 1
+    )
+    reached = threading.Barrier(4)
+    finish = threading.Event()
+
+    def invoke(target, messages):
+        reached.wait(timeout=8)
+        assert finish.wait(8)
+        text = messages[0]["content"]
+        return Completion(text, prompt_tokens=len(text), completion_tokens=1, usage_reported=True)
+
+    def send(prompt):
+        return runs.inference.complete(
+            ChatRequest(model=model, messages=[{"role": "user", "content": prompt}])
+        )
+
+    monkeypatch.setattr(inference, "AwsCompleter", lambda _: invoke)
+    prompts = ["a", "bb", "ccc"]
+    with ThreadPoolExecutor(3) as pool:
+        calls = [pool.submit(send, msg) for msg in prompts]
+        try:
+            reached.wait(timeout=8)
+            assert runs.inference.endpoint(model)["pending"] == 3
+            assert len(runs.inference.requests()) == 3
+            with pytest.raises(InferenceError) as denied:
+                send("overflow")
+            assert denied.value.status == 429 and denied.value.before_reservation
+            runs.controller.tick(identifier)
+            assert runs.get(identifier)["phase"] == "serving"
+            assert cloud.objects[key]["EndpointStatus"] == "InService"
+        finally:
+            finish.set()
+        replies = [call.result(timeout=8) for call in calls]
+    assert len({r["id"] for r in replies}) == 3
+    assert [r["choices"][0]["message"]["content"] for r in replies] == prompts
+    assert [r["usage"]["prompt_tokens"] for r in replies] == [1, 2, 3]
+    assert runs.inference.budgets.get("managed-inference")["held_usd"] == "0.030000"
+    assert all(r["status"] == "completed" for r in runs.inference.requests())
+    runs.controller.tick(identifier)
+    assert runs.get(identifier)["phase"] == "stopping"
+    assert not runs.inference.endpoint(model)["enabled"]

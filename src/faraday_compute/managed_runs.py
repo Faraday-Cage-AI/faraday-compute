@@ -145,6 +145,7 @@ class ManagedRuns:
                         "reason",
                         "lease_expires_at",
                         "provider_status",
+                        "endpoint_startup_ms",
                     )
                     if k in result
                 }
