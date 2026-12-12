@@ -8,6 +8,9 @@ roles, image digests, storage paths and GPU placement stay in the operator profi
 This backend is opt-in. Install and qualify it on the target account before making
 managed compute available. The isolated serving receipt in
 [sagemaker-worker.md](sagemaker-worker.md) does not qualify this complete lifecycle.
+The [12 December cloud proof](managed-cloud-proof-2026-12-12.md) records one real
+managed SFT run through evaluated API/Studio inference and automatic shutdown,
+with remaining reliability and method qualifications identified separately.
 
 ## What one run does
 
