@@ -3,7 +3,8 @@
 Train a LoRA adapter from examples (SFT) or preference pairs (DPO), test it on held-out
 cases and call a passing model through the inference API. Start in **Studio → Training**
 or use the [Python example](docs/managed-aws.md#run-the-python-example). A preview shows
-the dataset split and budget holds before submission.
+the dataset split and budget holds before submission. For RLHF, [train a reward model
+and use it with GRPO](docs/managed-aws.md#train-from-feedback).
 
 Managed training and hosting use AWS SageMaker on a configured workspace. The
 [synthetic pilot](docs/managed-cloud-proof-2026-12-12.md) verified SFT, evaluation,

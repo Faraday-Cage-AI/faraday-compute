@@ -598,3 +598,22 @@ const values=["309.46 s","15.47","3.31 s","1.50 GiB","Concurrent request limit: 
 for (const expected of values) assert.ok(perf.includes(expected),perf);
 assert.doesNotMatch(perf,/private/);
 """)
+
+
+def test_policy_picker_filters_dataset_and_model_and_reward_skips_serving():
+    run(r"""
+const catalog={reward_models:[
+  {name:"reward-123",run_id:"123",label:"score",feedback_origin:"synthetic",
+   dataset:"abc",models:["small"]}]};
+assert.equal(managedRewards(catalog,"abc","large").length,0);
+assert.equal(managedRewards(catalog,"xyz","small").length,0);
+assert.deepEqual(managedRewards(catalog,"abc","small"),
+  [{value:"reward-123",label:"score · synthetic · 123"}]);
+const values={name:"score",source:"abc",model:"small","recipe.method":"reward",
+  max_training_usd:"1",max_serving_usd:"10",feedback_origin:"synthetic",feedback_ref:"pair-1"};
+const body=managedRunRequest(values,"id");
+assert.equal(body.max_serving_usd,"0");
+assert.equal(body.feedback_ref,"pair-1");
+assert.equal(managedLearningRate("grpo"),0.000005);
+assert.ok(!("reward_model" in body));
+""")

@@ -1296,3 +1296,97 @@ def test_concurrent_iam_calls_keep_separate_holds_and_drain_before_auto_stop(
     runs.controller.tick(identifier)
     assert runs.get(identifier)["phase"] == "stopping"
     assert not runs.inference.endpoint(model)["enabled"]
+
+
+def test_reward_then_grpo_uses_only_the_same_reviewed_source(aws_managed):
+    from faraday_compute.managed_models import ManagedRunCreate, ManagedRunOptions
+    from faraday_compute.reward_artifact import write_manifest
+
+    runs, _, cloud, request = aws_managed
+    preferences = dict(
+        name="preferences",
+        dataset=request.source.id,
+        method="reward",
+        feedback_origin="synthetic",
+        feedback_ref="synthetic-fixture",
+    )
+    assert {m["method"] for m in runs.catalog()["training_options"]} == {
+        "sft",
+        "dpo",
+        "reward",
+        "grpo",
+    }
+    with pytest.raises(ValueError, match="feedback origin"):
+        ManagedRunOptions.model_validate(preferences | {"feedback_ref": " "})
+    with pytest.raises(Conflict, match="human feedback"):
+        runs.prepare(ManagedRunOptions.model_validate(preferences | {"feedback_origin": "human"}))
+    preview = runs.prepare(ManagedRunOptions.model_validate(preferences))
+    assert preview["training_file"] == "train.dpo.jsonl"
+    assert (
+        Decimal(preview["inference_hold_usd"])
+        == Decimal(preview["request"]["max_serving_usd"])
+        == 0
+    )
+    assert Decimal(preview["compute_hold_usd"]) == Decimal(preview["request"]["max_training_usd"])
+    assert not cloud.calls and not runs.list()["items"]
+    rid = runs.submit(ManagedRunCreate.model_validate(preview["request"]), "test")["id"]
+    policy = dict(
+        name="policy", method="grpo", dataset=request.source.id, reward_model="reward-" + rid
+    )
+    with pytest.raises(Conflict, match="completed reward model"):
+        runs.prepare(ManagedRunOptions.model_validate(policy))
+    with pytest.raises(ValueError, match="verified reward model"):
+        ManagedRunOptions.model_validate(policy | {"reward_model": None})
+    with pytest.raises(ValueError, match="provenance"):
+        ManagedRunOptions.model_validate(policy | {"feedback_origin": "human"})
+    assert not runs.catalog()["reward_models"]
+    for _ in range(2):
+        runs.controller.tick(rid)
+    parent = runs.journal.get(rid)
+    assert parent["phase"] == "training"
+    root = runs.files.folder(rid)
+    merged = root / "output" / "merged"
+    merged.mkdir()
+    for name in ("config.json", "tokenizer_config.json", "tokenizer.json", "model.safetensors"):
+        (merged / name).write_text("synthetic reward model")
+    data = parent["source"]["sha256"]
+    digest = write_manifest(merged, data, "synthetic", "synthetic-fixture")
+    model = inspect_model(merged)["sha256"]
+    with runs.store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        current = runs.journal.save(db, parent, phase="verifying")
+        runs.journal.save(
+            db,
+            current,
+            phase="artifact_ready",
+            result={
+                "cleanup_complete": True,
+                "artifact": {"kind": "reward-model", "model_sha256": model},
+                "training": {
+                    "feedback_origin": "synthetic",
+                    "feedback_ref": "synthetic-fixture",
+                    "reward_model_sha256": digest,
+                },
+            },
+        )
+    (choice,) = runs.catalog()["reward_models"]
+    assert choice["name"] == policy["reward_model"] and choice["feedback_origin"] == "synthetic"
+    assert choice["models"] == ["tiny"] and choice["dataset"] == request.source.id
+    check = runs.prepare(ManagedRunOptions.model_validate(policy))
+    assert check["training_file"] == "train.rl.jsonl" and not cloud.calls
+    cfg = ManagedRunCreate.model_validate(check["request"])
+    current = runs.submit(cfg, "test")
+    assert runs.submit(cfg, "test") == current
+    for _ in range(3):
+        runs.controller.tick(current["id"])
+    job = next(body for name, body in cloud.calls if name == "create_training_job")
+    reward = next(c for c in job["InputDataConfig"] if c["ChannelName"] == "reward")
+    assert reward["DataSource"]["S3DataSource"]["S3Uri"].endswith("/models/" + model + "/")
+    assert any(k.endswith("/reward-manifest.json") for k in cloud.data)
+    assert not any("test.eval" in key for key in cloud.data)
+    config = json.loads((runs.files.folder(current["id"]) / "control/training.json").read_text())
+    assert config["reward_model_sha256"] == digest
+    assert config["reward_model_path"] == "/opt/ml/input/data/reward"
+    (merged / "config.json").write_text("changed")
+    with pytest.raises(ValueError, match="mismatch"):
+        runs.files.stage(runs.journal.get(current["id"]))

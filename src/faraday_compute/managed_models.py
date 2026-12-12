@@ -56,12 +56,33 @@ class ManagedRunOptions(StrictModel):
     id: UUID = Field(default_factory=uuid4)
     name: Slug
     dataset: Digest
-    method: Literal["sft", "dpo"]
+    method: Literal["sft", "dpo", "reward", "grpo"]
+    reward_model: Name | None = None
+    feedback_origin: Literal["human", "synthetic"] | None = None
+    feedback_ref: str | None = Field(default=None, min_length=1, max_length=1000)
     model: Name | None = None
     lora_rank: int = Field(default=16, strict=True, ge=1, le=128)
     max_steps: int = Field(default=64, strict=True, ge=1, le=10000)
     metric: Literal["exact_match", "contains", "json_match"] = "exact_match"
     serving_requests: int = Field(default=5, strict=True, ge=1, le=9900)
+
+    @model_validator(mode="after")
+    def provenance(self):
+        check_feedback(self.method, self.reward_model, self.feedback_origin, self.feedback_ref)
+        return self
+
+
+def check_feedback(method, reward, origin, reference):
+    if method == "grpo":
+        if not reward:
+            raise ValueError("Choose a verified reward model for reward-based RL")
+    elif reward is not None:
+        raise ValueError("Reward models are inputs to reward-based RL only")
+    if method == "reward":
+        if not origin or not reference or not reference.strip():
+            raise ValueError("Reward training requires feedback origin and review evidence")
+    elif origin is not None or reference is not None:
+        raise ValueError("Feedback provenance is read from the verified reward model")
 
 
 class ServeSavedModel(StrictModel):
@@ -90,16 +111,9 @@ class ManagedRunCreate(StrictModel):
 
     @model_validator(mode="after")
     def feedback(self):
-        if self.recipe.method == "grpo":
-            if not self.reward_model:
-                raise ValueError("Choose a verified reward model for reward-based RL")
-        elif self.reward_model is not None:
-            raise ValueError("Reward models are inputs to reward-based RL only")
-        if self.recipe.method == "reward":
-            if not self.feedback_origin or not self.feedback_ref or not self.feedback_ref.strip():
-                raise ValueError("Reward training requires feedback origin and review evidence")
-        elif self.feedback_origin is not None or self.feedback_ref is not None:
-            raise ValueError("Feedback provenance is read from the verified reward model")
+        check_feedback(
+            self.recipe.method, self.reward_model, self.feedback_origin, self.feedback_ref
+        )
         if self.evaluation.max_tokens > self.recipe.max_length:
             raise ValueError("Evaluation output must fit the model sequence length")
         if self.serving_requests + self.evaluation.max_samples > 10000:

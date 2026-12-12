@@ -6,7 +6,7 @@ function newManagedState() {
   return {catalog: null, items: [], tab: "runs", filter: "all", model: "", checkedAt: null, pending: null, error: ""};
 }
 const managedMethods = {sft: "SFT · examples", dpo: "DPO · preferences",
-  reward: "Reward model", grpo: "Reward-based RL · GRPO"};
+  reward: "RLHF 1 · Train reward model", grpo: "RLHF 2 · Train policy (GRPO)"};
 const managedTerminal = new Set(["stopped", "failed", "evaluation_failed", "artifact_ready"]);
 let managedPoll = null, managedOpening = 0;
 
@@ -158,7 +158,7 @@ function managedRunMessage(r) {
     verifying: "Verifying the exported model and adapter.", candidate: "Starting the model privately for evaluation.",
     evaluating: "Testing held-out examples before enabling inference.", serving: "Evaluation passed. Your model is accepting requests.",
     evaluation_failed: "The model missed the quality threshold. Weights are available; inference was not enabled.",
-    artifact_ready: "Reward-model weights are ready. An operator can register them for reward-based RL.",
+    artifact_ready: "Reward model saved. Choose GRPO with the same dataset and base model to train a policy.",
     stopped: "Workers stopped. Saved weights and results remain available while source permissions allow access.",
     failed: "The run could not finish. Review its activity before starting another run.",
     attention: "An operator needs to reconcile this run. Check its activity or stop it.",

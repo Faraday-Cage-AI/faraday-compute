@@ -74,10 +74,8 @@ class SageMakerStorage:
         channels = {"control": f"{prefix}/control/", "data": f"{prefix}/data/"}
         channels["model"] = f"{self.aws.prefix}/{run['tenant']}/models/{run['model']['sha256']}/"
         if run["request"].get("reward_model"):
-            reward = next(
-                m for m in self.runs.profile.models if m.name == run["request"]["reward_model"]
-            )
-            channels["reward"] = f"{self.aws.prefix}/{run['tenant']}/models/{reward.sha256}/"
+            _, reward = self.runs.files.reward_input(run)
+            channels["reward"] = f"{self.aws.prefix}/{run['tenant']}/models/{reward['sha256']}/"
         return channels
 
     def inputs(self, run):
@@ -103,14 +101,10 @@ class SageMakerStorage:
         add(
             folder / "inputs/train.jsonl", channels["data"] + "train.jsonl", run["source"]["sha256"]
         )
-        models = [(run["model"], "model")]
+        models = [(self.runs.files.model_folder(run["model"]), run["model"], "model")]
         if "reward" in channels:
-            reward = next(
-                m for m in self.runs.profile.models if m.name == run["request"]["reward_model"]
-            )
-            models.append((reward.model_dump(), "reward"))
-        for model, channel in models:
-            root = self.runs.files.model_folder(model)
+            models.append((*self.runs.files.reward_input(run), "reward"))
+        for root, model, channel in models:
             snapshot = inspect_model(root, model["sha256"])
             for name, item in snapshot["files"].items():
                 add(root / name, channels[channel] + name, item["sha256"])
