@@ -89,6 +89,9 @@ for(const name of ['check','call','status']) {
  require('node:child_process').execFileSync('/bin/sh',['-n'],{input:code[name]});
 }
 assert.match(code.call,/Idempotency-Key/);assert.match(code.status,/REQUEST_ID/);
+assert.ok(code.call.includes("X-Faraday-Queue-Seconds: 15"));
+assert.ok(code.python.includes('"X-Faraday-Queue-Seconds": "15"'));
+assert.ok(!code.check.includes("X-Faraday-Queue") && !code.status.includes("X-Faraday-Queue"));
 assert.ok(!code.call.includes('CF_ACCESS_CLIENT_SECRET'));
 endpoint.config.limits={max_output_tokens:3};
 assert.equal(JSON.parse(inferenceApplicationCode(record).body).max_tokens,3);

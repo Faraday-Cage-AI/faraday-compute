@@ -140,9 +140,11 @@ validated by `managed_sagemaker_models.SageMakerCompute`:
   worker image. Existing profiles keep their single-request behavior.
 
 Clients keep using `POST /v1/chat/completions` with a distinct idempotency key
-for each prompt. The gateway reserves each request independently. The worker
-waits up to 15 ms to combine calls with the same output limit on the same model.
-Each caller receives only its own response and token counts. Queue time counts
+for each prompt. The gateway reserves each request independently. Clients can
+[wait for a free slot](inference-access.md#share-a-running-model) before reservation.
+With batching enabled the worker waits up to 50 ms to combine calls with the
+same output limit on the same model. A full batch starts immediately.
+Each caller receives only its own response and token counts. Worker wait time counts
 toward the generation deadline. When the session reaches its request limit,
 automatic shutdown waits for pending calls to settle. The separate AWS lease
 deadline still applies. An uncertain generation is never replayed automatically.

@@ -21,7 +21,9 @@ class _Ticket:
 class InferenceBatcher:
     """The oldest waiter drives one generation. Each caller owns exactly one row."""
 
-    window_seconds = 0.015
+    # Separate gateway reservations can stagger callers in the same burst.
+    # Start as soon as the batch fills. Single-request profiles bypass this.
+    window_seconds = 0.050
 
     def __init__(self, width):
         if not 2 <= width <= 8:
