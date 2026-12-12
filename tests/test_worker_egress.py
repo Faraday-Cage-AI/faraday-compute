@@ -70,6 +70,9 @@ def test_kernel_blocks_outbound_and_descendants_but_serves_inbound():
         client.connect(unix_address)
     unix_fd = unix_control.detach()
     expected_uid = 10000 if os.geteuid() == 0 else os.geteuid()
+    # CI's checkout is private to its runner account. Execute the actual Python
+    # binary from /, not a venv symlink through that directory after dropping UID.
+    child_python = os.path.realpath(sys.executable)
     pid = os.fork()
     if pid == 0:
         try:
@@ -129,7 +132,8 @@ def test_kernel_blocks_outbound_and_descendants_but_serves_inbound():
             assert not failures
             child = subprocess.run(
                 [
-                    sys.executable,
+                    child_python,
+                    "-I",
                     "-c",
                     "import errno,socket\n"
                     "try: socket.create_connection(('169.254.170.2',80),timeout=1)\n"
@@ -137,6 +141,7 @@ def test_kernel_blocks_outbound_and_descendants_but_serves_inbound():
                     "else: raise AssertionError('Child escaped the socket restriction')",
                 ],
                 capture_output=True,
+                cwd="/",
                 timeout=5,
             )
             assert child.returncode == 0, child.stderr.decode(errors="replace")
