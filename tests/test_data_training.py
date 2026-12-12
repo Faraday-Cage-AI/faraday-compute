@@ -108,6 +108,8 @@ def test_real_trl_training_on_tiny_local_model(
         "batch_size": 1,
         "gradient_accumulation_steps": 1,
     }
+    if chat_template:
+        config["enable_thinking"] = False
     if method == "reward":
         config.update(feedback_origin="synthetic", feedback_ref="local randomized CPU smoke test")
     config = authorize(config)

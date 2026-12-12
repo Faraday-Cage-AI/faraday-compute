@@ -237,7 +237,9 @@ def train(config: dict) -> dict:
 
             # Tokenize prompt and target separately. Joining their strings can turn
             # "result" + "good" into one token and train on the wrong answer.
-            rows = supervised_rows(tokenizer, rows, config["max_length"])
+            rows = supervised_rows(
+                tokenizer, rows, config["max_length"], config.get("enable_thinking")
+            )
         args = SFTConfig(**common, completion_only_loss=True, packing=False)
         trainer = SFTTrainer(
             model=model,
