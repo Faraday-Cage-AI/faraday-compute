@@ -1,3 +1,5 @@
+import type { AuditEvent } from "#lib/components/studio/event-list.svelte";
+
 /** The workload a plan describes. */
 export type PlanKind = "model" | "training" | "evaluation";
 
@@ -67,4 +69,47 @@ export interface Plan {
     status: PlanStatus;
     provenance?: PlanProvenance | null;
     source_eligibility?: SourceEligibility | null;
+}
+
+/** What `GET /v1/plans/{id}/status` observed on the cluster. */
+export interface PlanObservation {
+    phase: string;
+    observed_at?: string | null;
+    plan_status?: string;
+    [key: string]: unknown;
+}
+
+/** An evaluation plan's results from `GET /v1/plans/{id}/results`. */
+export interface PlanResults {
+    gate_passed: boolean;
+    score: number;
+    total: number;
+    errors: number;
+    [key: string]: unknown;
+}
+
+/** `GET /v1/plans/{id}/events`, oldest first. */
+export type PlanEvents = AuditEvent[];
+
+/** A volume a training job mounts, from the training inputs description. */
+export interface TrainingInputVolume {
+    role: string;
+    pvc: string;
+    path: string;
+}
+
+/** `GET /v1/plans/{id}/training-inputs`: how to stage a training plan's inputs locally. */
+export interface TrainingInputs {
+    plan_id: string;
+    plan_digest: string;
+    filename: string;
+    source: {
+        counts: { train: number; [key: string]: number };
+        evidence_kind?: string;
+        [key: string]: unknown;
+    };
+    training_bytes?: number;
+    model_sha256: string | null;
+    volumes: TrainingInputVolume[];
+    [key: string]: unknown;
 }
