@@ -1,19 +1,23 @@
 # Faraday Compute
 
-**Post-train your models. Evaluate them. Run them through one API.**
+Train a LoRA adapter from examples (SFT) or preference pairs (DPO), test it on held-out
+cases and call a passing model through the inference API. Start in **Studio → Training**
+or use the [Python example](docs/managed-aws.md#run-the-python-example). A preview shows
+the dataset split and budget holds before submission.
 
-Faraday Compute is an open foundation for API-driven post-training and inference. The product target is
-simple: send approved training data, train and evaluate a model, then use a managed inference endpoint.
-Managed hosting is the default product path. Data preparation, system integrations and customer-VPC
-deployment are optional paid services. [Product contract and current limits](docs/product-contract.md) ·
+Managed training and hosting use AWS SageMaker on a configured workspace. The
+[synthetic pilot](docs/managed-cloud-proof-2026-12-12.md) verified SFT, evaluation,
+inference and shutdown. The pilot accepts synthetic data only. Each workspace lists
+its enabled methods and limits at `GET /v1/managed-runs/catalog`. Data preparation,
+system integrations and customer-VPC deployment are optional services.
+
+[Product contract and current limits](docs/product-contract.md) ·
 [Delivery priorities](docs/platform-plan.md) · [Model quality and cost](docs/model-decisions.md) ·
 [Saved models and downloads](docs/model-inventory.md) · [Workflow cost plans](docs/workflow-costs.md) ·
 [Compare with a baseline](docs/paired-workflow-comparisons.md) ·
 [Benchmark frontier models on tasks](docs/frontier-task-benchmarks.md).
 
-Its existing learning workflow is:
-
-**Expert correction → reviewed, scoped lesson → independent evals → portable capability.**
+## Capture corrections
 
 Capture corrections with their source and applicability, compare the same task with and without
 lessons across model endpoints, and export the knowledge and a standalone runtime. The runtime
@@ -24,9 +28,8 @@ The underlying stack provides SFT, preference tuning and reward-based RLHF throu
 LoRA, vLLM serving plans and compatible inference routing. The [Harbor adapter](docs/harbor.md)
 checks workflow scaffolding and runs model-driven comparisons through the existing API. The operator
 image includes and enables its pinned runtime. Request limits, budget holds and trace permissions
-stay in Faraday. AWS is the first compute target. The current operator API calls
-explicitly registered destinations; the complete Faraday-managed training-to-hosting path is not live.
-Apache 2.0.
+stay in Faraday. The operator routes requests to registered destinations, including managed
+endpoints that pass evaluation. [Apache 2.0](LICENSE).
 
 **Status: working developer foundation.** The bundled quoting demo uses deterministic fixtures;
 its scores demonstrate plumbing, not model quality or generalization. Local tests cover HTTP
