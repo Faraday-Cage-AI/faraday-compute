@@ -34,6 +34,7 @@ class ServingLimits(StrictModel):
     max_output_tokens: int = Field(default=256, strict=True, ge=1, le=8192)
     generation_timeout_seconds: int = Field(default=30, strict=True, ge=1, le=120)
     enable_thinking: bool | None = None
+    evaluation_batch_size: int = Field(default=1, strict=True, ge=1, le=32)
 
 
 class ServingRequest(ChatRequest):
@@ -137,28 +138,71 @@ class TrainedModel:
         return self.tokenizer(messages[0]["content"], return_tensors="pt")
 
     def complete(self, request: ServingRequest):
+        return self._generate([request])[0]
+
+    def evaluate_batch(self, requests: list[ServingRequest]):
+        if not 2 <= len(requests) <= self.limits.evaluation_batch_size:
+            raise HTTPException(422, "Batch exceeds the evaluation limit")
+        return self._generate(requests)
+
+    def _combine(self, inputs, lengths, pad_id):
+        if len(inputs) == 1:
+            return inputs[0]
+        width = max(lengths)
+        keys = set(inputs[0])
+        if (
+            pad_id is None
+            or not {"input_ids", "attention_mask"} <= keys
+            or keys - {"input_ids", "attention_mask", "token_type_ids"}
+            or any(set(row) != keys for row in inputs)
+        ):
+            raise HTTPException(422, "This tokenizer cannot batch text requests")
+        # Decoder-only models generate from the last position. Mask all left padding
+        # without changing the tokenizer's global padding configuration.
+        return {
+            key: self.torch.cat(
+                [
+                    self.torch.nn.functional.pad(
+                        row[key], (width - n, 0), value=pad_id if key == "input_ids" else 0
+                    )
+                    for row, n in zip(inputs, lengths, strict=True)
+                ]
+            )
+            for key in keys
+        }
+
+    def _generate(self, requests):
         self._available()
-        if request.model != self.limits.model:
+        if any(r.model != self.limits.model for r in requests):
             raise HTTPException(404, "Model not found")
-        maximum = request.max_tokens or self.limits.max_output_tokens
-        if maximum > self.limits.max_output_tokens:
-            raise HTTPException(422, "Requested output exceeds the candidate token limit")
+        maxima = {r.max_tokens or self.limits.max_output_tokens for r in requests}
+        if len(maxima) != 1 or max(maxima) > self.limits.max_output_tokens:
+            raise HTTPException(422, "Use one output length within the candidate token limit")
+        maximum = maxima.pop()
         if not self.lock.acquire(blocking=False):
             raise HTTPException(429, "Candidate is busy", headers={"Retry-After": "1"})
         try:
             self._available()
-            if self.used >= self.limits.max_requests:
+            if self.used + len(requests) > self.limits.max_requests:
                 raise HTTPException(429, "Candidate request allowance exhausted")
-            inputs = self._inputs(request)
-            prompt_tokens = inputs["input_ids"].shape[-1]
+            rows = [self._inputs(request) for request in requests]
+            lengths = [row["input_ids"].shape[-1] for row in rows]
+            width = max(lengths)
             if (
-                prompt_tokens < 1
-                or prompt_tokens > self.limits.max_input_tokens
-                or prompt_tokens + maximum > self.context_limit
+                min(lengths) < 1
+                or width > self.limits.max_input_tokens
+                or width + maximum > self.context_limit
+                or (len(rows) > 1 and len(rows) * (width + maximum) > 8192)
             ):
                 raise HTTPException(422, "Prompt and output do not fit; shorten the request")
+            pad = self.tokenizer.pad_token_id
+            if pad is None:
+                pad = self.tokenizer.eos_token_id
+            inputs = self._combine(rows, lengths, pad)
             inputs = {key: value.to(self.model.device) for key, value in inputs.items()}
-            self.used += 1  # A failed or disconnected generation consumes its allowance.
+            self._available()
+            # A failed or disconnected generation consumes one allowance per prompt.
+            self.used += len(rows)
             deadline = min(
                 self.lease_deadline, time.monotonic() + self.limits.generation_timeout_seconds
             )
@@ -168,36 +212,44 @@ class TrainedModel:
                     max_new_tokens=maximum,
                     do_sample=False,
                     max_time=max(0.001, deadline - time.monotonic()),
-                    pad_token_id=self.tokenizer.pad_token_id
-                    if self.tokenizer.pad_token_id is not None
-                    else self.tokenizer.eos_token_id,
-                )[0, prompt_tokens:]
+                    pad_token_id=pad,
+                )[:, width:].tolist()
+            responses = [
+                self._response(tokens, prompt)
+                for tokens, prompt in zip(generated, lengths, strict=True)
+            ]
             if time.monotonic() >= deadline or time.time() >= self.limits.expires_at:
                 raise HTTPException(504, "Candidate generation deadline reached")
-            answer = self.tokenizer.decode(generated, skip_special_tokens=True)
-            eos = self.model.generation_config.eos_token_id
-            eos = eos if isinstance(eos, list) else [eos]
-            stop = bool(len(generated)) and int(generated[-1]) in eos
-            return {
-                "id": "chatcmpl-" + uuid4().hex,
-                "object": "chat.completion",
-                "created": int(time.time()),
-                "model": self.limits.model,
-                "choices": [
-                    {
-                        "index": 0,
-                        "message": {"role": "assistant", "content": answer},
-                        "finish_reason": "stop" if stop else "length",
-                    }
-                ],
-                "usage": {
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": len(generated),
-                    "total_tokens": prompt_tokens + len(generated),
-                },
-            }
+            return responses
         finally:
             self.lock.release()
+
+    def _response(self, generated, prompt_tokens):
+        eos = self.model.generation_config.eos_token_id
+        eos = eos if isinstance(eos, list) else [eos]
+        # Include the first stop token in usage. Exclude all subsequent padding,
+        # including when the tokenizer uses the EOS id for padding.
+        end = next((i + 1 for i, token in enumerate(generated) if token in eos), None)
+        tokens = generated[:end]
+        answer = self.tokenizer.decode(tokens, skip_special_tokens=True)
+        return {
+            "id": "chatcmpl-" + uuid4().hex,
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": self.limits.model,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": answer},
+                    "finish_reason": "stop" if end is not None else "length",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": len(tokens),
+                "total_tokens": prompt_tokens + len(tokens),
+            },
+        }
 
 
 def validate_token(token: str):

@@ -1,3 +1,4 @@
+import io
 import json
 import urllib.error
 from datetime import UTC, datetime, timedelta
@@ -85,6 +86,67 @@ def reviewed(hosted):
     return endpoint(result["model_access"]["deployment_sha256"])
 
 
+@pytest.mark.parametrize(
+    "change",
+    ["none", "reorder", "wrong-model", "partial", "duplicate", "oversize", "usage", "missing"],
+)
+def test_signed_batch_pins_one_deployment_and_matches_each_reply(hosted, monkeypatch, change):
+    from faraday_compute.aws_inference import AwsCompleter, AwsFailure
+    from faraday_compute.evaluator import MAX_RESPONSE_BYTES
+    from faraday_compute.portability import CompletionSettings
+
+    config = reviewed(hosted)
+    client = AwsCompleter(CompletionSettings((config,), 12, 30))
+    bodies = [{"messages": [{"role": "user", "content": s}]} for s in ("red", "green")]
+    sent = []
+
+    def invoke(request):
+        sent.append(request)
+        assert request.full_url == config.base_url + "/invocations"
+        assert request.get_header("Authorization").startswith("AWS4-HMAC-SHA256")
+        rows = json.loads(request.data)["cases"]
+        assert len({r["id"] for r in rows}) == 2
+        assert [r["request"]["messages"] for r in rows] == [b["messages"] for b in bodies]
+        assert all(r["request"]["max_tokens"] == 12 for r in rows)
+        replies = [
+            {
+                "id": r["id"],
+                "response": {
+                    "model": config.model,
+                    "ordinal": i,
+                    "usage": {"prompt_tokens": 7, "completion_tokens": 2, "total_tokens": 9},
+                },
+            }
+            for i, r in enumerate(rows)
+        ]
+        if change == "usage":
+            replies[0]["response"]["usage"]["total_tokens"] = 10
+        if change == "missing":
+            del replies[0]["response"]["usage"]
+        if change == "reorder":
+            replies.reverse()
+        if change == "wrong-model":
+            replies[1]["response"]["model"] = "other"
+        if change == "partial":
+            replies.pop()
+        if change == "duplicate":
+            replies[0] = replies[1]
+        if change == "oversize":
+            return io.BytesIO(b"X" * (MAX_RESPONSE_BYTES + 1))
+        return io.BytesIO(json.dumps({"results": replies}).encode())
+
+    monkeypatch.setattr(client, "open_request", invoke)
+    if change == "none":
+        assert [r["ordinal"] for r in client.evaluate_batch(config, bodies)] == [0, 1]
+    else:
+        with pytest.raises(ValueError):
+            client.evaluate_batch(config, bodies)
+    hosted.sagemaker["describe_model"]["EnableNetworkIsolation"] = False
+    with pytest.raises(AwsFailure):
+        client.evaluate_batch(config, bodies)
+    assert len(sent) == 1
+
+
 def test_offline_configuration_and_narrow_access_plan(hosted, settings):
     service = InferenceService(settings)
     config = endpoint(private=True)
@@ -103,6 +165,55 @@ def test_offline_configuration_and_narrow_access_plan(hosted, settings):
     ]
     assert not hosted.calls and not hosted.http and not hosted.profiles
     assert service.requests() == []
+
+
+def test_warm_sdk_keeps_identity_and_deployment_checks_per_request(hosted, settings):
+    from botocore.credentials import Credentials
+
+    config = reviewed(hosted)
+    hosted.calls.clear()
+    hosted.clients.clear()
+    hosted.loaders.clear()
+    service = InferenceService(settings)
+    try:
+        service.register(config)
+        service.complete(chat())
+        hosted.credentials = Credentials("ASIASECOND", "test-only", "rotated")
+        hosted.sagemaker["describe_model"]["EnableNetworkIsolation"] = False
+        with pytest.raises(InferenceError):
+            service.complete(chat())
+        assert len(hosted.http) == 1
+        assert len(hosted.loaders) == 2 and hosted.loaders[0] is hosted.loaders[1]
+        assert [kw["aws_access_key_id"] for svc, kw in hosted.clients if svc == "sts"] == [
+            "ASIAFIRST",
+            "ASIASECOND",
+        ]
+        for op in (
+            "get_caller_identity",
+            "describe_endpoint",
+            "describe_endpoint_config",
+            "describe_model",
+        ):
+            assert sum(name == op for _, name, _ in hosted.calls) == 2
+    finally:
+        service.close()
+
+
+def test_custom_data_path_uses_session_loader(hosted):
+    hosted.data_path = "/custom/sdk/definitions"
+    reviewed(hosted)
+    assert not hosted.loaders
+
+
+def test_sdk_model_cache_is_bounded_and_worker_local():
+    from faraday_compute.aws_inference import _sdk_models
+
+    first = _sdk_models(1, 1)
+    assert _sdk_models(1, 1) is first
+    assert _sdk_models(2, 1) is not first and _sdk_models(1, 2) is not first
+    for i in range(8):
+        _sdk_models(2, i)
+    assert _sdk_models.cache_info().currsize <= 4
 
 
 def test_review_without_prompt_then_authenticated_api_dispatch(hosted, settings):

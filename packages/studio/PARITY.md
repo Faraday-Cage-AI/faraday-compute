@@ -215,6 +215,7 @@ differences.
 | `test_studio_managed_runs::test_bound_form_shows_reviewed_choices_and_no_infrastructure_or_retyping_fields` | | pending |
 | `test_studio_managed_runs::test_draft_model_choices_support_native_methods_and_preserve_unavailable_selections` | | pending |
 | `test_studio_managed_runs::test_draft_model_refresh_preserves_edits_and_is_safe_when_offline_or_superseded` | | pending |
+| `test_studio_managed_runs::test_serve_again_uses_only_the_latest_quote_and_preserves_interrupted_submission` (added on `main` in `6bdf5aa`) | | pending |
 | `test_studio_model_inventory::test_server_search_paginates_and_late_replies_cannot_replace_current_query` | Partly: pagination in `src/lib/features/models/inventory.test.ts`; query changes land with Models | pending |
 | `test_studio_model_inventory::test_failed_reads_keep_snapshot_and_never_claim_an_empty_or_complete_inventory` | Partly: data layer in `src/lib/features/models/inventory.test.ts`; wording lands with Models | pending |
 | `test_studio_model_inventory::test_model_details_escape_content_and_inference_rechecks_availability_without_sending` | | pending |
@@ -264,4 +265,6 @@ Each must be ported with its tests before merge.
 
 | Commit | Summary | Ported in | Status |
 | --- | --- | --- | --- |
-| — | None yet. Last checked against `origin/main` at `091b93f` on 12 Dec 2026 | | |
+| `6bdf5aa` (#111) | Serve a saved model again without retraining. "Serve again" on a stopped run or owned model that passed evaluation (causal LM, AWS SageMaker catalog): a form with time and request limits whose submit stays disabled until a quote for the current values arrives (reads debounced 250 ms; older quotes ignored), sending only that quote; an interrupted submission is kept and blocks another. "View session" while a serving session exists, "View training run" from the session. Serving sessions read "Checking weights" while staging, "Inference session" as the method and "Reused" for training, and skip training metrics. Evaluation shows batch count, batch size and time when reported. An owned model shows its serving lease only while serving. Every form opening starts with an enabled submit | Training and Models (step 5); `FormRequest.canSubmit` added in the step-5 wave prep | pending |
+
+Last checked against `origin/main` at `6bdf5aa` on 12 Dec 2026.

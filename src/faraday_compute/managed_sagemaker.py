@@ -9,9 +9,9 @@ import botocore.session
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError, ParamValidationError
 
-from .managed_sagemaker_contracts import job_name, serving_contracts, training_contracts
+from .managed_sagemaker_contracts import job_name, schedule, serving_contracts, training_contracts
 from .managed_sagemaker_storage import SageMakerStorage
-from .managed_wait import ProviderWait
+from .managed_wait import ProviderWait, ShutdownGuardLost
 from .source_data import encode, sha
 from .store import Conflict
 
@@ -52,6 +52,7 @@ class SageMakerBackend:
         self.session.set_config_variable("sts_regional_endpoints", "regional")
         self.clients = {}
         self.storage = SageMakerStorage(self)
+        self._guard_checks = {}
 
     def client(self, service):
         if service not in self.clients:
@@ -88,6 +89,8 @@ class SageMakerBackend:
             raise Conflict("Managed AWS identity does not match the configured workload role")
 
     def preflight(self):
+        # Even a restart in the same process must prove the guard is still armed.
+        self._guard_checks.clear()
         if not self.runs.settings.apply_enabled:
             raise Conflict("Managed AWS provisioning is disabled on this host")
         self.identity()
@@ -209,7 +212,14 @@ class SageMakerBackend:
         ):
             raise Conflict("Automatic optimizer replay is outside this run's contract")
         if tags is not None:
-            found = client.list_tags(ResourceArn=arn)
+            try:
+                found = client.list_tags(ResourceArn=arn)
+            except ClientError as exc:
+                if exc.response["Error"]["Code"] in TRANSIENT:
+                    raise ProviderWait() from None
+                raise
+            except BotoCoreError:
+                raise ProviderWait() from None
             if found.get("NextToken") or not all(tag in found.get("Tags", []) for tag in tags):
                 raise Conflict("AWS resource ownership tags do not match this run")
         created = (
@@ -221,6 +231,38 @@ class SageMakerBackend:
         if uid is not None and uid != observed:
             raise Conflict("AWS resource was replaced after dispatch")
         return {**contract, "uid": observed}
+
+    def guard_current(self, identifier):
+        """Admission reads memory only, never AWS inside a database transaction."""
+        checked = self._guard_checks.get(identifier)
+        return checked is not None and time.monotonic() - checked < 30
+
+    def _existing_guard(self, contract, current, uid):
+        if current is None:
+            raise ShutdownGuardLost()
+        try:
+            return self.owned(contract, current, uid)
+        except Conflict:
+            raise ShutdownGuardLost() from None
+
+    def verify_serving_guard(self, run, *, force=False):
+        """Only the original enabled delete schedule can authorize more traffic."""
+        identifier = run["id"]
+        checked = self._guard_checks.get(identifier)
+        if not force and checked is not None and time.monotonic() - checked < 15:
+            return
+        expected = schedule(self, run, "candidate", run["result"]["lease_expires_at"])
+        with self.runs.store.connection() as db:
+            operation = self.runs.journal.operation(db, identifier, "candidate/Schedule")
+        receipt = (operation or {}).get("receipt")
+        try:
+            if not receipt or not receipt.get("uid") or operation["contract"] != expected:
+                raise ShutdownGuardLost()
+            self._existing_guard(expected, self.read(expected), receipt["uid"])
+        except Exception:
+            self._guard_checks.pop(identifier, None)
+            raise
+        self._guard_checks[identifier] = time.monotonic()
 
     def ensure(self, contract, *, allow_create, uid=None):
         if contract["kind"] == "Inputs":
@@ -235,6 +277,13 @@ class SageMakerBackend:
         if contract["kind"] == "Archive":
             if uid == contract["sha256"]:
                 return {**contract, "uid": uid}
+            if "source_run_id" in contract:
+                # Recover a pending intent with a fresh read. Never upload or
+                # overwrite the training run's object from a serving session.
+                run = self.runs.journal.get(contract["run_id"])
+                if contract != self.storage.check_saved_archive(run):
+                    raise Conflict("The saved archive contract changed")
+                return {**contract, "uid": contract["sha256"]}
             self.storage.upload(
                 self.runs.files.folder(contract["run_id"]) / "serving.tar.gz",
                 contract["key"],
@@ -246,6 +295,10 @@ class SageMakerBackend:
             current = self.read(contract)
         except ProviderWait:
             raise ProviderWait(retry_create=allow_create) from None
+        if contract["kind"] == "Schedule" and uid is not None:
+            # A job may already be running. Clean up owned compute before
+            # escalating any changed schedule to an operator for review.
+            return self._existing_guard(contract, current, uid)
         if current is not None:
             return self.owned(contract, current, uid)
         if uid is not None:
@@ -320,6 +373,8 @@ class SageMakerBackend:
         return {**contract, "uncertain": True} if contract["kind"] == "Job" else None
 
     def remove(self, identifier, role, receipt):
+        if role == "candidate":
+            self._guard_checks.pop(identifier, None)
         if receipt["kind"] in {"Inputs", "Archive"}:
             # Retain private artifacts under the operator's storage retention policy.
             return True
@@ -430,6 +485,8 @@ class SageMakerBackend:
         )
 
         def call(body):
+            if isinstance(body, list):
+                return complete.evaluate_batch(endpoint, body)
             result = complete(endpoint, body["messages"])
             return {
                 "choices": [

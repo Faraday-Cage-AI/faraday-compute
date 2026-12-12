@@ -1,0 +1,177 @@
+{
+  "schema_version": 1,
+  "evidence_kind": "synthetic_cloud_qualification",
+  "recorded_on": "2026-12-12",
+  "region": "us-east-1",
+  "run_id": "763ffb25d40c4523b5b6a677c38b2fde",
+  "run_name": "qwen-aws-sft-v2",
+  "controller_managed": true,
+  "routine_credentials": "EKS Pod Identity",
+  "operator_source_commit": "521cdc18b8abceeb6728f0b7dcc57a3f2267b83d",
+  "training": {
+    "model": "Qwen/Qwen3-0.6B",
+    "method": "sft",
+    "adapter": "lora",
+    "recipe": {
+      "method": "sft",
+      "max_steps": 64,
+      "max_length": 512,
+      "lora_rank": 16,
+      "learning_rate": 0.0002,
+      "batch_size": 1,
+      "gradient_accumulation_steps": 2,
+      "num_generations": 2,
+      "max_completion_length": 256,
+      "kl_beta": 0.04
+    },
+    "examples": 92,
+    "optimizer_steps": 64,
+    "metric_points": 64,
+    "optimizer_seconds": 47.94,
+    "billable_seconds": 214,
+    "instance_type": "ml.g6.xlarge",
+    "accelerator": "NVIDIA L4",
+    "network_isolation": true,
+    "worker_fence": {
+      "policy_version": "linux-x86_64-v2",
+      "seccomp_installed": true,
+      "outbound_connect_denied": true,
+      "uid": 10000,
+      "effective_capabilities": 0
+    },
+    "artifact_sha256": "86c900e86630faad705863a8970b47970e41367a93d830cf807d69cfa4815865",
+    "trained_model_sha256": "5814855693a809253b041cf7766a11e948c652e16d296a1444b1a105d70d649b",
+    "base_model_sha256": "aa5d11166aad07d1c5a4b583ae907133dc556df8020965a7f995d48a0fc631ea",
+    "training_dataset_sha256": "f21dfe6aadc1849c878382dadcbb40a48afbd4edb4243fdea6009d1963957db3",
+    "training_input_channels": [
+      "control",
+      "training partition",
+      "base model"
+    ],
+    "held_out_sent_to_training": false
+  },
+  "evaluation": {
+    "schema_version": 1,
+    "model": "managed-763ffb25d40c4523b5b6a677c38b2fde",
+    "dataset_sha256": "31d97ccec1c00abed6d02a8f2463a9d147d465bfa070e164b8e13e15eadd4d85",
+    "metric": "json_match",
+    "total": 10,
+    "passed": 10,
+    "errors": 0,
+    "score": 1.0,
+    "min_score": 0.9,
+    "gate_passed": true,
+    "latency_ms": {
+      "p50": 1010.77,
+      "p95": 1667.45
+    },
+    "tokens": {
+      "prompt": 436,
+      "completion": 72
+    }
+  },
+  "serving": {
+    "instance_type": "ml.g5.xlarge",
+    "accelerator": "NVIDIA A10G",
+    "network_isolation": true,
+    "worker_fence": {
+      "policy_version": "linux-x86_64-v2",
+      "seccomp_installed": true,
+      "outbound_connect_denied": true,
+      "uid": 10000,
+      "effective_capabilities": 0
+    },
+    "endpoint_created_at": "2026-12-12T07:32:08.101Z",
+    "endpoint_in_service_at": "2026-12-12T07:37:06.664Z",
+    "endpoint_cold_start_seconds": 298.563,
+    "worker_first_log_to_weights_loaded_seconds": 9.52,
+    "published_at": "2026-12-12T07:37:21.448348+00:00",
+    "submitted_to_evaluated_serving_seconds": 856.997,
+    "authentication": "AWS IAM; Faraday API bearer or company Studio session",
+    "anonymous_api_status": 401,
+    "successful_user_requests": [
+      {
+        "surface": "Studio",
+        "id": "74e07c19-cb7d-482c-8350-160c02bbf354",
+        "provider_request_id": "f05f6291-8cb4-4907-a516-770dfaf37894",
+        "elapsed_ms": 1000.184,
+        "usage": {
+          "prompt_tokens": 44,
+          "completion_tokens": 7,
+          "total_tokens": 51
+        },
+        "finish_reason": "stop",
+        "expected_and_returned_json": {
+          "action": "no-action"
+        }
+      },
+      {
+        "surface": "API",
+        "id": "35af1c4a-f7ce-47f3-b187-428c9d3f8b3c",
+        "provider_request_id": "3e9a7c98-7d16-42eb-9c83-4022231a971d",
+        "elapsed_ms": 1100.079,
+        "usage": {
+          "prompt_tokens": 44,
+          "completion_tokens": 7,
+          "total_tokens": 51
+        },
+        "finish_reason": "stop",
+        "expected_and_returned_json": {
+          "action": "no-action"
+        }
+      }
+    ]
+  },
+  "cleanup": {
+    "lease_expires_at": "2026-12-12T07:43:47Z",
+    "stopped_at": "2026-12-12T07:43:56.361586+00:00",
+    "controller_cleanup_complete": true,
+    "endpoint_absent": true,
+    "endpoint_configuration_absent": true,
+    "model_resource_absent": true,
+    "cleanup_schedules_absent": true,
+    "active_training_jobs": 0,
+    "active_endpoints": 0,
+    "cloud_absence_observed_at": "2026-12-12T07:48:40.358740+00:00",
+    "artifact_and_metrics_retained": true,
+    "inference_requests_retained": true
+  },
+  "cost": {
+    "currency": "USD",
+    "training_hourly_rate": 1.1267,
+    "training_compute_estimate": 0.066976,
+    "serving_compute_upper_estimate": 0.310263,
+    "serving_upper_basis": "Full endpoint creation to confirmed absence at highest admitted GPU-pool rate of 1.515/hour",
+    "failed_prior_managed_attempt_training_estimate": 0.043503,
+    "managed_allocation_reserved": 3.5,
+    "shared_total_pilot_limit": 35,
+    "total_conservative_pilot_holds": 34.95,
+    "unknown_holds_released": false,
+    "invoice_reconciled": false,
+    "gateway_holds_nested_in_serving": true,
+    "excluded_from_compute_estimate": [
+      "storage",
+      "registry",
+      "shared CPU infrastructure",
+      "data transfer"
+    ]
+  },
+  "scope_limits": [
+    "One synthetic SFT lifecycle, not enterprise-quality or throughput evidence",
+    "No fresh frontier comparison on this data",
+    "No cloud qualification of RLHF or Harbor workflow RL in this run",
+    "Active-endpoint controller restart and cancellation are covered by fault tests but not exercised in this cloud run",
+    "No cached adapter-only startup comparison",
+    "No independent customer VPC qualification",
+    "Faster packaging was measured locally and shipped after this run; no cloud speed claim from it"
+  ],
+  "post_release": {
+    "version": 75,
+    "operator_source_commit": "c402769c53bc7ed354743b40fffc78a3a05a67aa",
+    "source_files_verified": 189,
+    "observed_at": "2026-12-12T15:24:07.826672+00:00",
+    "tracked_results_survived_release": true,
+    "identity_method": "container-role",
+    "active_endpoint_restart_exercised": false
+  }
+}

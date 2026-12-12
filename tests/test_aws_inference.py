@@ -84,6 +84,7 @@ def aws(monkeypatch, settings):
         http=[],
         probes=[],
         configs=[],
+        loaders=[],
         errors={},
         credentials=Credentials("ASIAFIRST", "secret-canary", "token-canary"),
         identity={"Account": ACCOUNT, "Arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/inference/test"},
@@ -164,6 +165,14 @@ def aws(monkeypatch, settings):
 
         def set_config_variable(self, name, value):
             state.configs.append((name, value))
+
+        def get_config_variable(self, name):
+            assert name == "data_path"
+            return getattr(state, "data_path", None)
+
+        def register_component(self, name, component):
+            assert name == "data_loader"
+            state.loaders.append(component)
 
         def get_credentials(self):
             return state.credentials

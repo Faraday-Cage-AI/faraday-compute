@@ -4,21 +4,25 @@ import hashlib
 import http.client
 import ipaddress
 import json
+import os
 import re
 import socket
 import ssl
 import threading
 import urllib.request
 from contextlib import closing
+from functools import lru_cache
 from urllib.parse import quote, urlsplit
+from uuid import uuid4
 
 import botocore.session
 from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
+from botocore.loaders import create_loader
 
-from .evaluator import NoRedirect
+from .evaluator import MAX_RESPONSE_BYTES, NoRedirect
 from .inference_models import InferenceEndpoint
 from .portability import HTTPCompleter
 from .store import now
@@ -78,6 +82,14 @@ def policy_digest(policy):
     ).hexdigest()
 
 
+@lru_cache(maxsize=4)
+def _sdk_models(pid, thread_id):
+    # Botocore parses large local JSON service definitions for each fresh session.
+    # Keep only those definitions, bounded and isolated by process and worker thread.
+    # Never reuse clients, credential snapshots, STS results or deployment decisions.
+    return create_loader()
+
+
 class AwsConnection:
     def __init__(self, endpoint: InferenceEndpoint):
         self.endpoint = endpoint
@@ -111,6 +123,14 @@ class AwsConnection:
     def identity(self):
         try:
             self.session = botocore.session.Session(profile=self.aws.profile)
+            if (
+                self.aws.service == "sagemaker"
+                and self.aws.profile is None
+                and not self.session.get_config_variable("data_path")
+            ):
+                self.session.register_component(
+                    "data_loader", _sdk_models(os.getpid(), threading.get_ident())
+                )
             self.session.set_config_variable("region", self.aws.region)
             self.session.set_config_variable("sts_regional_endpoints", "regional")
             credentials = self.session.get_credentials()
@@ -326,6 +346,49 @@ class AwsCompleter(HTTPCompleter):
 
     def request_url(self, target):
         return aws_request_url(target)
+
+    def evaluate_batch(self, target, bodies):
+        """One signed invocation for a single managed run's held-out prompts."""
+        if target.aws.service != "sagemaker" or not 2 <= len(bodies) <= 32:
+            raise ValueError("Use a bounded SageMaker evaluation batch")
+        cases = [
+            {"id": uuid4().hex, "request": self.payload(target, body["messages"])}
+            for body in bodies
+        ]
+        data = json.dumps({"cases": cases}, separators=(",", ":")).encode()
+        if len(data) > 2_097_152:
+            raise ValueError("Evaluation batch exceeds the worker body limit")
+        request = urllib.request.Request(
+            self.request_url(target), data=data, headers=self.request_headers(target, data)
+        )
+        with self.open_request(request) as response:
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise ValueError("Evaluation batch response exceeds limit")
+        result = json.loads(raw)
+        rows = result.get("results") if isinstance(result, dict) else None
+        if not isinstance(rows, list) or len(rows) != len(cases):
+            raise ValueError("Incomplete evaluation batch")
+        replies = []
+        for case, row in zip(cases, rows, strict=True):
+            if not isinstance(row, dict) or row.get("id") != case["id"]:
+                raise ValueError("Unmatched evaluation response")
+            reply = row.get("response")
+            if not isinstance(reply, dict) or reply.get("model") != target.model:
+                raise ValueError("Unexpected evaluation model")
+            usage = reply.get("usage")
+            if not isinstance(usage, dict) or any(
+                type(usage.get(key)) is not int or usage[key] < 1
+                for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+            ):
+                raise ValueError("Missing batch token usage")
+            if (
+                usage["completion_tokens"] > self.spec.max_tokens
+                or usage["prompt_tokens"] + usage["completion_tokens"] != usage["total_tokens"]
+            ):
+                raise ValueError("Inconsistent batch token usage")
+            replies.append(reply)
+        return replies
 
     def request_headers(self, target, data):
         connection = AwsConnection(target)

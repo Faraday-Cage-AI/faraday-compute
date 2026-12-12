@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import TypeAdapter
 
 from .managed_models import Digest
+from .managed_serving import active_session
 from .source_data import encode, sha
 from .store import Conflict, now
 
@@ -55,7 +56,9 @@ class ModelInventory:
             target = self.runs.inference._describe(db, row)
             if not target["enabled"]:
                 return {**result, "state": "paused"}
-            if not target["credential_configured"]:
+            # IAM endpoints intentionally have no API-key credential. Live AWS
+            # readiness is checked before inference, never by this listing.
+            if not target["config"].get("aws") and not target["credential_configured"]:
                 return {**result, "state": "credentials_unavailable"}
             budget = target["budget"]
             if not budget or not budget["can_dispatch"]:
@@ -99,6 +102,13 @@ class ModelInventory:
         except OSError:
             pass
         training = run["result"].get("training", {})
+        session_id = active_session(db, run)
+        active = self.runs.journal.get(session_id, db) if session_id else run
+        if session_id and (
+            active["serving_from"]["parent_digest"] != run["digest"]
+            or active["source"] != run["source"]
+        ):
+            raise Conflict("Serving session does not match the saved model")
         return {
             "id": run["id"],
             "name": run["request"]["name"],
@@ -119,7 +129,9 @@ class ModelInventory:
             "source": {key: run["source"][key] for key in ("id", "kind", "name", "evidence_kind")},
             "access": access,
             "evaluation": run["result"].get("evaluation"),
-            "serving": self.serving(db, run, access["allowed"]),
+            "serving": self.serving(db, active, access["allowed"]),
+            **({"serving_session": session_id} if session_id else {}),
+            **({"serving_from": run["serving_from"]["run_id"]} if "serving_from" in run else {}),
             "manifest_path": f"/v1/managed-runs/{run['id']}/artifact",
             "files_verified_now": False,
         }
@@ -139,7 +151,8 @@ class ModelInventory:
         # Malformed records remain visible as errors and advance the cursor.
         where = (
             "tenant=? AND (CASE WHEN json_valid(body) THEN "
-            "json_type(body, '$.result.artifact')='object' ELSE 1 END)"
+            "json_type(body, '$.result.artifact')='object' AND "
+            "json_type(body, '$.serving_from') IS NULL ELSE 1 END)"
         )
         parameters = [self.runs.settings.tenant]
         if before is not None:

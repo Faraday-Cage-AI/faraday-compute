@@ -8,20 +8,28 @@ import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
+from uuid import uuid4
 
 import botocore.session
 import pytest
 from botocore.exceptions import ClientError, ReadTimeoutError
 from botocore.validate import validate_parameters
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from test_managed_runs import create_budget, profile, request_for
 
+from faraday_compute.inference_models import ChatRequest, InferenceError
+from faraday_compute.managed_api import managed_router
 from faraday_compute.managed_controller import ManagedController
-from faraday_compute.managed_models import ManagedProfile
+from faraday_compute.managed_models import ManagedProfile, ServeSavedModel
 from faraday_compute.managed_runs import ManagedRuns
 from faraday_compute.managed_sagemaker import SageMakerBackend
 from faraday_compute.managed_sagemaker_storage import extract_artifact
+from faraday_compute.managed_serving import SavedServing
+from faraday_compute.model_inventory import ModelInventory
 from faraday_compute.model_snapshot import inspect_model
 from faraday_compute.source_demo import run_data_demo
+from faraday_compute.source_eligibility import SourceBlocked
 from faraday_compute.store import Conflict
 
 ACCOUNT = "123456789012"
@@ -59,7 +67,8 @@ class Cloud:
                 assert request["IfNoneMatch"] == "*"
                 assert len(request["Body"].read()) == request["ContentLength"]
                 self.data[request["Key"]] = {
-                    k: request[k] for k in ("ContentLength", "Metadata", "ServerSideEncryption")
+                    k: request[k]
+                    for k in ("ContentLength", "Metadata", "ServerSideEncryption", "ChecksumSHA256")
                 }
                 return {}
             if operation == "get_public_access_block":
@@ -450,12 +459,7 @@ def test_foreign_artifact_is_rejected_even_with_existing_verified_local_export(a
         backend.storage.collect(run, job)
 
 
-@pytest.mark.parametrize("pass_gate", [True, False])
-def test_training_export_eval_gate_iam_publication_and_endpoint_cleanup(
-    aws_managed, monkeypatch, pass_gate
-):
-    import json
-
+def evaluating(aws_managed, monkeypatch, pass_gate=True):
     from faraday_compute import aws_inference
 
     runs, backend, cloud, _ = aws_managed
@@ -500,6 +504,66 @@ def test_training_export_eval_gate_iam_publication_and_endpoint_cleanup(
         }
 
     monkeypatch.setattr(backend, "completion", lambda _: completion)
+    return run, endpoint_key
+
+
+def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(
+    aws_managed, monkeypatch
+):
+    from faraday_compute.aws_inference import AwsCompleter
+
+    runs, backend, cloud, _ = aws_managed
+    aws = backend.aws
+    assert "evaluation_batch_size" not in runs.profile.model_dump(mode="json")["compute"]["aws"]
+    aws.evaluation_batch_size = 32
+    assert runs.profile.model_dump(mode="json")["compute"]["aws"]["evaluation_batch_size"] == 32
+    original = backend.completion
+    run, _ = evaluating(aws_managed, monkeypatch)
+    active = runs.journal.get(run["id"])
+    width = aws.evaluation_width(active)
+    assert 1 < width < 32
+    contract = next(item for name, item in cloud.calls if name == "create_model")
+    env = contract["PrimaryContainer"]["Environment"]
+    assert json.loads(env["FARADAY_SERVING_LIMITS"])["evaluation_batch_size"] == width
+    mock = backend.completion(active)
+    monkeypatch.setattr(backend, "completion", original)
+    sizes = []
+
+    def batch(client, endpoint, bodies):
+        sizes.append(len(bodies))
+        return [mock(body) for body in bodies]
+
+    def single(client, endpoint, messages):
+        from faraday_compute.portability import Completion
+
+        sizes.append(1)
+        response = mock({"messages": messages})
+        return Completion(
+            text=response["choices"][0]["message"]["content"],
+            finish_reason="stop",
+            prompt_tokens=10,
+            completion_tokens=3,
+        )
+
+    monkeypatch.setattr(AwsCompleter, "evaluate_batch", batch)
+    monkeypatch.setattr(AwsCompleter, "__call__", single)
+    runs.controller.tick(run["id"])
+    saved = runs.journal.get(run["id"])
+    assert saved["phase"] == "serving"
+    result = saved["result"]["evaluation"]
+    n = result["total"]
+    assert 1 < max(sizes) <= width and sum(sizes) == n
+    assert result["batch_size"] == width and result["passed"] == n
+    assert result["tokens"] == {"prompt": n * 10, "completion": n * 3}
+    assert not runs.inference.requests()
+
+
+@pytest.mark.parametrize("pass_gate", [True, False])
+def test_training_export_eval_gate_iam_publication_and_endpoint_cleanup(
+    aws_managed, monkeypatch, pass_gate
+):
+    runs, _, cloud, _ = aws_managed
+    run, endpoint_key = evaluating(aws_managed, monkeypatch, pass_gate)
     runs.controller.tick(run["id"])
     current = runs.journal.get(run["id"])
     assert current["result"]["evaluation"]["gate_passed"] is pass_gate
@@ -525,6 +589,228 @@ def test_training_export_eval_gate_iam_publication_and_endpoint_cleanup(
         < names.index("delete_model")
     )
     assert sum(Decimal(x["held_usd"]) for x in runs.get(run["id"])["compute"]) == 4
+
+
+def test_last_request_stops_worker_only_after_settlement(aws_managed, monkeypatch):
+    from faraday_compute import inference
+
+    runs, backend, cloud, request = aws_managed
+    bounded = request.model_copy(update={"serving_requests": 1})
+    run, key = evaluating((runs, backend, cloud, bounded), monkeypatch)
+    identifier = run["id"]
+    runs.controller.tick(identifier)
+    original = runs.get(identifier)
+    model = original["progress"]["endpoint"]["model"]
+
+    def invoke(target, messages):
+        runs.controller.tick(identifier)
+        assert runs.get(identifier)["phase"] == "serving"
+        assert cloud.objects[key]["EndpointStatus"] == "InService"
+        raise TimeoutError("provider outcome unknown")
+
+    monkeypatch.setattr(inference, "AwsCompleter", lambda _: invoke)
+    with pytest.raises(InferenceError) as lost:
+        runs.inference.complete(
+            ChatRequest(model=model, messages=[{"role": "user", "content": "x"}])
+        )
+    assert lost.value.status == 502
+    runs.controller.tick(identifier)
+    assert runs.get(identifier)["phase"] == "stopping"
+    assert not runs.inference.endpoint(model)["enabled"]
+    runs.controller.tick(identifier)
+    assert cloud.objects[key]["EndpointStatus"] == "Deleting"
+    cloud.objects.pop(key)
+    for _ in range(5):
+        runs.controller.tick(identifier)
+    final = runs.get(identifier)
+    assert final["phase"] == "stopped" and final["compute"] == original["compute"]
+    assert final["progress"]["reason"] == "Serving request limit reached"
+    assert len(runs.inference.requests()) == 1
+
+
+def test_restart_with_active_endpoint_and_stop_during_inference(aws_managed, monkeypatch):
+    from faraday_compute import inference
+
+    runs, _, cloud, _ = aws_managed
+    run, key = evaluating(aws_managed, monkeypatch)
+    identifier = run["id"]
+    runs.controller.tick(identifier)
+    original = runs.get(identifier)
+    model = original["progress"]["endpoint"]["model"]
+    request = ChatRequest(model=model, messages=[{"role": "user", "content": "Synthetic task"}])
+    runs.controller.close()
+    # New service and client, same durable workspace and AWS resources.
+    resumed = ManagedRuns(runs.settings, runs.profile)
+    backend = SageMakerBackend(resumed, Session(cloud))
+    controller = ManagedController(resumed, backend)
+    controller.accepting = lambda: True
+    invoked = []
+
+    def invoke(target, messages):
+        invoked.append(target.name)
+        assert resumed.inference.endpoint(model)["pending"] == 1
+        resumed.stop(identifier, "user")
+        assert not resumed.inference.endpoint(model)["enabled"]
+        with pytest.raises(InferenceError) as blocked:
+            resumed.inference.complete(request)
+        assert blocked.value.before_reservation
+        controller.tick(identifier)
+        assert cloud.objects[key]["EndpointStatus"] == "Deleting"
+        assert ("schedule", key[1]) in cloud.objects
+        raise TimeoutError("connection closed during endpoint shutdown")
+
+    monkeypatch.setattr(inference, "AwsCompleter", lambda _: invoke)
+    try:
+        with pytest.raises(InferenceError) as pending:
+            resumed.inference.complete(request)
+        assert pending.value.status == 503 and pending.value.before_reservation
+        assert not resumed.inference.requests()
+        controller.tick(identifier)
+        assert resumed.get(identifier) == original
+        with pytest.raises(InferenceError) as lost:
+            resumed.inference.complete(request)
+        assert lost.value.status == 502 and invoked == [model]
+        assert [r["status"] for r in resumed.inference.requests()] == ["failed"]
+        assert resumed.inference.endpoint(model)["pending"] == 0
+        assert resumed.inference.endpoint(model)["requests_remaining"] == (
+            original["request"]["serving_requests"] - 1
+        )
+        cloud.objects.pop(key)
+        for _ in range(5):
+            controller.tick(identifier)
+        final = resumed.get(identifier)
+        assert final["phase"] == "stopped" and final["compute"] == original["compute"]
+        assert ("schedule", key[1]) not in cloud.objects
+        for op in ("create_training_job", "create_endpoint", "delete_endpoint"):
+            assert sum(call == op for call, _ in cloud.calls) == 1
+    finally:
+        controller.close()
+        resumed.inference.close()
+
+
+@pytest.mark.parametrize("change", ["absent", "disabled", "replaced", "target"])
+def test_guard_loss_stops_serving_and_preserves_foreign_schedule(aws_managed, monkeypatch, change):
+    runs, backend, cloud, _ = aws_managed
+    run, key = evaluating(aws_managed, monkeypatch)
+    identifier = run["id"]
+    runs.controller.tick(identifier)
+    model = runs.get(identifier)["progress"]["endpoint"]["model"]
+    guard = ("schedule", key[1])
+    if change == "absent":
+        cloud.objects.pop(guard)
+    elif change == "disabled":
+        cloud.objects[guard]["State"] = "DISABLED"
+    elif change == "replaced":
+        cloud.objects[guard]["CreationDate"] += timedelta(seconds=1)
+    else:
+        cloud.objects[guard]["Target"]["Input"] = "{}"
+    backend.preflight()
+    runs.controller.tick(identifier)
+    assert runs.get(identifier)["phase"] == "stopping"
+    assert not runs.inference.endpoint(model)["enabled"]
+    runs.controller.tick(identifier)
+    assert cloud.objects[key]["EndpointStatus"] == "Deleting"
+    cloud.objects.pop(key)
+    for _ in range(5):
+        runs.controller.tick(identifier)
+    assert runs.get(identifier)["phase"] == ("failed" if change == "absent" else "attention")
+    assert not any(n == "delete_schedule" and p["Name"] == key[1] for n, p in cloud.calls)
+
+
+def test_guard_check_timeout_blocks_admission_then_recovers_without_replay(
+    aws_managed, monkeypatch
+):
+    runs, backend, cloud, _ = aws_managed
+    run, _ = evaluating(aws_managed, monkeypatch)
+    identifier = run["id"]
+    runs.controller.tick(identifier)
+    original = runs.get(identifier)
+    backend._guard_checks[identifier] -= 16
+
+    def unavailable(**kwargs):
+        raise ReadTimeoutError(endpoint_url="https://aws.invalid")
+
+    with monkeypatch.context() as temporarily:
+        temporarily.setattr(cloud, "get_schedule", unavailable)
+        runs.controller.tick(identifier)
+        assert not backend.guard_current(identifier)
+        with runs.store.connection() as db, pytest.raises(InferenceError) as blocked:
+            runs.inference_guard(db, identifier)
+        assert blocked.value.status == 503
+    runs.controller.tick(identifier)
+    assert backend.guard_current(identifier)
+    assert runs.get(identifier) == original
+    assert sum(n == "create_endpoint" for n, _ in cloud.calls) == 1
+
+
+def test_guard_vanishes_during_training_stops_the_original_job(aws_managed):
+    runs, _, cloud, _ = aws_managed
+    identifier = staged(aws_managed)["id"]
+    runs.controller.tick(identifier)
+    guard = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "schedule")
+    cloud.objects.pop(guard)
+    runs.controller.tick(identifier)
+    assert runs.get(identifier)["phase"] == "stopping"
+    runs.controller.tick(identifier)
+    runs.controller.tick(identifier)
+    assert runs.get(identifier)["phase"] == "failed"
+    for op in ("create_schedule", "create_training_job", "stop_training_job"):
+        assert sum(n == op for n, _ in cloud.calls) == 1
+
+
+def test_guard_vanishes_during_evaluation_does_not_publish(aws_managed, monkeypatch):
+    runs, backend, cloud, _ = aws_managed
+    run, key = evaluating(aws_managed, monkeypatch)
+    complete = backend.completion(run)
+
+    def interrupted(body):
+        cloud.objects.pop(("schedule", key[1]), None)
+        return complete(body)
+
+    monkeypatch.setattr(backend, "completion", lambda _: interrupted)
+    runs.controller.tick(run["id"])
+    assert runs.get(run["id"])["phase"] == "stopping"
+    assert not runs.inference.endpoints()
+    runs.controller.tick(run["id"])
+    assert cloud.objects[key]["EndpointStatus"] == "Deleting"
+
+
+def test_transient_tag_read_during_cleanup_retries_observation(aws_managed, monkeypatch):
+    runs, _, cloud, _ = aws_managed
+    run, key = evaluating(aws_managed, monkeypatch)
+    runs.stop(run["id"], "user")
+
+    def throttled(**kwargs):
+        raise error("ThrottlingException")
+
+    with monkeypatch.context() as temporarily:
+        temporarily.setattr(cloud, "list_tags", throttled)
+        runs.controller.tick(run["id"])
+        assert runs.get(run["id"])["phase"] == "stopping"
+        assert cloud.objects[key]["EndpointStatus"] == "InService"
+    runs.controller.tick(run["id"])
+    assert cloud.objects[key]["EndpointStatus"] == "Deleting"
+    assert sum(n == "create_endpoint" for n, _ in cloud.calls) == 1
+
+
+def test_stop_in_evaluation_never_republishes_or_marks_operator_failure(aws_managed, monkeypatch):
+    runs, backend, _, _ = aws_managed
+    run, _ = evaluating(aws_managed, monkeypatch)
+    identifier = run["id"]
+    complete = backend.completion(run)
+    attempts = []
+
+    def cancel(body):
+        attempts.append(True)
+        runs.stop(identifier, "user")
+        return complete(body)
+
+    monkeypatch.setattr(backend, "completion", lambda _: cancel)
+    runs.controller.tick(identifier)
+    result = runs.journal.get(identifier)
+    assert result["phase"] == "stopping" and result["result"]["final_phase"] == "stopped"
+    assert "operator_failure" not in result["result"]
+    assert attempts == [True] and not runs.inference.endpoints()
 
 
 def test_role_plan_has_no_role_management_or_cross_tenant_storage(aws_managed):
@@ -584,3 +870,169 @@ def test_training_entrypoint_checks_hash_paths_and_rl_reward_before_runtime_impo
     monkeypatch.setenv("FARADAY_TRAINING_CONFIG_SHA256", sha(path.read_bytes()))
     with pytest.raises(ValueError, match="verified reward channel"):
         load_config(path)
+
+
+@pytest.fixture
+def stopped_model(aws_managed, monkeypatch):
+    runs, _, cloud, _ = aws_managed
+    run, key = evaluating(aws_managed, monkeypatch)
+    parent = run["id"]
+    runs.controller.tick(parent)
+    assert runs.get(parent)["phase"] == "serving"
+    runs.stop(parent, "operator")
+    runs.controller.tick(parent)
+    cloud.objects.pop(key)
+    for _ in range(5):
+        runs.controller.tick(parent)
+    assert runs.get(parent)["phase"] == "stopped"
+    cloud.calls.clear()
+    return runs, cloud, parent
+
+
+def review_session(runs, parent, seconds=900, requests=3):
+    quote = SavedServing(runs).quote(parent, seconds, requests)
+    return ServeSavedModel(
+        id=uuid4(),
+        **{
+            k: quote[k]
+            for k in ("serving_seconds", "serving_requests", "max_serving_usd", "quote_sha256")
+        },
+    )
+
+
+def test_serve_route_is_a_read_then_idempotent_admission(stopped_model):
+    runs, cloud, parent = stopped_model
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def principal(request, call_next):
+        request.state.principal = {}
+        return await call_next(request)
+
+    app.include_router(managed_router(runs))
+    path = f"/v1/managed-runs/{parent}/serve"
+    with TestClient(app) as client:
+        assert client.get(path + "?serving_seconds=0").status_code == 422
+        quote = client.get(path + "?serving_requests=3").json()
+        body = {
+            k: quote[k]
+            for k in ("serving_seconds", "serving_requests", "max_serving_usd", "quote_sha256")
+        }
+        body["id"] = str(uuid4())
+        assert client.post(path, json={**body, "model": "override"}).status_code == 422
+        response = client.post(path, json=body)
+        assert response.status_code == 202
+        assert response.json()["serving_from"] == parent
+        assert client.post(path, json=body).json() == response.json()
+    assert not cloud.calls
+
+
+def test_serving_only_session_rechecks_gate_without_a_training_job(stopped_model):
+    runs, cloud, parent = stopped_model
+    previous = runs.get(parent)
+    service = SavedServing(runs)
+    body = review_session(runs, parent)
+    assert not cloud.calls
+    child = service.submit(parent, body, "operator")
+    assert service.submit(parent, body, "operator") == child
+    assert child["serving_from"] == parent and child["request"]["max_training_usd"] == "0"
+    assert [row["stage"] for row in child["compute"]] == ["serving"]
+    with pytest.raises(Conflict, match="already has"):
+        service.submit(parent, body.model_copy(update={"id": uuid4()}), "operator")
+    with pytest.raises(Conflict, match="different choices"):
+        service.submit(parent, body.model_copy(update={"serving_seconds": 100}), "operator")
+    identifier = child["id"]
+    for _ in range(3):
+        runs.controller.tick(identifier)
+    current = runs.get(identifier)
+    assert current["phase"] == "candidate", current
+    assert "evaluation" not in current["progress"] and "endpoint" not in current["progress"]
+    assert runs.artifact(identifier) == runs.artifact(parent)
+    endpoint = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
+    cloud.objects[endpoint]["EndpointStatus"] = "InService"
+    runs.controller.tick(identifier)
+    assert runs.get(identifier)["phase"] == "evaluating"
+    runs.controller.tick(identifier)
+    stored = runs.get(identifier)
+    assert stored["phase"] == "serving" and stored["progress"]["evaluation"]["gate_passed"]
+    assert stored["progress"]["endpoint"] != previous["progress"]["endpoint"]
+    assert stored["progress"]["artifact"] == previous["progress"]["artifact"]
+    inventory = ModelInventory(runs)
+    assert [item["id"] for item in inventory.list()["items"]] == [parent]
+    assert inventory.get(parent)["serving_session"] == identifier
+    assert inventory.get(parent)["serving"] == inventory.get(identifier)["serving"]
+    assert inventory.get(parent)["serving"]["available"]
+    names = [op for op, _ in cloud.calls]
+    assert names.count("create_endpoint") == 1 and names.index("create_schedule") < names.index(
+        "create_endpoint"
+    )
+    assert "create_training_job" not in names and "put_object" not in names
+    assert any(
+        op == "head_object" and item.get("ChecksumMode") == "ENABLED" for op, item in cloud.calls
+    )
+    runs.stop(identifier, "operator")
+    runs.controller.tick(identifier)
+    cloud.objects.pop(endpoint)
+    for _ in range(5):
+        runs.controller.tick(identifier)
+    assert runs.get(identifier)["phase"] == "stopped" and runs.get(parent) == previous
+    assert "serving_session" not in inventory.get(parent)
+    assert not inventory.get(parent)["serving"]["available"]
+    assert service.submit(parent, body, "operator") == runs.get(identifier)
+    assert review_session(runs, parent).id != body.id
+
+
+@pytest.mark.parametrize("change", ["checksum", "absent", "unencrypted", "size"])
+def test_bad_saved_archive_never_launches_compute(stopped_model, change):
+    runs, cloud, parent = stopped_model
+    body = review_session(runs, parent)
+    key = next(k for k in cloud.data if "/serving/" in k)
+    if change == "absent":
+        cloud.data.pop(key)
+    else:
+        cloud.data[key].update(
+            {
+                "checksum": {"ChecksumSHA256": "other"},
+                "unencrypted": {"ServerSideEncryption": None},
+                "size": {"ContentLength": 1},
+            }[change]
+        )
+    child = SavedServing(runs).submit(parent, body, "operator")
+    for _ in range(4):
+        runs.controller.tick(child["id"])
+    assert runs.get(child["id"])["phase"] == "failed"
+    assert not any(name.startswith(("create_", "put_")) for name, _ in cloud.calls)
+
+
+def test_saved_model_rechecks_consent_between_quote_and_submission(stopped_model, monkeypatch):
+    runs, cloud, parent = stopped_model
+    body = review_session(runs, parent)
+
+    def deny(*args, **kwargs):
+        raise SourceBlocked("Consent was withdrawn")
+
+    monkeypatch.setattr(runs.drafts.eligibility, "require", deny)
+    with pytest.raises(SourceBlocked):
+        SavedServing(runs).submit(parent, body, "operator")
+    assert not cloud.calls
+    assert not ModelInventory(runs).get(parent)["access"]["allowed"]
+
+
+def test_serving_quote_pins_cost_model_and_budget(stopped_model):
+    runs, cloud, parent = stopped_model
+    service = SavedServing(runs)
+    body = review_session(runs, parent)
+    for updates in (
+        {"max_serving_usd": Decimal(0)},
+        {"quote_sha256": "0" * 64},
+        {"serving_requests": 2},
+        {"serving_seconds": 100},
+    ):
+        with pytest.raises(Conflict, match="Review the current"):
+            service.submit(parent, body.model_copy(update=updates), "operator")
+    with pytest.raises(Conflict, match="inference budget"):
+        review_session(runs, parent, requests=1001)
+    runs.profile.max_reserved_usd = Decimal("4")
+    with pytest.raises(Conflict, match="Compute budget"):
+        service.submit(parent, body, "operator")
+    assert not cloud.calls

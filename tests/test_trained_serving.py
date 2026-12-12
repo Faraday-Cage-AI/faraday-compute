@@ -315,6 +315,7 @@ def test_real_training_export_evaluation_and_inference(
         runtime.lease_deadline = time.monotonic() - 1
         assert client.get("/healthz").status_code == 503
         assert client.post("/v1/chat/completions", json=body).status_code == 503
+    check_batch_worker(output, binding, report["artifact_sha256"], limits, body, monkeypatch)
     # Reloading cannot substitute modified files or a different training run.
     with pytest.raises(ValueError, match="authorized run"):
         TrainedModel(
@@ -327,6 +328,65 @@ def test_real_training_export_evaluation_and_inference(
         handle.write(b"tampered")
     with pytest.raises(ValueError, match="files changed"):
         TrainedModel(output, binding, report["artifact_sha256"], limits)
+
+
+def check_batch_worker(output, binding, digest, limits, body, monkeypatch):
+    from faraday_compute.sagemaker_worker import application
+
+    runtime = TrainedModel(output, binding, digest, limits.model_copy(update={"max_requests": 7}))
+    prompts = ["record five result", "record six", "one"]
+    requests = [
+        {**body, "messages": [{"role": "user", "content": prompt}], "max_tokens": 4}
+        for prompt in prompts
+    ]
+    cases = [{"id": uuid4().hex, "request": item} for item in requests]
+    with TestClient(application(runtime)) as client:
+
+        def batch(rows):
+            return client.post("/invocations", json={"cases": rows})
+
+        assert batch(cases).status_code == 422
+        runtime.limits.evaluation_batch_size = 3
+        assert batch([cases[0], cases[0]]).status_code == 422
+        mixed = {"id": uuid4().hex, "request": {**requests[0], "max_tokens": 1}}
+        assert batch([cases[0], mixed]).status_code == 422
+        assert (
+            batch([cases[0], {**mixed, "request": {**requests[0], "model": "other"}}]).status_code
+            == 404
+        )
+        assert runtime.used == 0
+        original = runtime.model.generate
+        widths = []
+
+        def capture(**kwargs):
+            widths.append(kwargs["attention_mask"].sum(dim=1).tolist())
+            return original(**kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(runtime.model, "generate", capture)
+            replies = batch(cases)
+            assert replies.status_code == 200, replies.text
+            assert widths == [[3, 2, 1]] and runtime.used == 3
+        results = replies.json()["results"]
+        assert [r["id"] for r in results] == [r["id"] for r in cases]
+        for row, item in zip(results, requests, strict=True):
+            single = client.post("/invocations", json=item).json()
+            assert single["choices"] == row["response"]["choices"]
+            assert single["usage"] == row["response"]["usage"]
+        assert runtime.used == 6
+        assert batch(cases).status_code == 429 and runtime.used == 6
+        runtime.limits.max_requests = 9
+        with monkeypatch.context() as patch:
+
+            def fail(**kwargs):
+                raise RuntimeError("private batch prompt")
+
+            patch.setattr(runtime.model, "generate", fail)
+            response = batch(cases)
+            assert response.status_code == 503 and "private" not in response.text
+            assert runtime.used == 9 and not runtime.lock.locked()
+        runtime.lease_deadline = time.monotonic() - 1
+        assert batch(cases).status_code == 503
 
 
 @pytest.mark.parametrize("thinking", [None, False, True])

@@ -8,6 +8,50 @@ roles, image digests, storage paths and GPU placement stay in the operator profi
 This backend is opt-in. Install and qualify it on the target account before making
 managed compute available. The isolated serving receipt in
 [sagemaker-worker.md](sagemaker-worker.md) does not qualify this complete lifecycle.
+The [12 December cloud proof](managed-cloud-proof-2026-12-12.md) records one real
+managed SFT run through evaluated API/Studio inference and automatic shutdown,
+with remaining reliability and method qualifications identified separately.
+
+## Serve a saved model
+
+Open **Models**, choose a stopped model with a passing evaluation, then select
+**Serve again**. Set a time limit and request count. Review the compute hold and
+per-request reserve before starting. Startup and evaluation use the same time
+limit as inference. Only requests after evaluation count toward the request limit.
+The session stops when either limit is reached. **Stop run** ends it early.
+
+This creates an inference session with its own ID and a link to the training
+run. It skips training and reuses the encrypted SageMaker archive. The operator
+checks current source permissions, model registration, the archive's SHA-256
+checksum and the original held-out set. The endpoint remains private until
+the evaluation passes again. A missing archive fails the session before GPU
+allocation. Models lists each set of weights once and links to its active session.
+
+For API clients, use an authenticated HTTP session and the original training run
+ID. A quote checks available budget without reserving compute. Review the quote
+and persist the exact request before posting. The following example uses a
+preconfigured HTTP client with the workspace base URL and authentication.
+
+```python
+from uuid import uuid4
+
+path = f"/v1/managed-runs/{training_run_id}/serve"
+response = client.get(path, params={"serving_seconds": 900, "serving_requests": 5})
+response.raise_for_status()
+quote = response.json()
+print(quote["max_serving_usd"], quote["inference_reserve_per_request_usd"])
+body = {
+    key: quote[key]
+    for key in ("serving_seconds", "serving_requests", "max_serving_usd", "quote_sha256")
+}
+body["id"] = str(uuid4())
+```
+
+After approval, send `client.post(path, json=body)`. Poll
+`GET /v1/managed-runs/{id}` with the new ID. If the response was lost,
+replay the same body including the ID. A second session for the same model
+is blocked while the first is active. Once serving, use the model from
+`progress.endpoint.model` with `POST /v1/chat/completions`.
 
 ## What one run does
 
@@ -35,6 +79,30 @@ intent commits. An interrupted evaluation fails closed rather than replaying its
 requests. Unknown creation retains its independent cleanup guard through the
 original deadline and cleanup window. Source withdrawal blocks new work.
 
+## Restart and stop
+
+After an operator restart, new inference waits until the controller confirms
+the running endpoint and its original, enabled shutdown schedule. It checks
+the schedule before evaluation and publication, then refreshes the check
+every 15 seconds while serving. A failed schedule read pauses admission.
+After 30 seconds without confirmation, even a stalled controller cannot admit
+new requests. A temporary pause returns HTTP 503 before reserving a request.
+
+If the schedule disappears or changes, the controller disables traffic and
+starts cleanup of the resources it can verify. It leaves replaced resources
+for operator review. Stop blocks new requests immediately. An in-flight call
+may still finish or fail. Its reservation stays on the ledger, and the
+controller never resends the request. Compute holds remain until reconciliation.
+
+When the last allowed request settles, the controller shuts down the worker
+early. Failed calls also consume their slots. The original lease and independent
+shutdown schedule still apply even if a request hangs.
+
+SageMaker inference reuses local AWS service definitions on up to four worker
+threads. Each request still resolves credentials in a fresh session and checks
+the account, live model, endpoint and configuration before signing. Named
+profiles and custom SDK data paths use their own loaders.
+
 ## Operator setup
 
 Use a dedicated `ManagedProfile` with `compute.backend: aws-sagemaker`, an absolute
@@ -52,6 +120,18 @@ validated by `managed_sagemaker_models.SageMakerCompute`:
   supported non-thinking model such as Qwen3. The setting is frozen in the
   deployment contract and SFT training contract, so both use the same assistant
   prefix. Benchmark base and trained models with the same mode.
+- Optional `compute.aws.evaluation_batch_size` groups held-out prompts from a
+  single run into one signed invocation. It defaults to 1. Pin a serving image
+  built with batch support before enabling it in a new profile. Start with 4
+  and compare scores, token totals, peak GPU memory and elapsed evaluation time
+  against the same model and dataset at 1. Interactive chat stays single-request.
+  The operator limits batches to 32 prompts and reduces the width until the
+  padded input and output bounds fit 8,192 tokens, falling back to single
+  requests for longer contexts. The worker counts each prompt against its
+  allowance, including failed generations. Each response must match its case
+  and model. Stop takes effect between invocations. An incomplete batch fails
+  the gate without a retry. The report counts the full wait for each case
+  in a batch. Use wall time across the whole evaluation to measure throughput.
 
 The API's workload role must use automatically renewed container, instance or web
 identity credentials. Personal SSO and static keys are rejected for provisioning.

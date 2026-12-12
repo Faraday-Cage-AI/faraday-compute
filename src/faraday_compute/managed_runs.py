@@ -40,6 +40,9 @@ class ManagedRuns:
                 raise Conflict("Managed model is not serving")
         except (Conflict, KeyError, OSError, ValueError):
             raise InferenceError(403, "This managed model is no longer available") from None
+        backend = self.controller.backend
+        if getattr(backend, "uses_iam", False) and not backend.guard_current(identifier):
+            raise InferenceError(503, "Checking automatic shutdown. Retry shortly.")
 
     def source(self, request, db=None):
         source = self.drafts._source(
@@ -130,6 +133,7 @@ class ManagedRuns:
                 if "learning_draft" in run
                 else {}
             )
+            | ({"serving_from": run["serving_from"]["run_id"]} if "serving_from" in run else {})
             | {
                 "progress": {
                     k: result[k]
@@ -164,7 +168,7 @@ class ManagedRuns:
         self.controller.wake()
         return self.public(run)
 
-    def _admit(self, db, request, actor, *, draft=None, link=None):
+    def _admit(self, db, request, actor, *, draft=None, link=None, serving_from=None):
         if self.profile is None or self.files is None:
             raise Conflict("Managed compute is not configured; the operator must connect it first")
         if not self.controller or not self.controller.accepting():
@@ -189,7 +193,7 @@ class ManagedRuns:
         rate = self.profile.compute.full_hourly_usd
         aws = self.profile.compute.aws
         if aws and (
-            request.training_timeout_seconds > aws.max_training_seconds
+            (not serving_from and request.training_timeout_seconds > aws.max_training_seconds)
             or request.serving_seconds > aws.max_serving_seconds
         ):
             raise Conflict("Run time limits exceed this workspace's compute allowance")
@@ -201,6 +205,9 @@ class ManagedRuns:
             + self.profile.compute.per_run_overhead_usd,
             "serving": Decimal(request.serving_seconds + cleanup) * rate / 3600,
         }
+        if serving_from:
+            amounts.pop("training")
+            amounts["serving"] += self.profile.compute.per_run_overhead_usd
         for stage, required in amounts.items():
             required = required.quantize(Decimal("0.000001"), rounding=ROUND_CEILING)
             if required > getattr(request, f"max_{stage}_usd"):
@@ -210,7 +217,14 @@ class ManagedRuns:
                 "Source permissions or the approved data version changed; review the draft"
             )
         return self.journal.insert(
-            db, request, self.profile, source, model, actor, learning_draft=link
+            db,
+            request,
+            self.profile,
+            source,
+            model,
+            actor,
+            learning_draft=link,
+            serving_from=serving_from,
         )
 
     def draft(self, identifier):
@@ -387,6 +401,14 @@ class ManagedRuns:
         if "artifact" not in run["result"]:
             raise Conflict("This run has no verified exported model yet")
         profile = self.artifact_access(run, verify_files=True)
+        if "serving_from" in run:
+            parent = self.journal.get(run["serving_from"]["run_id"])
+            if (
+                "serving_from" in parent
+                or parent["result"]["artifact"] != run["result"]["artifact"]
+            ):
+                raise Conflict("Saved weights no longer match this session")
+            return self.export(parent["id"])
         files = ManagedFiles(self.settings, profile)
         manifest = files.artifact(run, run["result"]["artifact"]["sha256"])
         # File hashing can be long. A withdrawal/expiry during verification must

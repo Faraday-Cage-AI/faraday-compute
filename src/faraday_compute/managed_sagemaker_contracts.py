@@ -129,6 +129,8 @@ def serving_contracts(backend, run, deadline):
     limits["generation_timeout_seconds"] = min(limits["generation_timeout_seconds"], 25)
     if aws.enable_thinking is not None:
         limits["enable_thinking"] = aws.enable_thinking
+    if (width := aws.evaluation_width(run)) > 1:
+        limits["evaluation_batch_size"] = width
     model = {
         "ModelName": name,
         "ExecutionRoleArn": aws.execution_role_arn,

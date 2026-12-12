@@ -14,8 +14,9 @@ from .evaluator import NoRedirect, evaluate
 from .inference_models import InferenceEndpoint
 from .managed_backend import KubernetesBackend, LocalQualification
 from .managed_files import read_file, write_once
+from .managed_serving import SavedServing
 from .managed_store import TERMINAL
-from .managed_wait import ProviderWait
+from .managed_wait import ProviderWait, ShutdownGuardLost
 from .source_data import encode, sha
 from .store import Conflict
 from .trained_serving import ServingLimits, validate_token
@@ -195,6 +196,13 @@ class ManagedController:
             phase = run["phase"]
             if phase == "queued":
                 self.save(identifier, phase="staging")
+            elif phase == "staging" and "serving_from" in run:
+                try:
+                    staged = SavedServing(self.runs).stage(run)
+                except (Conflict, KeyError, OSError, ValueError):
+                    self.stopping(identifier, "Could not verify the saved model or its source")
+                    return
+                self.save(identifier, phase="candidate", result=staged)
             elif phase == "staging":
                 staged = self.runs.files.stage(run)
                 self.save(
@@ -273,6 +281,9 @@ class ManagedController:
                 elif phase == "evaluating":
                     self.evaluate_and_publish(run)
                 else:
+                    if self.serving_exhausted(run):
+                        self.stopping(identifier, "Serving request limit reached", "stopped")
+                        return
                     if not getattr(self.backend, "uses_iam", False):
                         os.environ[self.credential_name(identifier)] = self.token(identifier)
                     operation = self.job_operation(run, "candidate")
@@ -284,6 +295,10 @@ class ManagedController:
                         != "running"
                     ):
                         self.stopping(identifier, "Serving worker is unavailable")
+                    elif getattr(self.backend, "uses_iam", False):
+                        self.backend.verify_serving_guard(run)
+        except ShutdownGuardLost:
+            self.stopping(identifier, "The automatic shutdown schedule is missing or changed")
         except ProviderWait:
             # Read uncertainty is retried within the original phase deadline.
             # Dispatch retries require an explicit, durable rejection receipt.
@@ -299,6 +314,19 @@ class ManagedController:
                 endpoint = run["result"].get("endpoint", {}).get("model")
                 if endpoint:
                     db.execute("UPDATE inference_endpoints SET enabled=0 WHERE name=?", (endpoint,))
+                if run["stop_requested"] and run["phase"] not in TERMINAL | {
+                    "stopping",
+                    "attention",
+                }:
+                    # A stop can commit while a provider read or evaluation is in flight.
+                    # Reconcile its recorded operations without publishing or retrying.
+                    self.journal.save(
+                        db,
+                        run,
+                        phase="stopping",
+                        result={"reason": "Stopped by request", "final_phase": "stopped"},
+                    )
+                    return
                 if run["phase"] not in TERMINAL | {"attention"}:
                     target = "stopping" if run["phase"] == "queued" else "attention"
                     response = getattr(error, "response", {})
@@ -326,8 +354,21 @@ class ManagedController:
     def operation_name(role, contract):
         return f"{role}/{contract['kind']}"
 
+    def serving_exhausted(self, run):
+        # The request ledger is append-only. Once all slots have been consumed
+        # and settled, this worker cannot accept another inference request.
+        with self.store.connection() as db:
+            counts = db.execute(
+                "SELECT COUNT(*) AS used, COUNT(*) FILTER (WHERE status='pending') AS pending "
+                "FROM inference_requests WHERE endpoint=?",
+                (run["result"]["endpoint"]["model"],),
+            ).fetchone()
+        return counts["used"] >= run["request"]["serving_requests"] and not counts["pending"]
+
     def dispatch(self, run, role, deadline):
         if role == "training":
+            if "serving_from" in run:
+                raise Conflict("Serving sessions cannot submit training")
             config = read_file(self.runs.files.folder(run["id"]) / "control/training.json")
             if sha(config) != run["result"]["training_input"]["config_sha256"]:
                 raise Conflict("Staged training configuration changed; dispatch is blocked")
@@ -410,7 +451,11 @@ class ManagedController:
             generation_timeout_seconds=request["evaluation"]["request_timeout_seconds"],
         )
         folder = self.runs.files.folder(run["id"])
-        write_once(folder / "control/limits.json", encode(limits.model_dump(mode="json")))
+        # Only the reviewed SageMaker deployment may opt in to evaluation batches.
+        write_once(
+            folder / "control/limits.json",
+            encode(limits.model_dump(mode="json", exclude={"evaluation_batch_size"})),
+        )
         write_once(
             folder / "control/candidate.json",
             encode({"artifact_sha256": run["result"]["artifact"]["sha256"]}),
@@ -450,6 +495,8 @@ class ManagedController:
         return "FARADAY_MANAGED_" + identifier.upper()
 
     def evaluate_and_publish(self, run):
+        if getattr(self.backend, "uses_iam", False):
+            self.backend.verify_serving_guard(run)
         identifier = run["id"]
         dataset, digest = self.runs.files.held_out(run)
         name = "evaluation"
@@ -490,7 +537,10 @@ class ManagedController:
                 **run["request"]["evaluation"],
                 before_request=authorized,
                 **(
-                    {"completion": self.backend.completion(run)}
+                    {
+                        "completion": self.backend.completion(run),
+                        "batch_size": self.backend.aws.evaluation_width(run),
+                    }
                     if getattr(self.backend, "uses_iam", False)
                     else {}
                 ),
@@ -504,6 +554,7 @@ class ManagedController:
             self.stopping(identifier, "Held-out evaluation did not pass", "evaluation_failed")
             return
         if getattr(self.backend, "uses_iam", False):
+            self.backend.verify_serving_guard(run, force=True)
             endpoint = self.backend.endpoint(run)
         else:
             endpoint = self.http_endpoint(run)
