@@ -55,6 +55,14 @@ export function mergeDetailViews(
  * - traces: `trace` and `trace-impact` { id }; `trace-credential` { id }; `trace-linked-guide`
  *   and `trace-otel-guide` without params
  * Other keys are "<view>:<id>", or the view name alone for views without a record.
+ *
+ * The opener sets the first title and label from what it has, such as the name in a list
+ * row. Where an opener lacks the record's name it uses these, and the view calls
+ * `studio.retitleDetail` once the record loads:
+ * - `report`: "Comparison <first ten characters of the id>", label "Evaluation report"
+ * - `environment`: "Workflow environment", label "Workflow environment"
+ * - `learning-draft`: "Learning draft", label "Learning draft"
+ * - `trace-impact`: "Where this trace is used", label "Source permissions"
  */
 export const detailViews: DetailViewRegistry = mergeDetailViews([
     dataDetailViews,

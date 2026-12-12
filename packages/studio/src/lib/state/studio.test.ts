@@ -254,6 +254,35 @@ describe("Studio", () => {
         expect(studio.polls.has("deployment.status")).toBe(true);
     });
 
+    it("retitleDetail renames only the detail that is still open", () => {
+        const { studio } = createHarness();
+        studio.openDetail({
+            key: "learning-draft:a",
+            title: "Learning draft",
+            label: "Learning draft",
+            view: "learning-draft",
+            params: { id: "a" },
+        });
+        const generation = studio.viewGeneration;
+        const params = studio.detail?.params;
+
+        studio.retitleDetail("learning-draft:a", "Support SFT");
+        expect(studio.detail).toMatchObject({
+            title: "Support SFT",
+            label: "Learning draft",
+        });
+        studio.retitleDetail("learning-draft:a", "Support SFT", "Revision 2");
+        expect(studio.detail?.label).toBe("Revision 2");
+        expect(studio.detail?.params).toBe(params);
+        expect(studio.viewGeneration).toBe(generation);
+
+        studio.retitleDetail("learning-draft:b", "Other");
+        expect(studio.detail?.title).toBe("Support SFT");
+        studio.closeDetail();
+        studio.retitleDetail("learning-draft:a", "Late");
+        expect(studio.detail).toBeNull();
+    });
+
     it("disconnect stops every poll, aborts a stream, resets records and bumps the epoch", async () => {
         const h = createHarness();
         const { studio } = h;

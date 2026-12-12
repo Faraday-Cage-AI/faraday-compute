@@ -358,6 +358,18 @@ export class Studio {
     }
 
     /**
+     * Replaces the open detail's title and, when given, its label, such as once its record
+     * has loaded. Does nothing when the detail with `key` is no longer open. The view stays
+     * mounted and its params are unchanged.
+     */
+    retitleDetail(key: string, title: string, label?: string): void {
+        const detail = this.detail;
+        if (!detail || detail.key !== key) return;
+        detail.title = title;
+        if (label !== undefined) detail.label = label;
+    }
+
+    /**
      * Shows `request` in the shared form dialog, replacing any open form. When Studio is
      * not connected it opens nothing, starts the next step towards a connection and
      * returns false.
