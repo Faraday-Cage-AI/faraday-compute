@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import time
+import traceback
 import urllib.request
 
 import pytest
@@ -59,6 +60,19 @@ def test_kernel_blocks_outbound_and_descendants_but_serves_inbound():
     with socket.create_connection(address, timeout=2):
         pass
     fd = control.detach()
+    # CUDA needs to create a local sequenced-packet socket. A live abstract Unix
+    # listener proves the fence still denies connecting, not just a missing path.
+    unix_address = f"\0faraday-egress-{os.getpid()}-{time.monotonic_ns()}"
+    unix_control = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    unix_control.bind(unix_address)
+    unix_control.listen(5)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+        client.connect(unix_address)
+    unix_fd = unix_control.detach()
+    expected_uid = 10000 if os.geteuid() == 0 else os.geteuid()
+    # CI's checkout is private to its runner account. Execute the actual Python
+    # binary from /, not a venv symlink through that directory after dropping UID.
+    child_python = os.path.realpath(sys.executable)
     pid = os.fork()
     if pid == 0:
         try:
@@ -66,6 +80,11 @@ def test_kernel_blocks_outbound_and_descendants_but_serves_inbound():
             proof = lock_egress()
             with pytest.raises(OSError):
                 os.fstat(fd)
+            with pytest.raises(OSError):
+                os.fstat(unix_fd)
+            assert proof["uid"] == expected_uid
+            assert proof["effective_capabilities"] == 0
+            assert proof["policy_version"] == "linux-x86_64-v2"
 
             def denied():
                 for target in (address, ("169.254.170.2", 80), ("1.1.1.1", 443)):
@@ -76,10 +95,17 @@ def test_kernel_blocks_outbound_and_descendants_but_serves_inbound():
                     (socket.AF_INET, socket.SOCK_DGRAM),
                     (socket.AF_INET6, socket.SOCK_DGRAM),
                     (socket.AF_INET, socket.SOCK_RAW),
+                    (socket.AF_UNIX, socket.SOCK_STREAM),
+                    (socket.AF_UNIX, socket.SOCK_DGRAM),
                 ):
                     with pytest.raises(OSError) as exc:
                         socket.socket(family, kind)
                     assert exc.value.errno == errno.EPERM
+                for flags in (0, socket.SOCK_CLOEXEC, socket.SOCK_NONBLOCK):
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET | flags) as local:
+                        with pytest.raises(OSError) as exc:
+                            local.connect(unix_address)
+                        assert exc.value.errno == errno.EPERM
 
             denied()
             import ctypes
@@ -106,7 +132,8 @@ def test_kernel_blocks_outbound_and_descendants_but_serves_inbound():
             assert not failures
             child = subprocess.run(
                 [
-                    sys.executable,
+                    child_python,
+                    "-I",
                     "-c",
                     "import errno,socket\n"
                     "try: socket.create_connection(('169.254.170.2',80),timeout=1)\n"
@@ -114,9 +141,10 @@ def test_kernel_blocks_outbound_and_descendants_but_serves_inbound():
                     "else: raise AssertionError('Child escaped the socket restriction')",
                 ],
                 capture_output=True,
+                cwd="/",
                 timeout=5,
             )
-            assert child.returncode == 0
+            assert child.returncode == 0, child.stderr.decode(errors="replace")
             from http.server import BaseHTTPRequestHandler, HTTPServer
 
             class Handler(BaseHTTPRequestHandler):
@@ -134,8 +162,10 @@ def test_kernel_blocks_outbound_and_descendants_but_serves_inbound():
                 listener.handle_request()
             os._exit(0)
         except BaseException:
+            os.write(2, traceback.format_exc().encode())
             os._exit(1)
     os.close(fd)
+    os.close(unix_fd)
     waited = False
     try:
         observed = None
