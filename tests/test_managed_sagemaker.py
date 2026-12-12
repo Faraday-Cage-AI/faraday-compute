@@ -2,6 +2,7 @@
 
 import copy
 import io
+import json
 import tarfile
 import time
 from datetime import UTC, datetime, timedelta
@@ -236,6 +237,21 @@ def test_schema_bound_isolated_training_arms_guard_first_and_excludes_heldout(aw
     assert runs.get(run["id"])["progress"]["provider_status"] == "allocating"
     runs.controller.tick(run["id"])
     assert len([x for x in cloud.calls if x[0] == "create_training_job"]) == 1
+
+
+def test_sft_thinking_mode_is_bound_to_the_training_contract(aws_managed):
+    from faraday_compute.training_artifact import binding_for
+
+    runs, backend, _, _ = aws_managed
+    backend.aws.enable_thinking = False
+    run = staged(aws_managed)
+    path = runs.files.folder(run["id"]) / "control/training.json"
+    config = json.loads(path.read_text())
+    assert config["enable_thinking"] is False
+    contract = {k: v for k, v in config.items() if k not in {"artifact_binding", "output_path"}}
+    assert binding_for(run["id"], contract).model_dump() == config["artifact_binding"]
+    contract["enable_thinking"] = True
+    assert binding_for(run["id"], contract).model_dump() != config["artifact_binding"]
 
 
 def test_lost_create_reply_and_restart_never_repeat_paid_dispatch(aws_managed):

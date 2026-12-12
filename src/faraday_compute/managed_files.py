@@ -98,6 +98,14 @@ class ManagedFiles:
             else ("/opt/ml/input/data/data/train.jsonl" if aws else "/inputs/train.jsonl"),
             "dataset_sha256": source["sha256"],
         }
+        if (
+            aws
+            and request["recipe"]["method"] == "sft"
+            and self.profile.compute.aws.enable_thinking is not None
+        ):
+            # Train with the same assistant prefix that the serving worker uses.
+            # This choice is part of the hashed training and artifact contracts.
+            contract["enable_thinking"] = self.profile.compute.aws.enable_thinking
         if request["recipe"]["method"] == "reward":
             contract.update(
                 feedback_origin=request["feedback_origin"], feedback_ref=request["feedback_ref"]
