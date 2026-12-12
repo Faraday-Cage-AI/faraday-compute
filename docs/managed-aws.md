@@ -74,6 +74,14 @@ remove the deployment replacement gap.
 
 ## Cost and evidence
 
+Serving archives use gzip level 1 to reduce packaging time on the operator.
+Artifact hashes, safe file handling and unprivileged ownership remain enforced.
+In a local check on a 64 MiB prefix of the pinned Qwen3-4B safetensors, level 1
+took 2.37 seconds versus 6.19 seconds at level 9, with 53,785,899 versus 53,287,505
+compressed bytes. This measures packaging on one local sample, not cloud startup
+or end-to-end latency. Record import, packaging, capacity, download, model loading
+and generation separately when assessing startup performance.
+
 Admission reserves `(requested lifetime + cleanup window) × reviewed hourly rate`,
 plus the configured training overhead. Use the highest rate of the allowed GPU
 pool. The Studio form includes this reserve and respects workspace time limits.
