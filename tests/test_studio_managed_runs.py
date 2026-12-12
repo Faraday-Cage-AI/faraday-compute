@@ -53,6 +53,30 @@ const record=(phase='training',revision=1)=>({id:'a'.repeat(32),revision,phase,
     assert result.returncode == 0, result.stderr
 
 
+def test_compute_and_request_headroom_render_even_when_exhausted():
+    run(r"""
+const catalog={available:true, execution:'aws-sagemaker', synthetic_only:true,
+  compute_allowance:{available_usd:'0.000001',active_runs:1,max_active_runs:1},
+  inference_allowance:{enabled:true,remaining_requests:1}};
+state.managed.catalog = catalog;
+const display = managedAvailability();
+assert.match(display,/\$0\.000001 available/);
+assert.match(display,/At capacity/);
+assert.match(display,/1 request left/);
+assert.match(display,/Synthetic data only/);
+catalog.compute_allowance.active_runs = 0;
+catalog.inference_allowance.remaining_requests = 0;
+assert.doesNotMatch(managedAvailability(),/At capacity/);
+assert.match(managedAvailability(),/0 requests left/);
+catalog.inference_allowance.enabled = false;
+assert.match(managedAvailability(),/Paused/);
+catalog.inference_allowance = null;
+assert.match(managedAvailability(),/Unavailable/);
+delete catalog.compute_allowance;
+assert.equal(managedAvailability(),'');
+""")
+
+
 def test_allowances_round_up_and_only_supported_methods_and_feedback_are_submitted():
     run(r"""
 assert.equal(managedCost('1',1),'0.000278');

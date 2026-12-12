@@ -368,6 +368,24 @@ def test_personal_or_static_credentials_cannot_provision(aws_managed, method):
     assert not cloud.calls
 
 
+def test_catalog_exposes_profile_scoped_headroom_and_prevents_unfunded_gpu(aws_managed):
+    runs, _, cloud, request = aws_managed
+    prior = runs.catalog()
+    assert prior["compute_allowance"]["active_runs"] == 0
+    assert prior["inference_allowance"]["remaining_requests"] == 1000
+    assert "approval_ref" not in str(prior)
+    oversized = request.model_copy(update={"serving_requests": 1001})
+    with pytest.raises(Conflict, match="inference budget"):
+        runs.submit(oversized, "tester")
+    assert not runs.list()["items"] and not cloud.objects
+    run = runs.submit(request, "tester")
+    used = runs.catalog()["compute_allowance"]
+    assert used["held_usd"] == "4.000000" and used["active_runs"] == 1
+    assert Decimal(used["available_usd"]) == Decimal(used["limit_usd"]) - 4
+    assert runs.submit(request, "tester") == run
+    assert runs.catalog()["compute_allowance"] == used
+
+
 def test_cleanup_reserve_is_required_before_admission(aws_managed):
     runs, _, cloud, request = aws_managed
     with pytest.raises(Conflict, match="compute allowance"):

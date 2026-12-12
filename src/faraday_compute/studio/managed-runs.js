@@ -43,8 +43,21 @@ function managedAvailability() {
   const c = state.managed.catalog;
   if (state.managed.error) return `<div class="alert-box">${esc(state.managed.error)} ${button("Retry", "managed-refresh", "", "text-button")}</div>`;
   if (!c?.available) return `<div class="managed-setup"><span class="setup-status">Compute not connected</span>${button("Set up compute", "page", 'data-id="deployment"', "text-button")}<details><summary>Details</summary><p>${esc(c?.reason || "Managed compute is not configured.")}</p></details></div>`;
-  return c.execution === "local-qualification"
-    ? '<p class="managed-local">Local CPU qualification · Synthetic data only · No external compute charge</p>' : "";
+  if (c.execution === "local-qualification") return '<p class="managed-local">Local CPU qualification · Synthetic data only · No external compute charge</p>';
+  return managedAllowance(c);
+}
+function managedAllowance(c) {
+  const cost = c.compute_allowance, requests = c.inference_allowance;
+  if (!cost) return "";
+  const active = cost.active_runs >= cost.max_active_runs;
+  const compute = cost.history_full ? "Run history full" : managedMoney(cost.available_usd) + " available";
+  const inference = !requests ? "Unavailable" : !requests.enabled ? "Paused"
+    : Number(requests.remaining_requests).toLocaleString() + (requests.remaining_requests === 1 ? " request left" : " requests left");
+  return `<div class="managed-allowance">` +
+    `<span>Compute <strong>${esc(compute)}</strong></span>` +
+    `<span>Inference <strong>${esc(inference)}</strong></span>` +
+    `<span>Active runs <strong>${esc(cost.active_runs)} / ${esc(cost.max_active_runs)}${active ? " · At capacity" : ""}</strong></span>` +
+    (c.synthetic_only ? "<span>Synthetic data only</span>" : "") + "</div>";
 }
 function matchingManagedRuns() {
   return filtered(state.managed.items, r => `${r.request.name} ${r.request.model} ${r.id} ${r.request.recipe.method}`)

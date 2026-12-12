@@ -164,25 +164,41 @@ class ManagedStore:
             items.append(run)
         return items, len(rows) > 100
 
-    def check_capacity(self, db, profile, amount):
-        active = db.execute(
+    def capacity(self, db, profile):
+        history = db.execute(
             "SELECT phase FROM managed_runs WHERE tenant=? AND profile=?",
             (self.tenant, profile.name),
         ).fetchall()
-        if len(active) >= 10000:
+        held = charged = 0
+        for row in db.execute(
+            "SELECT h.held_micro, h.charge_micro FROM managed_compute_holds h "
+            "JOIN managed_runs r ON r.id=h.run_id WHERE r.tenant=? AND r.profile=?",
+            (self.tenant, profile.name),
+        ):
+            held += row["held_micro"]
+            charged += row["charge_micro"] or 0
+        return {
+            "history_full": len(history) >= 10000,
+            "active_runs": sum(r["phase"] not in TERMINAL for r in history),
+            "max_active_runs": profile.max_active_runs,
+            "held_usd": dollars(held),
+            "recorded_charges_usd": dollars(charged),
+            "limit_usd": dollars(micro(profile.max_reserved_usd)),
+            "available_usd": dollars(max(0, micro(profile.max_reserved_usd) - held - charged)),
+        }
+
+    def check_capacity(self, db, profile, amount):
+        capacity = self.capacity(db, profile)
+        if capacity["history_full"]:
             raise Conflict("Managed run history limit reached; operator maintenance is required")
-        if sum(r["phase"] not in TERMINAL for r in active) >= profile.max_active_runs:
+        if capacity["active_runs"] >= profile.max_active_runs:
             raise Conflict("Managed compute is at its concurrent run limit")
-        committed = sum(
-            r["held_micro"] + (r["charge_micro"] or 0)
-            for r in db.execute(
-                "SELECT h.* FROM managed_compute_holds h JOIN managed_runs r ON r.id=h.run_id "
-                "WHERE r.tenant=? AND r.profile=?",
-                (self.tenant, profile.name),
+        committed = Decimal(capacity["held_usd"]) + Decimal(capacity["recorded_charges_usd"])
+        if committed + amount > profile.max_reserved_usd:
+            raise Conflict(
+                "Compute budget has insufficient uncommitted funds. "
+                f"Available USD {capacity['available_usd']}, requested USD {dollars(micro(amount))}"
             )
-        )
-        if committed + micro(amount) > micro(profile.max_reserved_usd):
-            raise Conflict("Compute budget has insufficient uncommitted funds")
 
     def insert(
         self, db, request, profile, source, model, actor, *, learning_draft=None, serving_from=None

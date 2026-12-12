@@ -185,6 +185,20 @@ remove the deployment replacement gap.
 
 ## Cost and evidence
 
+Studio shows the current workspace's compute allowance, remaining requests and
+active runs in Training and in the run form. The same snapshot is available in
+`GET /v1/managed-runs/catalog` as `compute_allowance`, `inference_allowance` and
+`synthetic_only`. Compute availability deducts both open holds and recorded
+charges from the profile limit. Stopping a worker frees a run slot and keeps
+its outstanding hold.
+
+Remaining requests are the shared inference budget divided by its per-request
+reserve, rounded down. A null allowance means there is no matching budget.
+SageMaker admission checks the requested response count before starting a chat
+model training job. Other clients can still use that allowance while training
+runs. Each request reserves its own funds at dispatch. The catalog contains no
+organization credit balances.
+
 Serving archives use gzip level 1 to reduce packaging time on the operator.
 Artifact hashes, safe file handling and unprivileged ownership remain enforced.
 In a local check on a 64 MiB prefix of the pinned Qwen3-4B safetensors, level 1
