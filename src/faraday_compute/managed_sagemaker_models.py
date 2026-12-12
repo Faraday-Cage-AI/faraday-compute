@@ -1,0 +1,52 @@
+"""Operator-owned AWS placement. Customer requests cannot supply cloud resources."""
+
+import re
+from typing import Literal
+
+from pydantic import Field, model_validator
+
+from .models import Image, StrictModel
+
+
+class SageMakerCompute(StrictModel):
+    region: str = Field(pattern=r"^[a-z]{2}-[a-z]+-\d$")
+    account_id: str = Field(pattern=r"^\d{12}$")
+    workload_role_arn: str
+    execution_role_arn: str
+    cleanup_role_arn: str
+    bucket: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")
+    prefix: str = Field(pattern=r"^[a-z][a-z0-9-]{1,19}$")
+    serving_image: Image
+    instance_types: list[
+        Literal["ml.g6.xlarge", "ml.g6.2xlarge", "ml.g5.xlarge", "ml.g5.2xlarge"]
+    ] = Field(min_length=1, max_length=4)
+    volume_gib: int = Field(default=30, strict=True, ge=30, le=500)
+    pending_seconds: int = Field(default=1800, strict=True, ge=1800, le=3600)
+    provision_seconds: int = Field(default=600, strict=True, ge=60, le=600)
+    download_seconds: int = Field(default=600, strict=True, ge=60, le=600)
+    startup_seconds: int = Field(default=300, strict=True, ge=60, le=300)
+    cleanup_seconds: int = Field(default=1800, strict=True, ge=1800, le=3600)
+    max_training_seconds: int = Field(default=86400, strict=True, ge=60, le=86400)
+    max_serving_seconds: int = Field(default=86400, strict=True, ge=60, le=86400)
+    synthetic_only: bool = False
+    enable_thinking: bool | None = None
+    max_artifact_bytes: int = Field(default=4 * 1024**3, strict=True, ge=1024, le=64 * 1024**3)
+    inference_ami: Literal["al2023-ami-sagemaker-inference-gpu-4-1"] = (
+        "al2023-ami-sagemaker-inference-gpu-4-1"
+    )
+
+    @model_validator(mode="after")
+    def scoped_roles(self):
+        pattern = rf"arn:aws:iam::{self.account_id}:role/[A-Za-z0-9_+=,.@/-]+"
+        if any(
+            not re.fullmatch(pattern, value)
+            for value in (self.workload_role_arn, self.execution_role_arn, self.cleanup_role_arn)
+        ):
+            raise ValueError("AWS roles must belong to the configured account")
+        if len(set(self.instance_types)) != len(self.instance_types):
+            raise ValueError("GPU instance preferences must be distinct")
+        if not self.serving_image.startswith(
+            f"{self.account_id}.dkr.ecr.{self.region}.amazonaws.com/"
+        ):
+            raise ValueError("Use a digest-pinned serving image in the configured AWS registry")
+        return self

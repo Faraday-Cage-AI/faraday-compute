@@ -75,6 +75,9 @@ class ManagedRuns:
             "compute_rate": {
                 "hourly_usd": str(self.profile.compute.full_hourly_usd),
                 "run_overhead_usd": str(self.profile.compute.per_run_overhead_usd),
+                "cleanup_seconds": self.profile.compute.aws.cleanup_seconds
+                if self.profile.compute.aws
+                else 0,
                 "source_ref": self.profile.compute.price_ref,
                 "scope": "Compute only. Storage and shared infrastructure are separate.",
             },
@@ -88,6 +91,14 @@ class ManagedRuns:
                 }
                 for m in self.profile.models
             ],
+            "time_limits": {
+                "training_seconds": self.profile.compute.aws.max_training_seconds
+                if self.profile.compute.aws
+                else 86400,
+                "serving_seconds": self.profile.compute.aws.max_serving_seconds
+                if self.profile.compute.aws
+                else 86400,
+            },
         }
 
     @staticmethod
@@ -129,6 +140,7 @@ class ManagedRuns:
                         "endpoint",
                         "reason",
                         "lease_expires_at",
+                        "provider_status",
                     )
                     if k in result
                 }
@@ -168,17 +180,26 @@ class ManagedRuns:
         source = self.source(request, db)
         if (
             self.profile.compute.backend == "local-qualification"
-            and source["evidence_kind"] != "synthetic"
-        ):
-            raise Conflict("Local qualification accepts synthetic data only")
+            or (self.profile.compute.aws and self.profile.compute.aws.synthetic_only)
+        ) and source["evidence_kind"] != "synthetic":
+            raise Conflict("This qualification profile accepts synthetic data only")
         budget = self.inference.budgets.summary(db, self.profile.inference_budget)
         if not budget["enabled"] or budget["config"]["project"] != self.profile.project:
             raise Conflict("The managed inference budget is paused or belongs to another project")
         rate = self.profile.compute.full_hourly_usd
+        aws = self.profile.compute.aws
+        if aws and (
+            request.training_timeout_seconds > aws.max_training_seconds
+            or request.serving_seconds > aws.max_serving_seconds
+        ):
+            raise Conflict("Run time limits exceed this workspace's compute allowance")
+        # Reserve a cleanup window as well as requested GPU lifetime. A client
+        # timeout or delayed stop must not silently exceed the admitted allowance.
+        cleanup = self.profile.compute.aws.cleanup_seconds if self.profile.compute.aws else 0
         amounts = {
-            "training": Decimal(request.training_timeout_seconds) * rate / 3600
+            "training": Decimal(request.training_timeout_seconds + cleanup) * rate / 3600
             + self.profile.compute.per_run_overhead_usd,
-            "serving": Decimal(request.serving_seconds) * rate / 3600,
+            "serving": Decimal(request.serving_seconds + cleanup) * rate / 3600,
         }
         for stage, required in amounts.items():
             required = required.quantize(Decimal("0.000001"), rounding=ROUND_CEILING)

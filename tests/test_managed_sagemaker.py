@@ -1,0 +1,570 @@
+"""Exercise AWS dispatch, recovery, isolation and cleanup without paid resources."""
+
+import copy
+import io
+import tarfile
+import time
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+
+import botocore.session
+import pytest
+from botocore.exceptions import ClientError, ReadTimeoutError
+from botocore.validate import validate_parameters
+from test_managed_runs import create_budget, profile, request_for
+
+from faraday_compute.managed_controller import ManagedController
+from faraday_compute.managed_models import ManagedProfile
+from faraday_compute.managed_runs import ManagedRuns
+from faraday_compute.managed_sagemaker import SageMakerBackend
+from faraday_compute.managed_sagemaker_storage import extract_artifact
+from faraday_compute.model_snapshot import inspect_model
+from faraday_compute.source_demo import run_data_demo
+from faraday_compute.store import Conflict
+
+ACCOUNT = "123456789012"
+REGISTRY = f"{ACCOUNT}.dkr.ecr.us-east-1.amazonaws.com/worker@sha256:"
+
+
+def error(code, message="test provider failure"):
+    return ClientError({"Error": {"Code": code, "Message": message}}, "test")
+
+
+class Cloud:
+    def __init__(self):
+        self.objects, self.calls, self.data = {}, [], {}
+        self.hidden, self.create_error, self.accept_then_timeout = False, None, False
+        self.session = botocore.session.Session()
+
+    def __getattr__(self, operation):
+        def call(**request):
+            self.calls.append(
+                (operation, copy.deepcopy({k: v for k, v in request.items() if k != "Body"}))
+            )
+            if operation == "get_caller_identity":
+                return {
+                    "Account": ACCOUNT,
+                    "Arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/workload/pod",
+                }
+            if operation == "list_tags":
+                path, name = request["ResourceArn"].split(":", 5)[-1].split("/")
+                return {"Tags": self.objects[(path.replace("-", "_"), name)]["Tags"]}
+            if operation == "head_object":
+                if request["Key"] not in self.data:
+                    raise error("404")
+                return self.data[request["Key"]]
+            if operation == "put_object":
+                assert request["IfNoneMatch"] == "*"
+                assert len(request["Body"].read()) == request["ContentLength"]
+                self.data[request["Key"]] = {
+                    k: request[k] for k in ("ContentLength", "Metadata", "ServerSideEncryption")
+                }
+                return {}
+            if operation == "get_public_access_block":
+                return {
+                    "PublicAccessBlockConfiguration": dict.fromkeys(
+                        [
+                            "BlockPublicAcls",
+                            "IgnorePublicAcls",
+                            "BlockPublicPolicy",
+                            "RestrictPublicBuckets",
+                        ],
+                        True,
+                    )
+                }
+            if operation == "get_bucket_encryption":
+                return {
+                    "ServerSideEncryptionConfiguration": {
+                        "Rules": [
+                            {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}
+                        ]
+                    }
+                }
+            if operation == "get_bucket_location":
+                return {"LocationConstraint": None}
+            resource = operation.split("_", 1)[1]
+            name_key, arn_key, path = {
+                "training_job": ("TrainingJobName", "TrainingJobArn", "training-job"),
+                "model": ("ModelName", "ModelArn", "model"),
+                "endpoint_config": ("EndpointConfigName", "EndpointConfigArn", "endpoint-config"),
+                "endpoint": ("EndpointName", "EndpointArn", "endpoint"),
+                "schedule": ("Name", "Arn", "schedule/default"),
+            }[resource]
+            name = request[name_key]
+            # Each kind has its own namespace; equal names are deliberate.
+            key = (resource, name)
+            if operation.startswith("create_"):
+                service = "scheduler" if resource == "schedule" else "sagemaker"
+                model = self.session.get_service_model(service)
+                api = "".join(part.title() for part in operation.split("_"))
+                try:
+                    validate_parameters(request, model.operation_model(api).input_shape)
+                except Exception as exc:
+                    raise AssertionError(str(exc)) from exc
+                if self.create_error and resource == "training_job":
+                    raise self.create_error
+                value = copy.deepcopy(request)
+                value.update(
+                    {
+                        arn_key: f"arn:aws:{service}:us-east-1:{ACCOUNT}:{path}/{name}",
+                        "CreationDate" if resource == "schedule" else "CreationTime": datetime.now(
+                            UTC
+                        ),
+                    }
+                )
+                value.pop("ClientToken", None)
+                if resource == "training_job":
+                    value.update(TrainingJobStatus="InProgress", SecondaryStatus="Starting")
+                elif resource == "endpoint":
+                    value.update(EndpointStatus="Creating")
+                self.objects[key] = value
+                self.objects[name] = value
+                if self.accept_then_timeout and resource == "training_job":
+                    raise ReadTimeoutError(endpoint_url="https://aws.invalid")
+                return {arn_key: value[arn_key]}
+            if operation.startswith(("describe_", "get_")):
+                if key not in self.objects or (self.hidden and resource == "training_job"):
+                    raise error("ResourceNotFoundException")
+                return copy.deepcopy(self.objects[key])
+            if operation == "stop_training_job":
+                self.objects[key]["TrainingJobStatus"] = "Stopped"
+                return {}
+            if operation == "delete_endpoint":
+                self.objects[key]["EndpointStatus"] = "Deleting"
+                return {}
+            if operation.startswith("delete_"):
+                self.objects.pop(key, None)
+                return {}
+            raise AssertionError(operation)
+
+        return call
+
+
+class Session:
+    def __init__(self, cloud, method="container-role"):
+        self.cloud, self.method = cloud, method
+
+    def get_credentials(self):
+        return SimpleNamespace(method=self.method)
+
+    def set_config_variable(self, *_):
+        pass
+
+    def create_client(self, service, **kwargs):
+        assert kwargs["config"].retries["total_max_attempts"] == 1
+        assert kwargs["config"].proxies == {}
+        return self.cloud
+
+
+@pytest.fixture
+def aws_managed(settings, tmp_path):
+    settings = __import__("dataclasses").replace(settings, apply_enabled=True)
+    base = tmp_path / "base"
+    base.mkdir()
+    for name in ("config.json", "tokenizer_config.json", "tokenizer.json", "model.safetensors"):
+        (base / name).write_text("synthetic integrity fixture")
+    digest = inspect_model(base)["sha256"]
+    body = profile(settings).model_dump(mode="json")
+    body["models"][0]["sha256"] = digest
+    body["compute"].update(
+        backend="aws-sagemaker",
+        gpu_count=1,
+        worker_image=REGISTRY + "a" * 64,
+        full_hourly_usd="1.515",
+        worker_arch="amd64",
+        aws={
+            "region": "us-east-1",
+            "account_id": ACCOUNT,
+            "workload_role_arn": f"arn:aws:iam::{ACCOUNT}:role/workload",
+            "execution_role_arn": f"arn:aws:iam::{ACCOUNT}:role/execution",
+            "cleanup_role_arn": f"arn:aws:iam::{ACCOUNT}:role/cleanup",
+            "bucket": "managed-private-test",
+            "prefix": "fc-managed",
+            "serving_image": REGISTRY + "b" * 64,
+            "instance_types": ["ml.g6.xlarge", "ml.g5.xlarge"],
+            "max_artifact_bytes": 1024 * 1024,
+        },
+    )
+    inference = create_budget(settings)
+    runs = ManagedRuns(settings, ManagedProfile.model_validate(body), inference)
+    target = runs.files.model_folder(runs.profile.models[0].model_dump())
+    target.parent.mkdir(parents=True)
+    base.rename(target)
+    cloud = Cloud()
+    backend = SageMakerBackend(runs, Session(cloud))
+    controller = ManagedController(runs, backend)
+    controller.accepting = lambda: True
+    source = run_data_demo(settings.data_dir / "example", runs.files.sources, settings.tenant)[
+        "dataset"
+    ]["id"]
+    request = request_for(
+        source,
+        training_timeout_seconds=600,
+        serving_seconds=900,
+        max_training_usd="2",
+        max_serving_usd="2",
+    )
+    yield runs, backend, cloud, request
+    inference.close()
+
+
+def staged(fixture):
+    runs, backend, cloud, request = fixture
+    identifier = runs.submit(request, "test")["id"]
+    runs.controller.tick(identifier)
+    runs.controller.tick(identifier)
+    run = runs.journal.get(identifier)
+    assert run["phase"] == "training"
+    return run
+
+
+def test_schema_bound_isolated_training_arms_guard_first_and_excludes_heldout(aws_managed):
+    runs, backend, cloud, _ = aws_managed
+    backend.preflight()
+    run = staged(aws_managed)
+    runs.controller.tick(run["id"])
+    assert runs.get(run["id"])["phase"] == "training"
+    calls = [name for name, _ in cloud.calls]
+    assert calls.index("create_schedule") < calls.index("create_training_job")
+    job = next(body for name, body in cloud.calls if name == "create_training_job")
+    assert job["EnableNetworkIsolation"] is True
+    assert "RetryStrategy" not in job
+    assert job["ResourceConfig"]["InstanceCount"] == 1
+    assert {c["ChannelName"] for c in job["InputDataConfig"]} == {"control", "data", "model"}
+    assert not any("test.eval" in key for key in cloud.data)
+    assert runs.get(run["id"])["progress"]["provider_status"] == "allocating"
+    runs.controller.tick(run["id"])
+    assert len([x for x in cloud.calls if x[0] == "create_training_job"]) == 1
+
+
+def test_lost_create_reply_and_restart_never_repeat_paid_dispatch(aws_managed):
+    runs, backend, cloud, _ = aws_managed
+    run = staged(aws_managed)
+    cloud.accept_then_timeout = cloud.hidden = True
+    runs.controller.tick(run["id"])
+    assert runs.get(run["id"])["phase"] == "training"
+    replacement = ManagedController(runs, SageMakerBackend(runs, Session(cloud)))
+    replacement.tick(run["id"])
+    cloud.hidden = False
+    replacement.tick(run["id"])
+    assert runs.get(run["id"])["phase"] == "training"
+    assert len([x for x in cloud.calls if x[0] == "create_training_job"]) == 1
+    assert sum(Decimal(x["held_usd"]) for x in runs.get(run["id"])["compute"]) == 4
+
+
+def test_definite_throttle_can_retry_but_retry_intent_is_committed_first(aws_managed, monkeypatch):
+    runs, backend, cloud, _ = aws_managed
+    run = staged(aws_managed)
+    cloud.create_error = error("ThrottlingException")
+    runs.controller.tick(run["id"])
+    with runs.store.connection() as db:
+        rejected = runs.journal.operation(db, run["id"], "training/Job")
+        assert rejected["state"] == "rejected" and rejected["receipt"] is None
+    cloud.create_error = None
+    original = cloud.__class__.__getattr__
+
+    def checked(self, name):
+        call = original(self, name)
+        if name != "create_training_job":
+            return call
+
+        def create(**kwargs):
+            with runs.store.connection() as db:
+                assert runs.journal.operation(db, run["id"], "training/Job")["state"] == "intent"
+            return call(**kwargs)
+
+        return create
+
+    monkeypatch.setattr(Cloud, "__getattr__", checked)
+    monkeypatch.setattr(time, "time", lambda: rejected["retry_at"] + 1)
+    runs.controller.tick(run["id"])
+    with runs.store.connection() as db:
+        assert runs.journal.operation(db, run["id"], "training/Job")["receipt"] is not None
+    assert len([x for x in cloud.calls if x[0] == "create_training_job"]) == 2
+
+
+def test_cancel_confirms_terminal_job_before_removing_guard_and_keeps_cost_hold(aws_managed):
+    runs, backend, cloud, _ = aws_managed
+    run = staged(aws_managed)
+    runs.controller.tick(run["id"])
+    runs.stop(run["id"], "test")
+    runs.controller.tick(run["id"])
+    assert runs.get(run["id"])["phase"] == "stopping"
+    assert not any(c[0] == "delete_schedule" for c in cloud.calls)
+    runs.controller.tick(run["id"])
+    runs.controller.tick(run["id"])
+    assert runs.get(run["id"])["phase"] == "stopped"
+    assert sum(Decimal(x["held_usd"]) for x in runs.get(run["id"])["compute"]) == 4
+
+
+def test_unknown_create_retains_cleanup_guard_until_deadline_and_retry_window(
+    aws_managed, monkeypatch
+):
+    runs, backend, cloud, _ = aws_managed
+    run = staged(aws_managed)
+    cloud.accept_then_timeout = cloud.hidden = True
+    runs.controller.tick(run["id"])
+    runs.stop(run["id"], "test")
+    runs.controller.tick(run["id"])
+    assert not any(c[0] == "delete_schedule" for c in cloud.calls)
+    monkeypatch.setattr(
+        time, "time", lambda: run["result"]["training_deadline"] + backend.aws.cleanup_seconds + 1
+    )
+    runs.controller.tick(run["id"])
+    assert any(c[0] == "delete_schedule" for c in cloud.calls)
+
+
+@pytest.mark.parametrize("change", ["image", "isolation", "replacement"])
+def test_changed_resource_is_never_adopted_or_deleted(aws_managed, change):
+    runs, backend, cloud, _ = aws_managed
+    run = staged(aws_managed)
+    receipt = runs.controller.dispatch(run, "training", run["result"]["training_deadline"])
+    job = cloud.objects[("training_job", receipt["name"])]
+    if change == "image":
+        job["AlgorithmSpecification"]["TrainingImage"] = REGISTRY + "c" * 64
+    elif change == "isolation":
+        job["EnableNetworkIsolation"] = False
+    else:
+        job["CreationTime"] += timedelta(seconds=1)
+    with pytest.raises(Conflict):
+        backend.observe(run["id"], "training", receipt)
+    with pytest.raises(Conflict):
+        backend.remove(run["id"], "training", receipt)
+    assert not any(c[0] == "stop_training_job" for c in cloud.calls)
+
+
+@pytest.mark.parametrize("method", ["env", "sso", "shared-credentials-file"])
+def test_personal_or_static_credentials_cannot_provision(aws_managed, method):
+    runs, _, cloud, _ = aws_managed
+    backend = SageMakerBackend(runs, Session(cloud, method))
+    with pytest.raises(Conflict, match="automatically renewed"):
+        backend.preflight()
+    assert not cloud.calls
+
+
+def test_cleanup_reserve_is_required_before_admission(aws_managed):
+    runs, _, cloud, request = aws_managed
+    with pytest.raises(Conflict, match="compute allowance"):
+        runs.submit(request.model_copy(update={"max_training_usd": Decimal("0.26")}), "test")
+    assert not runs.list()["items"] and not cloud.calls
+
+
+@pytest.mark.parametrize(
+    "name,kind",
+    [
+        ("../escape", "file"),
+        ("run/../../escape", "file"),
+        ("run/link", "link"),
+        ("run/big", "big"),
+        ("run/same", "duplicate"),
+    ],
+)
+def test_untrusted_artifact_cannot_escape_or_expand_unbounded(tmp_path, name, kind):
+    archive = tmp_path / "output.tar.gz"
+    with tarfile.open(archive, "w:gz") as bundle:
+        info = tarfile.TarInfo(name)
+        if kind == "link":
+            info.type, info.linkname = tarfile.SYMTYPE, "/etc/passwd"
+            bundle.addfile(info)
+        else:
+            data = b"x" * (100 if kind == "big" else 1)
+            info.size = len(data)
+            bundle.addfile(info, io.BytesIO(data))
+            if kind == "duplicate":
+                bundle.addfile(info, io.BytesIO(data))
+    extracted = tmp_path / "extracted"
+    extracted.mkdir()
+    with pytest.raises(Conflict):
+        extract_artifact(archive, extracted, 20)
+    assert not (tmp_path / "escape").exists()
+
+
+def exported(fixture):
+    from faraday_compute.training_artifact import TrainingBinding, finalize
+
+    runs, backend, cloud, _ = fixture
+    run = staged(fixture)
+    runs.controller.tick(run["id"])
+    run = runs.journal.get(run["id"])
+    binding = TrainingBinding.model_validate(run["result"]["training_input"]["binding"])
+    root = runs.files.folder(run["id"]) / "output"
+    model, adapter = root / "merged", root / "adapter"
+    model.mkdir()
+    adapter.mkdir()
+    for name in ("config.json", "tokenizer_config.json", "tokenizer.json", "model.safetensors"):
+        (model / name).write_text("synthetic artifact contract fixture")
+    (adapter / "adapter_config.json").write_text("{}")
+    (adapter / "adapter_model.safetensors").write_text("synthetic adapter")
+    finalize(
+        root,
+        binding,
+        {
+            "method": binding.method,
+            "dataset_sha256": binding.dataset_sha256,
+            "base_model_sha256": binding.base_model_sha256,
+            "rows": 72,
+            "steps": 2,
+            "training_loss": 0.5,
+            "status": "completed_pending_evaluation",
+            "exported": True,
+            "model_path": str(model),
+            "adapter_path": str(adapter),
+        },
+    )
+    job = next(
+        value
+        for key, value in cloud.objects.items()
+        if isinstance(key, tuple) and key[0] == "training_job"
+    )
+    job["TrainingJobStatus"] = "Completed"
+    job["ModelArtifacts"] = {
+        "S3ModelArtifacts": backend.storage.uri(
+            f"{backend.storage.prefix(run)}/outputs/{job['TrainingJobName']}/output/model.tar.gz"
+        )
+    }
+    return run, job
+
+
+def test_foreign_artifact_is_rejected_even_with_existing_verified_local_export(aws_managed):
+    runs, backend, _, _ = aws_managed
+    run, job = exported(aws_managed)
+    job["ModelArtifacts"]["S3ModelArtifacts"] = "s3://foreign/model.tar.gz"
+    with pytest.raises(Conflict, match="outside this run"):
+        backend.storage.collect(run, job)
+
+
+@pytest.mark.parametrize("pass_gate", [True, False])
+def test_training_export_eval_gate_iam_publication_and_endpoint_cleanup(
+    aws_managed, monkeypatch, pass_gate
+):
+    import json
+
+    from faraday_compute import aws_inference
+
+    runs, backend, cloud, _ = aws_managed
+    run, job = exported(aws_managed)
+    for _ in range(5):
+        runs.controller.tick(run["id"])
+        if runs.get(run["id"])["phase"] == "candidate":
+            break
+    assert runs.get(run["id"])["phase"] == "candidate"
+    runs.controller.tick(run["id"])
+    endpoint_key = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
+    cloud.objects[endpoint_key]["EndpointStatus"] = "InService"
+
+    # The deployment digest is already exercised against real AWS response
+    # structures in test_sagemaker_inference. This test never sends model requests.
+    class Connection:
+        def __init__(self, endpoint):
+            assert endpoint.aws.profile is None and endpoint.api_key_env is None
+
+        def identity(self):
+            pass
+
+        def model_access(self):
+            return {"deployment_sha256": "d" * 64}
+
+    monkeypatch.setattr(aws_inference, "AwsConnection", Connection)
+    runs.controller.tick(run["id"])
+    assert runs.get(run["id"])["phase"] == "evaluating"
+    path, _ = runs.files.held_out(runs.journal.get(run["id"]))
+    cases = {v["input"]: v["expected"] for v in map(json.loads, path.read_text().splitlines())}
+
+    def completion(body):
+        expected = cases[body["messages"][0]["content"]]
+        return {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": expected if pass_gate else "wrong"},
+                }
+            ],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 3},
+        }
+
+    monkeypatch.setattr(backend, "completion", lambda _: completion)
+    runs.controller.tick(run["id"])
+    current = runs.journal.get(run["id"])
+    assert current["result"]["evaluation"]["gate_passed"] is pass_gate
+    if pass_gate:
+        assert current["phase"] == "serving"
+        with runs.store.connection() as db:
+            assert db.execute("SELECT COUNT(*) FROM managed_endpoints").fetchone()[0] == 1
+        runs.stop(run["id"], "test")
+    else:
+        assert current["phase"] == "stopping"
+        assert "endpoint" not in current["result"]
+    runs.controller.tick(run["id"])
+    assert cloud.objects[endpoint_key]["EndpointStatus"] == "Deleting"
+    assert not any(n == "delete_model" for n, _ in cloud.calls)
+    cloud.objects.pop(endpoint_key)
+    for _ in range(5):
+        runs.controller.tick(run["id"])
+    assert runs.get(run["id"])["phase"] == ("stopped" if pass_gate else "evaluation_failed")
+    names = [n for n, _ in cloud.calls]
+    assert (
+        names.index("delete_endpoint")
+        < names.index("delete_endpoint_config")
+        < names.index("delete_model")
+    )
+    assert sum(Decimal(x["held_usd"]) for x in runs.get(run["id"])["compute"]) == 4
+
+
+def test_role_plan_has_no_role_management_or_cross_tenant_storage(aws_managed):
+    import json
+
+    from faraday_compute.managed_sagemaker_policy import policies
+
+    runs, backend, _, _ = aws_managed
+    plan = policies(runs.profile)
+    assert set(plan) == {"workload", "execution", "cleanup", "execution_trust", "cleanup_trust"}
+    actions = {a for s in plan["workload"]["Statement"] for a in s["Action"]}
+    assert not actions & {"iam:CreateRole", "iam:PutRolePolicy", "sagemaker:UpdateEndpoint"}
+    assert {
+        "sagemaker:CreateTrainingJob",
+        "sagemaker:InvokeEndpoint",
+        "scheduler:CreateSchedule",
+    } <= actions
+    assert len(json.dumps(plan["workload"], separators=(",", ":"))) < 6144
+    for kind in ("workload", "execution"):
+        for statement in plan[kind]["Statement"]:
+            if "s3:GetObject" in statement["Action"]:
+                assert statement["Resource"].startswith(
+                    f"arn:aws:s3:::{backend.aws.bucket}/{backend.aws.prefix}/{runs.profile.tenant}/"
+                )
+    assert len(plan["cleanup"]["Statement"]) == 2
+    assert all(
+        s["Action"][0] in {"sagemaker:StopTrainingJob", "sagemaker:DeleteEndpoint"}
+        for s in plan["cleanup"]["Statement"]
+    )
+
+
+def test_training_entrypoint_checks_hash_paths_and_rl_reward_before_runtime_import(
+    tmp_path, monkeypatch
+):
+    from faraday_compute.sagemaker_training import load_config
+    from faraday_compute.source_data import encode, sha
+
+    path = tmp_path / "training.json"
+    config = {
+        "method": "grpo",
+        "base_model_path": "/opt/ml/input/data/model",
+        "dataset_path": "/opt/ml/input/data/data/train.jsonl",
+        "output_path": "/opt/ml/model/run",
+        "artifact_binding": {"recorded": True},
+        "reward_model_path": "/opt/ml/input/data/reward",
+    }
+    path.write_bytes(encode(config))
+    monkeypatch.setenv("FARADAY_TRAINING_CONFIG_SHA256", sha(path.read_bytes()))
+    assert load_config(path) == config
+    path.write_bytes(encode({**config, "output_path": "/tmp/unbound"}))
+    with pytest.raises(ValueError, match="reviewed job"):
+        load_config(path)
+    monkeypatch.setenv("FARADAY_TRAINING_CONFIG_SHA256", sha(path.read_bytes()))
+    with pytest.raises(ValueError, match="fixed isolated AWS channels"):
+        load_config(path)
+    path.write_bytes(encode({**config, "reward_model_path": "/tmp/unreviewed"}))
+    monkeypatch.setenv("FARADAY_TRAINING_CONFIG_SHA256", sha(path.read_bytes()))
+    with pytest.raises(ValueError, match="verified reward channel"):
+        load_config(path)

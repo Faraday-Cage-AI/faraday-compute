@@ -105,8 +105,9 @@ def evaluate(
     max_tokens: int = 256,
     request_timeout_seconds: int = 60,
     before_request=None,
+    completion=None,
 ) -> dict:
-    if not api_key:
+    if not api_key and completion is None:
         raise ValueError("Set FARADAY_INFERENCE_API_KEY")
     if not base_url.startswith(("http://", "https://")):
         raise ValueError("The inference endpoint must be HTTP or HTTPS")
@@ -139,11 +140,14 @@ def evaluate(
         )
         start = time.perf_counter()
         try:
-            with opener.open(request, timeout=request_timeout_seconds) as response:
-                raw = response.read(MAX_RESPONSE_BYTES + 1)
-            if len(raw) > MAX_RESPONSE_BYTES:
-                raise ValueError("Response exceeds limit")
-            result = json.loads(raw)
+            if completion is not None:
+                result = completion(json.loads(body))
+            else:
+                with opener.open(request, timeout=request_timeout_seconds) as response:
+                    raw = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_RESPONSE_BYTES:
+                    raise ValueError("Response exceeds limit")
+                result = json.loads(raw)
             if not isinstance(result, dict):
                 raise ValueError("Expected a completion response")
             usage = result.get("usage")
@@ -152,13 +156,13 @@ def evaluate(
             if not isinstance(usage, dict):
                 raise ValueError("Invalid token usage")
             prompt = usage.get("prompt_tokens", 0)
-            completion = usage.get("completion_tokens", 0)
-            if any(type(n) is not int or n < 0 for n in (prompt, completion)):
+            output_tokens = usage.get("completion_tokens", 0)
+            if any(type(n) is not int or n < 0 for n in (prompt, output_tokens)):
                 raise ValueError("Invalid token usage")
             # A rejected/truncated reply can still consume tokens. Keep valid usage
             # even when the completion below cannot qualify for the release gate.
             prompt_tokens += prompt
-            completion_tokens += completion
+            completion_tokens += output_tokens
             answer = completed_answer(result)
             passed += int(score_answer(answer, case["expected"], metric))
         except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError):

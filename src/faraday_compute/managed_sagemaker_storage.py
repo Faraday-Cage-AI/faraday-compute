@@ -1,0 +1,260 @@
+"""Private AWS channels and bounded artifact import for one admitted run."""
+
+import base64
+import os
+import shutil
+import tarfile
+import tempfile
+from pathlib import Path, PurePosixPath
+
+from botocore.exceptions import ClientError
+
+from .managed_files import read_file
+from .model_snapshot import inspect_model, plain_path, regular_digest
+from .source_data import encode, sha
+from .store import Conflict
+
+
+def extract_artifact(archive, destination, maximum):
+    """Extract regular run/ files only, with no links, duplicates or unbounded expansion."""
+    seen, total = set(), 0
+    with tarfile.open(archive, mode="r|gz") as stream:
+        for entry in stream:
+            path = PurePosixPath(entry.name)
+            if (
+                not entry.name
+                or path.is_absolute()
+                or "\\" in entry.name
+                or any(part in {"", ".", ".."} for part in entry.name.rstrip("/").split("/"))
+                or path.parts[0] != "run"
+                or entry.name in seen
+                or not (entry.isdir() or entry.isfile())
+                or len(seen) >= 8192
+            ):
+                raise Conflict("AWS artifact contains an unsafe archive entry")
+            seen.add(entry.name)
+            target = plain_path(destination.joinpath(*path.parts))
+            if entry.isdir():
+                target.mkdir(parents=True, exist_ok=True, mode=0o700)
+                continue
+            total += entry.size
+            if entry.size < 0 or total > maximum:
+                raise Conflict("AWS artifact exceeds its expanded byte limit")
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            source = stream.extractfile(entry)
+            if source is None:
+                raise Conflict("AWS artifact entry is unreadable")
+            with source, target.open("xb") as out:
+                remaining = entry.size
+                while remaining:
+                    block = source.read(min(1024 * 1024, remaining))
+                    if not block:
+                        raise Conflict("AWS artifact was truncated")
+                    out.write(block)
+                    remaining -= len(block)
+                out.flush()
+                os.fsync(out.fileno())
+    if not (destination / "run/training-artifact.json").is_file():
+        raise Conflict("AWS artifact has no training receipt")
+
+
+class SageMakerStorage:
+    def __init__(self, backend):
+        self.backend = backend
+        self.runs, self.aws = backend.runs, backend.aws
+
+    def uri(self, key):
+        return f"s3://{self.aws.bucket}/{key}"
+
+    def prefix(self, run):
+        return f"{self.aws.prefix}/{run['tenant']}/runs/{run['id']}"
+
+    def channels(self, run):
+        prefix = self.prefix(run)
+        channels = {"control": f"{prefix}/control/", "data": f"{prefix}/data/"}
+        channels["model"] = f"{self.aws.prefix}/{run['tenant']}/models/{run['model']['sha256']}/"
+        if run["request"].get("reward_model"):
+            reward = next(
+                m for m in self.runs.profile.models if m.name == run["request"]["reward_model"]
+            )
+            channels["reward"] = f"{self.aws.prefix}/{run['tenant']}/models/{reward.sha256}/"
+        return channels
+
+    def inputs(self, run):
+        folder = self.runs.files.folder(run["id"])
+        channels = self.channels(run)
+        entries = []
+
+        def add(path, key, digest=None):
+            observed, size = regular_digest(plain_path(path))
+            if digest is not None and observed != digest:
+                raise Conflict("Input changed before AWS staging")
+            # Use one conditional PutObject; larger model shards need a separately
+            # qualified multipart path, not an implicit unbounded upload.
+            if size > 5 * 1024**3:
+                raise Conflict("AWS input shards must not exceed 5 GiB")
+            entries.append({"path": str(path), "key": key, "sha256": observed, "bytes": size})
+
+        add(
+            folder / "control/training.json",
+            channels["control"] + "training.json",
+            run["result"]["training_input"]["config_sha256"],
+        )
+        add(
+            folder / "inputs/train.jsonl", channels["data"] + "train.jsonl", run["source"]["sha256"]
+        )
+        models = [(run["model"], "model")]
+        if "reward" in channels:
+            reward = next(
+                m for m in self.runs.profile.models if m.name == run["request"]["reward_model"]
+            )
+            models.append((reward.model_dump(), "reward"))
+        for model, channel in models:
+            root = self.runs.files.model_folder(model)
+            snapshot = inspect_model(root, model["sha256"])
+            for name, item in snapshot["files"].items():
+                add(root / name, channels[channel] + name, item["sha256"])
+        return {"kind": "Inputs", "run_id": run["id"], "role": "training", "files": entries}
+
+    def upload(self, path, key, digest, size):
+        client = self.backend.client("s3")
+
+        def existing():
+            try:
+                result = client.head_object(Bucket=self.aws.bucket, Key=key)
+            except ClientError as error:
+                if error.response["Error"]["Code"] in {"404", "NoSuchKey", "NotFound"}:
+                    return False
+                raise
+            if (
+                result.get("ContentLength") != size
+                or result.get("Metadata", {}).get("sha256") != digest
+                or result.get("ServerSideEncryption") not in {"AES256", "aws:kms"}
+            ):
+                raise Conflict("Existing AWS object does not match its immutable input contract")
+            return True
+
+        if existing():
+            return
+        if regular_digest(path) != (digest, size):
+            raise Conflict("AWS upload input changed")
+        with path.open("rb") as data:
+            try:
+                client.put_object(
+                    Bucket=self.aws.bucket,
+                    Key=key,
+                    Body=data,
+                    ContentLength=size,
+                    IfNoneMatch="*",
+                    ServerSideEncryption="AES256",
+                    ChecksumSHA256=base64.b64encode(bytes.fromhex(digest)).decode(),
+                    Metadata={"sha256": digest},
+                )
+            except ClientError as error:
+                if error.response["Error"]["Code"] not in {"PreconditionFailed", "412"}:
+                    raise
+        if not existing():
+            raise Conflict("AWS upload was not confirmed")
+
+    def ensure_inputs(self, contract):
+        for item in contract["files"]:
+            self.upload(plain_path(Path(item["path"])), item["key"], item["sha256"], item["bytes"])
+        return {
+            "kind": "Inputs",
+            "run_id": contract["run_id"],
+            "role": "training",
+            "uid": sha(encode(contract)),
+        }
+
+    def collect(self, run, job):
+        folder = self.runs.files.folder(run["id"])
+        destination = folder / "output"
+        key = f"{self.prefix(run)}/outputs/{job['TrainingJobName']}/output/model.tar.gz"
+        if job.get("ModelArtifacts", {}).get("S3ModelArtifacts") != self.uri(key):
+            raise Conflict("AWS returned an artifact outside this run's output prefix")
+        if (destination / "training-artifact.json").exists():
+            import json
+
+            digest = json.loads(read_file(destination / "training-artifact.json"))["sha256"]
+            self.runs.files.artifact(run, digest)
+            return
+        obj = self.backend.client("s3").get_object(Bucket=self.aws.bucket, Key=key)
+        maximum = self.aws.max_artifact_bytes
+        try:
+            length = obj["ContentLength"]
+            if not 0 < length <= maximum or shutil.disk_usage(folder).free < maximum + length:
+                raise Conflict("Artifact exceeds the local import or free-space allowance")
+            with tempfile.TemporaryDirectory(prefix=".aws-import-", dir=folder) as temporary:
+                temporary = Path(temporary)
+                archive = temporary / "model.tar.gz"
+                total = 0
+                with archive.open("xb") as out:
+                    while block := obj["Body"].read(1024 * 1024):
+                        total += len(block)
+                        if total > length:
+                            raise Conflict("AWS artifact exceeds its declared size")
+                        out.write(block)
+                    out.flush()
+                    os.fsync(out.fileno())
+                if total != length:
+                    raise Conflict("AWS artifact download was truncated")
+                extracted = temporary / "extracted"
+                extracted.mkdir(mode=0o700)
+                extract_artifact(archive, extracted, maximum)
+                import json
+
+                from .training_artifact import TrainingBinding, verify
+
+                digest = json.loads(read_file(extracted / "run/training-artifact.json"))["sha256"]
+                verify(
+                    extracted / "run",
+                    TrainingBinding.model_validate(run["result"]["training_input"]["binding"]),
+                    digest,
+                )
+                # The target starts empty and the verified tree becomes visible atomically.
+                if destination.exists():
+                    destination.rmdir()
+                os.replace(extracted / "run", destination)
+        finally:
+            obj["Body"].close()
+
+    def serving_archive(self, run):
+        folder = self.runs.files.folder(run["id"])
+        artifact = self.runs.files.artifact(run, run["result"]["artifact"]["sha256"])
+        archive = folder / "serving.tar.gz"
+        if not archive.exists():
+            pending = folder / "serving.pending.tar.gz"
+            pending.unlink(missing_ok=True)
+            try:
+                with tarfile.open(pending, "w:gz") as bundle:
+                    for path in sorted((folder / "output").rglob("*")):
+                        plain_path(path)
+                        if not path.is_file():
+                            continue
+                        name = path.relative_to(folder / "output").as_posix()
+                        info = bundle.gettarinfo(str(path), arcname="run/" + name)
+                        if not info.isfile():
+                            raise Conflict("Serving artifacts must contain regular files")
+                        info.uid = info.gid = 10000
+                        info.uname = info.gname = ""
+                        info.mode = 0o444
+                        with path.open("rb") as data:
+                            bundle.addfile(info, data)
+                # Recheck the artifact after packaging to reject changes during the copy.
+                self.runs.files.artifact(run, artifact["sha256"])
+                os.replace(pending, archive)
+            finally:
+                pending.unlink(missing_ok=True)
+        digest, size = regular_digest(archive)
+        if size > min(self.aws.max_artifact_bytes, 5 * 1024**3):
+            raise Conflict("Serving archive exceeds its qualified single-upload allowance")
+        key = f"{self.prefix(run)}/serving/{digest}/model.tar.gz"
+        return {
+            "kind": "Archive",
+            "run_id": run["id"],
+            "role": "candidate",
+            "path": str(archive),
+            "key": key,
+            "sha256": digest,
+            "bytes": size,
+        }

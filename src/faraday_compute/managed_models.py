@@ -15,6 +15,7 @@ from pydantic import Field, create_model, model_validator
 
 from .inference_budget import USD
 from .learning_models import Digest, Name
+from .managed_sagemaker_models import SageMakerCompute
 from .models import Image, KubeName, Slug, StrictModel, TrainingMethod
 from .training_draft_models import TrainingSource
 
@@ -129,7 +130,8 @@ class ManagedModel(StrictModel):
 
 
 class ManagedCompute(StrictModel):
-    backend: Literal["kubernetes", "local-qualification"]
+    backend: Literal["kubernetes", "local-qualification", "aws-sagemaker"]
+    aws: SageMakerCompute | None = None
     shared_root: Path
     # The SQLite journal stays on the operator's local block volume. This separate
     # artifact mount may use a shared filesystem, including a qualified AWS EFS PVC.
@@ -162,14 +164,32 @@ class ManagedCompute(StrictModel):
             self.controller_namespace,
         )
         if self.backend == "kubernetes":
+            if self.aws is not None:
+                raise ValueError("AWS placement belongs to the SageMaker backend")
             if not all(cloud) or not self.controller_selector or self.gpu_count < 1:
                 raise ValueError(
                     "Kubernetes compute requires explicit GPU, storage and controller settings"
                 )
             if self.full_hourly_usd <= 0:
                 raise ValueError("Declare a reviewed full infrastructure rate")
+        elif self.backend == "aws-sagemaker":
+            if (
+                self.aws is None
+                or not self.worker_image
+                or self.gpu_count != 1
+                or self.worker_arch != "amd64"
+                or self.full_hourly_usd <= 0
+                or any((self.context, self.namespace, self.volume_claim, self.controller_namespace))
+                or self.controller_selector
+            ):
+                raise ValueError("SageMaker requires explicit AWS placement and one reviewed GPU")
+            if not self.worker_image.startswith(
+                f"{self.aws.account_id}.dkr.ecr.{self.aws.region}.amazonaws.com/"
+            ):
+                raise ValueError("Use a pinned training image in the configured AWS registry")
         elif (
             any(cloud)
+            or self.aws is not None
             or self.gpu_count != 0
             or self.full_hourly_usd != 0
             or self.per_run_overhead_usd != 0

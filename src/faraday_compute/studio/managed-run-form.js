@@ -52,6 +52,8 @@ async function openManagedRun(draft = null) {
   const datasets = art("datasets").filter(a => !a.project || a.project === catalog.project);
   if (!draft && !datasets.length) { navigate("data"); notify("Prepare a dataset before starting training."); return; }
   const id = crypto.randomUUID(), rate = catalog.compute_rate;
+  const maxTraining = catalog.time_limits?.training_seconds || 86400, maxServing = catalog.time_limits?.serving_seconds || 86400;
+  const trainingTime = Math.min(7200, maxTraining), servingTime = Math.min(3600, maxServing);
   const number = (name, label, value, min, max, step = 1) => ({name, label, value, type: "number", min, max, step, required: true, advanced: true});
   const fields = [
     {name: "name", label: "Run name", required: true, maxLength: 20, pattern: "[a-z][a-z0-9]*(?:-[a-z0-9]+)*", placeholder: "support-v1", hint: "Up to 20 characters. Start with a letter; use lowercase letters, numbers and single hyphens."},
@@ -61,8 +63,8 @@ async function openManagedRun(draft = null) {
     {name: "reward_model", label: "Verified reward model", required: true, options: [{value: "", label: "Choose a reward model"}, ...catalog.models.filter(m => m.kind === "reward-model").map(m => ({value: m.name, label: m.name}))]},
     {name: "feedback_origin", label: "Preference source", required: true, options: [{value: "", label: "Choose preference source"}, {value: "human", label: "Human-reviewed preferences"}, {value: "synthetic", label: "Synthetic preferences"}]},
     {name: "feedback_ref", label: "Review evidence", required: true, maxLength: 1000, hint: "A reference establishing where the preferences came from."},
-    {name: "max_training_usd", label: "Training compute allowance (USD)", required: true, pattern: "[0-9]+(?:\\.[0-9]{1,6})?", value: managedCost(rate.hourly_usd, 7200, rate.run_overhead_usd)},
-    {name: "max_serving_usd", label: "Evaluation + serving compute allowance (USD)", required: true, pattern: "[0-9]+(?:\\.[0-9]{1,6})?", value: managedCost(rate.hourly_usd, 3600)},
+    {name: "max_training_usd", label: "Training compute allowance (USD)", required: true, pattern: "[0-9]+(?:\\.[0-9]{1,6})?", value: managedCost(rate.hourly_usd, trainingTime + (rate.cleanup_seconds || 0), rate.run_overhead_usd)},
+    {name: "max_serving_usd", label: "Evaluation + serving compute allowance (USD)", required: true, pattern: "[0-9]+(?:\\.[0-9]{1,6})?", value: managedCost(rate.hourly_usd, servingTime + (rate.cleanup_seconds || 0))},
     number("recipe.max_steps", "Training steps", 100, 1, 10000),
     number("recipe.max_length", "Sequence length", 2048, 16, 32768),
     number("recipe.lora_rank", "LoRA rank", 16, 1, 128),
@@ -77,8 +79,8 @@ async function openManagedRun(draft = null) {
     number("evaluation.max_samples", "Maximum held-out examples", 100, 1, 1000),
     number("evaluation.max_tokens", "Evaluation output tokens", 256, 1, 8192),
     number("evaluation.request_timeout_seconds", "Evaluation request timeout (seconds)", 30, 1, 120),
-    number("training_timeout_seconds", "Training time limit (seconds)", 7200, 1, 86400),
-    number("serving_seconds", "Evaluation + serving time limit (seconds)", 3600, 1, 86400),
+    number("training_timeout_seconds", "Training time limit (seconds)", trainingTime, 1, maxTraining),
+    number("serving_seconds", "Evaluation + serving time limit (seconds)", servingTime, 1, maxServing),
     number("serving_requests", "Inference request allowance", 100, 1, 10000),
   ];
   const bound = new Set(["name", "source", "model", "recipe.method", "recipe.max_steps"]);
@@ -128,6 +130,6 @@ function updateManagedRunFields() {
   const training = Number(item("training_timeout_seconds").value), serving = Number(item("serving_seconds").value);
   const valid = [training, serving].every(n => Number.isInteger(n) && n >= 1 && n <= 86400);
   $("#managed-cost-summary").textContent = valid
-    ? `Required allowance at these time limits: ${managedMoney(managedCost(rate.hourly_usd, training, rate.run_overhead_usd))} training + ${managedMoney(managedCost(rate.hourly_usd, serving))} evaluation and serving.`
+    ? `Required allowance: ${managedMoney(managedCost(rate.hourly_usd, training + (rate.cleanup_seconds || 0), rate.run_overhead_usd))} training + ${managedMoney(managedCost(rate.hourly_usd, serving + (rate.cleanup_seconds || 0)))} evaluation and serving.${rate.cleanup_seconds ? " Includes a cleanup reserve." : ""}`
     : "Choose time limits from 1 to 86,400 seconds.";
 }

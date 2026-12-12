@@ -85,12 +85,17 @@ class ManagedFiles:
         write_once(folder / "inputs" / "train.jsonl", data, 0o400)
         request = run["request"]
         local = self.profile.compute.backend == "local-qualification"
+        aws = self.profile.compute.backend == "aws-sagemaker"
         contract = {
             **request["recipe"],
             "tenant": run["tenant"],
-            "base_model_path": str(base) if local else "/model",
+            "base_model_path": str(base)
+            if local
+            else ("/opt/ml/input/data/model" if aws else "/model"),
             "base_model_sha256": run["model"]["sha256"],
-            "dataset_path": str(folder / "inputs/train.jsonl") if local else "/inputs/train.jsonl",
+            "dataset_path": str(folder / "inputs/train.jsonl")
+            if local
+            else ("/opt/ml/input/data/data/train.jsonl" if aws else "/inputs/train.jsonl"),
             "dataset_sha256": source["sha256"],
         }
         if request["recipe"]["method"] == "reward":
@@ -106,13 +111,17 @@ class ManagedFiles:
             contract.update(
                 reward_model_path=str(self.model_folder(reward.model_dump()))
                 if local
+                else "/opt/ml/input/data/reward"
+                if aws
                 else "/reward",
                 reward_model_sha256=reward.reward_sha256,
             )
         binding = binding_for(run["id"], contract)
         config = {
             **contract,
-            "output_path": str(folder / "output") if local else "/output",
+            "output_path": str(folder / "output")
+            if local
+            else ("/opt/ml/model/run" if aws else "/output"),
             "artifact_binding": binding.model_dump(mode="json"),
         }
         write_once(folder / "control/training.json", encode(config))

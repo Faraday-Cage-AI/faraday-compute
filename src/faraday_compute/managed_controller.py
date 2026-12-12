@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -14,6 +15,7 @@ from .inference_models import InferenceEndpoint
 from .managed_backend import KubernetesBackend, LocalQualification
 from .managed_files import read_file, write_once
 from .managed_store import TERMINAL
+from .managed_wait import ProviderWait
 from .source_data import encode, sha
 from .store import Conflict
 from .trained_serving import ServingLimits, validate_token
@@ -22,11 +24,15 @@ from .training_metrics import collect_metrics
 
 class ManagedController:
     def __init__(self, runs, backend=None, interval=1):
+        from .managed_sagemaker import SageMakerBackend
+
         self.runs = runs
         self.journal, self.store = runs.journal, runs.store
         self.backend = backend or (
             LocalQualification(runs)
             if runs.profile and runs.profile.compute.backend == "local-qualification"
+            else SageMakerBackend(runs)
+            if runs.profile and runs.profile.compute.backend == "aws-sagemaker"
             else KubernetesBackend(runs)
             if runs.profile
             else None
@@ -49,7 +55,8 @@ class ManagedController:
             for run in self.journal.list(active=True):
                 if run["phase"] == "serving":
                     self.runs.profile_matches(run)
-                    os.environ[self.credential_name(run["id"])] = self.token(run["id"])
+                    if not getattr(self.backend, "uses_iam", False):
+                        os.environ[self.credential_name(run["id"])] = self.token(run["id"])
             self.ready = True
             self.thread = threading.Thread(target=self._work, daemon=True, name="managed-runs")
             self.thread.start()
@@ -205,6 +212,10 @@ class ManagedController:
                     return
                 receipt = self.dispatch(run, "training", run["result"]["training_deadline"])
                 state = self.backend.observe(identifier, "training", receipt)
+                if state.get("provider_status") and state["provider_status"] != run["result"].get(
+                    "provider_status"
+                ):
+                    self.save(identifier, result={"provider_status": state["provider_status"]})
                 if state["phase"] == "succeeded":
                     self.save(identifier, phase="verifying")
                 elif state["phase"] in {"failed", "absent", "unknown"}:
@@ -251,6 +262,10 @@ class ManagedController:
                     self.prepare_candidate(run)
                     receipt = self.dispatch(run, "candidate", run["result"]["lease_expires_at"])
                     state = self.backend.observe(identifier, "candidate", receipt)
+                    if state.get("provider_status") and state["provider_status"] != run[
+                        "result"
+                    ].get("provider_status"):
+                        self.save(identifier, result={"provider_status": state["provider_status"]})
                     if state["phase"] not in {"running", "pending"}:
                         self.stopping(identifier, "Candidate worker is unavailable")
                     elif self.candidate_ready(run):
@@ -258,7 +273,8 @@ class ManagedController:
                 elif phase == "evaluating":
                     self.evaluate_and_publish(run)
                 else:
-                    os.environ[self.credential_name(identifier)] = self.token(identifier)
+                    if not getattr(self.backend, "uses_iam", False):
+                        os.environ[self.credential_name(identifier)] = self.token(identifier)
                     operation = self.job_operation(run, "candidate")
                     if (
                         not operation
@@ -268,7 +284,11 @@ class ManagedController:
                         != "running"
                     ):
                         self.stopping(identifier, "Serving worker is unavailable")
-        except Exception:
+        except ProviderWait:
+            # Read uncertainty is retried within the original phase deadline.
+            # Dispatch retries require an explicit, durable rejection receipt.
+            return
+        except Exception as error:
             if self._stop.is_set():
                 return
             # Provider errors, subprocess output and host paths never become UI copy.
@@ -281,6 +301,16 @@ class ManagedController:
                     db.execute("UPDATE inference_endpoints SET enabled=0 WHERE name=?", (endpoint,))
                 if run["phase"] not in TERMINAL | {"attention"}:
                     target = "stopping" if run["phase"] == "queued" else "attention"
+                    response = getattr(error, "response", {})
+                    failure = {"type": type(error).__name__}
+                    for key, value in {
+                        "aws_code": response.get("Error", {}).get("Code"),
+                        "request_id": response.get("ResponseMetadata", {}).get("RequestId"),
+                    }.items():
+                        if isinstance(value, str) and re.fullmatch(
+                            r"[A-Za-z0-9_.:-]{1,200}", value
+                        ):
+                            failure[key] = value
                     self.journal.save(
                         db,
                         run,
@@ -288,6 +318,7 @@ class ManagedController:
                         result={
                             "final_phase": "failed",
                             "reason": "Run needs operator reconciliation. New work is blocked.",
+                            "operator_failure": failure,
                         },
                     )
 
@@ -303,7 +334,11 @@ class ManagedController:
         key = f"{role}_operations"
         contracts = run["result"].get(key)
         if contracts is None:
-            token = self.token(run["id"]) if role == "candidate" else None
+            token = (
+                self.token(run["id"])
+                if role == "candidate" and not getattr(self.backend, "uses_iam", False)
+                else None
+            )
             contracts = self.backend.contracts(run, role, deadline, token)
             run = self.save(run["id"], result={key: contracts})
         final_receipt = None
@@ -313,11 +348,21 @@ class ManagedController:
                 db.execute("BEGIN IMMEDIATE")
                 current = self.check(run["id"], db)
                 previous = self.journal.operation(db, run["id"], name)
+                if previous and previous.get("retry_at", 0) > time.time():
+                    raise ProviderWait()
+                allow_create = previous is None or previous["state"] == "rejected"
                 operation = self.journal.intent(db, current, name, contract)
             self.check(run["id"])
-            receipt = self.backend.ensure(
-                contract, allow_create=previous is None, uid=(operation["receipt"] or {}).get("uid")
-            )
+            try:
+                receipt = self.backend.ensure(
+                    contract, allow_create=allow_create, uid=(operation["receipt"] or {}).get("uid")
+                )
+            except ProviderWait as exc:
+                if exc.retry_create and allow_create:
+                    with self.store.connection() as db:
+                        db.execute("BEGIN IMMEDIATE")
+                        self.journal.rejected(db, run["id"], name)
+                raise
             with self.store.connection() as db:
                 db.execute("BEGIN IMMEDIATE")
                 self.journal.receipt(db, run["id"], name, receipt)
@@ -353,7 +398,8 @@ class ManagedController:
         return True
 
     def prepare_candidate(self, run):
-        self.token(run["id"], create=True)
+        if not getattr(self.backend, "uses_iam", False):
+            self.token(run["id"], create=True)
         request = run["request"]
         limits = ServingLimits(
             model=f"managed-{run['id']}",
@@ -371,6 +417,8 @@ class ManagedController:
         )
 
     def candidate_ready(self, run):
+        if getattr(self.backend, "uses_iam", False):
+            return self.backend.candidate_ready(self.journal.get(run["id"]))
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
         request = urllib.request.Request(
             run["result"]["candidate_url"] + "/models",
@@ -438,9 +486,14 @@ class ManagedController:
                 digest,
                 run["result"]["candidate_url"],
                 f"managed-{identifier}",
-                self.token(identifier),
+                "" if getattr(self.backend, "uses_iam", False) else self.token(identifier),
                 **run["request"]["evaluation"],
                 before_request=authorized,
+                **(
+                    {"completion": self.backend.completion(run)}
+                    if getattr(self.backend, "uses_iam", False)
+                    else {}
+                ),
             )
         )
         with self.store.connection() as db:
@@ -450,24 +503,10 @@ class ManagedController:
             self.save(identifier, result={"evaluation": report})
             self.stopping(identifier, "Held-out evaluation did not pass", "evaluation_failed")
             return
-        variable = self.credential_name(identifier)
-        os.environ[variable] = self.token(identifier)
-        endpoint = InferenceEndpoint(
-            name=f"managed-{identifier}",
-            provider="custom",
-            model=f"managed-{identifier}",
-            base_url=run["result"]["candidate_url"],
-            api_key_env=variable,
-            model_revision=run["result"]["artifact"]["model_sha256"],
-            data_policy_ref=self.runs.profile.approval_ref,
-            budget=self.runs.profile.inference_budget,
-            limits={
-                "max_requests": run["request"]["serving_requests"],
-                "max_concurrency": 1,
-                "max_output_tokens": run["request"]["evaluation"]["max_tokens"],
-                "timeout_seconds": run["request"]["evaluation"]["request_timeout_seconds"],
-            },
-        )
+        if getattr(self.backend, "uses_iam", False):
+            endpoint = self.backend.endpoint(run)
+        else:
+            endpoint = self.http_endpoint(run)
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             current = self.check(identifier, db)
@@ -484,3 +523,24 @@ class ManagedController:
                     "endpoint": {"model": endpoint.name, "path": "/v1/chat/completions"},
                 },
             )
+
+    def http_endpoint(self, run):
+        identifier = run["id"]
+        variable = self.credential_name(identifier)
+        os.environ[variable] = self.token(identifier)
+        return InferenceEndpoint(
+            name=f"managed-{identifier}",
+            provider="custom",
+            model=f"managed-{identifier}",
+            base_url=run["result"]["candidate_url"],
+            api_key_env=variable,
+            model_revision=run["result"]["artifact"]["model_sha256"],
+            data_policy_ref=self.runs.profile.approval_ref,
+            budget=self.runs.profile.inference_budget,
+            limits={
+                "max_requests": run["request"]["serving_requests"],
+                "max_concurrency": 1,
+                "max_output_tokens": run["request"]["evaluation"]["max_tokens"],
+                "timeout_seconds": run["request"]["evaluation"]["request_timeout_seconds"],
+            },
+        )

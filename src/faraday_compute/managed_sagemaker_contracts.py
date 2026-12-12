@@ -1,0 +1,184 @@
+"""Freeze AWS create requests and independent cleanup before paid dispatch."""
+
+import json
+from datetime import UTC, datetime
+
+from .managed_files import read_file
+from .source_data import encode, sha
+
+RUN_TAG = "faraday.compute/managed-run"
+CONTRACT_TAG = "faraday.compute/contract-sha256"
+
+
+def job_name(backend, run, role):
+    suffix = "t" if role == "training" else "s"
+    return f"{backend.aws.prefix}-{run['id']}-{suffix}"
+
+
+def envelope(backend, run, role, kind, request, deadline):
+    body = {
+        "kind": kind,
+        "run_id": run["id"],
+        "role": role,
+        "name": job_name(backend, run, role),
+        "deadline": deadline,
+        "request": request,
+    }
+    digest = sha(encode(body))
+    if kind != "Schedule":
+        request["Tags"] = [
+            {"Key": RUN_TAG, "Value": run["id"]},
+            {"Key": "faraday.compute/tenant", "Value": run["tenant"]},
+            {"Key": CONTRACT_TAG, "Value": digest},
+        ]
+    return body
+
+
+def schedule(backend, run, role, deadline):
+    name = job_name(backend, run, role)
+    action, argument = (
+        ("stopTrainingJob", "TrainingJobName")
+        if role == "training"
+        else ("deleteEndpoint", "EndpointName")
+    )
+    request = {
+        "Name": name,
+        "ClientToken": sha(encode({"name": name, "deadline": deadline})),
+        "ScheduleExpression": "at("
+        + datetime.fromtimestamp(deadline, UTC).strftime("%Y-%m-%dT%H:%M:%S")
+        + ")",
+        "ScheduleExpressionTimezone": "UTC",
+        "FlexibleTimeWindow": {"Mode": "OFF"},
+        "State": "ENABLED",
+        "ActionAfterCompletion": "NONE",
+        "Target": {
+            "Arn": "arn:aws:scheduler:::aws-sdk:sagemaker:" + action,
+            "RoleArn": backend.aws.cleanup_role_arn,
+            "Input": json.dumps({argument: name}),
+            "RetryPolicy": {
+                "MaximumRetryAttempts": 185,
+                "MaximumEventAgeInSeconds": backend.aws.cleanup_seconds,
+            },
+        },
+    }
+    return envelope(backend, run, role, "Schedule", request, deadline)
+
+
+def training_contracts(backend, run, deadline):
+    aws = backend.aws
+    name = job_name(backend, run, "training")
+    prefix = backend.storage.prefix(run)
+    request = {
+        "TrainingJobName": name,
+        "RoleArn": aws.execution_role_arn,
+        "AlgorithmSpecification": {
+            "TrainingImage": backend.runs.profile.compute.worker_image,
+            "TrainingInputMode": "File",
+            "ContainerEntrypoint": ["python", "-m", "faraday_compute.sagemaker_training"],
+        },
+        "InputDataConfig": [
+            {
+                "ChannelName": channel,
+                "DataSource": {
+                    "S3DataSource": {
+                        "S3DataType": "S3Prefix",
+                        "S3Uri": backend.storage.uri(key),
+                        "S3DataDistributionType": "FullyReplicated",
+                    }
+                },
+                "InputMode": "File",
+            }
+            for channel, key in backend.storage.channels(run).items()
+        ],
+        "OutputDataConfig": {"S3OutputPath": backend.storage.uri(prefix + "/outputs/")},
+        "ResourceConfig": {
+            "InstancePreferences": [{"InstanceType": x} for x in aws.instance_types],
+            "InstanceCount": 1,
+            "VolumeSizeInGB": aws.volume_gib,
+        },
+        "StoppingCondition": {
+            "MaxRuntimeInSeconds": run["request"]["training_timeout_seconds"],
+            "MaxPendingTimeInSeconds": aws.pending_seconds,
+        },
+        "EnableNetworkIsolation": True,
+        "EnableManagedSpotTraining": False,
+        # Omitting RetryStrategy disables opt-in job replay. AWS rejects zero.
+        "Environment": {
+            "FARADAY_TRAINING_CONFIG_SHA256": run["result"]["training_input"]["config_sha256"],
+            "HF_HUB_OFFLINE": "1",
+            "HF_DATASETS_OFFLINE": "1",
+            "HF_HUB_DISABLE_TELEMETRY": "1",
+            "DO_NOT_TRACK": "1",
+            "WANDB_MODE": "disabled",
+            "TOKENIZERS_PARALLELISM": "false",
+            "OMP_NUM_THREADS": "4",
+        },
+    }
+    return [
+        backend.storage.inputs(run),
+        schedule(backend, run, "training", deadline),
+        envelope(backend, run, "training", "Job", request, deadline),
+    ]
+
+
+def serving_contracts(backend, run, deadline):
+    aws = backend.aws
+    name = job_name(backend, run, "candidate")
+    archive = backend.storage.serving_archive(run)
+    limits = json.loads(read_file(backend.runs.files.folder(run["id"]) / "control/limits.json"))
+    limits["generation_timeout_seconds"] = min(limits["generation_timeout_seconds"], 25)
+    if aws.enable_thinking is not None:
+        limits["enable_thinking"] = aws.enable_thinking
+    model = {
+        "ModelName": name,
+        "ExecutionRoleArn": aws.execution_role_arn,
+        "EnableNetworkIsolation": True,
+        "PrimaryContainer": {
+            "Image": aws.serving_image,
+            "ModelDataUrl": backend.storage.uri(archive["key"]),
+            "Environment": {
+                "FARADAY_ARTIFACT_SHA256": run["result"]["artifact"]["sha256"],
+                "FARADAY_SERVING_LIMITS": json.dumps(limits, separators=(",", ":")),
+                "HF_HUB_OFFLINE": "1",
+                "HF_DATASETS_OFFLINE": "1",
+                "HF_HUB_DISABLE_TELEMETRY": "1",
+                "DO_NOT_TRACK": "1",
+                "HF_HOME": "/tmp/huggingface",
+                "TOKENIZERS_PARALLELISM": "false",
+                "OMP_NUM_THREADS": "4",
+            },
+        },
+    }
+    config = {
+        "EndpointConfigName": name,
+        "ProductionVariants": [
+            {
+                "VariantName": "managed",
+                "ModelName": name,
+                "InitialInstanceCount": 1,
+                "InitialVariantWeight": 1.0,
+                "InstancePools": [
+                    {"InstanceType": value, "Priority": index + 1}
+                    for index, value in enumerate(aws.instance_types)
+                ],
+                "InferenceAmiVersion": aws.inference_ami,
+                "VariantInstanceProvisionTimeoutInSeconds": aws.provision_seconds,
+                "ModelDataDownloadTimeoutInSeconds": aws.download_seconds,
+                "ContainerStartupHealthCheckTimeoutInSeconds": aws.startup_seconds,
+            }
+        ],
+    }
+    return [
+        archive,
+        schedule(backend, run, "candidate", deadline),
+        envelope(backend, run, "candidate", "Model", model, deadline),
+        envelope(backend, run, "candidate", "EndpointConfig", config, deadline),
+        envelope(
+            backend,
+            run,
+            "candidate",
+            "Job",
+            {"EndpointName": name, "EndpointConfigName": name},
+            deadline,
+        ),
+    ]
