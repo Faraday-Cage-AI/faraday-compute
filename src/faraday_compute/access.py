@@ -97,19 +97,7 @@ class OperatorAuthentication:
     def application_identity(self, request, token):
         if token.startswith("fci_") and self.inference_credentials is not None:
             identifier = self.inference_credentials.identify(token)
-            allowed = (request.method == "POST" and request.url.path == "/v1/chat/completions") or (
-                request.method == "GET"
-                and (
-                    request.url.path in {"/v1/models", "/v1/inference/credentials/self"}
-                    or re.fullmatch(r"/v1/inference/requests/[0-9a-fA-F-]{36}", request.url.path)
-                )
-            )
-            if not allowed:
-                raise HTTPException(
-                    403,
-                    "This credential only calls approved models "
-                    "or reads its own access and requests",
-                )
+            self.check_inference_route(request)
             return {"method": "inference_credential", "credential_id": identifier}
         if self.trace_credentials is None:
             raise TraceCredentialError(401, "Bearer token required")
@@ -125,6 +113,21 @@ class OperatorAuthentication:
                 403, "This credential only submits telemetry or checks its own access"
             )
         return {"method": "trace_credential", "credential_id": identifier}
+
+    @staticmethod
+    def check_inference_route(request):
+        allowed = (request.method == "POST" and request.url.path == "/v1/chat/completions") or (
+            request.method == "GET"
+            and (
+                request.url.path in {"/v1/models", "/v1/inference/credentials/self"}
+                or re.fullmatch(r"/v1/inference/requests/[0-9a-fA-F-]{36}", request.url.path)
+            )
+        )
+        if not allowed:
+            raise HTTPException(
+                403,
+                "This credential only calls approved models or reads its own access and requests",
+            )
 
     def access_identity(self, request: Request) -> dict:
         assertion = request.headers.get("cf-access-jwt-assertion", "")
@@ -175,8 +178,7 @@ class OperatorAuthentication:
             # Never return token contents, upstream responses or key-fetch URLs in errors.
             raise HTTPException(401, "Company sign-in is not valid. Sign in again.") from None
         email = claims["email"].lower()
-        if email not in self.emails:
-            raise HTTPException(403, "This company identity is not allowed to use this workspace.")
+        binding = request.headers.get("x-faraday-member")
         # Access cookies travel automatically. Prevent cross-site reads and require both
         # an exact trusted Origin and a custom header for writes. CORS stays disabled.
         origin = request.headers.get("origin")
@@ -188,4 +190,29 @@ class OperatorAuthentication:
             origin != self.settings.studio_origin or request.headers.get("x-faraday-csrf") != "1"
         ):
             raise HTTPException(403, "Reload Studio before changing this workspace.")
-        return {"method": "cloudflare_access", "email": email, "expires_at": claims["exp"]}
+        principal = {"method": "cloudflare_access", "email": email, "expires_at": claims["exp"]}
+        if email in self.emails:
+            if binding is not None:
+                raise HTTPException(403, "Sign-in changed. Reload Studio.")
+            return principal
+        if self.inference_credentials is not None:
+            try:
+                identifier, expires = self.inference_credentials.identify_member(email)
+            except InferenceCredentialError:
+                pass
+            else:
+                if request.method == "GET" and request.url.path == "/v1/session":
+                    return {
+                        **principal,
+                        "role": "member",
+                        "expires_at": min(expires, claims["exp"]),
+                    }
+                self.check_inference_route(request)
+                if request.method == "POST" and binding != identifier:
+                    raise HTTPException(403, "Model access changed. Reload Studio.")
+                return {
+                    "method": "inference_credential",
+                    "credential_id": identifier,
+                    "expires_at": min(expires, claims["exp"]),
+                }
+        raise HTTPException(403, "This company identity is not allowed to use this workspace.")

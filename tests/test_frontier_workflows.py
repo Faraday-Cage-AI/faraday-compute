@@ -19,7 +19,7 @@ from faraday_compute.portability import CompletionSettings, HTTPCompleter
 from faraday_compute.providers import ProviderSelection
 
 
-@pytest.mark.parametrize("provider", ["openai", "anthropic", "gemini"])
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "gemini", "river"])
 def test_frontier_presets_preserve_explicit_settings_and_reject_unsupported_tools(provider):
     selection = ProviderSelection(
         name="frontier", provider=provider, model="explicit-revision", model_revision="reviewed"
@@ -39,6 +39,12 @@ def test_frontier_presets_preserve_explicit_settings_and_reject_unsupported_tool
     if provider == "anthropic":
         with pytest.raises(ValueError, match="reasoning"):
             selection.model_copy(update={"reasoning_effort": "high"}).target()
+    if provider == "river":
+        assert target.api_key_env == "RIVER_API_KEY"
+        with pytest.raises(ValueError, match="max_tokens"):
+            selection.model_copy(
+                update={"completion_limit_parameter": "max_completion_tokens"}
+            ).target()
 
 
 @pytest.mark.parametrize(
@@ -80,14 +86,15 @@ def test_cache_and_reasoning_costs_do_not_double_count_or_invent_usage(
 
 @pytest.mark.parametrize("finish", ["stop", "length", "content_filter"])
 @pytest.mark.parametrize("engine", ["recorded", "harbor"])
+@pytest.mark.parametrize("third", ["gemini", "river"])
 def test_frontier_task_benchmark_records_same_tasks_failures_costs_and_provider_identity(
-    environment, wire, monkeypatch, finish, engine
+    environment, wire, monkeypatch, finish, engine, third
 ):
     service, manifest, _, _ = environment
     if engine == "harbor":
         pytest.importorskip("harbor")
     service.settings = replace(service.settings, workflow_engine=engine)
-    models = ["openai", "anthropic", "gemini", "custom"]
+    models = ["openai", "anthropic", third, "custom"]
     destinations = []
     tasks = service.artifacts.tasks(manifest["id"], "dev")[:2]
 
@@ -136,7 +143,7 @@ def test_frontier_task_benchmark_records_same_tasks_failures_costs_and_provider_
             budget="fixture-budget",
             api_key_env="INFERENCE_TEST_KEY",
             base_url=wire["url"] if provider == "custom" else None,
-            reasoning_effort="low" if provider in {"openai", "gemini"} else None,
+            reasoning_effort={"openai": "low", "gemini": "low", "river": "none"}.get(provider),
             limits={"max_requests": 20},
             pricing={
                 "input_usd_per_million": 1,
@@ -179,6 +186,9 @@ def test_frontier_task_benchmark_records_same_tasks_failures_costs_and_provider_
         if body["model"] == "openai-revision":
             assert body["store"] is False and body["reasoning_effort"] == "low"
             assert body["max_completion_tokens"] == 512
+        if body["model"] == "river-revision":
+            assert body["max_tokens"] == 512 and body["reasoning_effort"] == "none"
+            assert "https://api.river.ai/v1/chat/completions" in destinations
     for entry in report["request_evidence"]:
         assert entry["response_model"] == entry["endpoint"] + "-revision"
         assert entry["provider_request_id"] == "fixture-request"

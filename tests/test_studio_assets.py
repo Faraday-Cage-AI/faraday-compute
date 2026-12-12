@@ -57,6 +57,20 @@ def test_every_bundled_asset_uses_its_content_version(settings):
         assert client.post("/studio/").status_code == 405
 
 
+def test_chat_does_not_load_operator_scripts(settings):
+    with TestClient(create_app(settings)) as client:
+        page = client.get("/studio/chat.html")
+        assert (
+            page.status_code == 200
+            and "script-src 'self'" in page.headers["content-security-policy"]
+        )
+        references = re.findall(r'(?:src|href)="\./([^"?]+)\?v=([a-f0-9]{16})"', page.text)
+        assert {name for name, _ in references} == {"chat.js", "chat.css", "faraday-logo.svg"}
+        for name, digest in references:
+            data = client.get("/studio/" + name).content
+            assert hashlib.sha256(data).hexdigest().startswith(digest)
+
+
 def test_upgrade_changes_asset_url_even_when_file_size_and_timestamp_match(tmp_path):
     (tmp_path / "index.html").write_text('<script src="./studio.js?v=4"></script>')
     script = tmp_path / "studio.js"

@@ -4,13 +4,21 @@ import re
 from typing import Literal
 
 Provider = Literal[
-    "custom", "openai", "anthropic", "gemini", "together", "fireworks", "baseten", "bedrock"
+    "custom",
+    "openai",
+    "anthropic",
+    "gemini",
+    "river",
+    "together",
+    "fireworks",
+    "baseten",
+    "bedrock",
 ]
 
 # These presets deliberately use the common text-action harness for workflow comparisons.
 # OpenAI's newest reasoning models require Responses for native tools; Gemini tool turns
 # can require opaque thought signatures. Neither continuation protocol is implemented here.
-FRONTIER_TEXT_PROVIDERS = frozenset({"openai", "anthropic", "gemini"})
+FRONTIER_TEXT_PROVIDERS = frozenset({"openai", "anthropic", "gemini", "river"})
 
 PROVIDERS = {
     "openai": {
@@ -45,6 +53,14 @@ PROVIDERS = {
             "OpenAI-compatible text and JSON-action tasks. "
             "Native tool thought-signature continuation is not supported."
         ),
+    },
+    "river": {
+        "name": "River",
+        "base_url": "https://api.river.ai/v1",
+        "api_key_env": "RIVER_API_KEY",
+        "completion_limit_parameter": "max_tokens",
+        "docs_url": "https://docs.river.ai/guides/inference/",
+        "note": "Shared inference. Choose an available model and check its reasoning controls.",
     },
     "together": {
         "name": "Together AI",

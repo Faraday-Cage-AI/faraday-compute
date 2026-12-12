@@ -841,7 +841,7 @@ function updateInferenceFields() {
   if (frontier) form.elements.tool_calling.value = "disabled";
   form.elements.tool_calling.disabled = frontier;
   const reasoning = form.elements.reasoning_effort;
-  reasoning.disabled = !["openai", "gemini", "custom"].includes(provider);
+  reasoning.disabled = !["openai", "gemini", "river", "custom"].includes(provider);
   reasoning.closest("label").hidden = reasoning.disabled;
   const iam = provider === "bedrock" && form.elements.auth_mode.value === "iam";
   const converse = iam && form.elements.namedItem("aws.bedrock_api").value === "converse";

@@ -80,6 +80,20 @@ async function tick(){const [id,timer]=readTimers()[0]||[];assert.ok(timer,'Miss
     assert result.returncode == 0, result.stderr
 
 
+def test_member_goes_to_chat_before_any_operator_requests():
+    run(r"""
+(async()=>{
+ let path,reads=[];
+ location.replace=value=>path=value;
+ route=async url=>{reads.push(url);return response(200,{...session,role:'member'});};
+ await connectCompanySession();
+ assert.equal(path,'/studio/chat.html');
+ assert.deepEqual(reads,['/v1/session']);
+ assert.equal(state.session,null);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+
+
 def test_session_and_workspace_recover_without_replacing_valid_identity_or_writing():
     run(r"""
 (async()=>{

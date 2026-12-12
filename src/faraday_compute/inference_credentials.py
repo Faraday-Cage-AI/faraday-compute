@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from .inference_budget import USD, dollars, micro
 from .learning_models import Contract, Digest, Name
@@ -48,6 +48,17 @@ class InferenceCredentialSpec(Contract):
         return self
 
 
+class MemberGrantSpec(InferenceCredentialSpec):
+    member_email: str = Field(min_length=3, max_length=254)
+
+    @field_validator("member_email")
+    @classmethod
+    def exact_address(cls, value):
+        if not re.fullmatch(r"[a-zA-Z0-9_+.'-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+", value):
+            raise ValueError("Enter one company sign-in email")
+        return value.lower()
+
+
 class InferenceCredentialError(ValueError):
     def __init__(self, status, message):
         super().__init__(message)
@@ -73,6 +84,8 @@ class InferenceCredentials:
                 );
                 CREATE INDEX IF NOT EXISTS inference_credential_usage
                     ON inference_credential_requests(credential_id);
+                CREATE INDEX IF NOT EXISTS inference_identity
+                    ON inference_credentials(token_hash);
                 CREATE TABLE IF NOT EXISTS inference_credential_events (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT, credential_id TEXT NOT NULL,
                     at TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL
@@ -162,18 +175,76 @@ class InferenceCredentials:
             "reserve_per_request_usd": profile["budget"]["config"]["reserve_per_request_usd"],
         }
 
+    def _member_binding(self, email):
+        settings = self.inference.learning.settings
+        if not all(
+            (
+                settings.access_team,
+                settings.access_audience,
+                settings.studio_origin,
+                settings.access_emails,
+            )
+        ):
+            raise InferenceCredentialError(403, "Configure company sign-in before adding members")
+        if email in {operator.lower() for operator in settings.access_emails}:
+            raise InferenceCredentialError(403, "Operators already have workspace access")
+        # Disjoint from the hex SHA-256 of a bearer token. The binding is covered
+        # by the existing credential digest and never acts as a client secret.
+        return "member:" + content_digest(
+            dict(
+                tenant=self.tenant,
+                team=settings.access_team,
+                audience=settings.access_audience,
+                origin=settings.studio_origin,
+                email=email,
+            )
+        )
+
+    @staticmethod
+    def _members(db, binding):
+        return db.execute(
+            "SELECT * FROM inference_credentials WHERE token_hash=? AND revoked_at IS NULL "
+            "AND expires_at>? LIMIT 2",
+            (binding, now()),
+        ).fetchall()
+
+    def identify_member(self, email):
+        # Only called after verification of the Access JWT, audience, origin and CSRF.
+        with self.store.connection() as db:
+            rows = self._members(db, self._member_binding(email))
+            if len(rows) != 1:
+                raise InferenceCredentialError(403, "No active model access")
+            row = rows[0]
+            self._active(row)
+            self._policy(row)
+            if json.loads(row["body"]).get("member_email") != email:
+                raise InferenceCredentialError(403, "Model access check failed")
+            return row["id"], int(datetime.fromisoformat(row["expires_at"]).timestamp())
+
+    def issue_member(self, grant: MemberGrantSpec, actor):
+        spec = InferenceCredentialSpec.model_validate(grant.model_dump(exclude={"member_email"}))
+        return self._issue(spec, actor, grant.member_email)
+
     def issue(self, spec, actor):
+        return self._issue(spec, actor, None)
+
+    def _issue(self, spec, actor, email):
         # This validated integer is a token count, not a secret-bearing field.
         if redact(spec.model_dump(mode="json", exclude={"max_output_tokens"}))[1]:
             raise ValueError("Remove secrets from the application policy")
         identifier, created_at = str(spec.request_id), now()
-        token = f"fci_{spec.request_id.hex}.{secrets.token_urlsafe(32)}"
-        token_hash = hashlib.sha256(token.encode()).hexdigest()
+        if email:
+            token_hash = self._member_binding(email)
+        else:
+            token = f"fci_{spec.request_id.hex}.{secrets.token_urlsafe(32)}"
+            token_hash = hashlib.sha256(token.encode()).hexdigest()
         expires_at = (
             datetime.fromisoformat(created_at) + timedelta(hours=spec.expires_in_hours)
         ).isoformat()
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            if email and self._members(db, token_hash):
+                raise Conflict("Revoke this member’s current access before replacing it")
             if db.execute(
                 "SELECT 1 FROM inference_credentials WHERE id=?", (identifier,)
             ).fetchone():
@@ -197,6 +268,8 @@ class InferenceCredentials:
                 "spec": spec.model_dump(mode="json"),
                 "contracts": [self._contract(p) for p in profiles],
             }
+            if email:
+                body["member_email"] = email
             digest = content_digest(
                 dict(
                     id=identifier,
@@ -224,7 +297,10 @@ class InferenceCredentials:
                 ),
             )
             self._event(db, identifier, "issued", actor)
-            return {**self._public(db, self._row(db, identifier)), "token": token}
+            record = self._public(db, self._row(db, identifier))
+            if not email:
+                record["token"] = token
+            return record
 
     @staticmethod
     def _usage(db, identifier, spec):
@@ -256,6 +332,7 @@ class InferenceCredentials:
 
     def _public(self, db, row):
         spec, contracts = self._policy(row)
+        email = json.loads(row["body"]).get("member_email")
         usage = self._usage(db, row["id"], spec)
         status = (
             "revoked"
@@ -270,6 +347,7 @@ class InferenceCredentials:
         )
         return {
             **spec.model_dump(mode="json", exclude={"request_id"}),
+            **({"member_email": email} if email else {}),
             **usage,
             **{
                 key: row[key]

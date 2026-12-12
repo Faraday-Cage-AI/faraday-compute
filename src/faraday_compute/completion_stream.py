@@ -9,7 +9,7 @@ import time
 from urllib.parse import urlsplit
 
 from .completion_text import CompletionText
-from .portability import Completion, _identifier, _token_detail
+from .portability import Completion, _identifier, _request_id, _token_detail
 
 MAX_STREAM_BYTES = 8 * 1024 * 1024
 MAX_EVENT_BYTES = 256 * 1024
@@ -115,9 +115,7 @@ def completions(response, control, target=None):
     """Expose only validated text; require both a finish reason and [DONE]."""
     parts, chars, finish, usage = [], 0, None, None
     text_filter = CompletionText(target)
-    request_id = _identifier(response.headers.get("x-request-id")) or _identifier(
-        response.headers.get("x-amzn-requestid")
-    )
+    request_id = _request_id(response.headers, target)
     model = None
     for raw in event_data(response, control):
         control.check()
