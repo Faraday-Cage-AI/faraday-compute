@@ -200,6 +200,37 @@ Storage and shared infrastructure need their own allowance. A stop schedule is a
 cleanup control, not an AWS billing cap. Holds remain until measured charges are
 explicitly reconciled with billing evidence; a completed job never means zero cost.
 
+### Check SageMaker credits
+
+Run this on a billing workstation with the payer profile and the 12-digit account
+that runs the workloads. Keep the output private. Studio and the training role
+do not need billing access.
+
+```sh
+uv run --locked python scripts/aws_credits.py --profile "$BILLING_PROFILE" --account "$WORKLOAD_ACCOUNT"
+```
+
+The profile needs `billing:GetCreditAllocationHistory`, `billing:GetCredits` and,
+for a linked account, `organizations:DescribeAccount`. The script checks the caller
+with STS. It reads the current UTC month's
+[allocations](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_billing_GetCreditAllocationHistory.html)
+and the [credit inventory](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_billing_GetCredits.html).
+It only prints details for grants applied to that account's SageMaker usage and
+makes no Cost Explorer requests.
+
+- A positive `offset_usd` means AWS recorded a reduction for SageMaker in that
+  account. A null value means no matching record was found. Charges may arrive later.
+- `estimated_bill` means at least one allocation can still change.
+- `estimated_remaining_usd` belongs to the whole grant. Other services and accounts
+  can draw on it. A missing grant or balance remains unknown.
+
+Compare the offset with the gross SageMaker usage for the same account and billing
+period in AWS Billing. These records cover the entire service. They cannot tell
+you the cost of one model, whether a future job is covered, or what a separate
+vendor charged. The check never releases a hold or changes admission limits.
+
+### Cloud qualification
+
 Cloud qualification must record a real nonzero optimizer update, artifact digests,
 held-out results, an inference request, timings, conservative cost and confirmed
 cleanup through the deployed API. Passing synthetic tests or an existing manually
