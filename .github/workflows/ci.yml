@@ -204,6 +204,11 @@ jobs:
       - run: node --check src/faraday_compute/studio/inference.js
       - run: node --check src/faraday_compute/studio/inference-budget.js
       - run: uv run pytest -q
+      - name: Exercise the real root-to-worker CUDA startup boundary
+        if: matrix.python == '3.12'
+        run: >-
+          sudo "$(pwd)/.venv/bin/python" -m pytest -q
+          tests/test_worker_egress.py::test_root_drop_preserves_cuda_thread_metadata_and_network_fence
       - run: uv build
       - run: uv run faraday plan examples/evaluation.yaml > /tmp/evaluation-plan.json
       - run: uv run faraday plan examples/model.yaml > /tmp/model-plan.json

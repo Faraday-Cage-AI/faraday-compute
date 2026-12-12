@@ -4,6 +4,7 @@ import ctypes
 import errno
 import os
 import platform
+import resource
 import stat
 from pathlib import Path
 
@@ -93,6 +94,15 @@ def lock_egress():
         os.setgroups([])
         os.setgid(10000)
         os.setuid(10000)
+        # setuid resets dumpability, leaving /proc/self/task/*/comm owned by
+        # root. CUDA writes its own thread names during initialization. Restore
+        # ordinary same-UID procfs ownership after the irreversible UID drop.
+        # This is not a filesystem sandbox: isolate each worker in its container.
+        # Keep ordinary core files disabled; host piped-core handlers need their
+        # own policy. The socket/ptrace/pidfd filters remain unchanged.
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        if libc.prctl(4, 1, 0, 0, 0) != 0:  # PR_SET_DUMPABLE / SUID_DUMP_USER
+            raise RuntimeError("Cannot restore worker-owned process metadata")
     if os.geteuid() == 0:
         raise RuntimeError("Model worker must not remain root")
     capabilities = [
@@ -102,10 +112,18 @@ def lock_egress():
     ]
     if len(capabilities) != 1 or int(capabilities[0], 16):
         raise RuntimeError("Model worker must not retain Linux capabilities")
+    # Fail before model loading if the host still prevents CUDA thread naming.
+    thread_name = Path(f"/proc/self/task/{os.getpid()}/comm")
+    try:
+        name = thread_name.read_bytes()
+        thread_name.write_bytes(name)
+    except OSError:
+        raise RuntimeError("Worker cannot update its own CUDA thread metadata") from None
     return {
         "policy_version": "linux-x86_64-v1",
         "seccomp_installed": True,
         "outbound_connect_denied": True,
         "uid": os.geteuid(),
         "effective_capabilities": 0,
+        "own_thread_metadata_writable": True,
     }
