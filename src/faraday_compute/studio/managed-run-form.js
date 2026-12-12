@@ -160,7 +160,7 @@ function addManagedPreview(fields, id, epoch) {
     status.textContent = "Checking data and allowances…";
     try {
       const request = body();
-      const result = await api("/v1/managed-runs/prepare", {method: "POST", body: request});
+      const result = await api("/v1/managed-runs/prepare", {method: "POST", body: JSON.stringify(request)});
       if (!active()) return;
       if (result.reserved !== false || result.request.id !== id) throw Error("Check the run again.");
       // Preserve the exact Studio body, including its idempotency ID.

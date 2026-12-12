@@ -96,14 +96,14 @@ def test_preview_copies_the_same_request_and_invalidates_on_change():
  Object.defineProperty(globalThis,'navigator',{value:nav,configurable:true});
  globalThis.parseFields=()=>values;
  globalThis.notify=()=>{};
- responder=async (path,options)=>({request:options.body,training_file:'train.sft.jsonl',
+ responder=async (path,options)=>({request:JSON.parse(options.body),training_file:'train.sft.jsonl',
     compute_hold_usd:'3',inference_hold_usd:'0.05',reserved:false});
  addManagedPreview([], 'same-id', state.epoch);
  await events['check-run']();
  assert.equal(writes.length,1);assert.equal(writes[0].path,'/v1/managed-runs/prepare');
- assert.deepEqual(writes[0].options.body,managedRunRequest(values,'same-id'));
+ assert.equal(writes[0].options.body,JSON.stringify(managedRunRequest(values,'same-id')));
  assert.equal($('#copy-run').hidden,false);await events['copy-run']();
- assert.deepEqual(JSON.parse(copied[0]),writes[0].options.body);
+ assert.deepEqual(JSON.parse(copied[0]),JSON.parse(writes[0].options.body));
  values['recipe.lora_rank']=8;events.input();
  assert.equal($('#copy-run').hidden,true);assert.equal(preview.textContent,'');
  let resolve;responder=()=>new Promise(r=>resolve=r);
