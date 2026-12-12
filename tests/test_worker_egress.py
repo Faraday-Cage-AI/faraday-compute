@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import time
+import traceback
 import urllib.request
 
 import pytest
@@ -138,7 +139,7 @@ def test_kernel_blocks_outbound_and_descendants_but_serves_inbound():
                 capture_output=True,
                 timeout=5,
             )
-            assert child.returncode == 0
+            assert child.returncode == 0, child.stderr.decode(errors="replace")
             from http.server import BaseHTTPRequestHandler, HTTPServer
 
             class Handler(BaseHTTPRequestHandler):
@@ -156,6 +157,7 @@ def test_kernel_blocks_outbound_and_descendants_but_serves_inbound():
                 listener.handle_request()
             os._exit(0)
         except BaseException:
+            os.write(2, traceback.format_exc().encode())
             os._exit(1)
     os.close(fd)
     os.close(unix_fd)
