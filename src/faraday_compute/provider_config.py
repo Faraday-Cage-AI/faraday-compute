@@ -105,6 +105,14 @@ PROVIDERS = {
 }
 
 
+def personal_destination(provider, base_url, aws):
+    return (
+        provider in ("openai", "anthropic")
+        and not aws
+        and base_url == PROVIDERS[provider]["base_url"]
+    )
+
+
 def provider_url(provider: Provider, region: str | None = None) -> str:
     if provider == "custom":
         raise ValueError("Custom providers require an explicit base URL")

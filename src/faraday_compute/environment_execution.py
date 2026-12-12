@@ -26,7 +26,8 @@ def synchronized(method):
 
 
 class ComparisonExecution:
-    def __init__(self, service, spec, tasks, manifest, report, authorize):
+    def __init__(self, service, spec, tasks, manifest, report, authorize, provider_keys=None):
+        self.provider_keys = provider_keys or {}
         self.service, self.spec, self.tasks = service, spec, tasks
         self.manifest, self.report, self.authorize = manifest, report, authorize
         self.started = time.monotonic()
@@ -201,8 +202,15 @@ class ComparisonCase:
         execution = self.execution
         service, row = execution.service, self.row
         try:
+            options = {}
+            if execution.provider_keys:
+                provider = execution.report["plan"]["model_contracts"][self.model]["provider"]
+                if provider in execution.provider_keys:
+                    options["provider_key"] = (provider, execution.provider_keys[provider])
             result = service.inference.complete(
-                service.chat_request(self.model, self.session, execution.spec), request_id
+                service.chat_request(self.model, self.session, execution.spec),
+                request_id,
+                **options,
             )
         except (InferenceError, ValueError, OSError) as error:
             with execution.guard:

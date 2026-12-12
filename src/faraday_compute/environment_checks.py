@@ -53,6 +53,10 @@ MESSAGES = {
         "No inference budget is attached.",
         "Attach an approved budget in Inference.",
     ),
+    "personal_provider": (
+        "The comparison needs matching personal credentials and approved destinations.",
+        "Choose direct models and provide one key per selected provider at submission.",
+    ),
     "credential_missing": (
         "The host credential is not configured.",
         "Ask the operator to configure the approved endpoint credential on the host.",

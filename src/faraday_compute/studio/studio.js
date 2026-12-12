@@ -2729,7 +2729,7 @@ $("#detail-dialog").addEventListener("close", () => {
   stopManagedPolling();
   stopEnvironmentPolling();
   stopInferenceRecovery();
-  for (const selector of ["#trace-key-secret", "#inference-key-secret"]) {
+  for (const selector of ["#trace-key-secret", "#inference-key-secret", "#comparison-openai-key", "#comparison-anthropic-key"]) {
     const secret = $(selector);
     if (secret) { secret.value = ""; secret.remove(); }
   }

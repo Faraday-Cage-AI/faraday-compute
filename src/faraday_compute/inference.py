@@ -20,7 +20,7 @@ from .inference_traces import InferenceTraces
 from .learning import LearningService
 from .portability import CompletionSettings, HTTPCompleter
 from .portable_runtime import content_digest
-from .provider_config import PROVIDERS
+from .provider_config import personal_destination
 from .store import Conflict, now
 
 
@@ -403,11 +403,8 @@ class InferenceService:
             options = {}
             if provider_key:
                 provider, secret = provider_key
-                if (
-                    provider not in ("openai", "anthropic")
-                    or endpoint.provider != provider
-                    or endpoint.aws
-                    or endpoint.base_url != PROVIDERS[provider]["base_url"]
+                if endpoint.provider != provider or not personal_destination(
+                    provider, endpoint.base_url, endpoint.aws
                 ):
                     raise InferenceError(422, "The key must match an approved provider endpoint")
                 options["request_key"] = secret
