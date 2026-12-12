@@ -1,7 +1,8 @@
 <!--
     @component
     The generic action dialog: a title, optional description, the fields of a form and
-    Cancel and submit buttons. Callers check `studio.requireConnection()` before they open
+    Cancel and submit buttons. A `danger` form opens as an alert dialog with a destructive
+    submit button, and an outside click does not close it. Callers check `studio.requireConnection()` before they open
     it. While open, it counts as an open form for `studio.trackForm()`, which blocks the
     company sign-in reload. Each opening starts with no error, from the field defaults or,
     when `state` is given, from the entries it kept, seeding only the missing ones.
@@ -21,6 +22,7 @@
     import { tick, untrack, type Snippet } from "svelte";
     import XIcon from "@lucide/svelte/icons/x";
     import FormFields from "#lib/components/studio/form-fields.svelte";
+    import * as AlertDialog from "#lib/components/ui/alert-dialog/index.js";
     import { Button } from "#lib/components/ui/button/index.js";
     import * as Dialog from "#lib/components/ui/dialog/index.js";
     import { Spinner } from "#lib/components/ui/spinner/index.js";
@@ -221,67 +223,94 @@
     }
 </script>
 
-<Dialog.Root bind:open>
-    <Dialog.Content
-        showCloseButton={false}
-        escapeKeydownBehavior={busy ? "ignore" : "close"}
-        interactOutsideBehavior={busy ? "ignore" : "close"}
-        class="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
-    >
-        <form class="flex flex-col gap-5" aria-busy={busy} onsubmit={submit}>
-            <Dialog.Header class="pr-8">
+{#snippet body()}
+    <form class="flex flex-col gap-5" aria-busy={busy} onsubmit={submit}>
+        <Dialog.Header class="pr-8">
+            {#if danger}
+                <AlertDialog.Title class="text-base leading-none">
+                    {title}
+                </AlertDialog.Title>
+                {#if description}
+                    <AlertDialog.Description class="text-pretty">
+                        {description}
+                    </AlertDialog.Description>
+                {/if}
+            {:else}
                 <Dialog.Title>{title}</Dialog.Title>
                 {#if description}
                     <Dialog.Description>{description}</Dialog.Description>
                 {/if}
-            </Dialog.Header>
-            {#key opening}
-                {@render before?.(current.values)}
-                <FormFields
-                    bind:this={formFields}
-                    fields={resolved}
-                    state={current}
-                    onChange={changed}
-                    {advancedLabel}
-                    {invalid}
-                    bind:advancedOpen={advanced}
-                />
-                {@render after?.(current.values)}
-            {/key}
-            <p
-                role="alert"
-                class={cn(
-                    "text-sm whitespace-pre-line text-destructive",
-                    !error && "hidden",
-                )}
-            >
-                {error}
-            </p>
-            <Dialog.Footer>
-                <Button variant="outline" disabled={busy} onclick={cancel}>
-                    Cancel
-                </Button>
-                <Button
-                    type="submit"
-                    variant={danger ? "destructive" : "default"}
-                    disabled={busy || !submittable}
-                >
-                    {#if busy}
-                        <Spinner data-icon="inline-start" aria-hidden="true" />
-                    {/if}
-                    {submitLabel}
-                </Button>
-            </Dialog.Footer>
-            <Button
-                variant="ghost"
-                size="icon-sm"
-                class="absolute top-4 right-4"
-                disabled={busy}
-                onclick={cancel}
-            >
-                <XIcon />
-                <span class="sr-only">Close</span>
+            {/if}
+        </Dialog.Header>
+        {#key opening}
+            {@render before?.(current.values)}
+            <FormFields
+                bind:this={formFields}
+                fields={resolved}
+                state={current}
+                onChange={changed}
+                {advancedLabel}
+                {invalid}
+                bind:advancedOpen={advanced}
+            />
+            {@render after?.(current.values)}
+        {/key}
+        <p
+            role="alert"
+            class={cn(
+                "text-sm whitespace-pre-line text-destructive",
+                !error && "hidden",
+            )}
+        >
+            {error}
+        </p>
+        <Dialog.Footer>
+            <Button variant="outline" disabled={busy} onclick={cancel}>
+                Cancel
             </Button>
-        </form>
-    </Dialog.Content>
-</Dialog.Root>
+            <Button
+                type="submit"
+                variant={danger ? "destructive" : "default"}
+                disabled={busy || !submittable}
+            >
+                {#if busy}
+                    <Spinner data-icon="inline-start" aria-hidden="true" />
+                {/if}
+                {submitLabel}
+            </Button>
+        </Dialog.Footer>
+        <Button
+            variant="ghost"
+            size="icon-sm"
+            class="absolute top-4 right-4"
+            disabled={busy}
+            onclick={cancel}
+        >
+            <XIcon />
+            <span class="sr-only">Close</span>
+        </Button>
+    </form>
+{/snippet}
+
+<!-- A destructive form needs an explicit answer, so an outside click does not close it. -->
+{#if danger}
+    <AlertDialog.Root bind:open>
+        <AlertDialog.Content
+            escapeKeydownBehavior={busy ? "ignore" : "close"}
+            class="max-h-[calc(100dvh-2rem)] overflow-y-auto text-sm data-[size=default]:max-w-[calc(100%_-_2rem)]"
+        >
+            {@render body()}
+        </AlertDialog.Content>
+    </AlertDialog.Root>
+{:else}
+    <Dialog.Root bind:open>
+        <Dialog.Content
+            showCloseButton={false}
+            escapeKeydownBehavior={busy ? "ignore" : "close"}
+            interactOutsideBehavior={busy ? "ignore" : "close"}
+            class="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+        >
+            {@render body()}
+        </Dialog.Content>
+    </Dialog.Root>
+{/if}

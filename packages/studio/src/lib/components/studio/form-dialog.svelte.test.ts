@@ -39,7 +39,9 @@ async function openDialog(props: Partial<DialogProps> = {}) {
         context: studioContext(h.studio),
     });
     await page.getByRole("button", { name: "Open form" }).click();
-    await expect.element(page.getByRole("dialog")).toBeVisible();
+    await expect
+        .element(page.getByRole(props.danger ? "alertdialog" : "dialog"))
+        .toBeVisible();
     return { h, onSubmit, screen };
 }
 
@@ -285,12 +287,30 @@ it("opens the advanced section on each opening when advancedOpen is set", async 
         .toBeVisible();
 });
 
-it("gives a danger form a destructive submit button with its label", async () => {
-    await openDialog({ danger: true, submitLabel: "Delete" });
+it("opens a danger form as an alert dialog that an outside click does not close", async () => {
+    // The same outside click closes an ordinary form.
+    const ordinary = await openDialog();
+    await page.getByTestId("dialog-state").click({ force: true });
+    await expect.element(state()).toHaveTextContent("closed");
+    ordinary.screen.unmount();
 
-    const button = submit("Delete").element();
+    await openDialog({ danger: true, submitLabel: "Delete" });
+    const alert = page.getByRole("alertdialog");
+
+    await expect.element(alert).toHaveAccessibleName("Create plan");
+    await expect
+        .element(alert)
+        .toHaveAccessibleDescription("Plans describe a run.");
+    expect(page.getByRole("dialog").elements()).toHaveLength(0);
+    const button = alert.getByRole("button", { name: "Delete" }).element();
     expect(button.className).toContain("text-destructive");
     expect(button.className).not.toContain("bg-primary");
+
+    await page.getByTestId("dialog-state").click({ force: true });
+    await expect.element(state()).toHaveTextContent("open");
+
+    await alert.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(state()).toHaveTextContent("closed");
 });
 
 it("renders the before and after content around the fields", async () => {
