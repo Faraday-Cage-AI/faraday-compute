@@ -226,7 +226,9 @@ class SageMakerStorage:
             pending = folder / "serving.pending.tar.gz"
             pending.unlink(missing_ok=True)
             try:
-                with tarfile.open(pending, "w:gz") as bundle:
+                # Reduce CPU packaging time before GPU startup. The
+                # artifact digest still binds the uncompressed model bytes.
+                with tarfile.open(pending, "w:gz", compresslevel=1) as bundle:
                     for path in sorted((folder / "output").rglob("*")):
                         plain_path(path)
                         if not path.is_file():
