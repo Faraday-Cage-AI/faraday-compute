@@ -10,6 +10,7 @@ import re
 import socket
 import ssl
 import threading
+import urllib.error
 import urllib.request
 from contextlib import closing, contextmanager
 from functools import lru_cache
@@ -44,6 +45,12 @@ MESSAGES = {
     "tls": "The runtime TLS connection failed. Check routing and TCP 443 security-group access.",
     "deployment": "The hosted deployment changed or needs review. Check it before sending data.",
     "profile": "Bedrock routing changed or needs review. Check its destination regions.",
+    "throttled": "AWS rate limited this request (429). Check the model quota and request rate.",
+    "runtime_timeout": "The AWS runtime reported a timeout. Check the receipt before retrying.",
+    "runtime_busy": "The AWS runtime is unavailable (503). Check service capacity.",
+    "runtime_error": "The AWS runtime returned a server error. Usage may be unknown.",
+    "runtime_rejected": "AWS rejected the inference request. Check the model and request settings.",
+    "runtime_http": "The AWS runtime returned an unexpected HTTP status.",
 }
 
 
@@ -435,12 +442,28 @@ class AwsCompleter(HTTPCompleter):
             return connection.signed_headers(data)
 
     def open_request(self, request):
-        if self.address:
-            opener = urllib.request.build_opener(
-                urllib.request.ProxyHandler({}), NoRedirect(), PinnedHTTPSHandler(self.address)
-            )
-            return opener.open(request, timeout=self.spec.timeout_seconds)
-        return super().open_request(request)
+        try:
+            if self.address:
+                opener = urllib.request.build_opener(
+                    urllib.request.ProxyHandler({}), NoRedirect(), PinnedHTTPSHandler(self.address)
+                )
+                return opener.open(request, timeout=self.spec.timeout_seconds)
+            return super().open_request(request)
+        except urllib.error.HTTPError as exc:
+            # Keep only a bounded classification. The URL, headers and body can contain data.
+            status = exc.code
+            exc.close()
+            if status == 429:
+                raise AwsFailure("throttled") from None
+            if status in {408, 504}:
+                raise AwsFailure("runtime_timeout") from None
+            if status == 503:
+                raise AwsFailure("runtime_busy") from None
+            if 500 <= status < 600:
+                raise AwsFailure("runtime_error") from None
+            if 400 <= status < 500:
+                raise AwsFailure("runtime_rejected") from None
+            raise AwsFailure("runtime_http") from None
 
 
 def readiness(endpoint):
