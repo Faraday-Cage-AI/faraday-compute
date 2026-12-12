@@ -120,7 +120,7 @@ async function connectCompanySession(view) {
     }
     if (!companyConnectionCurrent(view)) return;
     if (session.method !== "cloudflare_access" || typeof session.email !== "string" ||
-        typeof session.tenant !== "string" || session.role !== "operator" ||
+        typeof session.tenant !== "string" || !["operator", "member"].includes(session.role) ||
         !Number.isSafeInteger(session.expires_at)) {
       throw new Error("Unexpected session response");
     }
@@ -133,6 +133,11 @@ async function connectCompanySession(view) {
     const remaining = session.expires_at * 1000 - Date.now();
     if (remaining <= 0) {
       expireSession(undefined, true);
+      return;
+    }
+    if (session.role === "member") {
+      stopCompanyConnection();
+      location.replace("/studio/chat.html");
       return;
     }
     state.session = session;

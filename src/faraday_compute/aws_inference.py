@@ -5,12 +5,13 @@ import http.client
 import ipaddress
 import json
 import os
+import queue
 import re
 import socket
 import ssl
 import threading
 import urllib.request
-from contextlib import closing
+from contextlib import closing, contextmanager
 from functools import lru_cache
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
@@ -82,11 +83,39 @@ def policy_digest(policy):
     ).hexdigest()
 
 
+@lru_cache(maxsize=1)
+def _loader_slots(pid):
+    # The API thread pool is larger than the GPU concurrency limit. Give each
+    # active signer exclusive use of a slot, independent of which thread woke up.
+    slots = queue.LifoQueue(maxsize=4)
+    for _ in range(slots.maxsize):
+        slots.put_nowait(object())
+    return slots
+
+
+@contextmanager
+def _loader_slot(aws):
+    if aws.service != "sagemaker" or aws.profile is not None:
+        yield None
+        return
+    slots = _loader_slots(os.getpid())
+    try:
+        slot = slots.get_nowait()
+    except queue.Empty:
+        # Do not make other callers wait behind a slow control-plane check.
+        yield None
+        return
+    try:
+        yield slot
+    finally:
+        slots.task_done()
+        slots.put_nowait(slot)
+
+
 @lru_cache(maxsize=4)
-def _sdk_models(pid, thread_id):
-    # Botocore parses large local JSON service definitions for each fresh session.
-    # Keep only those definitions, bounded and isolated by process and worker thread.
-    # Never reuse clients, credential snapshots, STS results or deployment decisions.
+def _sdk_models(pid, slot):
+    # Reuse only local service definitions. Never reuse clients, credential
+    # snapshots, STS results, private route checks or deployment decisions.
     return create_loader()
 
 
@@ -120,16 +149,17 @@ class AwsConnection:
             ),
         )
 
-    def identity(self):
+    def identity(self, *, loader_slot=None):
         try:
             self.session = botocore.session.Session(profile=self.aws.profile)
             if (
-                self.aws.service == "sagemaker"
+                loader_slot is not None
+                and self.aws.service == "sagemaker"
                 and self.aws.profile is None
                 and not self.session.get_config_variable("data_path")
             ):
                 self.session.register_component(
-                    "data_loader", _sdk_models(os.getpid(), threading.get_ident())
+                    "data_loader", _sdk_models(os.getpid(), loader_slot)
                 )
             self.session.set_config_variable("region", self.aws.region)
             self.session.set_config_variable("sts_regional_endpoints", "regional")
@@ -391,16 +421,17 @@ class AwsCompleter(HTTPCompleter):
         return replies
 
     def request_headers(self, target, data):
-        connection = AwsConnection(target)
-        connection.identity()
-        # Reconfirm the exact destination even when API/CLI callers skip Studio readiness.
-        if connection.model_access()["status"] != "available":
-            raise AwsFailure("profile" if target.aws.inference_profile else "deployment")
-        if target.aws.private_route:
-            self.address, route = connection.private_route()
-            if route["policy_review"] != "matched":
-                raise AwsFailure("policy")
-        return connection.signed_headers(data)
+        with _loader_slot(target.aws) as slot:
+            connection = AwsConnection(target)
+            connection.identity(loader_slot=slot)
+            # Reconfirm the exact destination even when callers skip Studio readiness.
+            if connection.model_access()["status"] != "available":
+                raise AwsFailure("profile" if target.aws.inference_profile else "deployment")
+            if target.aws.private_route:
+                self.address, route = connection.private_route()
+                if route["policy_review"] != "matched":
+                    raise AwsFailure("policy")
+            return connection.signed_headers(data)
 
     def open_request(self, request):
         if self.address:

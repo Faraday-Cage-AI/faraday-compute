@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Chat · Faraday Compute</title>
+  <link rel="icon" href="./faraday-logo.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="./chat.css" />
+  <script src="./chat.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="./faraday-logo.svg" alt="" width="28" height="28" />Faraday <span>Compute</span></div>
+    <span id="identity"></span>
+  </header>
+  <main>
+    <div class="heading">
+      <h1>Chat</h1>
+      <button id="clear" type="button" hidden>Clear</button>
+    </div>
+    <p id="notice" role="status">Checking access…</p>
+    <a href="/studio/" id="reopen" hidden>Reopen Studio</a>
+    <section id="workspace" hidden>
+      <div class="summary">
+        <label>Model <select id="model"></select></label>
+        <div class="limits"><strong id="remaining"></strong><span id="allowance"></span></div>
+      </div>
+      <details><summary id="policy"></summary><p id="destination"></p><p id="expiry"></p></details>
+      <div id="history" role="log" aria-label="Requests"></div>
+      <form>
+        <textarea id="prompt" rows="4" aria-label="Message" required placeholder="Ask a question" autocomplete="off" spellcheck="false"></textarea>
+        <div class="actions">
+          <span>Only this message is sent.</span>
+          <button type="submit" disabled>Send <span aria-hidden="true">↑</span></button>
+        </div>
+      </form>
+      <p id="status" role="status"></p>
+      <button id="check" type="button" hidden>Check request</button>
+    </section>
+  </main>
+</body>
+</html>

@@ -26,7 +26,7 @@ const navigator={clipboard:{writeText:async value=>clipboard=value}};
 const record={id:'app-id',name:'orders-service',models:[{endpoint:'orders'}],max_usd:'1.00',
  max_requests:20,max_output_tokens:8,expires_at:'future'};
 const api=async(path,options)=>{calls.push({path,options});
- return {...record,token:'one-time-secret'};};
+ return path.endsWith('/members') ? record : {...record,token:'one-time-secret'};};
 """
     result = subprocess.run(
         ["node", "-e", prelude + source + script], capture_output=True, text=True, timeout=10
@@ -49,6 +49,26 @@ def test_grant_preview_pins_the_chosen_model_and_budget_without_issuing_access()
  assert.match(view.html,/https:\/\/model.example\/v1/);assert.match(view.html,/Recording off/);
  await assert.rejects(form.submit({...values,models:[]}),/Choose between/);
  await assert.rejects(form.submit({...values,project:'other'}),/belongs to this project/);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+
+
+def test_teammate_access_reviews_destination_and_never_displays_a_bearer_token():
+    run(r"""
+(async()=>{
+ await inferenceAccessAction('inference-access-member',{});
+ assert.ok(form.fields.some(f=>f.name==='member_email'&&f.required));
+ record.member_email='person@example.com';
+ await form.submit({name:'orders-chat',project:'factory',models:['orders'],max_usd:'0.03',
+  member_email:record.member_email,max_requests:3,approval_ref:'approved synthetic use'});
+ assert.equal(calls.length,0);
+ assert.ok(view.html.includes(record.member_email));
+ assert.ok(view.html.includes('https://model.example/v1'));
+ await inferenceAccessAction('inference-access-issue',{});
+ assert.equal(calls[0].path,'/v1/inference/credentials/members');
+ assert.ok(view.html.includes('https://studio.example/studio/'));
+ assert.equal(secret.value,'');
+ assert.ok(!view.html.includes('FARADAY_INFERENCE_TOKEN'));
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """)
 

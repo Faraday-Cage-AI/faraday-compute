@@ -15,11 +15,11 @@ async function showInferenceApplications() {
   const records = await api("/v1/inference/credentials");
   if (state.page !== page) return;
   state.selected = {type: "inference-applications"};
-  const rows = records.items.map(record => `<tr><td><button class="row-button" data-action="inference-access-open" data-id="${esc(record.id)}">${esc(record.name)}</button><small>${esc(record.project)}</small></td><td>${badge(record.status)}<small>${record.models.map(model => esc(model.endpoint)).join(", ")}</small></td><td>${record.used} / ${record.max_requests}<small>${budgetMoney(record.available_usd)} available</small></td><td>${date(record.expires_at)}</td></tr>`).join("");
-  showDetail("Application access", "INFERENCE", `<p>Give each backend service access to the models it needs, with its own expiry and allowance.</p><div class="button-row">${button("Connect an application", "inference-access-create", "", "primary")}${button("Refresh applications", "inference-access-list", "", "text-button")}</div>${records.errors.map(error => `<p class="alert-box">A policy or accounting check failed for ${esc(short(error.id))}. ${button("Revoke access", "inference-access-revoke-damaged", `data-id="${esc(error.id)}"`, "text-button")}</p>`).join("")}${rows ? `<div class="table-wrap"><table><thead><tr><th>Application</th><th>Models</th><th>Allowance</th><th>Expires</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<div class="empty-state"><h3>Connect your first service</h3><p>Choose registered models, review where requests go, then save the service’s credential.</p></div>'}<p class="hint">Inference credentials can call approved models and read their own request status. They cannot read the workspace, capture new traces, change budgets, train or deploy. Network access is configured separately.</p>`);
+  const rows = records.items.map(record => `<tr><td><button class="row-button" data-action="inference-access-open" data-id="${esc(record.id)}">${esc(record.name)}</button><small>${esc(record.member_email || record.project)}</small></td><td>${badge(record.status)}<small>${record.models.map(model => esc(model.endpoint)).join(", ")}</small></td><td>${record.used} / ${record.max_requests}<small>${budgetMoney(record.available_usd)} available</small></td><td>${date(record.expires_at)}</td></tr>`).join("");
+  showDetail("Model access", "INFERENCE", `<div class="button-row">${state.session?.method === "cloudflare_access" ? button("Add teammate", "inference-access-member") : ""}${button("Connect an application", "inference-access-create", "", "primary")}${button("Refresh", "inference-access-list", "", "text-button")}</div>${records.errors.map(error => `<p class="alert-box">A policy or accounting check failed for ${esc(short(error.id))}. ${button("Revoke access", "inference-access-revoke-damaged", `data-id="${esc(error.id)}"`, "text-button")}</p>`).join("")}${rows ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Models</th><th>Allowance</th><th>Expires</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<div class="empty-state"><h3>No access granted</h3><p>Choose who can use a model and set a limit.</p></div>'}<p class="hint">Inference credentials can call approved models and read their own request status. They cannot read the workspace, capture new traces, change budgets, train or deploy. Network access is configured separately.</p>`);
 }
 
-function newInferenceApplication(previous) {
+function newInferenceApplication(previous, member = false) {
   const endpoints = state.endpoints.filter(endpoint => endpoint.enabled && endpoint.budget?.can_dispatch);
   if (!endpoints.length) {
     showDetail("Prepare a model first", "APPLICATION ACCESS", `<p>Register an endpoint and attach an available shared budget before connecting an application.</p><div class="button-row">${button("Add endpoint", "inference-setup", "", "primary")}${button("Manage budgets", "inference-budgets")}</div>`);
@@ -29,11 +29,12 @@ function newInferenceApplication(previous) {
     (inferenceEndpoint() ? [inferenceEndpoint().config.name] : []);
   const projects = [...new Set(endpoints.map(endpoint => endpoint.budget.config.project))];
   const requestId = crypto.randomUUID();
-  openForm("Connect an application", "Choose models and limits. Review the destinations and recording policy before creating access.", [
-    slugField("name", "Application name", previous?.name || ""),
+  openForm(member ? "Add teammate" : "Connect an application", "Choose models and limits. Review the destinations and recording policy before creating access.", [
+    ...(member ? [{name: "member_email", type: "email", label: "Company sign-in email", required: true, maxLength: 254, hint: "This person must already be allowed through Cloudflare Access."}] : []),
+    slugField("name", member ? "Access name" : "Application name", previous?.name || ""),
     {name: "project", label: "Project", options: projects, value: previous?.project || inferenceEndpoint()?.budget?.config.project || projects[0], required: true},
     {name: "models", label: "Approved models", type: "choices", options: endpoints.map(endpoint => ({value: endpoint.config.name, label: `${endpoint.config.name} · ${endpoint.budget.config.project}`})), value: selected, required: true},
-    {name: "max_usd", label: "Application allowance (USD)", type: "text", value: previous?.max_usd || "", required: true, pattern: "[0-9]+(\\.[0-9]{1,6})?", hint: "Holds and recorded charges count toward this allowance and the shared budget. This is not a provider billing cap."},
+    {name: "max_usd", label: "Allowance (USD)", type: "text", value: previous?.max_usd || "", required: true, pattern: "[0-9]+(\\.[0-9]{1,6})?", hint: "Holds and recorded charges count toward this allowance and the shared budget. This is not a provider billing cap."},
     {name: "approval_ref", label: "Data and spending approval", value: previous?.approval_ref || "", required: true, maxLength: 500, placeholder: "Approved service, data and model use"},
     {name: "expires_in_hours", label: "Expires after (hours)", type: "number", value: 24, min: 1, max: 720, required: true},
     ...[
@@ -49,8 +50,8 @@ function newInferenceApplication(previous) {
     if (chosen.some(endpoint => endpoint.budget.config.project !== values.project))
       throw new Error("Choose models whose shared budget belongs to this project.");
     const body = {...values, request_id: requestId, models: inferenceGrantModels(chosen)};
-    state.selected = {type: "inference-access-preview", body, endpoints: chosen};
-    showDetail("Review application access", "BEFORE CREATING ACCESS", `<p><strong>${esc(values.name)}</strong> may send requests to the models below for project <strong>${esc(values.project)}</strong>.</p>${kv([["Application allowance", budgetMoney(values.max_usd)], ["Request limit", String(values.max_requests)], ["Rate / concurrency", `${values.requests_per_minute} per minute / ${values.max_concurrency} in flight`], ["Input / output limits", `${values.max_input_chars} characters / ${values.max_output_tokens} tokens`], ["Expires after", `${values.expires_in_hours} hours`], ["Approval", esc(values.approval_ref)]])}<div class="inference-grant-models">${chosen.map(inferenceGrantDestination).join("")}</div><p class="hint">The credential cannot change these destinations, recording policies or shared budgets. Failed or unknown requests retain their holds until an operator reviews them. Creating access sends no model request.</p><div class="button-row">${button("Create credential", "inference-access-issue", "", "primary")}${button("Cancel", "inference-access-list")}</div>`);
+    state.selected = {type: "inference-access-preview", body, endpoints: chosen, member};
+    showDetail(member ? "Review teammate access" : "Review application access", "BEFORE CREATING ACCESS", `<p><strong>${esc(member ? values.member_email : values.name)}</strong> may send requests to the models below for project <strong>${esc(values.project)}</strong>.</p>${kv([["Application allowance", budgetMoney(values.max_usd)], ["Request limit", String(values.max_requests)], ["Rate / concurrency", `${values.requests_per_minute} per minute / ${values.max_concurrency} in flight`], ["Input / output limits", `${values.max_input_chars} characters / ${values.max_output_tokens} tokens`], ["Expires after", `${values.expires_in_hours} hours`], ["Approval", esc(values.approval_ref)]])}<div class="inference-grant-models">${chosen.map(inferenceGrantDestination).join("")}</div><p class="hint">The credential cannot change these destinations, recording policies or shared budgets. Failed or unknown requests retain their holds until an operator reviews them. Creating access sends no model request.</p><div class="button-row">${button(member ? "Grant chat access" : "Create credential", "inference-access-issue", "", "primary")}${button("Cancel", "inference-access-list")}</div>`);
   });
 }
 
@@ -75,17 +76,30 @@ function showIssuedInferenceCredential(issued) {
 async function showInferenceCredential(id, access = false) {
   const record = await api(`/v1/inference/credentials/${id}`);
   state.selected = {type: "inference-credential", record, access};
+  if (record.member_email) return showMemberAccess(record);
   showDetail(record.name, "INFERENCE ACCESS", `${badge(record.status)}${kv([["Project", esc(record.project)], ["Models", record.models.map(model => esc(model.endpoint)).join(", ")], ["Expires", esc(timestamp(record.expires_at))], ["Requests", `${record.used} / ${record.max_requests}`], ["Available allowance", budgetMoney(record.available_usd)], ["Held / recorded charges", `${budgetMoney(record.held_usd)} / ${budgetMoney(record.recorded_charges_usd)}`], ["Approval", esc(record.approval_ref)]])}<div class="button-row">${button("Create replacement", "inference-access-replace")}${["active", "exhausted"].includes(record.status) ? button("Revoke access", "inference-access-revoke", "", "text-button") : ""}${button("Back to applications", "inference-access-list", "", "text-button")}</div><p class="hint">Test a replacement before revoking the old credential. Revocation stops new admissions; an already admitted request can finish and retain its charge.</p>${inferenceApplicationSetup(record, access)}${rawDetails(record.contracts, "Approved destinations and recording")}${rawDetails(record.events, "Access history")}`);
 }
 
+function showMemberAccess(record) {
+  state.selected = {type: "inference-member", record};
+  showDetail(record.member_email, "CHAT ACCESS", `${badge(record.status)}${kv([
+    ["Project", esc(record.project)], ["Models", record.models.map(model => esc(model.endpoint)).join(", ")],
+    ["Requests", `${record.used} / ${record.max_requests}`], ["Available", budgetMoney(record.available_usd)],
+    ["Expires", esc(timestamp(record.expires_at))], ["Approval", esc(record.approval_ref)],
+  ])}<p>Use company sign-in at <code>${esc(location.origin)}/studio/</code>. No email was sent.</p><div class="button-row">${["active", "exhausted"].includes(record.status) ? button("Revoke access", "inference-access-revoke") : ""}${button("Back to access", "inference-access-list")}</div>${rawDetails(record.contracts, "Destinations and recording")}${rawDetails(record.events, "Access history")}`);
+}
+
 async function inferenceAccessAction(action, buttonElement) {
+  if (action === "inference-access-member") newInferenceApplication(null, true);
   if (action === "inference-access-list") await showInferenceApplications();
   if (action === "inference-access-create") newInferenceApplication();
   if (action === "inference-access-open") await showInferenceCredential(buttonElement.dataset.id);
   if (action === "inference-access-replace") newInferenceApplication(state.selected.record);
   if (action === "inference-access-issue") {
     if (state.selected?.type !== "inference-access-preview") return;
-    const issued = await api("/v1/inference/credentials", {method: "POST", body: JSON.stringify(state.selected.body)});
+    const {member, body} = state.selected;
+    const issued = await api(member ? "/v1/inference/credentials/members" : "/v1/inference/credentials", {method: "POST", body: JSON.stringify(body)});
+    if (member) return showMemberAccess(issued);
     showIssuedInferenceCredential(issued);
   }
   if (action === "inference-access-headers") {
@@ -113,7 +127,7 @@ async function inferenceAccessAction(action, buttonElement) {
   }
   if (["inference-access-revoke", "inference-access-revoke-damaged"].includes(action)) {
     const id = buttonElement.dataset.id || state.selected.record.id;
-    openForm("Revoke application access", "New requests will be denied. Already admitted requests can finish; their holds and recorded charges remain.", [], "Revoke access", async () => {
+    openForm("Revoke access", "New requests will be denied. Already admitted requests can finish; their holds and recorded charges remain.", [], "Revoke access", async () => {
       await api(`/v1/inference/credentials/${id}/revoke`, {method: "POST"});
       await showInferenceApplications();
     }, {danger: true});

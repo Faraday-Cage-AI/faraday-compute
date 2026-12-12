@@ -62,8 +62,12 @@ def access(settings, monkeypatch):
     requests = []
     unavailable = []
 
+    build_opener = urllib.request.build_opener
+
     class Opener:
         def open(self, request, timeout):
+            if request.full_url.startswith("http://127.0.0.1:"):
+                return build_opener(urllib.request.ProxyHandler({})).open(request, timeout=timeout)
             requests.append((request.full_url, timeout))
             if unavailable:
                 raise urllib.error.URLError("upstream-private-error")

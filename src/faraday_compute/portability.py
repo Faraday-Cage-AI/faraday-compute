@@ -51,6 +51,14 @@ def _identifier(value, limit=200):
     )
 
 
+def _request_id(headers, target):
+    if getattr(target, "provider", None) == "river":
+        identifier = _identifier(headers.get("x-river-request-id"))
+        if identifier:
+            return identifier
+    return _identifier(headers.get("x-request-id")) or _identifier(headers.get("x-amzn-requestid"))
+
+
 def _token_detail(usage: dict, group: str, key: str, total_key: str) -> int | None:
     detail = usage.get(group)
     if detail is None:
@@ -121,9 +129,7 @@ class HTTPCompleter:
         with self.open_request(request) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
             headers = getattr(response, "headers", {})
-            request_id = _identifier(headers.get("x-request-id")) or _identifier(
-                headers.get("x-amzn-requestid")
-            )
+            request_id = _request_id(headers, target)
         if len(raw) > MAX_RESPONSE_BYTES:
             raise ValueError("Response exceeds limit")
         response = json.loads(raw)

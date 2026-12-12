@@ -19,8 +19,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import Field, model_validator
 
+from .body_limit import InferenceBodyLimit
 from .chat_contract import ChatRequest
-from .inference_api import InferenceBodyLimit
 from .inference_batch import InferenceBatcher
 from .learning_models import Name
 from .model_snapshot import plain_path

@@ -22,7 +22,7 @@ def application(runtime):
     from fastapi.responses import JSONResponse
     from pydantic import Field
 
-    from .inference_api import InferenceBodyLimit
+    from .body_limit import InferenceBodyLimit
     from .models import StrictModel
     from .trained_serving import ServingRequest
 

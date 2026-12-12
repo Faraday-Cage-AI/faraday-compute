@@ -23,15 +23,20 @@ class StudioFiles(StaticFiles):
                 return match.group(0)
             return f'{attribute}="./{name}?v={versions[name]}"'
 
-        self.index = re.sub(
-            r'(src|href)="\./([a-zA-Z0-9_.-]+)(?:\?v=[^"\s]*)?"',
-            versioned,
-            (directory / "index.html").read_text(),
-        )
+        self.pages = {
+            name: re.sub(
+                r'(src|href)="\./([a-zA-Z0-9_.-]+)(?:\?v=[^"\s]*)?"',
+                versioned,
+                (directory / name).read_text(),
+            )
+            for name in ("index.html", "chat.html")
+            if (directory / name).is_file() and not (directory / name).is_symlink()
+        }
 
     async def get_response(self, path, scope):
-        if scope["method"] in {"GET", "HEAD"} and path in {".", "", "index.html"}:
+        page = "index.html" if path in {".", ""} else path
+        if scope["method"] in {"GET", "HEAD"} and page in self.pages:
             # An unchanged index file can point to changed assets. Do not use its
             # file timestamp/size ETag to decide whether the generated HTML changed.
-            return HTMLResponse(self.index, headers={"Cache-Control": "no-cache"})
+            return HTMLResponse(self.pages[page], headers={"Cache-Control": "no-cache"})
         return await super().get_response(path, scope)

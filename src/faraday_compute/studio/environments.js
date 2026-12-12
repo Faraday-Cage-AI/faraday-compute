@@ -278,7 +278,7 @@ function compareEnvironment(id, previous = {}) {
         value: previous.models || [],
         options: state.endpoints.map((e) => ({
           value: e.config.name,
-          label: `${e.config.name} · ${e.config.model}${["openai", "anthropic", "gemini"].includes(e.config.provider) ? " · Frontier API" : ""}`,
+          label: `${e.config.name} · ${e.config.model}${["openai", "anthropic", "gemini", "river"].includes(e.config.provider) ? " · JSON actions" : ""}`,
         })),
       },
       {

@@ -2,7 +2,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 
-from .inference_credentials import InferenceCredentialSpec
+from .inference_credentials import InferenceCredentialSpec, MemberGrantSpec
 
 
 def inference_credential_router(service):
@@ -25,6 +25,10 @@ def inference_credential_router(service):
     @router.post("", status_code=201)
     def issue(body: InferenceCredentialSpec, request: Request):
         return service.issue(body, actor(request))
+
+    @router.post("/members", status_code=201)
+    def grant_member(body: MemberGrantSpec, request: Request):
+        return service.issue_member(body, actor(request))
 
     @router.get("/{identifier}")
     def get(identifier: UUID):

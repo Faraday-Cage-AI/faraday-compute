@@ -1,4 +1,33 @@
-# Use models from an application
+# Give a teammate or service access to a model
+
+## Teammates
+
+In a workspace with company sign-in, open **Inference → Manage → Application
+access → Add teammate**. Choose the person's exact Cloudflare Access email,
+models, allowance and expiry. Review the destination and recording policy,
+then select **Grant chat access**. Share the usual Studio URL. This action
+sends no email and creates no bearer token. The person must already pass the
+edge access policy. Keep them off the operator list.
+
+Members open a separate chat page. Each submission sends one message. The
+page displays the amount reserved per request and the remaining personal
+allowance. Clearing the page leaves server receipts and any approved recording
+intact. A member can check only their own receipts. Revoking the grant blocks
+new admissions. A replacement starts with a separate history and allowance.
+
+Operators can also submit the application policy below with an extra
+`member_email` field to `POST /v1/inference/credentials/members`. The grant is
+bound to tenant, team, audience, Studio origin and email. Only one unexpired,
+unrevoked grant per identity is allowed. The browser includes the grant ID
+from `GET /v1/inference/credentials/self` as `X-Faraday-Member` when submitting.
+This guards against a change of account between opening and sending. The ID
+alone confers no access. Models, request limits, shared budget reservations and
+rate limits are checked again at admission.
+
+Use a distinct deployment, data directory, Access application and scoped AWS
+resources for each customer. Member grants share a single company's workspace.
+
+## Backend applications
 
 Per Datta, Compute build chat, 9 December 2026: make inference and cross-system
 setup easy while keeping cost and data governance central.
