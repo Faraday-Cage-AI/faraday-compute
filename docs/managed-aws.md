@@ -1,0 +1,87 @@
+# Managed training and inference on AWS
+
+The `aws-sagemaker` backend connects the existing managed-run API and Studio to
+SageMaker training, private S3 artifacts and SageMaker inference. Customers choose
+reviewed data, a registered model, a training method and a cost allowance. Cloud
+roles, image digests, storage paths and GPU placement stay in the operator profile.
+
+This backend is opt-in. Install and qualify it on the target account before making
+managed compute available. The isolated serving receipt in
+[sagemaker-worker.md](sagemaker-worker.md) does not qualify this complete lifecycle.
+
+## What one run does
+
+1. Reserve training and serving allowances in the durable journal. Check source
+   permissions, the base-model digest, method and workspace time limits.
+2. Stage only the training partition in encrypted S3. Keep held-out cases on the
+   operator. Record the complete AWS requests before dispatch.
+3. Create and verify an independent Scheduler stop rule before allocating one GPU.
+   Train offline with network isolation and the same unprivileged socket restriction
+   as the serving worker. SFT, DPO, reward training and reward-based GRPO use the
+   existing training implementations. Native-tool environment methods remain on
+   the separately qualified Harbor workflow path.
+4. Import the bounded output archive, reject unsafe entries and verify the complete
+   artifact against the admitted run, dataset, base model and training contract.
+5. Arm an endpoint-deletion schedule, then create the immutable model, endpoint
+   configuration and endpoint. Verify the AWS deployment and run held-out cases
+   using IAM-signed completions. No request is automatically retried.
+6. Publish `/v1/chat/completions` only after evaluation passes. On stop, disable
+   new inference first, confirm provider termination/deletion, then remove the guard.
+
+A lost create response is reconciled by the same resource name and contract.
+A timeout, restart, altered resource or missing receipt cannot launch another
+optimizer. Explicit AWS throttling permits a bounded retry only after a new
+intent commits. An interrupted evaluation fails closed rather than replaying its
+requests. Unknown creation retains its independent cleanup guard through the
+original deadline and cleanup window. Source withdrawal blocks new work.
+
+## Operator setup
+
+Use a dedicated `ManagedProfile` with `compute.backend: aws-sagemaker`, an absolute
+local artifact cache, one `amd64` GPU, a reviewed full hourly rate and digest-pinned
+training/serving images in the account's regional ECR registry. The AWS fields are
+validated by `managed_sagemaker_models.SageMakerCompute`:
+
+- `region`, `account_id`, private encrypted `bucket`, and a dedicated `prefix`.
+- `workload_role_arn`, `execution_role_arn`, and `cleanup_role_arn`.
+- `serving_image` and ordered `instance_types` from the supported L4/A10G pool.
+- Bounds for pending capacity, provisioning, download, startup, training, serving,
+  cleanup and artifact size. No Spot instances or Capacity Blocks are requested.
+
+The API's workload role must use automatically renewed container, instance or web
+identity credentials. Personal SSO and static keys are rejected for provisioning.
+`managed_sagemaker_policy.policies(profile)` produces separate scoped workload,
+execution and cleanup documents plus service trust documents. It installs nothing.
+The workload receives no role-management permissions; `iam:PassRole` is limited to
+those two service roles. Install the policies before deployment and verify stable
+read access before accepting runs.
+
+Build `deploy/sagemaker-training.Dockerfile` and `deploy/sagemaker.Dockerfile` on the
+same reviewed training runtime. The training entrypoint verifies its configuration
+hash and fixed channels, sets output ownership, removes network access, drops to
+UID 10000 and only then imports Torch. Stage each reviewed base snapshot under
+`shared_root/models/<sha256>`. Set `FARADAY_MANAGED_PROFILE` to the profile file and
+`FARADAY_APPLY_ENABLED=true` only after the installation is ready.
+
+The existing single-writer operator journal remains required. AWS resources survive
+an operator restart and are reconciled; this does not make SQLite multi-writer or
+remove the deployment replacement gap.
+
+## Cost and evidence
+
+Admission reserves `(requested lifetime + cleanup window) × reviewed hourly rate`,
+plus the configured training overhead. Use the highest rate of the allowed GPU
+pool. The Studio form includes this reserve and respects workspace time limits.
+Storage and shared infrastructure need their own allowance. A stop schedule is a
+cleanup control, not an AWS billing cap. Holds remain until measured charges are
+explicitly reconciled with billing evidence; a completed job never means zero cost.
+
+Cloud qualification must record a real nonzero optimizer update, artifact digests,
+held-out results, an inference request, timings, conservative cost and confirmed
+cleanup through the deployed API. Passing synthetic tests or an existing manually
+hosted checkpoint alone does not establish that outcome. Synthetic preferences do
+not demonstrate human-feedback RLHF, and a failed quality gate must stay failed.
+
+References: [AWS training job API](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_CreateTrainingJob.html),
+[AWS opt-in training retry strategy](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_RetryStrategy.html),
+[AWS SageMaker IAM conditions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_sagemaker.html).

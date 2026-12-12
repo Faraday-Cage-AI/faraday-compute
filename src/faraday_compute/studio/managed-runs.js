@@ -133,6 +133,12 @@ async function refreshManagedRuns() {
 }
 function managedRunMessage(r) {
   if (r.stop_requested && managedActive(r)) return "Stop requested. Waiting for worker cleanup; compute holds remain until charges are confirmed.";
+  if (["training", "candidate"].includes(r.phase) && r.progress.provider_status) {
+    const detail = {allocating: "Waiting for GPU capacity.", loading_data: "Loading training data.",
+      optimizing: "Training your model.", saving_weights: "Saving model weights.",
+      loading_model: "Loading the model for evaluation.", ready: "Model loaded. Evaluation is next."};
+    if (detail[r.progress.provider_status]) return detail[r.progress.provider_status];
+  }
   return ({queued: "Waiting for a worker.", staging: "Checking permissions and preparing the training partition.",
     training: "The optimizer is running. Follow its recorded steps and metrics below.",
     verifying: "Verifying the exported model and adapter.", candidate: "Starting the model privately for evaluation.",

@@ -5,6 +5,7 @@ neither an optimizer result nor a token estimate is billing reconciliation.
 """
 
 import json
+import time
 from decimal import Decimal
 
 from .inference_budget import dollars, micro
@@ -313,6 +314,17 @@ class ManagedStore:
         if previous:
             if previous["contract_sha256"] != digest:
                 raise Conflict("Managed operation contract changed")
+            if previous["state"] == "rejected":
+                previous.pop("digest")
+                previous["state"] = "intent"
+                previous["digest"] = sha(encode(previous))
+                db.execute(
+                    "UPDATE managed_operations SET body=? WHERE run_id=? AND name=?",
+                    (json.dumps(previous), current["id"], name),
+                )
+                self.event(
+                    db, current["id"], "operation_retry_intent", "managed-controller", previous
+                )
             return previous
         operation = {
             "run_id": current["id"],
@@ -330,6 +342,25 @@ class ManagedStore:
         )
         self.event(db, current["id"], "operation_intent", "managed-controller", operation)
         return operation
+
+    def rejected(self, db, identifier, name):
+        """Only an explicit pre-acceptance rejection may permit another create."""
+        operation = self.operation(db, identifier, name)
+        if not operation or operation["receipt"] is not None:
+            raise Conflict("Cannot retry an observed operation")
+        attempts = operation.get("rejections", 0) + 1
+        if attempts > 8:
+            raise Conflict("AWS repeatedly rejected the operation; inspect provider readiness")
+        operation.pop("digest")
+        operation.update(
+            state="rejected", rejections=attempts, retry_at=time.time() + min(30, attempts * 5)
+        )
+        operation["digest"] = sha(encode(operation))
+        db.execute(
+            "UPDATE managed_operations SET body=? WHERE run_id=? AND name=?",
+            (json.dumps(operation), identifier, name),
+        )
+        self.event(db, identifier, "operation_rejected", "managed-controller", operation)
 
     def receipt(self, db, identifier, name, receipt):
         operation = self.operation(db, identifier, name)

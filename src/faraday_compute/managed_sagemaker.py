@@ -1,0 +1,451 @@
+"""AWS lifecycle adapter: immutable names, recorded dispatch and independent cleanup."""
+
+import copy
+import re
+import time
+from datetime import datetime
+
+import botocore.session
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError, ParamValidationError
+
+from .managed_sagemaker_contracts import job_name, serving_contracts, training_contracts
+from .managed_sagemaker_storage import SageMakerStorage
+from .managed_wait import ProviderWait
+from .source_data import encode, sha
+from .store import Conflict
+
+TRANSIENT = {
+    "Throttling",
+    "ThrottlingException",
+    "TooManyRequestsException",
+    "RequestLimitExceeded",
+    "ServiceUnavailable",
+    "ServiceUnavailableException",
+    "InternalFailure",
+    "InternalError",
+}
+REJECTED = {"Throttling", "ThrottlingException", "TooManyRequestsException", "RequestLimitExceeded"}
+
+
+def contains(actual, expected):
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and all(
+            contains(actual.get(k), v) for k, v in expected.items()
+        )
+    if isinstance(expected, list):
+        return (
+            isinstance(actual, list)
+            and len(actual) == len(expected)
+            and all(contains(a, b) for a, b in zip(actual, expected, strict=True))
+        )
+    return actual == expected
+
+
+class SageMakerBackend:
+    uses_iam = True
+
+    def __init__(self, runs, session=None):
+        self.runs, self.aws = runs, runs.profile.compute.aws
+        self.session = session or botocore.session.Session()
+        self.session.set_config_variable("region", self.aws.region)
+        self.session.set_config_variable("sts_regional_endpoints", "regional")
+        self.clients = {}
+        self.storage = SageMakerStorage(self)
+
+    def client(self, service):
+        if service not in self.clients:
+            host = "api.sagemaker" if service == "sagemaker" else service
+            self.clients[service] = self.session.create_client(
+                service,
+                region_name=self.aws.region,
+                endpoint_url=f"https://{host}.{self.aws.region}.amazonaws.com",
+                config=Config(
+                    signature_version="v4",
+                    connect_timeout=5,
+                    read_timeout=30,
+                    retries={"total_max_attempts": 1},
+                    proxies={},
+                    ignore_configured_endpoint_urls=True,
+                ),
+            )
+        return self.clients[service]
+
+    def identity(self):
+        credentials = self.session.get_credentials()
+        if not credentials or credentials.method not in {
+            "container-role",
+            "iam-role",
+            "assume-role-with-web-identity",
+        }:
+            raise Conflict("Managed AWS requires automatically renewed workload credentials")
+        identity = self.client("sts").get_caller_identity()
+        role = self.aws.workload_role_arn.rsplit("/", 1)[-1]
+        if identity.get("Account") != self.aws.account_id or not re.fullmatch(
+            rf"arn:aws:sts::{self.aws.account_id}:assumed-role/{re.escape(role)}/[^/]+",
+            identity.get("Arn", ""),
+        ):
+            raise Conflict("Managed AWS identity does not match the configured workload role")
+
+    def preflight(self):
+        if not self.runs.settings.apply_enabled:
+            raise Conflict("Managed AWS provisioning is disabled on this host")
+        self.identity()
+        s3 = self.client("s3")
+        block = s3.get_public_access_block(Bucket=self.aws.bucket)["PublicAccessBlockConfiguration"]
+        if any(
+            block.get(k) is not True
+            for k in (
+                "BlockPublicAcls",
+                "IgnorePublicAcls",
+                "BlockPublicPolicy",
+                "RestrictPublicBuckets",
+            )
+        ):
+            raise Conflict("Managed artifacts require all S3 public access blocks")
+        encryption = s3.get_bucket_encryption(Bucket=self.aws.bucket)
+        rules = encryption.get("ServerSideEncryptionConfiguration", {}).get("Rules", [])
+        if not rules or any(
+            r.get("ApplyServerSideEncryptionByDefault", {}).get("SSEAlgorithm")
+            not in {"AES256", "aws:kms"}
+            for r in rules
+        ):
+            raise Conflict("Managed artifacts require encrypted storage")
+        location = (
+            s3.get_bucket_location(Bucket=self.aws.bucket).get("LocationConstraint") or "us-east-1"
+        )
+        if location != self.aws.region:
+            raise Conflict("Managed artifacts must stay in the configured AWS region")
+
+    def contracts(self, run, role, deadline, token):
+        return (
+            training_contracts(self, run, deadline)
+            if role == "training"
+            else serving_contracts(self, run, deadline)
+        )
+
+    def resource(self, contract):
+        kind, request = contract["kind"], contract["request"]
+        if kind == "Schedule":
+            return self.client("scheduler"), "schedule", {"Name": request["Name"]}, "Arn"
+        if kind == "Job":
+            if contract["role"] == "training":
+                return (
+                    self.client("sagemaker"),
+                    "training_job",
+                    {"TrainingJobName": request["TrainingJobName"]},
+                    "TrainingJobArn",
+                )
+            return (
+                self.client("sagemaker"),
+                "endpoint",
+                {"EndpointName": request["EndpointName"]},
+                "EndpointArn",
+            )
+        if kind == "Model":
+            return (
+                self.client("sagemaker"),
+                "model",
+                {"ModelName": request["ModelName"]},
+                "ModelArn",
+            )
+        if kind == "EndpointConfig":
+            return (
+                self.client("sagemaker"),
+                "endpoint_config",
+                {"EndpointConfigName": request["EndpointConfigName"]},
+                "EndpointConfigArn",
+            )
+        raise Conflict("Unknown managed AWS resource")
+
+    def read(self, contract):
+        client, resource, arguments, _ = self.resource(contract)
+        try:
+            return getattr(client, ("get_" if resource == "schedule" else "describe_") + resource)(
+                **arguments
+            )
+        except ClientError as exc:
+            code = exc.response["Error"]["Code"]
+            # SageMaker uses ValidationException for missing named resources. Do
+            # not classify arbitrary validation failures as evidence of absence.
+            message = exc.response["Error"].get("Message", "").lower()
+            if code == "ResourceNotFoundException" or (
+                code == "ValidationException"
+                and any(
+                    x in message
+                    for x in (
+                        "could not find",
+                        "does not exist",
+                        "not found",
+                    )
+                )
+            ):
+                return None
+            if code in TRANSIENT:
+                raise ProviderWait() from None
+            raise
+        except BotoCoreError:
+            raise ProviderWait() from None
+
+    def owned(self, contract, current, uid=None):
+        client, resource, _, arn_key = self.resource(contract)
+        arn = current.get(arn_key, "")
+        service = "scheduler" if resource == "schedule" else "sagemaker"
+        path = {"training_job": "training-job", "endpoint_config": "endpoint-config"}.get(
+            resource, resource
+        )
+        expected_arn = f"arn:aws:{service}:{self.aws.region}:{self.aws.account_id}:{path}/"
+        if resource == "schedule":
+            expected_arn += "default/"
+        if arn != expected_arn + contract["name"]:
+            raise Conflict("AWS resource is outside this run's identity")
+        request = copy.deepcopy(contract["request"])
+        tags = request.pop("Tags", None)
+        request.pop("ClientToken", None)
+        if not contains(current, request):
+            raise Conflict("AWS resource no longer matches its admitted contract")
+        if resource == "training_job" and current.get("RetryStrategy", {}).get(
+            "MaximumRetryAttempts", 0
+        ):
+            raise Conflict("Automatic optimizer replay is outside this run's contract")
+        if tags is not None:
+            found = client.list_tags(ResourceArn=arn)
+            if found.get("NextToken") or not all(tag in found.get("Tags", []) for tag in tags):
+                raise Conflict("AWS resource ownership tags do not match this run")
+        created = (
+            current.get("CreationTime") if resource != "schedule" else current.get("CreationDate")
+        )
+        if not isinstance(created, datetime):
+            raise Conflict("AWS resource has no creation identity")
+        observed = sha(encode({"arn": arn, "created_at": created.isoformat()}))
+        if uid is not None and uid != observed:
+            raise Conflict("AWS resource was replaced after dispatch")
+        return {**contract, "uid": observed}
+
+    def ensure(self, contract, *, allow_create, uid=None):
+        if contract["kind"] == "Inputs":
+            if uid == sha(encode(contract)):
+                return {
+                    "kind": "Inputs",
+                    "run_id": contract["run_id"],
+                    "role": "training",
+                    "uid": uid,
+                }
+            return self.storage.ensure_inputs(contract)
+        if contract["kind"] == "Archive":
+            if uid == contract["sha256"]:
+                return {**contract, "uid": uid}
+            self.storage.upload(
+                self.runs.files.folder(contract["run_id"]) / "serving.tar.gz",
+                contract["key"],
+                contract["sha256"],
+                contract["bytes"],
+            )
+            return {**contract, "uid": contract["sha256"]}
+        try:
+            current = self.read(contract)
+        except ProviderWait:
+            raise ProviderWait(retry_create=allow_create) from None
+        if current is not None:
+            return self.owned(contract, current, uid)
+        if uid is not None:
+            raise Conflict("Recorded AWS resource disappeared; it will not be recreated")
+        if contract["kind"] == "Job" and not allow_create:
+            # A lost response is an unknown outcome, never permission to launch again.
+            raise ProviderWait()
+        if time.time() >= contract["deadline"]:
+            raise Conflict("AWS operation deadline passed before allocation")
+        self.identity()
+        self.runs.controller.check(contract["run_id"])
+        client, resource, _, _ = self.resource(contract)
+        try:
+            getattr(client, "create_" + resource)(**contract["request"])
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] in REJECTED:
+                raise ProviderWait(retry_create=True) from None
+            if exc.response["Error"]["Code"] not in TRANSIENT | {
+                "ConflictException",
+                "ResourceInUse",
+            }:
+                raise
+            # Read the same immutable name after a conflict or ambiguous service error.
+        except ParamValidationError:
+            raise
+        except BotoCoreError:
+            pass
+        current = self.read(contract)
+        if current is None:
+            raise ProviderWait()
+        return self.owned(contract, current)
+
+    def observe(self, identifier, role, receipt):
+        current = self.read(receipt)
+        if current is None:
+            return {"phase": "absent"}
+        self.owned(receipt, current, receipt["uid"])
+        if role == "training":
+            status = current["TrainingJobStatus"]
+            if status == "Completed":
+                self.storage.collect(self.runs.journal.get(identifier), current)
+                return {"phase": "succeeded"}
+            stage = {
+                "Starting": "allocating",
+                "Pending": "allocating",
+                "Downloading": "loading_data",
+                "Training": "optimizing",
+                "Uploading": "saving_weights",
+            }.get(current.get("SecondaryStatus"), "allocating")
+            return {
+                "phase": "running" if status in {"InProgress", "Stopping"} else "failed",
+                "provider_status": stage,
+            }
+        status = current["EndpointStatus"]
+        return {
+            "phase": "running"
+            if status == "InService"
+            else "pending"
+            if status in {"Creating", "Updating", "SystemUpdating"}
+            else "failed",
+            "provider_status": "ready" if status == "InService" else "loading_model",
+        }
+
+    def discover(self, contract, identifier, role):
+        if contract["kind"] in {"Inputs", "Archive"}:
+            return contract
+        current = self.read(contract)
+        if current is not None:
+            return self.owned(contract, current)
+        # Keep the independent stop guard after a lost paid-create reply. Absence
+        # immediately after dispatch is not proof that AWS never accepted it.
+        return {**contract, "uncertain": True} if contract["kind"] == "Job" else None
+
+    def remove(self, identifier, role, receipt):
+        if receipt["kind"] in {"Inputs", "Archive"}:
+            # Retain private artifacts under the operator's storage retention policy.
+            return True
+        current = self.read(receipt)
+        if current is None:
+            return (
+                not receipt.get("uncertain")
+                or time.time() > receipt["deadline"] + self.aws.cleanup_seconds
+            )
+        self.owned(receipt, current, receipt.get("uid"))
+        client, resource, arguments, _ = self.resource(receipt)
+        if resource == "training_job":
+            if current["TrainingJobStatus"] in {"Completed", "Failed", "Stopped"}:
+                return True
+            if current["TrainingJobStatus"] == "Stopping":
+                return False
+            action = "stop_training_job"
+        else:
+            if resource == "endpoint" and current["EndpointStatus"] == "Deleting":
+                return False
+            action = "delete_" + resource
+        self.identity()
+        try:
+            getattr(client, action)(**arguments)
+        except ClientError as exc:
+            code = exc.response["Error"]["Code"]
+            # AWS may temporarily reject deletion while provisioning. The durable
+            # controller and independent schedule both retain the obligation.
+            if code in TRANSIENT | {"ConflictException", "ResourceInUse", "ValidationException"}:
+                return False
+            raise
+        except BotoCoreError:
+            return False
+        return False  # Only a subsequent describe confirms deletion/termination.
+
+    def candidate_url(self, run):
+        return f"https://runtime.sagemaker.{self.aws.region}.amazonaws.com/endpoints/" + job_name(
+            self, run, "candidate"
+        )
+
+    def endpoint(self, run, digest=None):
+        from .inference_models import InferenceEndpoint
+
+        name = job_name(self, run, "candidate")
+        return InferenceEndpoint(
+            name=f"managed-{run['id']}",
+            provider="custom",
+            model=f"managed-{run['id']}",
+            base_url=self.candidate_url(run),
+            model_revision=run["result"]["artifact"]["model_sha256"],
+            data_policy_ref=self.runs.profile.approval_ref,
+            budget=self.runs.profile.inference_budget,
+            aws={
+                "region": self.aws.region,
+                "account_id": self.aws.account_id,
+                "service": "sagemaker",
+                "deployment": {
+                    "endpoint_name": name,
+                    "endpoint_config_name": name,
+                    "model_name": name,
+                    "deployment_sha256": digest or run["result"]["deployment_sha256"],
+                },
+            },
+            limits={
+                "max_requests": run["request"]["serving_requests"],
+                "max_concurrency": 1,
+                "max_output_tokens": run["request"]["evaluation"]["max_tokens"],
+                "timeout_seconds": run["request"]["evaluation"]["request_timeout_seconds"],
+            },
+        )
+
+    def candidate_ready(self, run):
+        from .aws_inference import AwsConnection, AwsFailure
+
+        for contract in run["result"]["candidate_operations"]:
+            if contract["kind"] not in {"Model", "EndpointConfig", "Job"}:
+                continue
+            current = self.read(contract)
+            if current is None or (
+                contract["kind"] == "Job" and current["EndpointStatus"] != "InService"
+            ):
+                return False
+            self.owned(contract, current)
+        connection = AwsConnection(self.endpoint(run, "0" * 64))
+        try:
+            connection.identity()
+            checked = connection.model_access()
+        except AwsFailure as exc:
+            if exc.code in {"denied", "network", "unavailable"}:
+                raise ProviderWait() from None
+            raise
+        self.runs.controller.save(
+            run["id"], result={"deployment_sha256": checked["deployment_sha256"]}
+        )
+        return True
+
+    def completion(self, run):
+        from .aws_inference import AwsCompleter
+        from .portability import CompletionSettings
+
+        endpoint = self.endpoint(run)
+        complete = AwsCompleter(
+            CompletionSettings(
+                (endpoint,),
+                run["request"]["evaluation"]["max_tokens"],
+                run["request"]["evaluation"]["request_timeout_seconds"],
+            )
+        )
+
+        def call(body):
+            result = complete(endpoint, body["messages"])
+            return {
+                "choices": [
+                    {
+                        "finish_reason": result.finish_reason,
+                        "message": {
+                            "role": "assistant",
+                            "content": result.text,
+                            "tool_calls": list(result.tool_calls),
+                        },
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": result.prompt_tokens,
+                    "completion_tokens": result.completion_tokens,
+                },
+            }
+
+        return call
