@@ -38,6 +38,21 @@ intent commits. An interrupted evaluation fails closed rather than replaying its
 requests. Unknown creation retains its independent cleanup guard through the
 original deadline and cleanup window. Source withdrawal blocks new work.
 
+## Restart and stop
+
+After an operator restart, new inference waits until the controller confirms
+the running endpoint and its original, enabled shutdown schedule. It checks
+the schedule before evaluation and publication, then refreshes the check
+every 15 seconds while serving. A failed schedule read pauses admission.
+After 30 seconds without confirmation, even a stalled controller cannot admit
+new requests. A temporary pause returns HTTP 503 before reserving a request.
+
+If the schedule disappears or changes, the controller disables traffic and
+starts cleanup of the resources it can verify. It leaves replaced resources
+for operator review. Stop blocks new requests immediately. An in-flight call
+may still finish or fail. Its reservation stays on the ledger, and the
+controller never resends the request. Compute holds remain until reconciliation.
+
 ## Operator setup
 
 Use a dedicated `ManagedProfile` with `compute.backend: aws-sagemaker`, an absolute
