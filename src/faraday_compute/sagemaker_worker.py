@@ -20,9 +20,18 @@ def application(runtime):
     from fastapi import FastAPI, HTTPException
     from fastapi.exceptions import RequestValidationError
     from fastapi.responses import JSONResponse
+    from pydantic import Field
 
     from .inference_api import InferenceBodyLimit
+    from .models import StrictModel
     from .trained_serving import ServingRequest
+
+    class EvaluationCase(StrictModel):
+        id: str = Field(pattern=r"^[a-f0-9]{32}$")
+        request: ServingRequest
+
+    class EvaluationBatch(StrictModel):
+        cases: list[EvaluationCase] = Field(min_length=2, max_length=32)
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(InferenceBodyLimit)
@@ -44,8 +53,18 @@ def application(runtime):
         return {"status": "ok"}
 
     @app.post("/invocations")
-    def invoke(body: ServingRequest):
+    def invoke(body: ServingRequest | EvaluationBatch):
         try:
+            if isinstance(body, EvaluationBatch):
+                if len({item.id for item in body.cases}) != len(body.cases):
+                    raise HTTPException(422, "Duplicate evaluation case")
+                results = runtime.evaluate_batch([item.request for item in body.cases])
+                return {
+                    "results": [
+                        {"id": item.id, "response": result}
+                        for item, result in zip(body.cases, results, strict=True)
+                    ]
+                }
             return runtime.complete(body)
         except HTTPException:
             raise

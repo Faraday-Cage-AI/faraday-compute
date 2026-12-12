@@ -106,6 +106,7 @@ def evaluate(
     request_timeout_seconds: int = 60,
     before_request=None,
     completion=None,
+    batch_size: int = 1,
 ) -> dict:
     if not api_key and completion is None:
         raise ValueError("Set FARADAY_INFERENCE_API_KEY")
@@ -117,58 +118,81 @@ def evaluate(
         raise ValueError("Invalid evaluation threshold or sample count")
     if not 1 <= max_tokens <= 8192 or not 1 <= request_timeout_seconds <= 120:
         raise ValueError("Invalid token or request timeout limit")
+    if type(batch_size) is not int or not 1 <= batch_size <= 32:
+        raise ValueError("Evaluation batch size must be between 1 and 32")
+    if batch_size > 1 and completion is None:
+        raise ValueError("Batching requires a managed evaluation worker")
     cases = load_cases(dataset, dataset_sha256, max_samples, metric)
     passed, errors, prompt_tokens, completion_tokens = 0, 0, 0, 0
     latencies = []
     # Ignore environment proxies so a customer's payload is not sent to a proxy unexpectedly.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    for case in cases:
-        if before_request is not None:
-            before_request()
-        body = json.dumps(
+
+    def invoke(group):
+        bodies = [
             {
                 "model": model,
                 "messages": [{"role": "user", "content": case["input"]}],
                 "temperature": 0,
                 "max_tokens": max_tokens,
             }
-        ).encode()
+            for case in group
+        ]
+        if len(group) > 1:
+            responses = completion(bodies)
+            if not isinstance(responses, list) or len(responses) != len(group):
+                raise ValueError("Incomplete evaluation batch")
+            return responses
+        if completion is not None:
+            return [completion(bodies[0])]
         request = urllib.request.Request(
             base_url.rstrip("/") + "/chat/completions",
-            data=body,
+            data=json.dumps(bodies[0]).encode(),
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
         )
+        with opener.open(request, timeout=request_timeout_seconds) as response:
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise ValueError("Response exceeds limit")
+        return [json.loads(raw)]
+
+    failures = (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError)
+    evaluation_started = time.perf_counter()
+    for offset in range(0, len(cases), batch_size):
+        group = cases[offset : offset + batch_size]
+        if before_request is not None:
+            before_request()
         start = time.perf_counter()
         try:
-            if completion is not None:
-                result = completion(json.loads(body))
-            else:
-                with opener.open(request, timeout=request_timeout_seconds) as response:
-                    raw = response.read(MAX_RESPONSE_BYTES + 1)
-                if len(raw) > MAX_RESPONSE_BYTES:
-                    raise ValueError("Response exceeds limit")
-                result = json.loads(raw)
-            if not isinstance(result, dict):
-                raise ValueError("Expected a completion response")
-            usage = result.get("usage")
-            if usage is None:
-                usage = {}
-            if not isinstance(usage, dict):
-                raise ValueError("Invalid token usage")
-            prompt = usage.get("prompt_tokens", 0)
-            output_tokens = usage.get("completion_tokens", 0)
-            if any(type(n) is not int or n < 0 for n in (prompt, output_tokens)):
-                raise ValueError("Invalid token usage")
-            # A rejected/truncated reply can still consume tokens. Keep valid usage
-            # even when the completion below cannot qualify for the release gate.
-            prompt_tokens += prompt
-            completion_tokens += output_tokens
-            answer = completed_answer(result)
-            passed += int(score_answer(answer, case["expected"], metric))
-        except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError):
-            errors += 1
+            responses = invoke(group)
+        except failures:
+            # Never retry a batch whose execution is unknown, including as individual prompts.
+            errors += len(group)
+            continue
         finally:
-            latencies.append((time.perf_counter() - start) * 1000)
+            # Every case waits for the full invocation, even when sharing one GPU pass.
+            latencies.extend([(time.perf_counter() - start) * 1000] * len(group))
+        for case, result in zip(group, responses, strict=True):
+            try:
+                if not isinstance(result, dict):
+                    raise ValueError("Expected a completion response")
+                usage = result.get("usage")
+                if usage is None:
+                    usage = {}
+                if not isinstance(usage, dict):
+                    raise ValueError("Invalid token usage")
+                prompt = usage.get("prompt_tokens", 0)
+                output_tokens = usage.get("completion_tokens", 0)
+                if any(type(n) is not int or n < 0 for n in (prompt, output_tokens)):
+                    raise ValueError("Invalid token usage")
+                # A rejected/truncated reply can still consume tokens. Keep valid usage
+                # even when the completion below cannot qualify for the release gate.
+                prompt_tokens += prompt
+                completion_tokens += output_tokens
+                answer = completed_answer(result)
+                passed += int(score_answer(answer, case["expected"], metric))
+            except failures:
+                errors += 1
     latencies.sort()
 
     def percentile(p):
@@ -177,6 +201,17 @@ def evaluate(
     score = passed / len(cases)
     return {
         "schema_version": 1,
+        **(
+            {
+                "batch_size": batch_size,
+                "batches": math.ceil(len(cases) / batch_size),
+                "evaluation_elapsed_ms": round(
+                    (time.perf_counter() - evaluation_started) * 1000, 2
+                ),
+            }
+            if batch_size > 1
+            else {}
+        ),
         "model": model,
         "dataset_sha256": dataset_sha256,
         "metric": metric,
