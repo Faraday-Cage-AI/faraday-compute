@@ -96,9 +96,11 @@ def main():
     # Install before importing torch, FastAPI or starting any threads. Every model
     # subprocess inherits this restriction; no AWS SDK or credentials are needed.
     from .isolated_worker import reject_aws_credentials
+    from .worker_cache import prepare_worker_cache
     from .worker_egress import lock_egress
 
     reject_aws_credentials()
+    prepare_worker_cache()
     proof = lock_egress()
     print(json.dumps({"worker_socket_restriction": proof}), file=sys.stderr, flush=True)
     runtime = load_runtime(Path("/opt/ml/model"))

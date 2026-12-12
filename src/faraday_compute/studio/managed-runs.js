@@ -140,7 +140,7 @@ function managedRunMessage(r) {
     if (detail[r.progress.provider_status]) return detail[r.progress.provider_status];
   }
   return ({queued: "Waiting for a worker.", staging: "Checking permissions and preparing the training partition.",
-    training: "The optimizer is running. Follow its recorded steps and metrics below.",
+    training: "Preparing training. Steps appear when the worker reports them.",
     verifying: "Verifying the exported model and adapter.", candidate: "Starting the model privately for evaluation.",
     evaluating: "Testing held-out examples before enabling inference.", serving: "Evaluation passed. Your model is accepting requests.",
     evaluation_failed: "The model missed the quality threshold. Weights are available; inference was not enabled.",
