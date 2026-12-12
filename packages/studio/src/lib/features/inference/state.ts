@@ -41,6 +41,30 @@ export function newInferenceState(): InferenceState {
     };
 }
 
+/**
+ * Starts a new playground conversation with `model`, the current model by default.
+ * Does nothing while a request is in flight.
+ */
+export function resetInferenceConversation(
+    studio: Studio,
+    model: string = studio.inference.model,
+): void {
+    const chat = studio.inference;
+    if (chat.pending) return;
+    Object.assign(chat, {
+        view: "playground",
+        model,
+        messages: [],
+        draft: "",
+        error: "",
+        requestId: "",
+        sample: false,
+        partial: null,
+        interrupted: null,
+        stopRequested: false,
+    });
+}
+
 /** Rereads endpoints, request history and aliases after a request changed usage. */
 export async function refreshInference(studio: Studio): Promise<void> {
     const epoch = studio.epoch;

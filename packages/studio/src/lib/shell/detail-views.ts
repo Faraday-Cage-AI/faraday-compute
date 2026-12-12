@@ -63,6 +63,11 @@ export function mergeDetailViews(
  * - `environment`: "Workflow environment", label "Workflow environment"
  * - `learning-draft`: "Learning draft", label "Learning draft"
  * - `trace-impact`: "Where this trace is used", label "Source permissions"
+ * - `managed-run`: "Training run", or "Inference session" for a served run, label
+ *   "Training run"
+ * - `training-record`: "Recorded cloud run", label "Recorded cloud run"
+ * - `trained-model`: "Trained model", label "Trained model"
+ * - `artifact`: "Artifact", label "Dataset" or "Source snapshot" by kind
  */
 export const detailViews: DetailViewRegistry = mergeDetailViews([
     dataDetailViews,

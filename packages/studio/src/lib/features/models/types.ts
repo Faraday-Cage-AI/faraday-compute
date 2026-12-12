@@ -1,9 +1,57 @@
+import type { ManagedEvaluationResult } from "#lib/features/training/types.ts";
+
+/** Whether the model can take inference requests now, and why not. */
+export interface TrainedModelServing {
+    available: boolean;
+    /** The inference model name to send requests to. */
+    model?: string | null;
+    /** Such as "serving", "not_serving" or "expired". */
+    state?: string;
+    /** Unix seconds when the serving lease ends. */
+    expires_at?: number | null;
+    [key: string]: unknown;
+}
+
 export interface TrainedModel {
     id: string;
     name: string;
-    source: Record<string, unknown>;
-    access: Record<string, unknown>;
-    serving: { available: boolean; [key: string]: unknown };
+    source: {
+        id?: string;
+        kind?: string;
+        name?: string;
+        evidence_kind?: string;
+        [key: string]: unknown;
+    };
+    access: {
+        allowed?: boolean;
+        state?: string;
+        detail?: string;
+        [key: string]: unknown;
+    };
+    serving: TrainedModelServing;
+    created_at?: string;
+    updated_at?: string;
+    revision?: number;
+    /** The training run's phase, such as "stopped" or "serving". */
+    phase?: string;
+    base_model?: string;
+    method?: string;
+    kind?: "causal-lm" | "reward-model";
+    artifact_sha256?: string;
+    model_sha256?: string;
+    training?: {
+        steps?: number;
+        training_loss?: number;
+        learning_kind?: string;
+    };
+    evaluation?: ManagedEvaluationResult | null;
+    /** The active inference session serving these weights. */
+    serving_session?: string;
+    /** Set when this record is itself an inference session of another run. */
+    serving_from?: string;
+    manifest_path?: string;
+    files_verified_now?: boolean;
+    checked_at?: unknown;
     [key: string]: unknown;
 }
 

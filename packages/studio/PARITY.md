@@ -200,25 +200,26 @@ differences.
 | `test_studio_inference_stream::test_fragmented_utf8_stream_requires_a_completed_receipt_and_terminal_event` | | pending |
 | `test_studio_inference_stream::test_partial_text_is_visible_and_stop_requires_review_before_a_new_attempt` | | pending |
 | `test_studio_inference_stream::test_answer_is_visible_during_slow_accounting_and_failed_reads_block_new_spend` | | pending |
-| `test_studio_managed_runs::test_allowances_round_up_and_only_supported_methods_and_feedback_are_submitted` | | pending |
-| `test_studio_managed_runs::test_uncertain_submission_preserves_exact_request_and_never_automatically_retries` | | pending |
-| `test_studio_managed_runs::test_polling_cannot_undo_stop_or_write_into_another_session_or_dialog` | | pending |
-| `test_studio_managed_runs::test_download_verifies_bytes_and_digest_and_rejects_unlisted_files` | | pending |
-| `test_studio_managed_runs::test_rendering_escapes_names_and_does_not_claim_streaming_metrics_or_rlhf` | | pending |
-| `test_studio_managed_runs::test_run_filters_combine_and_clear_without_losing_current_results` | | pending |
-| `test_studio_managed_runs::test_try_model_from_training_rechecks_current_serving_eligibility` | | pending |
+| `test_studio_managed_runs::test_allowances_round_up_and_only_supported_methods_and_feedback_are_submitted` | `src/lib/features/training/run-request.test.ts` (same name) | test |
+| `test_studio_managed_runs::test_uncertain_submission_preserves_exact_request_and_never_automatically_retries` | `src/lib/features/training/managed.test.ts` (same name) | test |
+| `test_studio_managed_runs::test_polling_cannot_undo_stop_or_write_into_another_session_or_dialog` | Partly: `src/lib/features/training/managed.test.ts` (loads the stopping run after a stop request; rejects incomplete responses and never replaces a newer revision); polling lands with Training | pending |
+| `test_studio_managed_runs::test_download_verifies_bytes_and_digest_and_rejects_unlisted_files` | `src/lib/features/training/files.test.ts` (same name) | test |
+| `test_studio_managed_runs::test_rendering_escapes_names_and_does_not_claim_streaming_metrics_or_rlhf` | Partly: `src/lib/features/training/managed.test.ts` (same name) covers the progress and result labels; the escaped run table lands with Training | pending |
+| `test_studio_managed_runs::test_run_filters_combine_and_clear_without_losing_current_results` | Partly: `src/lib/features/training/managed.test.ts` (same name) covers matching, the list summary and clearing; the "No matching runs" text and the escaped model filter land with Training | pending |
+| `test_studio_managed_runs::test_try_model_from_training_rechecks_current_serving_eligibility` | `src/lib/features/models/open.test.ts` (same name) | test |
 | `test_studio_managed_runs::test_training_tabs_keep_drafts_reachable_without_compute_or_model_requests` | | pending |
 | `test_studio_managed_runs::test_late_run_list_cannot_replace_drafts_and_run_polling_resumes_on_return` | | pending |
-| `test_studio_managed_runs::test_draft_submission_keeps_exact_route_and_never_sends_bound_fields` | | pending |
+| `test_studio_managed_runs::test_draft_submission_keeps_exact_route_and_never_sends_bound_fields` | `src/lib/features/training/run-request.test.ts` (same name) | test |
 | `test_studio_managed_runs::test_draft_history_has_linked_runs_and_never_enables_stale_or_blocked_review` | | pending |
 | `test_studio_managed_runs::test_draft_availability_can_fail_without_hiding_saved_choices_and_stale_loads_are_ignored` | | pending |
 | `test_studio_managed_runs::test_bound_form_shows_reviewed_choices_and_no_infrastructure_or_retyping_fields` | | pending |
 | `test_studio_managed_runs::test_draft_model_choices_support_native_methods_and_preserve_unavailable_selections` | | pending |
 | `test_studio_managed_runs::test_draft_model_refresh_preserves_edits_and_is_safe_when_offline_or_superseded` | | pending |
-| `test_studio_managed_runs::test_serve_again_uses_only_the_latest_quote_and_preserves_interrupted_submission` (added on `main` in `6bdf5aa`) | | pending |
+| `test_studio_managed_runs::test_serve_again_uses_only_the_latest_quote_and_preserves_interrupted_submission` (added on `main` in `6bdf5aa`) | `src/lib/features/training/serving.test.ts` (same name; disables submitting again while the limits differ from the estimate). The Serve again button lands with Training and Models (port log `6bdf5aa`) | test |
+| `test_studio_managed_runs::test_serving_performance_and_warm_session_shortcut_use_real_measurements` (added on `main` in `1fcf7cf`) | Not merged into the branch yet; lands with Training | pending |
 | `test_studio_model_inventory::test_server_search_paginates_and_late_replies_cannot_replace_current_query` | Partly: pagination in `src/lib/features/models/inventory.test.ts`; query changes land with Models | pending |
 | `test_studio_model_inventory::test_failed_reads_keep_snapshot_and_never_claim_an_empty_or_complete_inventory` | Partly: data layer in `src/lib/features/models/inventory.test.ts`; wording lands with Models | pending |
-| `test_studio_model_inventory::test_model_details_escape_content_and_inference_rechecks_availability_without_sending` | | pending |
+| `test_studio_model_inventory::test_model_details_escape_content_and_inference_rechecks_availability_without_sending` | Partly: `src/lib/features/models/open.test.ts` (same name) covers the availability recheck without sending; the escaped model detail lands with Models | pending |
 | `test_studio_trace_links::test_copied_example_links_real_http_handoff_with_separate_service_policies` | Kept in Python against `src/lib/codegen` (live receiver) | test |
 | `test_studio_trace_links::test_related_view_shows_children_after_parents_and_handles_missing_parents_and_cycles` | | pending |
 | `test_studio_trace_links::test_related_response_cannot_reopen_closed_or_replaced_detail_or_changed_session` | | pending |
@@ -237,7 +238,7 @@ differences.
 | `test_studio_training_metrics::test_refresh_preserves_metric_selection_and_exports_without_requests` | | pending |
 | `test_studio_training_metrics::test_stale_replies_and_missing_history_cannot_reopen_or_fake_progress` | | pending |
 | `test_studio_training_metrics::test_temporarily_unavailable_metrics_keep_the_last_observations` | | pending |
-| `test_studio_training_records::test_receipt_is_inspectable_without_a_serving_action_and_untrusted_text_is_escaped` | | pending |
+| `test_studio_training_records::test_receipt_is_inspectable_without_a_serving_action_and_untrusted_text_is_escaped` | Partly: `src/lib/features/training/open.test.ts` (opens a recorded cloud run); the receipt view lands with Training | pending |
 | `test_studio_training_records::test_history_failure_keeps_last_record_and_late_read_cannot_cross_session` | Partly: `src/lib/features/training/records.test.ts` (keeps the saved records with a notice when recorded training cannot be read); history lands with Training | pending |
 | `test_studio_workflow_comparisons::test_unknowns_small_groups_and_escaping_are_explicit` | | pending |
 | `test_studio_workflow_comparisons::test_closed_replaced_or_disconnected_results_never_reopen` | | pending |
@@ -265,6 +266,7 @@ Each must be ported with its tests before merge.
 
 | Commit | Summary | Ported in | Status |
 | --- | --- | --- | --- |
-| `6bdf5aa` (#111) | Serve a saved model again without retraining. "Serve again" on a stopped run or owned model that passed evaluation (causal LM, AWS SageMaker catalog): a form with time and request limits whose submit stays disabled until a quote for the current values arrives (reads debounced 250 ms; older quotes ignored), sending only that quote; an interrupted submission is kept and blocks another. "View session" while a serving session exists, "View training run" from the session. Serving sessions read "Checking weights" while staging, "Inference session" as the method and "Reused" for training, and skip training metrics. Evaluation shows batch count, batch size and time when reported. An owned model shows its serving lease only while serving. Every form opening starts with an enabled submit | Training and Models (step 5); `FormRequest.canSubmit` added in the step-5 wave prep | pending |
+| `6bdf5aa` (#111) | Serve a saved model again without retraining. "Serve again" on a stopped run or owned model that passed evaluation (causal LM, AWS SageMaker catalog): a form with time and request limits whose submit stays disabled until a quote for the current values arrives (reads debounced 250 ms; older quotes ignored), sending only that quote; an interrupted submission is kept and blocks another. "View session" while a serving session exists, "View training run" from the session. Serving sessions read "Checking weights" while staging, "Inference session" as the method and "Reused" for training, and skip training metrics. Evaluation shows batch count, batch size and time when reported. An owned model shows its serving lease only while serving. Every form opening starts with an enabled submit | Partly: `src/lib/features/training/serving.ts` (`openSavedServing`: debounced quotes, only the latest quote is sent, an interrupted submission blocks another; `serving.test.ts`), `managed.ts` labels (Checking weights, Inference session, Reused, evaluation batches; `managed.test.ts`), `src/lib/features/models/open.ts` (lease only while serving, Serve again offer; `open.test.ts`) and `FormRequest.canSubmit`. The Serve again, View session and View training run buttons land with the Training and Models pages | pending |
+| `1fcf7cf` (#112) | Serving performance in managed-run progress: AWS endpoint startup, worker initialization and model file loading in seconds, peak PyTorch GPU memory in GiB, and the concurrent request limit when above 1, from positive measurements only, with a note when startup includes initialization and loading. A stopped run whose serving session is warm (serving, not stopping, lease unexpired) shows "Try model" for that session, demotes "View session" and reads "Serving" for inference. New test `test_serving_performance_and_warm_session_shortcut_use_real_measurements` | Not merged yet; Training (step 5) | pending |
 
-Last checked against `origin/main` at `6bdf5aa` on 12 Dec 2026.
+Last checked against `origin/main` at `1fcf7cf` on 12 Dec 2026.

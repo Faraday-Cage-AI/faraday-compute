@@ -1,0 +1,214 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { FormValues } from "#lib/forms/index.ts";
+import type { FormRequest } from "#lib/state/types.ts";
+import {
+    connectHarness,
+    createHarness,
+    deferred,
+    response,
+    type Harness,
+} from "#lib/test/studio-harness.ts";
+import { managedRunActions, retryManagedRun } from "./managed.ts";
+import { openSavedServing, servingQuoteDelay } from "./serving.ts";
+import {
+    managedRun as record,
+    runTimer,
+    sagemakerCatalog,
+    servableRun,
+    settle,
+    writesOf,
+} from "./testing/fixtures.ts";
+
+afterEach(() => {
+    vi.unstubAllGlobals();
+});
+
+const parentId = record().id;
+const path = `/v1/managed-runs/${parentId}/serve`;
+const form = {} as HTMLFormElement;
+
+const quote = (overrides: Record<string, unknown> = {}) => ({
+    run_id: parentId,
+    serving_seconds: 900,
+    serving_requests: 5,
+    max_serving_usd: "1.236250",
+    inference_reserve_per_request_usd: "0.01",
+    quote_sha256: "b".repeat(64),
+    ...overrides,
+});
+
+function open(h: Harness): { request: FormRequest; values: FormValues } {
+    expect(openSavedServing(h.studio, { id: parentId })).toBe(true);
+    const request = h.studio.form as FormRequest;
+    return { request, values: request.state?.values as FormValues };
+}
+
+const costText = (request: FormRequest, values: FormValues) =>
+    request.update?.(values).serving_cost?.label;
+
+describe("openSavedServing", () => {
+    it("test_serve_again_uses_only_the_latest_quote_and_preserves_interrupted_submission", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        studio.managed.catalog = sagemakerCatalog();
+        const parent = servableRun();
+        expect(managedRunActions(parent, studio.managed).serve).toBe(true);
+        const first = deferred<Response>();
+        h.route = () => first.wait();
+        const { request, values } = open(h);
+        expect(request.submitLabel).toBe("Start serving");
+        expect(request.canSubmit?.(values)).toBe(false);
+        values.serving_requests = 3;
+        await request.onChange?.("serving_requests", values);
+        await expect(
+            request.onSubmit(
+                { serving_seconds: 900, serving_requests: 3 },
+                form,
+            ),
+        ).rejects.toThrow(/current cost/);
+        h.route = async () =>
+            response(
+                200,
+                quote({ serving_requests: 3, quote_sha256: "c".repeat(64) }),
+            );
+        await runTimer(h.timers, servingQuoteDelay);
+        first.resolve(response(200, quote()));
+        await settle();
+        expect(request.canSubmit?.(values)).toBe(true);
+        expect(costText(request, values)).toMatch(/1.23625/);
+        expect(writesOf(h.calls)).toHaveLength(0);
+        const reads = h.calls.filter((call) => call.path.startsWith(path));
+        expect(reads.map((call) => call.path)).toEqual([
+            `${path}?serving_seconds=900&serving_requests=5`,
+            `${path}?serving_seconds=900&serving_requests=3`,
+        ]);
+
+        h.route = async () => {
+            throw new Error("interrupted");
+        };
+        await request.onSubmit(
+            { serving_seconds: 900, serving_requests: 3 },
+            form,
+        );
+        const writes = writesOf(h.calls);
+        const body = JSON.parse(String(writes[0].options.body));
+        expect(body.quote_sha256).toBe("c".repeat(64));
+        expect(body.serving_requests).toBe(3);
+        expect(body.max_serving_usd).toBe("1.236250");
+        expect(writes[0].path).toBe(path);
+        expect(studio.notice.message).toBe(
+            "Check the submission in Training before trying again.",
+        );
+        expect(() => openSavedServing(studio, { id: parentId })).toThrow(
+            /previous submission/,
+        );
+        await retryManagedRun(studio);
+        const [sent, retried] = writesOf(h.calls);
+        expect(retried.path).toBe(sent.path);
+        expect(retried.options.body).toBe(sent.options.body);
+    });
+
+    it("opens the new session and marks the model inventory stale", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        studio.managed.catalog = sagemakerCatalog({
+            time_limits: { serving_seconds: 600 },
+        });
+        studio.modelInventory.loaded = true;
+        h.route = async (requested, options) => {
+            if (options.method !== "POST")
+                return response(200, quote({ serving_seconds: 600 }));
+            const { id } = JSON.parse(String(options.body));
+            return response(200, {
+                ...record("staging"),
+                id: id.replaceAll("-", ""),
+                serving_from: parentId,
+            });
+        };
+        const { request, values } = open(h);
+        expect(values.serving_seconds).toBe(600);
+        expect(values.serving_requests).toBe(5);
+        await settle();
+        expect(request.canSubmit?.(values)).toBe(true);
+        await request.onSubmit(
+            { serving_seconds: 600, serving_requests: 5 },
+            form,
+        );
+        expect(studio.managed.pending).toBeNull();
+        expect(studio.modelInventory.loaded).toBe(false);
+        expect(studio.detail?.label).toBe("tiny · Inference session");
+        expect(studio.detail?.view).toBe("managed-run");
+        expect(studio.managed.items[0].serving_from).toBe(parentId);
+    });
+
+    it("asks for valid limits and ignores an estimate it cannot verify", async () => {
+        const h = connectHarness(createHarness());
+        h.route = async () => response(200, quote({ run_id: "b".repeat(32) }));
+        const { request, values } = open(h);
+        await settle();
+        expect(costText(request, values)).toBe(
+            "Unable to verify this estimate. Reopen the model.",
+        );
+        expect(request.canSubmit?.(values)).toBe(false);
+
+        const reads = h.calls.length;
+        values.serving_seconds = null;
+        await request.onChange?.("serving_seconds", values);
+        expect(costText(request, values)).toBe(
+            "Enter both limits to see the cost.",
+        );
+        values.serving_seconds = 0.5;
+        await request.onChange?.("serving_seconds", values);
+        expect(
+            h.readTimers().some(([, t]) => t.delay === servingQuoteDelay),
+        ).toBe(false);
+        expect(h.calls).toHaveLength(reads);
+    });
+
+    it("disables submitting again while the limits differ from the estimate", async () => {
+        const h = connectHarness(createHarness());
+        h.route = async () => response(200, quote());
+        const { request, values } = open(h);
+        await settle();
+        expect(request.canSubmit?.(values)).toBe(true);
+        values.serving_seconds = 901;
+        expect(request.canSubmit?.(values)).toBe(false);
+        values.serving_seconds = 900;
+        expect(request.canSubmit?.(values)).toBe(true);
+        await request.onChange?.("serving_requests", values);
+        expect(request.canSubmit?.(values)).toBe(false);
+        expect(costText(request, values)).toBe("Checking limits and budget…");
+    });
+
+    it("cancels a pending estimate when the form closes or the connection changes", async () => {
+        const h = connectHarness(createHarness());
+        h.route = async () => response(200, quote());
+        const { request, values } = open(h);
+        await settle();
+        await request.onChange?.("serving_requests", values);
+        request.onClose?.();
+        expect(
+            h.readTimers().some(([, t]) => t.delay === servingQuoteDelay),
+        ).toBe(false);
+
+        const second = open(h);
+        await settle();
+        await second.request.onChange?.("serving_requests", second.values);
+        const reads = h.calls.length;
+        h.studio.disconnect(false);
+        connectHarness(h);
+        await runTimer(h.timers, servingQuoteDelay);
+        expect(h.calls).toHaveLength(reads);
+    });
+
+    it("refuses an invalid run ID and opens nothing while disconnected", () => {
+        const h = createHarness();
+        expect(() => openSavedServing(h.studio, { id: "run" })).toThrow(
+            "Reopen the saved model.",
+        );
+        h.studio.checkingSession = false;
+        expect(openSavedServing(h.studio, { id: parentId })).toBe(false);
+        expect(h.studio.form).toBeNull();
+        expect(h.calls).toHaveLength(0);
+    });
+});
