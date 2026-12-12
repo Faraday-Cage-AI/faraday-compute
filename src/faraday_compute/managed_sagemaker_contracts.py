@@ -127,6 +127,8 @@ def serving_contracts(backend, run, deadline):
     archive = backend.storage.serving_archive(run)
     limits = json.loads(read_file(backend.runs.files.folder(run["id"]) / "control/limits.json"))
     limits["generation_timeout_seconds"] = min(limits["generation_timeout_seconds"], 25)
+    if aws.enable_thinking is not None:
+        limits["enable_thinking"] = aws.enable_thinking
     model = {
         "ModelName": name,
         "ExecutionRoleArn": aws.execution_role_arn,

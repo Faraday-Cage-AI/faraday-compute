@@ -327,3 +327,29 @@ def test_real_training_export_evaluation_and_inference(
         handle.write(b"tampered")
     with pytest.raises(ValueError, match="files changed"):
         TrainedModel(output, binding, report["artifact_sha256"], limits)
+
+
+@pytest.mark.parametrize("thinking", [None, False, True])
+def test_reviewed_thinking_setting_reaches_template_without_changing_default(thinking):
+    from faraday_compute.trained_serving import ServingRequest
+
+    class Tokenizer:
+        chat_template = "reviewed-template"
+
+        def apply_chat_template(self, messages, **kwargs):
+            assert messages == [{"role": "user", "content": "Classify this row"}]
+            return kwargs
+
+    runtime = TrainedModel.__new__(TrainedModel)
+    runtime.tokenizer = Tokenizer()
+    runtime.limits = ServingLimits(model="candidate", expires_at=1000, enable_thinking=thinking)
+    inputs = runtime._inputs(
+        ServingRequest(
+            model="candidate", messages=[{"role": "user", "content": "Classify this row"}]
+        )
+    )
+    if thinking is None:
+        assert "enable_thinking" not in inputs
+    else:
+        assert inputs["enable_thinking"] is thinking
+    assert inputs["add_generation_prompt"] is True

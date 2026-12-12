@@ -33,6 +33,7 @@ class ServingLimits(StrictModel):
     max_input_tokens: int = Field(default=4096, strict=True, ge=1, le=131072)
     max_output_tokens: int = Field(default=256, strict=True, ge=1, le=8192)
     generation_timeout_seconds: int = Field(default=30, strict=True, ge=1, le=120)
+    enable_thinking: bool | None = None
 
 
 class ServingRequest(ChatRequest):
@@ -125,6 +126,11 @@ class TrainedModel:
                 tokenize=True,
                 return_tensors="pt",
                 return_dict=True,
+                **(
+                    {"enable_thinking": self.limits.enable_thinking}
+                    if self.limits.enable_thinking is not None
+                    else {}
+                ),
             )
         if len(messages) != 1 or messages[0]["role"] != "user":
             raise HTTPException(422, "This model has no chat template; send one user prompt")

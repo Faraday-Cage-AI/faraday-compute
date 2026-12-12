@@ -47,6 +47,10 @@ validated by `managed_sagemaker_models.SageMakerCompute`:
 - `serving_image` and ordered `instance_types` from the supported L4/A10G pool.
 - Bounds for pending capacity, provisioning, download, startup, training, serving,
   cleanup and artifact size. No Spot instances or Capacity Blocks are requested.
+- Optional `enable_thinking` selects the model's documented chat-template mode.
+  Leave it unset to preserve the template default, or set it to `false` for a
+  supported non-thinking model such as Qwen3. The setting is frozen in the
+  deployment contract; benchmark base and trained models with the same mode.
 
 The API's workload role must use automatically renewed container, instance or web
 identity credentials. Personal SSO and static keys are rejected for provisioning.

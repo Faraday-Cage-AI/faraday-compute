@@ -29,6 +29,7 @@ class SageMakerCompute(StrictModel):
     max_training_seconds: int = Field(default=86400, strict=True, ge=60, le=86400)
     max_serving_seconds: int = Field(default=86400, strict=True, ge=60, le=86400)
     synthetic_only: bool = False
+    enable_thinking: bool | None = None
     max_artifact_bytes: int = Field(default=4 * 1024**3, strict=True, ge=1024, le=64 * 1024**3)
     inference_ami: Literal["al2023-ami-sagemaker-inference-gpu-4-1"] = (
         "al2023-ami-sagemaker-inference-gpu-4-1"
