@@ -7,6 +7,16 @@ function managedAllowedMethods(catalog, model) {
   return (managedModelOptions(catalog).find(m => m.name === model)?.methods || [])
     .filter(method => managedMethods[method]);
 }
+function managedObjectives(catalog) {
+  const models = managedModelOptions(catalog);
+  return Object.keys(managedMethods).filter(method => models.some(m => m.methods.includes(method)));
+}
+function compatibleModels(catalog, method) {
+  return managedModelOptions(catalog).filter(m => m.methods.includes(method)).map(m => m.name);
+}
+function managedLearningRate(method) {
+  return method === "dpo" ? 0.00005 : 0.0002;
+}
 function managedRunRequest(values, id, draft = null) {
   if (draft) values = {...values, "recipe.method": draft.spec.method};
   const recipe = {}, evaluation = {};
@@ -52,25 +62,27 @@ async function openManagedRun(draft = null) {
   const datasets = art("datasets").filter(a => !a.project || a.project === catalog.project);
   if (!draft && !datasets.length) { navigate("data"); notify("Prepare a dataset before starting training."); return; }
   const id = crypto.randomUUID(), rate = catalog.compute_rate;
+  const objectives = managedObjectives(catalog), method = draft?.spec.method || objectives[0];
+  const compatible = compatibleModels(catalog, method);
   const maxTraining = catalog.time_limits?.training_seconds || 86400, maxServing = catalog.time_limits?.serving_seconds || 86400;
-  const trainingTime = Math.min(7200, maxTraining), servingTime = Math.min(3600, maxServing);
+  const trainingTime = Math.min(900, maxTraining), servingTime = Math.min(900, maxServing);
   const number = (name, label, value, min, max, step = 1) => ({name, label, value, type: "number", min, max, step, required: true, advanced: true});
   const fields = [
     {name: "name", label: "Run name", required: true, maxLength: 20, pattern: "[a-z][a-z0-9]*(?:-[a-z0-9]+)*", placeholder: "support-v1", hint: "Up to 20 characters. Start with a letter; use lowercase letters, numbers and single hyphens."},
     {name: "source", label: "Dataset", required: true, options: [{value: "", label: "Choose prepared data"}, ...datasets.map(d => ({value: d.id, label: d.name}))]},
-    {name: "model", label: "Base model", required: true, value: models[0].name, options: models.map(m => ({value: m.name, label: m.name}))},
-    {name: "recipe.method", label: "Method", required: true, value: managedAllowedMethods(catalog, models[0].name)[0], options: managedAllowedMethods(catalog, models[0].name).map(value => ({value, label: managedMethods[value]}))},
+    {name: "recipe.method", label: "Training method", required: true, value: method, options: objectives.map(value => ({value, label: managedMethods[value]}))},
+    {name: "model", label: "Base model", required: true, value: compatible[0], options: compatible.map(value => ({value, label: value}))},
+    {...number("recipe.lora_rank", "LoRA rank", 16, 1, 128), advanced: false, hint: "A smaller rank trains fewer parameters."},
+    {...number("recipe.max_steps", "Training steps", 64, 1, 10000), advanced: false},
     {name: "reward_model", label: "Verified reward model", required: true, options: [{value: "", label: "Choose a reward model"}, ...catalog.models.filter(m => m.kind === "reward-model").map(m => ({value: m.name, label: m.name}))]},
     {name: "feedback_origin", label: "Preference source", required: true, options: [{value: "", label: "Choose preference source"}, {value: "human", label: "Human-reviewed preferences"}, {value: "synthetic", label: "Synthetic preferences"}]},
     {name: "feedback_ref", label: "Review evidence", required: true, maxLength: 1000, hint: "A reference establishing where the preferences came from."},
     {name: "max_training_usd", label: "Training compute allowance (USD)", required: true, pattern: "[0-9]+(?:\\.[0-9]{1,6})?", value: managedCost(rate.hourly_usd, trainingTime + (rate.cleanup_seconds || 0), rate.run_overhead_usd)},
     {name: "max_serving_usd", label: "Evaluation + serving compute allowance (USD)", required: true, pattern: "[0-9]+(?:\\.[0-9]{1,6})?", value: managedCost(rate.hourly_usd, servingTime + (rate.cleanup_seconds || 0))},
-    number("recipe.max_steps", "Training steps", 100, 1, 10000),
     number("recipe.max_length", "Sequence length", 2048, 16, 32768),
-    number("recipe.lora_rank", "LoRA rank", 16, 1, 128),
-    number("recipe.learning_rate", "Learning rate", 0.0002, 0.000001, 0.01, "any"),
+    number("recipe.learning_rate", "Learning rate", managedLearningRate(method), 0.000001, 0.01, "any"),
     number("recipe.batch_size", "Batch size", 1, 1, 32),
-    number("recipe.gradient_accumulation_steps", "Gradient accumulation", 8, 1, 128),
+    number("recipe.gradient_accumulation_steps", "Gradient accumulation", 2, 1, 128),
     number("recipe.num_generations", "RL generations per prompt", 2, 2, 16),
     number("recipe.max_completion_length", "RL completion tokens", 256, 1, 8192),
     number("recipe.kl_beta", "RL reference penalty", 0.04, 0.000001, 1, "any"),
@@ -81,14 +93,14 @@ async function openManagedRun(draft = null) {
     number("evaluation.request_timeout_seconds", "Evaluation request timeout (seconds)", 30, 1, 120),
     number("training_timeout_seconds", "Training time limit (seconds)", trainingTime, 1, maxTraining),
     number("serving_seconds", "Evaluation + serving time limit (seconds)", servingTime, 1, maxServing),
-    number("serving_requests", "Inference request allowance", Math.min(100, catalog.inference_allowance?.remaining_requests || 100), 1, 10000),
+    number("serving_requests", "Inference request allowance", Math.min(5, catalog.inference_allowance?.remaining_requests || 5), 1, 10000),
   ];
   const bound = new Set(["name", "source", "model", "recipe.method", "recipe.max_steps"]);
   const summary = draft ? `<section class="managed-draft-summary"><strong>${esc(draft.spec.name)}</strong><span>Revision ${esc(draft.revision)}</span>${kv([
     ["Data", esc(draft.source.name)], ["Base model", esc(draft.spec.model_choice)],
     ["Method", esc(managedMethods[draft.spec.method])], ["Training steps", esc(draft.spec.max_steps)],
   ])}</section>` : "";
-  openForm(draft ? "Review training run" : "New training run", draft ? "Set the budget, then start training." : "Train on your examples, evaluate, then serve.",
+  openForm(draft ? "Review training run" : "New training run", draft ? "Set the budget, then start training." : "Choose a method and train a LoRA adapter.",
     draft ? fields.filter(f => !bound.has(f.name)) : fields, "Start run", async values => {
     if (epoch !== state.epoch || !connected()) throw Error("The connection changed. Reopen the run form.");
     const path = draft ? `/v1/managed-runs/drafts/${encodeURIComponent(draft.id)}` : "/v1/managed-runs";
@@ -103,7 +115,68 @@ async function openManagedRun(draft = null) {
   }, {extra: summary + `<div class="managed-form-summary"><span>${catalog.execution === "local-qualification" ? "Local CPU · Synthetic data only" : `${managedMoney(rate.hourly_usd)} / compute hour`}</span><p id="managed-cost-summary"></p><small>Storage and shared infrastructure are separate.</small>${catalog.execution === "local-qualification" ? "" : managedAllowance(catalog)}</div>`});
   $("#action-form").dataset.managedRun = "true";
   $("#action-form").dataset.managedDraftMethod = draft?.spec.method || "";
+  if (!draft) {
+    const form = $("#action-form"), source = form.elements.namedItem("source");
+    source.addEventListener("change", () => {
+      const metric = datasets.find(d => d.id === source.value)?.metric;
+      if (["json_match", "exact_match", "contains"].includes(metric))
+        form.elements.namedItem("evaluation.metric").value = metric;
+    });
+    addManagedPreview(fields, id, epoch);
+  }
   updateManagedRunFields();
+}
+function addManagedPreview(fields, id, epoch) {
+  const form = $("#action-form"), root = $("#action-fields");
+  const panel = document.createElement("section");
+  panel.className = "managed-api-preview";
+  panel.innerHTML = '<div class="button-row"><button type="button" class="text-button" id="check-run">Check run &amp; view API request</button>' +
+    '<button type="button" class="text-button" hidden id="copy-run">Copy JSON</button></div>' +
+    '<small role="status">Checking a run uses no GPU time.</small><div hidden><code>POST /v1/managed-runs</code><pre></pre></div>';
+  root.append(panel);
+  const preview = panel.querySelector("pre"), status = panel.querySelector("small");
+  const copy = $("#copy-run"), check = $("#check-run");
+  let revision = 0;
+  const body = () => managedRunRequest(parseFields(form, fields), id);
+  const clear = () => {
+    revision++;
+    preview.textContent = "";
+    preview.parentElement.hidden = copy.hidden = true;
+    status.textContent = "Checking a run uses no GPU time.";
+    check.disabled = false;
+  };
+  // This panel is replaced on each dialog opening. Do not keep credentials or a stale draft.
+  const events = new AbortController();
+  form.addEventListener("input", clear, {signal: events.signal});
+  form.addEventListener("change", clear, {signal: events.signal});
+  $("#action-dialog").addEventListener("close", () => events.abort(), {once: true});
+  check.addEventListener("click", async () => {
+    clear();
+    if (!form.reportValidity()) return;
+    const ticket = revision;
+    const active = () => ticket === revision && state.epoch === epoch && connected() &&
+      panel.isConnected && $("#action-dialog").open;
+    check.disabled = true;
+    status.textContent = "Checking data and allowances…";
+    try {
+      const request = body();
+      const result = await api("/v1/managed-runs/prepare", {method: "POST", body: request});
+      if (!active()) return;
+      if (result.reserved !== false || result.request.id !== id) throw Error("Check the run again.");
+      // Preserve the exact Studio body, including its idempotency ID.
+      preview.textContent = JSON.stringify(request, null, 2);
+      status.textContent = `${result.training_file} · ${managedMoney(result.compute_hold_usd)} compute · up to ${managedMoney(result.inference_hold_usd)} in requests. Nothing reserved.`;
+      preview.parentElement.hidden = copy.hidden = false;
+    } catch (e) {
+      if (active()) status.textContent = e.message;
+    } finally { if (active()) check.disabled = false; }
+  });
+  copy.addEventListener("click", async () => {
+    if (!preview.textContent || epoch !== state.epoch || !connected() ||
+        preview.textContent !== JSON.stringify(body(), null, 2)) { clear(); return; }
+    try { await navigator.clipboard.writeText(preview.textContent); notify("Run JSON copied"); }
+    catch { notify("Select the JSON to copy it manually.", true); }
+  });
 }
 function updateManagedRunFields() {
   const form = $("#action-form");
@@ -111,11 +184,16 @@ function updateManagedRunFields() {
   const item = name => form.elements.namedItem(name), catalog = state.managed.catalog;
   let method = form.dataset.managedDraftMethod;
   if (!method) {
-    const allowed = managedAllowedMethods(catalog, item("model").value);
-    const select = item("recipe.method"), previous = select.value;
-    select.innerHTML = allowed.map(value => `<option value="${value}">${esc(managedMethods[value])}</option>`).join("");
-    select.value = allowed.includes(previous) ? previous : allowed[0] || "";
-    method = select.value;
+    method = item("recipe.method").value;
+    const select = item("model"), previous = select.value, allowed = compatibleModels(catalog, method);
+    if (select.dataset.method !== method) {
+      const lr = item("recipe.learning_rate");
+      if (select.dataset.method && Number(lr.value) === managedLearningRate(select.dataset.method))
+        lr.value = String(managedLearningRate(method));
+      select.innerHTML = allowed.map(value => `<option value="${esc(value)}">${esc(value)}</option>`).join("");
+      select.value = allowed.includes(previous) ? previous : allowed[0] || "";
+      select.dataset.method = method;
+    }
   }
   const show = (names, visible) => names.forEach(name => {
     const input = item(name);

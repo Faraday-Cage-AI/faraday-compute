@@ -6,12 +6,17 @@ from decimal import ROUND_CEILING, Decimal
 
 from .inference import InferenceService
 from .managed_files import ManagedFiles
-from .managed_models import ManagedDraftRunCreate, ManagedProfile, ManagedRunCreate
+from .managed_models import (
+    ManagedDraftRunCreate,
+    ManagedProfile,
+    ManagedRunCreate,
+    ManagedRunOptions,
+)
 from .managed_store import TERMINAL, ManagedStore
 from .source_data import encode, sha
 from .store import Conflict, Store
 from .training_draft_models import TrainingDraftSpec
-from .training_drafts import TrainingDrafts
+from .training_drafts import TRAINING_FILES, TrainingDrafts
 from .training_metrics import metrics_summary
 
 
@@ -95,6 +100,17 @@ class ManagedRuns:
             "profile": self.profile.name,
             "execution": self.profile.compute.backend,
             "project": self.profile.project,
+            "training_options": [
+                {
+                    "method": method,
+                    "adapter": "lora",
+                    "rank": {"min": 1, "max": 128, "default": 16},
+                    "training_file": TRAINING_FILES[method],
+                    "models": names,
+                }
+                for method in ("sft", "dpo")
+                if (names := self._models_for(method))
+            ],
             "compute_rate": {
                 "hourly_usd": str(self.profile.compute.full_hourly_usd),
                 "run_overhead_usd": str(self.profile.compute.per_run_overhead_usd),
@@ -189,7 +205,83 @@ class ManagedRuns:
         self.controller.wake()
         return self.public(run)
 
-    def _admit(self, db, request, actor, *, draft=None, link=None, serving_from=None):
+    def _models_for(self, method):
+        return [
+            m.name for m in self.profile.models if m.kind == "causal-lm" and method in m.methods
+        ]
+
+    def _amounts(self, training, serving, serving_from=None):
+        # A timeout or delayed stop must not silently exceed the admitted allowance.
+        compute = self.profile.compute
+        cleanup = compute.aws.cleanup_seconds if compute.aws else 0
+        rate = compute.full_hourly_usd
+        amounts = {
+            "training": Decimal(training + cleanup) * rate / 3600 + compute.per_run_overhead_usd,
+            "serving": Decimal(serving + cleanup) * rate / 3600,
+        }
+        if serving_from:
+            amounts.pop("training")
+            amounts["serving"] += compute.per_run_overhead_usd
+        return {
+            k: v.quantize(Decimal("0.000001"), rounding=ROUND_CEILING) for k, v in amounts.items()
+        }
+
+    def _expand(self, options):
+        names = self._models_for(options.method)
+        if options.model is None and len(names) != 1:
+            raise Conflict("Choose one compatible model from the training catalog")
+        aws = self.profile.compute.aws
+        training = min(900, aws.max_training_seconds) if aws else 900
+        serving = min(900, aws.max_serving_seconds) if aws else 900
+        costs = self._amounts(training, serving)
+        return ManagedRunCreate.model_validate(
+            {
+                "id": options.id,
+                "name": options.name,
+                "source": {"kind": "datasets", "id": options.dataset},
+                "model": options.model or names[0],
+                "recipe": {
+                    "method": options.method,
+                    "lora_rank": options.lora_rank,
+                    "max_steps": options.max_steps,
+                    "learning_rate": 0.00005 if options.method == "dpo" else 0.0002,
+                    "gradient_accumulation_steps": 2,
+                },
+                "evaluation": {"metric": options.metric},
+                "training_timeout_seconds": training,
+                "serving_seconds": serving,
+                "serving_requests": options.serving_requests,
+                "max_training_usd": costs["training"],
+                "max_serving_usd": costs["serving"],
+            }
+        )
+
+    def prepare(self, options):
+        if self.profile is None:
+            raise Conflict("Managed compute is not configured")
+        request = self._expand(options) if isinstance(options, ManagedRunOptions) else options
+        body = request.model_dump(mode="json")
+        with self.store.connection() as db:
+            db.execute("BEGIN")
+            if self.journal.existing(db, request.id.hex, sha(encode(body))):
+                raise Conflict("Run already submitted. Check the existing run ID")
+            _, source, budget = self._validate(db, request)
+            amount = request.max_training_usd + request.max_serving_usd
+            self.journal.check_capacity(db, self.profile, amount)
+            count = 0 if request.recipe.method == "reward" else request.serving_requests
+            unit = Decimal(budget["config"]["reserve_per_request_usd"])
+            return {
+                "request": body,
+                "adapter": "lora",
+                "training_file": source["file"],
+                "counts": source["counts"],
+                "data_origin": source["evidence_kind"],
+                "compute_hold_usd": format(amount, ".6f"),
+                "inference_hold_usd": format(unit * count, ".6f"),
+                "reserved": False,
+            }
+
+    def _validate(self, db, request, serving_from=None):
         if self.profile is None or self.files is None:
             raise Conflict("Managed compute is not configured; the operator must connect it first")
         if not self.controller or not self.controller.accepting():
@@ -211,7 +303,6 @@ class ManagedRuns:
         budget = self.inference.budgets.summary(db, self.profile.inference_budget)
         if not budget["enabled"] or budget["config"]["project"] != self.profile.project:
             raise Conflict("The managed inference budget is paused or belongs to another project")
-        rate = self.profile.compute.full_hourly_usd
         aws = self.profile.compute.aws
         if aws and request.recipe.method != "reward":
             per_request = Decimal(budget["config"]["reserve_per_request_usd"])
@@ -222,21 +313,16 @@ class ManagedRuns:
             or request.serving_seconds > aws.max_serving_seconds
         ):
             raise Conflict("Run time limits exceed this workspace's compute allowance")
-        # Reserve a cleanup window as well as requested GPU lifetime. A client
-        # timeout or delayed stop must not silently exceed the admitted allowance.
-        cleanup = self.profile.compute.aws.cleanup_seconds if self.profile.compute.aws else 0
-        amounts = {
-            "training": Decimal(request.training_timeout_seconds + cleanup) * rate / 3600
-            + self.profile.compute.per_run_overhead_usd,
-            "serving": Decimal(request.serving_seconds + cleanup) * rate / 3600,
-        }
-        if serving_from:
-            amounts.pop("training")
-            amounts["serving"] += self.profile.compute.per_run_overhead_usd
+        amounts = self._amounts(
+            request.training_timeout_seconds, request.serving_seconds, serving_from
+        )
         for stage, required in amounts.items():
-            required = required.quantize(Decimal("0.000001"), rounding=ROUND_CEILING)
             if required > getattr(request, f"max_{stage}_usd"):
                 raise Conflict(f"The {stage} deadline exceeds its declared full compute allowance")
+        return model, source, budget
+
+    def _admit(self, db, request, actor, *, draft=None, link=None, serving_from=None):
+        model, source, _ = self._validate(db, request, serving_from)
         if draft is not None and source != draft["source"]:
             raise Conflict(
                 "Source permissions or the approved data version changed; review the draft"

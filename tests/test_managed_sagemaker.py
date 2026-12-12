@@ -219,6 +219,83 @@ def aws_managed(settings, tmp_path):
     inference.close()
 
 
+@pytest.mark.parametrize("method", ["sft", "dpo"])
+def test_prepare_lora_uses_real_admission_without_holds_or_dispatch(aws_managed, method):
+    runs, _, cloud, request = aws_managed
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def principal(request, call_next):
+        request.state.principal = {}
+        return await call_next(request)
+
+    app.include_router(managed_router(runs))
+    path = "/v1/managed-runs"
+    compact = dict(
+        name="adapter",
+        dataset=request.source.id,
+        method=method,
+        lora_rank=8,
+        metric="json_match",
+        max_steps=24,
+    )
+    with TestClient(app) as client:
+        initial = client.get(path + "/catalog").json()
+        option = next(x for x in initial["training_options"] if x["method"] == method)
+        assert option["training_file"] == f"train.{method}.jsonl"
+        assert option["adapter"] == "lora" and option["models"] == ["tiny"]
+        assert option["rank"] == {"min": 1, "max": 128, "default": 16}
+        for change in (
+            {"lora_rank": 0},
+            {"lora_rank": 129},
+            {"method": "lora"},
+            {"lora_rank": True},
+            {"instance_type": "unapproved"},
+        ):
+            assert client.post(path + "/prepare", json=compact | change).status_code == 422
+        preview = client.post(path + "/prepare", json=compact)
+        assert preview.status_code == 200, preview.text
+        payload = preview.json()
+        body = payload["request"]
+        assert payload["reserved"] is False and payload["adapter"] == "lora"
+        assert payload["training_file"] == option["training_file"]
+        assert payload["counts"]["test"] and payload["data_origin"] == "synthetic"
+        assert body["model"] == "tiny" and body["recipe"]["method"] == method
+        assert body["recipe"]["lora_rank"] == 8 and body["recipe"]["max_steps"] == 24
+        assert body["evaluation"]["metric"] == "json_match"
+        assert payload["inference_hold_usd"] == "0.050000"
+        assert Decimal(payload["compute_hold_usd"]) > 0
+        assert client.post(path + "/prepare", json=body).json() == payload
+        assert client.get(path + "/catalog").json() == initial
+        assert client.get(path).json()["items"] == [] and not cloud.calls
+        run = client.post(path, json=body)
+        assert run.status_code == 202 and run.json()["request"] == body
+        assert client.post(path, json=body).json() == run.json()
+        assert len(runs.list()["items"]) == 1 and not cloud.calls
+
+
+def test_prepare_rejects_ambiguous_models_expired_capacity_and_missing_funds(aws_managed):
+    from faraday_compute.managed_models import ManagedRunOptions
+
+    runs, _, cloud, request = aws_managed
+    compact = ManagedRunOptions(name="adapter", dataset=request.source.id, method="sft")
+    with pytest.raises(Conflict, match="request count"):
+        runs.prepare(compact.model_copy(update={"serving_requests": 1001}))
+    with pytest.raises(Conflict, match="base model"):
+        runs.prepare(compact.model_copy(update={"model": "missing"}))
+    with pytest.raises(Conflict, match="deadline"):
+        runs.prepare(request.model_copy(update={"max_training_usd": Decimal(0)}))
+    runs.profile.models.append(runs.profile.models[0].model_copy(update={"name": "second"}))
+    with pytest.raises(Conflict, match="compatible model"):
+        runs.prepare(compact)
+    explicit = compact.model_copy(update={"model": "second"})
+    assert runs.prepare(explicit)["request"]["model"] == "second"
+    runs.controller.accepting = lambda: False
+    with pytest.raises(Conflict, match="unavailable"):
+        runs.prepare(explicit)
+    assert not runs.list()["items"] and not cloud.calls
+
+
 def staged(fixture):
     runs, backend, cloud, request = fixture
     identifier = runs.submit(request, "test")["id"]
