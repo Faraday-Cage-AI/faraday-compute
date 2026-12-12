@@ -109,7 +109,11 @@ def policies(profile):
                     "ForAllValues:StringEquals": {"sagemaker:InstanceTypes": aws.instance_types},
                 },
             ),
-            allow(["sagemaker:CreateEndpoint"], resources["endpoint"], tags),
+            allow(
+                ["sagemaker:CreateEndpoint"],
+                [resources["endpoint"], resources["endpoint-config"]],
+                tags,
+            ),
             allow(["sagemaker:AddTags"], list(resources.values()), tags),
             allow(
                 [
