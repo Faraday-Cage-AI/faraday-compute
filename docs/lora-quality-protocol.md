@@ -4,6 +4,11 @@ Per Datta, Compute build chat, 12 December 2026 UTC: fix the observed LoRA
 regression and evaluate on a fresh held-out set. This is a bounded synthetic
 experiment, separate from managed training and hosting qualification.
 
+The [completed 12 December experiment](managed-cloud-proof-2026-12-12.md#fresh-4b-quality-experiment)
+passed: Qwen3-4B improved from 87/96 to 96/96 on the new final test. All cases and
+timings are in the [result receipt](validation/aws-lora-quality-2026-12-12.json).
+That final test is now used evidence, not an untouched set for future selection.
+
 The earlier 20-step maintenance-triage recipes scored 3/12 for Qwen3-4B and
 4/12 for Qwen3-8B, versus their base models at 8/12 and 11/12. The 4B candidate
 answered `WAIT_FOR_PARTS` on all 12 cases; the 8B candidate did so on 11.

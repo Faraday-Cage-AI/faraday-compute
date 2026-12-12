@@ -1,0 +1,3141 @@
+{
+  "observed_at": "2026-12-12T15:25:45.796188+00:00",
+  "job_name": "fc-managed-quality-0e9562c099ed4cac99da9fb5",
+  "report_sha256": "758b24fc3e186b8f35528bb751086721f49fec780dec0c86f594093655dd0bc9",
+  "artifact_compressed_bytes": 6477520961,
+  "job_status": "Completed",
+  "billable_seconds": 596,
+  "elapsed_seconds": 934.274,
+  "completed_at": "2026-12-12T07:46:35.866000+00:00",
+  "estimated_training_compute_usd": "0.186531",
+  "price_note": "Estimated instance compute at 1.1267 USD/hour; not an invoice and excludes storage/control plane",
+  "status": "quality_passed",
+  "test_evaluated": true,
+  "protocol_sha256": "aca1c6fcbaa3a503bfad5c9ccd96d19b204aaa703a28f6cb3902bf84440407da",
+  "instance_type": "ml.g6.xlarge",
+  "gpu": {
+    "cuda": "13.0",
+    "name": "NVIDIA L4",
+    "torch": "2.14.1+cu130"
+  },
+  "isolation": {
+    "effective_capabilities": 0,
+    "outbound_connect_denied": true,
+    "policy_version": "linux-x86_64-v2",
+    "seccomp_installed": true,
+    "uid": 10000
+  },
+  "baseline_dev": {
+    "total": 48,
+    "passed": 36,
+    "completed": 48,
+    "per_label": {
+      "READY": {
+        "total": 16,
+        "passed": 16
+      },
+      "SAFETY_HOLD": {
+        "total": 16,
+        "passed": 11
+      },
+      "WAIT_FOR_PARTS": {
+        "total": 16,
+        "passed": 9
+      }
+    }
+  },
+  "trained_dev": {
+    "total": 48,
+    "passed": 48,
+    "completed": 48,
+    "per_label": {
+      "READY": {
+        "total": 16,
+        "passed": 16
+      },
+      "SAFETY_HOLD": {
+        "total": 16,
+        "passed": 16
+      },
+      "WAIT_FOR_PARTS": {
+        "total": 16,
+        "passed": 16
+      }
+    }
+  },
+  "baseline_test": {
+    "total": 96,
+    "passed": 87,
+    "completed": 96,
+    "per_label": {
+      "READY": {
+        "total": 32,
+        "passed": 32
+      },
+      "SAFETY_HOLD": {
+        "total": 32,
+        "passed": 25
+      },
+      "WAIT_FOR_PARTS": {
+        "total": 32,
+        "passed": 30
+      }
+    }
+  },
+  "trained_test": {
+    "total": 96,
+    "passed": 96,
+    "completed": 96,
+    "per_label": {
+      "READY": {
+        "total": 32,
+        "passed": 32
+      },
+      "SAFETY_HOLD": {
+        "total": 32,
+        "passed": 32
+      },
+      "WAIT_FOR_PARTS": {
+        "total": 32,
+        "passed": 32
+      }
+    }
+  },
+  "schema_version": 1,
+  "model": "Qwen/Qwen3-4B",
+  "model_revision": "1cfa9a7208912126459214e8b04321603b3df60c",
+  "code_sha256": "69bf6b55bb424d877c90f373e07e8c865e72e515235821b26e93441536288778",
+  "experiment_run_id": "0e9562c099ed4cac99da9fb5cf5cbec1",
+  "controller_managed": false,
+  "promoted": false,
+  "hosting_attempted": false,
+  "frontier_comparison": "not run on this fresh suite",
+  "nonzero_lora_b_values": 8847360,
+  "program_seconds": 252.548319488,
+  "optimizer_seconds": 92.25,
+  "artifact_sha256": "54b0937ebb4943a777e73dc14c731626c769d49a7d63349ae1778c1c8e27fb7c",
+  "model_sha256": "9750b6c309c4905a0b2d3fdb29c2209a2bd6baf5bc0782060bd35654f1af1d63",
+  "protocol": {
+    "automatic_retries": 0,
+    "boundary": "A separate quality experiment, not managed lifecycle qualification",
+    "counts": {
+      "dev": {
+        "READY": 16,
+        "SAFETY_HOLD": 16,
+        "WAIT_FOR_PARTS": 16
+      },
+      "test": {
+        "READY": 32,
+        "SAFETY_HOLD": 32,
+        "WAIT_FOR_PARTS": 32
+      },
+      "train": {
+        "READY": 64,
+        "SAFETY_HOLD": 64,
+        "WAIT_FOR_PARTS": 64
+      }
+    },
+    "customer_data_used": false,
+    "evaluation": {
+      "dev_min_score": 0.9,
+      "enable_thinking": false,
+      "max_output_tokens": 16,
+      "metric": "exact label and completed generation; no output rewriting",
+      "non_regression": "overall score and each label recall must meet the base model",
+      "temperature": 0,
+      "test_access": "evaluate only after the fixed candidate passes development",
+      "test_min_score": 0.95
+    },
+    "evidence_kind": "synthetic",
+    "feature_tuples_disjoint": true,
+    "files": {
+      "dev.eval.jsonl": "485ad75726e4f22ba2c406acf661d9d89aadffe9b05d3b5ca61981fdcc35752d",
+      "test.eval.jsonl": "964d3389f0bd6057df26a43aecafb135b7e030af86b843434da6bc1fa2a41702",
+      "train.sft.jsonl": "f1c6eeba5f3c301448a216322a0f1685719f070eea18a2f4299f6d1cb5d28106"
+    },
+    "prior_pilot_requirements_excluded": true,
+    "recipe": {
+      "batch_size": 1,
+      "enable_thinking": false,
+      "gradient_accumulation_steps": 4,
+      "learning_rate": 5e-05,
+      "lora_rank": 8,
+      "max_length": 256,
+      "max_steps": 48,
+      "method": "sft"
+    },
+    "schema_version": 1,
+    "task": "synthetic maintenance work-order triage"
+  },
+  "dev_gate": {
+    "minimum": 0.9,
+    "passed": true,
+    "scores": {
+      "READY": {
+        "baseline_passed": 16,
+        "total": 16,
+        "trained_passed": 16
+      },
+      "SAFETY_HOLD": {
+        "baseline_passed": 11,
+        "total": 16,
+        "trained_passed": 16
+      },
+      "WAIT_FOR_PARTS": {
+        "baseline_passed": 9,
+        "total": 16,
+        "trained_passed": 16
+      },
+      "overall": {
+        "baseline_passed": 36,
+        "total": 48,
+        "trained_passed": 48
+      }
+    }
+  },
+  "test_gate": {
+    "minimum": 0.95,
+    "passed": true,
+    "scores": {
+      "READY": {
+        "baseline_passed": 32,
+        "total": 32,
+        "trained_passed": 32
+      },
+      "SAFETY_HOLD": {
+        "baseline_passed": 25,
+        "total": 32,
+        "trained_passed": 32
+      },
+      "WAIT_FOR_PARTS": {
+        "baseline_passed": 30,
+        "total": 32,
+        "trained_passed": 32
+      },
+      "overall": {
+        "baseline_passed": 87,
+        "total": 96,
+        "trained_passed": 96
+      }
+    }
+  },
+  "cleanup_verified_at": "2026-12-12T07:48:03.835171+00:00",
+  "reservation_usd": 1.5,
+  "shared_pilot_limit_usd": 35,
+  "total_pilot_holds_usd": 34.95,
+  "invoice_reconciled": false,
+  "training_compute_estimate_per_correct_test_task_usd": 0.00194303125,
+  "amortization_boundary": "One entire training and baseline/candidate-evaluation job divided by 96 correct synthetic candidate tasks; not production per-request pricing or total cost",
+  "limitations": [
+    "No hosted 4B inference or matched hosted frontier baseline",
+    "The earlier 12-case suite is retired and cannot be compared as the same test",
+    "No ablation isolates whether balancing, template parity, learning rate or more steps explains the improvement",
+    "Synthetic rule-following tasks do not establish enterprise quality",
+    "Compute estimate excludes storage, registry, transfer and shared operator; prior unknown cost holds retained"
+  ],
+  "generation_timing": {
+    "baseline_test": {
+      "median_seconds": 0.22709202199996525,
+      "mean_seconds": 0.17279728524999824,
+      "prompt_tokens": 10886,
+      "completion_tokens": 357
+    },
+    "trained_test": {
+      "median_seconds": 0.22794169750000037,
+      "mean_seconds": 0.18503788752083197,
+      "prompt_tokens": 10886,
+      "completion_tokens": 384
+    },
+    "boundary": "CUDA generation only, excludes provisioning and hosted API/network time"
+  },
+  "results": {
+    "baseline_dev": [
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.7820718029999796,
+        "id": "quality-v2-dev-5591da8dff7d518f",
+        "output": "SAFETY_HOLD",
+        "passed": false,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.09788812099998268,
+        "id": "quality-v2-dev-1a85c4a81d2488d0",
+        "output": "READY",
+        "passed": false,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09554331199998956,
+        "id": "quality-v2-dev-3bdaf11b45ff0721",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09570186599998465,
+        "id": "quality-v2-dev-1aa9ad41af2d5a68",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22848161299998537,
+        "id": "quality-v2-dev-0d15d7534911084e",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2274183570000048,
+        "id": "quality-v2-dev-e2c6e10d80c2fd13",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.09700317700000483,
+        "id": "quality-v2-dev-e13f34a637c3dfa0",
+        "output": "READY",
+        "passed": false,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23107123599999113,
+        "id": "quality-v2-dev-dada101a03ba8557",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2301461609999933,
+        "id": "quality-v2-dev-7c2bb09385818841",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23126099000000977,
+        "id": "quality-v2-dev-dbd19a8fe7b20145",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2288553610000008,
+        "id": "quality-v2-dev-d89d834520e533d4",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09573350599998776,
+        "id": "quality-v2-dev-c0b305fe2600f0f5",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23011668999998847,
+        "id": "quality-v2-dev-b359131af9a8faa3",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23259346099999334,
+        "id": "quality-v2-dev-16f5a342b89d2130",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2346971149999888,
+        "id": "quality-v2-dev-6fa3e97cb033de20",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09651712899997733,
+        "id": "quality-v2-dev-88cee8834378c4fd",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23100013500001637,
+        "id": "quality-v2-dev-5fde435819981f7a",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2291746450000005,
+        "id": "quality-v2-dev-47ff00a3e7301a18",
+        "output": "SAFETY_HOLD",
+        "passed": false,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09687343499999201,
+        "id": "quality-v2-dev-a6cf22c581c1ae6c",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23127634899998384,
+        "id": "quality-v2-dev-5e8d949faf12c10f",
+        "output": "SAFETY_HOLD",
+        "passed": false,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09486360299999319,
+        "id": "quality-v2-dev-da14bf727a67251f",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22999677900000393,
+        "id": "quality-v2-dev-2ff08859c4df2aba",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.09523212700000272,
+        "id": "quality-v2-dev-1b739906e4cdeb4f",
+        "output": "READY",
+        "passed": false,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09626413399999478,
+        "id": "quality-v2-dev-2fa0d813f7a30685",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23031319399999006,
+        "id": "quality-v2-dev-ac788ddef6e7a428",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 110
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22900140199999441,
+        "id": "quality-v2-dev-3b8d20aa08944801",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22806555799999728,
+        "id": "quality-v2-dev-36007392ab584096",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.09520538699999292,
+        "id": "quality-v2-dev-717d6634fd1f7c97",
+        "output": "READY",
+        "passed": false,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.09599149999999668,
+        "id": "quality-v2-dev-2e65cfdc7539e20e",
+        "output": "READY",
+        "passed": false,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23038221499999167,
+        "id": "quality-v2-dev-d953ce240dd74eea",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 110
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.10392185899999618,
+        "id": "quality-v2-dev-c4dd3da3f4383b0d",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.10239371399998731,
+        "id": "quality-v2-dev-ac911976fdfe6fcb",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09690453499999307,
+        "id": "quality-v2-dev-db82a7697352dd29",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23032962400000656,
+        "id": "quality-v2-dev-1a4afba2706f863f",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09581735699998717,
+        "id": "quality-v2-dev-9d84827bd1ab403a",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2306275180000057,
+        "id": "quality-v2-dev-273526eed3a9792c",
+        "output": "SAFETY_HOLD",
+        "passed": false,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22970051400000102,
+        "id": "quality-v2-dev-3537622856012199",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09551146399999766,
+        "id": "quality-v2-dev-0a73b42c12433ddd",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23210043200000996,
+        "id": "quality-v2-dev-64c878a9e58ce4fd",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09613746299999093,
+        "id": "quality-v2-dev-dff6c24c142ac20a",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.0970837280000012,
+        "id": "quality-v2-dev-0cb6f95b9e0b3314",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23617488799999364,
+        "id": "quality-v2-dev-479a4d925f6340ea",
+        "output": "SAFETY_HOLD",
+        "passed": false,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22853343400001336,
+        "id": "quality-v2-dev-700c06295c96273e",
+        "output": "SAFETY_HOLD",
+        "passed": false,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09576910800001315,
+        "id": "quality-v2-dev-f3d10709c2927bca",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23239006599999357,
+        "id": "quality-v2-dev-ed53dd98fa44307c",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22814065899999036,
+        "id": "quality-v2-dev-572896998d48ff0b",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09627119600000356,
+        "id": "quality-v2-dev-085761ed70e46cf1",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.0958530580000172,
+        "id": "quality-v2-dev-6b4279059e73169d",
+        "output": "READY",
+        "passed": false,
+        "prompt_tokens": 113
+      }
+    ],
+    "trained_dev": [
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.418752991999952,
+        "id": "quality-v2-dev-5591da8dff7d518f",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23006517200002463,
+        "id": "quality-v2-dev-1a85c4a81d2488d0",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09564037600000574,
+        "id": "quality-v2-dev-3bdaf11b45ff0721",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09643538000000262,
+        "id": "quality-v2-dev-1aa9ad41af2d5a68",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23053154900003392,
+        "id": "quality-v2-dev-0d15d7534911084e",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23224506700000802,
+        "id": "quality-v2-dev-e2c6e10d80c2fd13",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23721788500000685,
+        "id": "quality-v2-dev-e13f34a637c3dfa0",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23234234900002093,
+        "id": "quality-v2-dev-dada101a03ba8557",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2369102010000006,
+        "id": "quality-v2-dev-7c2bb09385818841",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2337880000000041,
+        "id": "quality-v2-dev-dbd19a8fe7b20145",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2350950229999853,
+        "id": "quality-v2-dev-d89d834520e533d4",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09767862800003968,
+        "id": "quality-v2-dev-c0b305fe2600f0f5",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.24789101699997218,
+        "id": "quality-v2-dev-b359131af9a8faa3",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2349766610000188,
+        "id": "quality-v2-dev-16f5a342b89d2130",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23187976900004514,
+        "id": "quality-v2-dev-6fa3e97cb033de20",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09776837099997238,
+        "id": "quality-v2-dev-88cee8834378c4fd",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2324959089999652,
+        "id": "quality-v2-dev-5fde435819981f7a",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23418334799998775,
+        "id": "quality-v2-dev-47ff00a3e7301a18",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09718738000003668,
+        "id": "quality-v2-dev-a6cf22c581c1ae6c",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23190113100002918,
+        "id": "quality-v2-dev-5e8d949faf12c10f",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09729613300004303,
+        "id": "quality-v2-dev-da14bf727a67251f",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23104174700000613,
+        "id": "quality-v2-dev-2ff08859c4df2aba",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23089276500002143,
+        "id": "quality-v2-dev-1b739906e4cdeb4f",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09565293600002178,
+        "id": "quality-v2-dev-2fa0d813f7a30685",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22888891300004843,
+        "id": "quality-v2-dev-ac788ddef6e7a428",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 110
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23286124499998095,
+        "id": "quality-v2-dev-3b8d20aa08944801",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23120821999998498,
+        "id": "quality-v2-dev-36007392ab584096",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2347935180000036,
+        "id": "quality-v2-dev-717d6634fd1f7c97",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23592205400001376,
+        "id": "quality-v2-dev-2e65cfdc7539e20e",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23427528700000266,
+        "id": "quality-v2-dev-d953ce240dd74eea",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 110
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09772397800003318,
+        "id": "quality-v2-dev-c4dd3da3f4383b0d",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09860171200000423,
+        "id": "quality-v2-dev-ac911976fdfe6fcb",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09852666200004023,
+        "id": "quality-v2-dev-db82a7697352dd29",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23452703299994937,
+        "id": "quality-v2-dev-1a4afba2706f863f",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.10022539900000993,
+        "id": "quality-v2-dev-9d84827bd1ab403a",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23378532000003815,
+        "id": "quality-v2-dev-273526eed3a9792c",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23187973799997508,
+        "id": "quality-v2-dev-3537622856012199",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09600484200001347,
+        "id": "quality-v2-dev-0a73b42c12433ddd",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23491326700002446,
+        "id": "quality-v2-dev-64c878a9e58ce4fd",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09706768800003829,
+        "id": "quality-v2-dev-dff6c24c142ac20a",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.0969113539999853,
+        "id": "quality-v2-dev-0cb6f95b9e0b3314",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2305328379999878,
+        "id": "quality-v2-dev-479a4d925f6340ea",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23078221200000826,
+        "id": "quality-v2-dev-700c06295c96273e",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.0967295720000152,
+        "id": "quality-v2-dev-f3d10709c2927bca",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23351882600002227,
+        "id": "quality-v2-dev-ed53dd98fa44307c",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2330180370000221,
+        "id": "quality-v2-dev-572896998d48ff0b",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09607407400000056,
+        "id": "quality-v2-dev-085761ed70e46cf1",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23119100500002787,
+        "id": "quality-v2-dev-6b4279059e73169d",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      }
+    ],
+    "baseline_test": [
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.27814255799995635,
+        "id": "quality-v2-test-03b9899c0706249d",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22640994300002149,
+        "id": "quality-v2-test-a930f883d543d30c",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.09441616699996302,
+        "id": "quality-v2-test-7c1d34b53c87ebbc",
+        "output": "READY",
+        "passed": false,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09503213599998617,
+        "id": "quality-v2-test-f9da350ede1bcb66",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09568374799999901,
+        "id": "quality-v2-test-4eab66d3e7da2d82",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22797835100004704,
+        "id": "quality-v2-test-4937ff5c8e948f1b",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22716360799995527,
+        "id": "quality-v2-test-85889a7a24c26348",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09681177499999194,
+        "id": "quality-v2-test-10a117f136087918",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 117
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09675464500003272,
+        "id": "quality-v2-test-f650696226bb8a04",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.0964074579999874,
+        "id": "quality-v2-test-6831d41b017ac802",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.0961936969999897,
+        "id": "quality-v2-test-76ade286460cd42e",
+        "output": "READY",
+        "passed": false,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09646179899999652,
+        "id": "quality-v2-test-da1107be9b998739",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23183887300001516,
+        "id": "quality-v2-test-cb259c60c364733c",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22800545100000136,
+        "id": "quality-v2-test-84f48228b34fe844",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23337835899997117,
+        "id": "quality-v2-test-6c7046c0322de3ad",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22734834999999975,
+        "id": "quality-v2-test-5619e25419beb163",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09544422199996916,
+        "id": "quality-v2-test-643c63b750cb7e36",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.09717965200002254,
+        "id": "quality-v2-test-1f4f13c7ab58f854",
+        "output": "READY",
+        "passed": false,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.24156812000001082,
+        "id": "quality-v2-test-0c98844e816ba555",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22839859700002307,
+        "id": "quality-v2-test-4513aa09e65d5fc5",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09807498700001815,
+        "id": "quality-v2-test-8852ded7a412ac5e",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09611667400002943,
+        "id": "quality-v2-test-b4adaa22b4104011",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22848255900004233,
+        "id": "quality-v2-test-2f1ef0c281f815d1",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09589245099999744,
+        "id": "quality-v2-test-d0d45623ec2686b7",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09733564300000808,
+        "id": "quality-v2-test-5f8d3c6a0f7616b9",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2290455579999957,
+        "id": "quality-v2-test-3cdce399427290ed",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22884573499999306,
+        "id": "quality-v2-test-1f33da5b580e8341",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09513798800003315,
+        "id": "quality-v2-test-df95b4141cba2cf3",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.09540609399999767,
+        "id": "quality-v2-test-90c925e1edc1d1ca",
+        "output": "READY",
+        "passed": false,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.09615896400003976,
+        "id": "quality-v2-test-389bbaceb48c51bd",
+        "output": "READY",
+        "passed": false,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2293267930000411,
+        "id": "quality-v2-test-761ae9e8a5ed3682",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22692150400001765,
+        "id": "quality-v2-test-a9c3d1bf777beb44",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.0946843120000267,
+        "id": "quality-v2-test-18d8703c2ac582aa",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2282029630000011,
+        "id": "quality-v2-test-77a99e381abc7a19",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22648801699995147,
+        "id": "quality-v2-test-c369e0b4c2f8fc58",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22768888599995307,
+        "id": "quality-v2-test-1951234fde4bffa8",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2323184519999586,
+        "id": "quality-v2-test-3543485a1cba7c9d",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22875248299999384,
+        "id": "quality-v2-test-46bc632239a6ea51",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.0950987859999941,
+        "id": "quality-v2-test-0c1f160a69bb4e39",
+        "output": "READY",
+        "passed": false,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22928058200000123,
+        "id": "quality-v2-test-b4185bcc3f5b7d08",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2276541059999886,
+        "id": "quality-v2-test-82c59a7a23c7aabe",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09498232499998949,
+        "id": "quality-v2-test-be63f67d759484c4",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09802337600001465,
+        "id": "quality-v2-test-f4961a44a8de2f4d",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22909442899998567,
+        "id": "quality-v2-test-176e5bf0a79d0310",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.09547987300004479,
+        "id": "quality-v2-test-3f6fd9be6f715f4c",
+        "output": "READY",
+        "passed": false,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22852268999997705,
+        "id": "quality-v2-test-ab893b42ca137c64",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2318132429999764,
+        "id": "quality-v2-test-6c122162ca7476cf",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.0982803090000175,
+        "id": "quality-v2-test-d250099e7fc0d927",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09673757499996327,
+        "id": "quality-v2-test-5146fa4fe66938a6",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23616449400003603,
+        "id": "quality-v2-test-8d107012621f6816",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.0951157570000305,
+        "id": "quality-v2-test-bba813ac71fc9264",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22898539700003084,
+        "id": "quality-v2-test-f50df60409a95f2d",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.0953631930000256,
+        "id": "quality-v2-test-abd8b5a78c6156d7",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09632503699998551,
+        "id": "quality-v2-test-24cd59837a7e2192",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22898663700004818,
+        "id": "quality-v2-test-78c29807a7b4f638",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09471293299998251,
+        "id": "quality-v2-test-74a866f375b0fd59",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22872552199999063,
+        "id": "quality-v2-test-6f3e5442a87f7231",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22662516899998764,
+        "id": "quality-v2-test-d4128c426f3e53e1",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2279512899999645,
+        "id": "quality-v2-test-f2adde3806367828",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22751154299999143,
+        "id": "quality-v2-test-66bc8bd17c5af48f",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22824269500000582,
+        "id": "quality-v2-test-b8156c07ac7d9622",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2257363140000166,
+        "id": "quality-v2-test-fba4371d325a7366",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2257017339999834,
+        "id": "quality-v2-test-7470c6be02cf9fac",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.0950572369999918,
+        "id": "quality-v2-test-65afbff14153feea",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22937162300002,
+        "id": "quality-v2-test-539943a6be803546",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22758551499998703,
+        "id": "quality-v2-test-a420b04b411eda4c",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09558061500001713,
+        "id": "quality-v2-test-eef43964b306e155",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.09657252300002028,
+        "id": "quality-v2-test-65f07e9ac122260b",
+        "output": "READY",
+        "passed": false,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22934410300001673,
+        "id": "quality-v2-test-08696d1a4f70ba33",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22873525099998915,
+        "id": "quality-v2-test-dddd46bf5aa8b4e2",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2294430150000153,
+        "id": "quality-v2-test-d00e72f4a12bdced",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 110
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2284476780000091,
+        "id": "quality-v2-test-a7eab5a98109560f",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09458116999996946,
+        "id": "quality-v2-test-fcdfcd187cfa1610",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.09701677799995423,
+        "id": "quality-v2-test-a74290b5ab86bb1e",
+        "output": "READY",
+        "passed": false,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23036896000002116,
+        "id": "quality-v2-test-690e6bd31788ee6b",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09570885799996631,
+        "id": "quality-v2-test-7ae974ce5bca91d8",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23027633699996386,
+        "id": "quality-v2-test-cc44b7f0f226545f",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23536799199996494,
+        "id": "quality-v2-test-ded47f6308a3f639",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09609621499998866,
+        "id": "quality-v2-test-b414f184e7be392c",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22897957600002883,
+        "id": "quality-v2-test-da9cddefe5f8b387",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 110
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22941427399996428,
+        "id": "quality-v2-test-3b18d0c688c26753",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23088740800000096,
+        "id": "quality-v2-test-7866dd6bcdd51681",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23081135699999322,
+        "id": "quality-v2-test-69ebb19fb2041087",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.227401140999973,
+        "id": "quality-v2-test-a48df5aeebeecb28",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22795266100001754,
+        "id": "quality-v2-test-69ace701c50453e3",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09529011000000764,
+        "id": "quality-v2-test-e87a40761c0198fa",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22898305699999355,
+        "id": "quality-v2-test-c119318920052ad4",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22702043599997523,
+        "id": "quality-v2-test-c82e1b12125b0be7",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09624405599998909,
+        "id": "quality-v2-test-1fa5b1bbb7879345",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09605307399999674,
+        "id": "quality-v2-test-2293dbedf6f6a438",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09564122599999791,
+        "id": "quality-v2-test-8b68e35e99e8298b",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09598908399999573,
+        "id": "quality-v2-test-7bded1f6b7679581",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22761393399997587,
+        "id": "quality-v2-test-69960b14b0bfab51",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22920167099999844,
+        "id": "quality-v2-test-7fe3825de56e0788",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22922504999996818,
+        "id": "quality-v2-test-54a7e3c0565bd5e3",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09566481799998883,
+        "id": "quality-v2-test-2e546866c13440db",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      }
+    ],
+    "trained_test": [
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2292297310000322,
+        "id": "quality-v2-test-03b9899c0706249d",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2284716679999974,
+        "id": "quality-v2-test-a930f883d543d30c",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23013199600001144,
+        "id": "quality-v2-test-7c1d34b53c87ebbc",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09517745799996646,
+        "id": "quality-v2-test-f9da350ede1bcb66",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09578933000000234,
+        "id": "quality-v2-test-4eab66d3e7da2d82",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23076576599999044,
+        "id": "quality-v2-test-4937ff5c8e948f1b",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22752311400000735,
+        "id": "quality-v2-test-85889a7a24c26348",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09632149700001946,
+        "id": "quality-v2-test-10a117f136087918",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 117
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09615776599997616,
+        "id": "quality-v2-test-f650696226bb8a04",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09572729699999627,
+        "id": "quality-v2-test-6831d41b017ac802",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23197167600000057,
+        "id": "quality-v2-test-76ade286460cd42e",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09609366299997646,
+        "id": "quality-v2-test-da1107be9b998739",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2289743769999859,
+        "id": "quality-v2-test-cb259c60c364733c",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23040033099999846,
+        "id": "quality-v2-test-84f48228b34fe844",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23092055900002606,
+        "id": "quality-v2-test-6c7046c0322de3ad",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22851843900002677,
+        "id": "quality-v2-test-5619e25419beb163",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09574132699998472,
+        "id": "quality-v2-test-643c63b750cb7e36",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22879149400000642,
+        "id": "quality-v2-test-1f4f13c7ab58f854",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22867666199999803,
+        "id": "quality-v2-test-0c98844e816ba555",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22885916500001713,
+        "id": "quality-v2-test-4513aa09e65d5fc5",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09521407899995893,
+        "id": "quality-v2-test-8852ded7a412ac5e",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09602979400000322,
+        "id": "quality-v2-test-b4adaa22b4104011",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22860246099997994,
+        "id": "quality-v2-test-2f1ef0c281f815d1",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09584308900002725,
+        "id": "quality-v2-test-d0d45623ec2686b7",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09766902100000152,
+        "id": "quality-v2-test-5f8d3c6a0f7616b9",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2279420200000004,
+        "id": "quality-v2-test-3cdce399427290ed",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2296969470000363,
+        "id": "quality-v2-test-1f33da5b580e8341",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09573691899998948,
+        "id": "quality-v2-test-df95b4141cba2cf3",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22768804599996884,
+        "id": "quality-v2-test-90c925e1edc1d1ca",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22859628100002283,
+        "id": "quality-v2-test-389bbaceb48c51bd",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22834173499995813,
+        "id": "quality-v2-test-761ae9e8a5ed3682",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22750847300000032,
+        "id": "quality-v2-test-a9c3d1bf777beb44",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09525962099996832,
+        "id": "quality-v2-test-18d8703c2ac582aa",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22937328399996204,
+        "id": "quality-v2-test-77a99e381abc7a19",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2267813920000208,
+        "id": "quality-v2-test-c369e0b4c2f8fc58",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2311392610000098,
+        "id": "quality-v2-test-1951234fde4bffa8",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22795057100000804,
+        "id": "quality-v2-test-3543485a1cba7c9d",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23101471099994342,
+        "id": "quality-v2-test-46bc632239a6ea51",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22819418400001723,
+        "id": "quality-v2-test-0c1f160a69bb4e39",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22912909900003342,
+        "id": "quality-v2-test-b4185bcc3f5b7d08",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22884954500000276,
+        "id": "quality-v2-test-82c59a7a23c7aabe",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09531648099999757,
+        "id": "quality-v2-test-be63f67d759484c4",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09689116700002387,
+        "id": "quality-v2-test-f4961a44a8de2f4d",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22786167800001067,
+        "id": "quality-v2-test-176e5bf0a79d0310",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22972525799997356,
+        "id": "quality-v2-test-3f6fd9be6f715f4c",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22622116799999503,
+        "id": "quality-v2-test-ab893b42ca137c64",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.24448419199995897,
+        "id": "quality-v2-test-6c122162ca7476cf",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.0957534479999822,
+        "id": "quality-v2-test-d250099e7fc0d927",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09734712199997375,
+        "id": "quality-v2-test-5146fa4fe66938a6",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22871930799999518,
+        "id": "quality-v2-test-8d107012621f6816",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.094444674999977,
+        "id": "quality-v2-test-bba813ac71fc9264",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22777026999995087,
+        "id": "quality-v2-test-f50df60409a95f2d",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09611185199997863,
+        "id": "quality-v2-test-abd8b5a78c6156d7",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09890475699995704,
+        "id": "quality-v2-test-24cd59837a7e2192",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23152223400001049,
+        "id": "quality-v2-test-78c29807a7b4f638",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.0994205360000251,
+        "id": "quality-v2-test-74a866f375b0fd59",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.232328085000006,
+        "id": "quality-v2-test-6f3e5442a87f7231",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22769112100002076,
+        "id": "quality-v2-test-d4128c426f3e53e1",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2303003019999892,
+        "id": "quality-v2-test-f2adde3806367828",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22802292700004045,
+        "id": "quality-v2-test-66bc8bd17c5af48f",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22826300000002675,
+        "id": "quality-v2-test-b8156c07ac7d9622",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22794137500000033,
+        "id": "quality-v2-test-fba4371d325a7366",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2272408119999909,
+        "id": "quality-v2-test-7470c6be02cf9fac",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09464534799997182,
+        "id": "quality-v2-test-65afbff14153feea",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2298475059999987,
+        "id": "quality-v2-test-539943a6be803546",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22709807100000035,
+        "id": "quality-v2-test-a420b04b411eda4c",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.0967904130000079,
+        "id": "quality-v2-test-eef43964b306e155",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22717729199996484,
+        "id": "quality-v2-test-65f07e9ac122260b",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22692359799998485,
+        "id": "quality-v2-test-08696d1a4f70ba33",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2282448390000127,
+        "id": "quality-v2-test-dddd46bf5aa8b4e2",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2341485870000497,
+        "id": "quality-v2-test-d00e72f4a12bdced",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 110
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23002297800002225,
+        "id": "quality-v2-test-a7eab5a98109560f",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09485381100000723,
+        "id": "quality-v2-test-fcdfcd187cfa1610",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22958426299999246,
+        "id": "quality-v2-test-a74290b5ab86bb1e",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2287406269999792,
+        "id": "quality-v2-test-690e6bd31788ee6b",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09661460099999886,
+        "id": "quality-v2-test-7ae974ce5bca91d8",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22977094599997372,
+        "id": "quality-v2-test-cc44b7f0f226545f",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2266445729999873,
+        "id": "quality-v2-test-ded47f6308a3f639",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09636846600000126,
+        "id": "quality-v2-test-b414f184e7be392c",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.2277985730000296,
+        "id": "quality-v2-test-da9cddefe5f8b387",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 110
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.228209148000019,
+        "id": "quality-v2-test-3b18d0c688c26753",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.23173636699999633,
+        "id": "quality-v2-test-7866dd6bcdd51681",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22799008499998763,
+        "id": "quality-v2-test-69ebb19fb2041087",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22889041100000895,
+        "id": "quality-v2-test-a48df5aeebeecb28",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 111
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.24114442899997357,
+        "id": "quality-v2-test-69ace701c50453e3",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09588455800002293,
+        "id": "quality-v2-test-e87a40761c0198fa",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.23090287400003717,
+        "id": "quality-v2-test-c119318920052ad4",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22739071500001273,
+        "id": "quality-v2-test-c82e1b12125b0be7",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09615368299995453,
+        "id": "quality-v2-test-1fa5b1bbb7879345",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.10089906999996856,
+        "id": "quality-v2-test-2293dbedf6f6a438",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09621654300002547,
+        "id": "quality-v2-test-8b68e35e99e8298b",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 116
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.09694717500002525,
+        "id": "quality-v2-test-7bded1f6b7679581",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 113
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.2284839540000121,
+        "id": "quality-v2-test-69960b14b0bfab51",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "SAFETY_HOLD",
+        "generation_seconds": 0.22835396099998206,
+        "id": "quality-v2-test-7fe3825de56e0788",
+        "output": "SAFETY_HOLD",
+        "passed": true,
+        "prompt_tokens": 112
+      },
+      {
+        "complete": true,
+        "completion_tokens": 5,
+        "expected": "WAIT_FOR_PARTS",
+        "generation_seconds": 0.22989820700001928,
+        "id": "quality-v2-test-54a7e3c0565bd5e3",
+        "output": "WAIT_FOR_PARTS",
+        "passed": true,
+        "prompt_tokens": 114
+      },
+      {
+        "complete": true,
+        "completion_tokens": 2,
+        "expected": "READY",
+        "generation_seconds": 0.0961759130000246,
+        "id": "quality-v2-test-2e546866c13440db",
+        "output": "READY",
+        "passed": true,
+        "prompt_tokens": 115
+      }
+    ]
+  }
+}
