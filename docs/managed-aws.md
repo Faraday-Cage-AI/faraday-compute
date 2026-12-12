@@ -53,6 +53,15 @@ for operator review. Stop blocks new requests immediately. An in-flight call
 may still finish or fail. Its reservation stays on the ledger, and the
 controller never resends the request. Compute holds remain until reconciliation.
 
+When the last allowed request settles, the controller shuts down the worker
+early. Failed calls also consume their slots. The original lease and independent
+shutdown schedule still apply even if a request hangs.
+
+SageMaker inference reuses local AWS service definitions on up to four worker
+threads. Each request still resolves credentials in a fresh session and checks
+the account, live model, endpoint and configuration before signing. Named
+profiles and custom SDK data paths use their own loaders.
+
 ## Operator setup
 
 Use a dedicated `ManagedProfile` with `compute.backend: aws-sagemaker`, an absolute
