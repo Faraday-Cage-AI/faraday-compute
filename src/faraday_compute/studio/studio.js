@@ -967,6 +967,7 @@ function openForm(
       ? `<details${advancedOpen ? " open" : ""}><summary>${esc(advancedLabel)}</summary>${advanced.map(field).join("")}</details>`
       : "");
   $("#action-submit").textContent = label;
+  $("#action-submit").disabled = false;
   $("#action-submit").className = danger ? "danger" : "primary";
   submitAction = async () => onSubmit(parseFields(form, fields));
   if (!$("#action-dialog").open) $("#action-dialog").showModal();

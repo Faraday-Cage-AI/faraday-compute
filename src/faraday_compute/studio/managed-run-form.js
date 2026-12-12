@@ -133,3 +133,64 @@ function updateManagedRunFields() {
     ? `Required allowance: ${managedMoney(managedCost(rate.hourly_usd, training + (rate.cleanup_seconds || 0), rate.run_overhead_usd))} training + ${managedMoney(managedCost(rate.hourly_usd, serving + (rate.cleanup_seconds || 0)))} evaluation and serving.${rate.cleanup_seconds ? " Includes a cleanup reserve." : ""}`
     : "Choose time limits from 1 to 86,400 seconds.";
 }
+
+async function openSavedServing(parent) {
+  if (!/^[a-f0-9]{32}$/.test(parent) || !connected()) throw Error("Reopen the saved model.");
+  if (state.managed.pending) throw Error("Check the previous submission in Training first.");
+  const epoch = state.epoch, path = "/v1/managed-runs/" + parent + "/serve";
+  const max = state.managed.catalog?.time_limits?.serving_seconds || 86400;
+  const id = crypto.randomUUID();
+  let quote, revision = 0, timer;
+  openForm("Serve again", "Reuse the saved weights and rerun the evaluation. Stops at the first limit.", [
+    {name: "serving_seconds", type: "number", label: "Time limit including startup (seconds)", value: Math.min(max, 900), min: 1, max, step: 1, required: true},
+    {name: "serving_requests", type: "number", label: "Request limit after evaluation", value: 5, min: 1, max: 9999, step: 1, required: true},
+  ], "Start serving", async values => {
+    if (!current() || !quote || quote.serving_seconds !== Number(values.serving_seconds) ||
+        quote.serving_requests !== Number(values.serving_requests)) throw Error("Wait for a current cost estimate.");
+    const {serving_seconds, serving_requests, max_serving_usd, quote_sha256} = quote;
+    const run = await submitManagedRun({id, serving_seconds, serving_requests, max_serving_usd, quote_sha256}, false, path);
+    if (epoch !== state.epoch || !connected()) return;
+    $("#action-dialog").close();
+    if (state.modelInventory) state.modelInventory.loaded = false;
+    render();
+    if (!run) { notify("Check the submission in Training before trying again.", true); return; }
+    try { await inspectManagedRun(run.id); }
+    catch { notify("Session saved. Check its status in Training.", true); }
+  }, {extra: '<div class="managed-form-summary"><p id="serving-cost" role="status"></p><small>Includes a shutdown reserve. Storage and shared infrastructure are separate.</small></div>'});
+  const box = $("#serving-cost"), submit = $("#action-submit");
+  const current = () => epoch === state.epoch && connected() && $("#action-dialog").open && box.isConnected;
+  const form = $("#action-form").elements;
+  const time = form.namedItem("serving_seconds"), count = form.namedItem("serving_requests");
+  async function refresh(delay) {
+    clearTimeout(timer);
+    const ticket = ++revision;
+    quote = null;
+    submit.disabled = true;
+    if (!time.checkValidity() || !count.checkValidity()) {
+      box.textContent = "Enter both limits to see the cost.";
+      return;
+    }
+    box.textContent = "Checking limits and budget…";
+    const seconds = Number(time.value), requests = Number(count.value);
+    const update = async () => {
+      if (!current() || ticket !== revision) return;
+      try {
+        const q = await api(path + "?serving_seconds=" + seconds + "&serving_requests=" + requests);
+        if (!current() || ticket !== revision) return;
+        if (q?.run_id !== parent || q.serving_seconds !== seconds || q.serving_requests !== requests ||
+            !/^[a-f0-9]{64}$/.test(q.quote_sha256) || !Number.isFinite(Number(q.max_serving_usd)) ||
+            !Number.isFinite(Number(q.inference_reserve_per_request_usd))) throw Error("Unable to verify this estimate. Reopen the model.");
+        box.textContent = managedMoney(q.max_serving_usd) + " compute hold · " +
+          managedMoney(q.inference_reserve_per_request_usd) + " reserved per request · No training charge";
+        quote = q;
+        submit.disabled = false;
+      } catch (error) {
+        if (current() && ticket === revision) box.textContent = error.message;
+      }
+    };
+    if (delay) timer = setTimeout(update, 250);
+    else await update();
+  }
+  for (const field of [time, count]) field.addEventListener("input", () => refresh(true));
+  await refresh(false);
+}

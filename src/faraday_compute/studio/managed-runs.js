@@ -13,7 +13,7 @@ let managedPoll = null, managedOpening = 0;
 function managedActive(run) { return !managedTerminal.has(run.phase); }
 function managedStatus(run) {
   return run.stop_requested && managedActive(run) ? "Stopping" : ({
-    queued: "Queued", staging: "Preparing data", training: "Training",
+    queued: "Queued", staging: run.serving_from ? "Checking weights" : "Preparing data", training: "Training",
     verifying: "Checking weights", candidate: "Starting evaluation", evaluating: "Evaluating",
     serving: "Serving", stopped: "Stopped", failed: "Failed",
     evaluation_failed: "Below quality threshold", artifact_ready: "Weights ready",
@@ -91,7 +91,7 @@ function managedRunTable(items = matchingManagedRuns()) {
     "", "training");
   return `<div class="table-wrap"><table class="managed-run-table"><thead><tr><th>Run</th><th>Status</th><th>Base model</th><th>Evaluation</th><th>Created</th></tr></thead><tbody>${items.map(r => {
     const ev = r.progress.evaluation;
-    return `<tr><td><button class="row-button" data-action="managed-open" data-id="${esc(r.id)}">${esc(r.request.name)}</button><small class="mono">${esc(short(r.id))}</small></td><td data-label="Status">${managedBadge(r)}</td><td data-label="Base model">${esc(r.request.model)}<small>${esc(managedMethods[r.request.recipe.method] || r.request.recipe.method)}</small></td><td data-label="Evaluation">${ev ? `${esc(ev.passed)} / ${esc(ev.total)} passed` : "—"}</td><td data-label="Created">${esc(date(r.created_at))}</td></tr>`;
+    return `<tr><td><button class="row-button" data-action="managed-open" data-id="${esc(r.id)}">${esc(r.request.name)}</button><small class="mono">${esc(short(r.id))}</small></td><td data-label="Status">${managedBadge(r)}</td><td data-label="Base model">${esc(r.request.model)}<small>${esc(r.serving_from ? "Inference session" : managedMethods[r.request.recipe.method] || r.request.recipe.method)}</small></td><td data-label="Evaluation">${ev ? `${esc(ev.passed)} / ${esc(ev.total)} passed` : "—"}</td><td data-label="Created">${esc(date(r.created_at))}</td></tr>`;
   }).join("")}</tbody></table></div>`;
 }
 function managedCreateButton() {
@@ -132,6 +132,7 @@ async function refreshManagedRuns() {
   if (state.page === "training") render();
 }
 function managedRunMessage(r) {
+  if (r.serving_from && r.phase === "staging" && !r.stop_requested) return "Checking saved weights and data permissions.";
   if (r.stop_requested && managedActive(r)) return "Stop requested. Waiting for worker cleanup; compute holds remain until charges are confirmed.";
   if (["training", "candidate"].includes(r.phase) && r.progress.provider_status) {
     const detail = {allocating: "Waiting for GPU capacity.", loading_data: "Loading training data.",
@@ -154,11 +155,14 @@ function managedRunMessage(r) {
 function managedProgressHTML(r) {
   const p = r.progress, ev = p.evaluation, t = p.training;
   const isServing = r.phase === "serving" && !r.stop_requested;
+  const canServe = !r.serving_from && r.phase === "stopped" && ev?.gate_passed &&
+    p.artifact?.kind === "causal-lm" && state.managed.catalog?.available && state.managed.catalog.execution === "aws-sagemaker";
+  const session = canServe && state.managed.items.find(x => x.serving_from === r.id && managedActive(x));
   return `<div class="managed-status">${managedBadge(r)}<span class="hint">${esc(timestamp(r.updated_at))}</span></div><p>${esc(managedRunMessage(r))}</p>` +
     (p.reason ? `<p class="alert-box">${esc(p.reason)}</p>` : "") +
-    `<div class="managed-stages">${[["Training", t ? `${t.steps} steps` : Number.isInteger(p.training_metrics?.steps) ? `${p.training_metrics.steps} steps reported` : "Awaiting result", !!t], ["Weights", p.artifact ? "Verified export" : "Awaiting export", !!p.artifact], ["Evaluation", ev ? `${ev.passed} / ${ev.total} passed` : r.request.recipe.method === "reward" ? "Not a chat model" : "Awaiting result", !!ev?.gate_passed], ["Inference", isServing ? "Serving" : "Not serving", isServing]].map(([label, value, done]) => `<div class="${done ? "complete" : ""}"><small>${label}</small><strong>${esc(value)}</strong></div>`).join("")}</div>` +
-    `<div class="button-row">${isServing ? button("Try model", "managed-inference", `data-id="${r.id}"`, "primary") : ""}${p.artifact ? button("Model files", "managed-files", `data-id="${r.id}"`) : ""}${button("Activity", "managed-events", `data-id="${r.id}"`)}${managedActive(r) ? button(r.stop_requested ? "Stopping…" : "Stop run", "managed-stop", `data-id="${r.id}" ${r.stop_requested ? "disabled" : ""}`, "text-button") : ""}</div>` +
-    (ev ? `<section class="managed-evaluation"><h3>Evaluation</h3>${kv([["Score", `${(ev.score * 100).toFixed(1)}%`], ["Required", `${(ev.min_score * 100).toFixed(1)}%`], ["Metric", esc(labelStatus(ev.metric))], ["Cases / errors", `${esc(ev.total)} / ${esc(ev.errors)}`]])}</section>` : "") +
+    `<div class="managed-stages">${[["Training", r.serving_from ? "Reused" : t ? `${t.steps} steps` : Number.isInteger(p.training_metrics?.steps) ? `${p.training_metrics.steps} steps reported` : "Awaiting result", !!t || !!r.serving_from], ["Weights", p.artifact ? "Verified" : r.serving_from ? "Checking" : "Awaiting export", !!p.artifact], ["Evaluation", ev ? `${ev.passed} / ${ev.total} passed` : r.request.recipe.method === "reward" ? "Not a chat model" : "Awaiting result", !!ev?.gate_passed], ["Inference", isServing ? "Serving" : "Not serving", isServing]].map(([label, value, done]) => `<div class="${done ? "complete" : ""}"><small>${label}</small><strong>${esc(value)}</strong></div>`).join("")}</div>` +
+    `<div class="button-row">${session ? button("View session", "managed-open", `data-id="${esc(session.id)}"`, "primary") : canServe ? button("Serve again", "managed-serve", `data-id="${r.id}"`, "primary") : ""}${isServing ? button("Try model", "managed-inference", `data-id="${r.id}"`, "primary") : ""}${p.artifact ? button("Model files", "managed-files", `data-id="${r.id}"`) : ""}${button("Activity", "managed-events", `data-id="${r.id}"`)}${managedActive(r) ? button(r.stop_requested ? "Stopping…" : "Stop run", "managed-stop", `data-id="${r.id}" ${r.stop_requested ? "disabled" : ""}`, "text-button") : ""}</div>` +
+    (ev ? `<section class="managed-evaluation"><h3>Evaluation</h3>${kv([["Score", `${(ev.score * 100).toFixed(1)}%`], ["Required", `${(ev.min_score * 100).toFixed(1)}%`], ["Metric", esc(labelStatus(ev.metric))], ["Cases / errors", `${esc(ev.total)} / ${esc(ev.errors)}`], ...(ev.batch_size ? [["Evaluation batches", `${esc(ev.batches)} · up to ${esc(ev.batch_size)} cases each`], ["Evaluation time", `${(Number(ev.evaluation_elapsed_ms) / 1000).toFixed(2)} s`]] : [])])}</section>` : "") +
     (t ? `<p class="hint">${esc(t.steps)} optimizer steps · Loss ${Number(t.training_loss).toPrecision(4)}${t.learning_kind ? ` · ${esc(labelStatus(t.learning_kind))}` : ""}</p>` : "") +
     (isServing && p.lease_expires_at ? `<p class="hint">Serving ends ${esc(timestamp(p.lease_expires_at * 1000))}. Request allowance: ${esc(r.request.serving_requests)}.</p>` : "");
 }
@@ -171,11 +175,12 @@ async function inspectManagedRun(id) {
   if (epoch !== state.epoch || opening !== managedOpening || !connected()) return;
   upsertManagedRun(r);
   state.selected = {type: "managed-run", id: r.id, record: r};
-  showDetail(r.request.name, `${r.request.model} · ${managedMethods[r.request.recipe.method] || r.request.recipe.method}`,
+  showDetail(r.request.name, `${r.request.model} · ${r.serving_from ? "Inference session" : managedMethods[r.request.recipe.method] || r.request.recipe.method}`,
+    (r.serving_from ? button("View training run", "managed-open", `data-id="${esc(r.serving_from)}"`, "text-button") : "") +
     (r.learning_draft ? `<div class="managed-draft-link">${button("From draft: " + esc(r.learning_draft.name), "training-draft-open", `data-id="${esc(r.learning_draft.id)}"`, "text-button")}<span>Revision ${esc(r.learning_draft.revision)}</span></div>` : "") +
     `<div id="managed-run-progress">${managedProgressHTML(r)}</div><section id="managed-metrics" class="detail-section"></section><p id="managed-live-status" class="hint" role="status"></p><div id="managed-run-files"></div><div id="managed-run-events"></div><details class="detail-section"><summary>Compute and request details</summary><div id="managed-run-compute">${managedComputeHTML(r)}</div>${rawDetails(r.request, "Run configuration")}<p class="mono">${esc(r.id)}</p></details>`);
   syncManagedPolling();
-  await beginManagedMetrics(r);
+  if (!r.serving_from) await beginManagedMetrics(r);
 }
 function stopManagedPolling() {
   if (managedPoll) clearTimeout(managedPoll.timer);
@@ -211,7 +216,7 @@ async function pollManagedRuns(view) {
           $("#managed-run-compute").innerHTML = managedComputeHTML(run);
         }
       }
-      await refreshManagedMetrics(run);
+      if (!run.serving_from) await refreshManagedMetrics(run);
     } else {
       const next = await readManagedState();
       if (!managedViewCurrent(view)) return;
@@ -333,6 +338,7 @@ async function managedRunAction(action, b) {
     paintManagedList(); return;
   }
   if (action === "managed-metrics-download") return downloadManagedMetrics(b.dataset.id);
+  if (action === "managed-serve") return openSavedServing(b.dataset.id);
   if (action === "managed-open") return inspectManagedRun(b.dataset.id);
   if (action === "managed-recover") return recoverManagedRun();
   if (action === "managed-retry") {

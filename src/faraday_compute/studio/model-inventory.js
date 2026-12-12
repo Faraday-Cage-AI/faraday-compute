@@ -105,13 +105,16 @@ async function inspectOwnedModel(id) {
   const m = validateInventoryModel(await api(`/v1/trained-models/${encodeURIComponent(id)}`));
   if (epoch !== state.epoch || opening !== managedOpening || !connected()) return;
   state.selected = {type: "trained-model", id: m.id, record: m};
+  const canServe = m.access.allowed && m.phase === "stopped" && m.evaluation?.gate_passed &&
+    !m.serving_session && !m.serving_from && m.kind === "causal-lm" &&
+    state.managed.catalog?.available && state.managed.catalog.execution === "aws-sagemaker";
   showDetail(m.name, m.base_model,
     `<div class="managed-status">${modelEvaluation(m)}${badge(modelServingLabels[m.serving.state] || "Unavailable", m.serving.available ? "good" : "")}</div>` +
-    `<div class="button-row model-actions">${button("Model files", "managed-files", `data-id="${m.id}" ${m.access.allowed ? "" : "disabled"}`, "primary")}${m.serving.available ? button("Try model", "owned-inference", `data-id="${m.id}"`) : ""}${button("View run", "managed-open", `data-id="${m.id}"`)}</div>` +
+    `<div class="button-row model-actions">${m.serving_session ? button("View session", "managed-open", `data-id="${esc(m.serving_session)}"`) : canServe ? button("Serve again", "managed-serve", `data-id="${m.id}"`, "primary") : ""}${button("Model files", "managed-files", `data-id="${m.id}" ${m.access.allowed ? "" : "disabled"}`, canServe ? "" : "primary")}${m.serving.available ? button("Try model", "owned-inference", `data-id="${m.id}"`) : ""}${button("View run", "managed-open", `data-id="${m.id}"`)}</div>` +
     (!m.access.allowed ? `<p class="alert-box">${esc(m.access.detail)}</p>` : "") +
     kv([["Method", esc(managedMethods[m.method] || m.method)], ["Data", `${esc(m.source.name)} · ${esc(labelStatus(m.source.evidence_kind))}`],
       ["Training", m.training.steps ? `${esc(m.training.steps)} steps` : "Unrecorded"],
-      ["Serving lease", m.serving.expires_at ? esc(timestamp(m.serving.expires_at * 1000)) : "Not serving"]]) +
+      ["Serving lease", m.serving.available && m.serving.expires_at ? esc(timestamp(m.serving.expires_at * 1000)) : "Not serving"]]) +
     `<div id="managed-run-files"></div><details class="detail-section"><summary>Model identity</summary>${kv([["Run", `<code>${m.id}</code>`], ["Weights SHA-256", `<code>${esc(m.model_sha256)}</code>`], ["Manifest SHA-256", `<code>${esc(m.artifact_sha256)}</code>`]])}<p class="hint">Source approval checked ${esc(timestamp(m.checked_at))}. Model files are verified when opened.</p></details>`);
 }
 async function modelInventoryAction(action, b) {

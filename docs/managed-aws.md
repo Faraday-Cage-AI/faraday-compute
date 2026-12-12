@@ -12,6 +12,46 @@ The [12 December cloud proof](managed-cloud-proof-2026-12-12.md) records one rea
 managed SFT run through evaluated API/Studio inference and automatic shutdown,
 with remaining reliability and method qualifications identified separately.
 
+## Serve a saved model
+
+Open **Models**, choose a stopped model with a passing evaluation, then select
+**Serve again**. Set a time limit and request count. Review the compute hold and
+per-request reserve before starting. Startup and evaluation use the same time
+limit as inference. Only requests after evaluation count toward the request limit.
+The session stops when either limit is reached. **Stop run** ends it early.
+
+This creates an inference session with its own ID and a link to the training
+run. It skips training and reuses the encrypted SageMaker archive. The operator
+checks current source permissions, model registration, the archive's SHA-256
+checksum and the original held-out set. The endpoint remains private until
+the evaluation passes again. A missing archive fails the session before GPU
+allocation. Models lists each set of weights once and links to its active session.
+
+For API clients, use an authenticated HTTP session and the original training run
+ID. A quote checks available budget without reserving compute. Review the quote
+and persist the exact request before posting. The following example uses a
+preconfigured HTTP client with the workspace base URL and authentication.
+
+```python
+from uuid import uuid4
+
+path = f"/v1/managed-runs/{training_run_id}/serve"
+response = client.get(path, params={"serving_seconds": 900, "serving_requests": 5})
+response.raise_for_status()
+quote = response.json()
+print(quote["max_serving_usd"], quote["inference_reserve_per_request_usd"])
+body = {key: quote[key] for key in (
+    "serving_seconds", "serving_requests", "max_serving_usd", "quote_sha256"
+)}
+body["id"] = str(uuid4())
+```
+
+After approval, send `client.post(path, json=body)`. Poll
+`GET /v1/managed-runs/{id}` with the new ID. If the response was lost,
+replay the same body including the ID. A second session for the same model
+is blocked while the first is active. Once serving, use the model from
+`progress.endpoint.model` with `POST /v1/chat/completions`.
+
 ## What one run does
 
 1. Reserve training and serving allowances in the durable journal. Check source

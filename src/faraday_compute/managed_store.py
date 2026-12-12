@@ -15,7 +15,7 @@ from .store import Conflict, now
 TERMINAL = {"stopped", "failed", "evaluation_failed", "artifact_ready"}
 TRANSITIONS = {
     "queued": {"staging", "stopping", "failed"},
-    "staging": {"training", "stopping", "failed", "attention"},
+    "staging": {"training", "candidate", "stopping", "failed", "attention"},
     "training": {"verifying", "stopping", "failed", "attention"},
     "verifying": {"candidate", "artifact_ready", "stopping", "failed", "attention"},
     "candidate": {"evaluating", "stopping", "failed", "attention"},
@@ -164,14 +164,7 @@ class ManagedStore:
             items.append(run)
         return items, len(rows) > 100
 
-    def insert(self, db, request, profile, source, model, actor, *, learning_draft=None):
-        identifier = request.id.hex
-        config = request.model_dump(mode="json")
-        create_digest = sha(encode(config))
-        existing = self.existing(db, identifier, create_digest)
-        if existing:
-            return existing
-        profile_digest = self.profile(db, profile)
+    def check_capacity(self, db, profile, amount):
         active = db.execute(
             "SELECT phase FROM managed_runs WHERE tenant=? AND profile=?",
             (self.tenant, profile.name),
@@ -188,9 +181,22 @@ class ManagedStore:
                 (self.tenant, profile.name),
             )
         )
-        reserve = micro(request.max_training_usd + request.max_serving_usd)
-        if committed + reserve > micro(profile.max_reserved_usd):
+        if committed + micro(amount) > micro(profile.max_reserved_usd):
             raise Conflict("Compute budget has insufficient uncommitted funds")
+
+    def insert(
+        self, db, request, profile, source, model, actor, *, learning_draft=None, serving_from=None
+    ):
+        identifier = request.id.hex
+        config = request.model_dump(mode="json")
+        create_digest = serving_from["submission_sha256"] if serving_from else sha(encode(config))
+        existing = self.existing(db, identifier, create_digest)
+        if existing:
+            return existing
+        profile_digest = self.profile(db, profile)
+        amount = request.max_training_usd + request.max_serving_usd
+        self.check_capacity(db, profile, amount)
+        reserve = micro(amount)
         at = now()
         body = {
             "id": identifier,
@@ -209,6 +215,10 @@ class ManagedStore:
         }
         if learning_draft:
             body["learning_draft"] = learning_draft
+        if serving_from:
+            if request.max_training_usd or learning_draft:
+                raise Conflict("Saved models only reserve serving compute")
+            body["serving_from"] = serving_from
         body["digest"] = sha(encode(body))
         db.execute(
             "INSERT INTO managed_runs VALUES(?,?,?,?,?,?,?)",
@@ -228,6 +238,8 @@ class ManagedStore:
             ("training", request.max_training_usd),
             ("serving", request.max_serving_usd),
         ):
+            if serving_from and stage == "training":
+                continue
             db.execute(
                 "INSERT INTO managed_compute_holds VALUES(?,?,?,?,NULL,0)",
                 (identifier, stage, micro(amount), micro(amount)),
@@ -249,6 +261,9 @@ class ManagedStore:
         target = phase or body["phase"]
         if target != body["phase"] and target not in TRANSITIONS.get(body["phase"], set()):
             raise Conflict("Invalid managed run transition")
+        if body["phase"] == "staging" and target in {"candidate", "training"}:
+            if (target == "candidate") != ("serving_from" in body):
+                raise Conflict("Run does not authorize this compute stage")
         if body["stop_requested"] and target not in {
             body["phase"],
             "stopping",
