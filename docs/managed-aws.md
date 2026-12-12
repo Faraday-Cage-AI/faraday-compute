@@ -40,14 +40,24 @@ def checked(response):
     response.raise_for_status()
     return response.json()
 
+
 catalog = checked(client.get("/v1/managed-runs/catalog"))
 print(catalog["training_options"], catalog["compute_allowance"])
 dataset = checked(client.post("/v1/data/demo"))["dataset"]["id"]
-preview = checked(client.post("/v1/managed-runs/prepare", json={
-    "name": "inventory-v1", "dataset": dataset,
-    "method": "sft", "lora_rank": 16, "metric": "json_match",
-    "max_steps": 64, "serving_requests": 5,
-}))
+preview = checked(
+    client.post(
+        "/v1/managed-runs/prepare",
+        json={
+            "name": "inventory-v1",
+            "dataset": dataset,
+            "method": "sft",
+            "lora_rank": 16,
+            "metric": "json_match",
+            "max_steps": 64,
+            "serving_requests": 5,
+        },
+    )
+)
 print(preview["training_file"], preview["counts"])
 print(preview["compute_hold_usd"], preview["inference_hold_usd"])
 submission = preview["request"]
