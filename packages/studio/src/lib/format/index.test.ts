@@ -4,6 +4,7 @@ import {
     filtered,
     json,
     labelStatus,
+    locationLabel,
     short,
     statusTone,
     timestamp,
@@ -32,6 +33,21 @@ describe("short", () => {
         expect(short(undefined)).toBe("");
         expect(short(null)).toBe("");
         expect(short("")).toBe("");
+    });
+});
+
+describe("locationLabel", () => {
+    it("numbers list positions from one and spaces out names", () => {
+        expect(locationLabel(["body", "spec", 0, "max_steps"])).toBe(
+            "body → spec → 1 → max steps",
+        );
+        expect(locationLabel(["", null])).toBe("Unknown → Unknown");
+    });
+
+    it("names an empty or malformed location Configuration", () => {
+        expect(locationLabel([])).toBe("Configuration");
+        expect(locationLabel(undefined)).toBe("Configuration");
+        expect(locationLabel("body")).toBe("Configuration");
     });
 });
 

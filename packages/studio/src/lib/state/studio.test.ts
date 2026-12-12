@@ -1,0 +1,513 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Workspace } from "#lib/features/data/types.ts";
+import { managedPoll } from "#lib/features/training/managed.ts";
+import { traceWatchPoll } from "#lib/features/traces/live.ts";
+import {
+    createHarness,
+    deferred,
+    failure,
+    response,
+    type Harness,
+} from "#lib/test/studio-harness.ts";
+import { Studio } from "./studio.svelte.ts";
+
+afterEach(() => {
+    vi.unstubAllGlobals();
+});
+
+const run = () => 1000;
+
+function startPolls(h: Harness) {
+    const { polls } = h.studio;
+    polls.start(managedPoll, { scope: "page", delay: 2500, run });
+    polls.start(traceWatchPoll, { scope: "page", delay: 0, run });
+    polls.start("environment.report", { scope: "detail", delay: 1000, run });
+    polls.start("inference.recovery", { scope: "detail", delay: 1000, run });
+    polls.start("deployment.status", { scope: "page", delay: 1000, run });
+    polls.start("connection.heartbeat", {
+        scope: "connection",
+        delay: 1000,
+        run,
+    });
+}
+
+const pollKeys = [
+    managedPoll,
+    traceWatchPoll,
+    "environment.report",
+    "inference.recovery",
+    "deployment.status",
+    "connection.heartbeat",
+];
+
+describe("Studio", () => {
+    it("starts as an unconnected workspace that is checking the company session", () => {
+        const studio = new Studio({
+            timers: createHarness().studio.env.timers,
+        });
+        expect(studio.checkingSession).toBe(true);
+        expect(studio.connected).toBe(false);
+        expect(studio.page).toBe("overview");
+        expect(studio.dataTab).toBe("snapshots");
+        expect(studio.reviewTab).toBe("corrections");
+        expect(studio.traces).toEqual({ items: [], next_cursor: null });
+        expect(studio.inference.pending).toBe(false);
+        expect(studio.notice.visible).toBe(false);
+    });
+
+    it("start opens the workspace from the company session", async () => {
+        const h = createHarness();
+        await h.studio.start();
+        expect(h.calls[0].path).toBe("/v1/session");
+        expect(h.calls[0].options).toMatchObject({
+            headers: { "X-Requested-With": "XMLHttpRequest" },
+            credentials: "same-origin",
+            cache: "no-store",
+            redirect: "error",
+        });
+        expect(h.studio.workspace?.tenant).toBe("synthetic");
+        expect(h.studio.updated).toBeTypeOf("number");
+        expect(h.studio.schemas).toEqual({});
+        expect(h.calls.filter((c) => c.path === "/openapi.json")).toHaveLength(
+            1,
+        );
+        expect(h.sessionTimers()[0].delay).toBeGreaterThan(3590000);
+        expect(h.sessionTimers()[0].delay).toBeLessThanOrEqual(3600000);
+    });
+
+    it("rejects an unexpected session response without retrying", async () => {
+        const h = createHarness();
+        h.route = async () => response(200, { ...h.session, role: "viewer" });
+        await h.studio.connectCompanySession();
+        expect(h.studio.connectionIssue).toBe(
+            "Could not open your workspace. Retry the connection, or reload the page to check company sign-in. No work was submitted.",
+        );
+        expect(h.studio.session).toBeNull();
+        expect(h.readTimers()).toHaveLength(0);
+    });
+
+    it("caps the expiry timer and treats an expired session as ended", async () => {
+        const h = createHarness();
+        const far = { ...h.session, expires_at: 2 ** 40 };
+        h.route = async (path) =>
+            path === "/v1/session" ? response(200, far) : h.normal(path);
+        await h.studio.connectCompanySession();
+        expect(h.sessionTimers().map((t) => t.delay)).toEqual([2147483647]);
+
+        const g = createHarness();
+        g.route = async () =>
+            response(200, { ...g.session, expires_at: 1_000_000 });
+        await g.studio.connectCompanySession();
+        expect(g.studio.sessionIssue).toBe(
+            "Your company session ended. Sign in to return to your saved work.",
+        );
+        expect(g.reloads).toBe(0);
+        expect(g.calls).toHaveLength(1);
+    });
+
+    it("pageChanged stops page and detail work, resets the view and keeps connection polls", () => {
+        const h = createHarness();
+        const { studio } = h;
+        startPolls(h);
+        studio.selected = { type: "managed-run", id: "a" };
+        studio.filter = "query";
+        studio.openDetail({ key: "run:a", title: "Run", label: "SFT" });
+        Object.assign(studio.traceLive, {
+            history: true,
+            needsCheck: false,
+            phase: "retrying",
+            delay: 2000,
+        });
+        startPolls(h);
+        const generation = studio.viewGeneration;
+
+        studio.pageChanged("training");
+        expect(studio.page).toBe("training");
+        expect(studio.selected).toBeNull();
+        expect(studio.filter).toBe("");
+        expect(studio.detail).toBeNull();
+        expect(studio.viewGeneration).toBeGreaterThan(generation);
+        expect(studio.traceLive).toMatchObject({
+            history: false,
+            needsCheck: true,
+            phase: "idle",
+            delay: null,
+        });
+        expect(pollKeys.map((key) => studio.polls.has(key))).toEqual([
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+        ]);
+        expect(h.calls).toHaveLength(0);
+    });
+
+    it("pageChanged to developer tools refreshes traces while connected", async () => {
+        const h = createHarness();
+        const { studio } = h;
+        studio.pageChanged("developer");
+        expect(h.calls).toHaveLength(0);
+
+        studio.token = "t";
+        studio.pageChanged("developer");
+        expect(h.calls.map((c) => c.path).sort()).toEqual([
+            "/v1/inference/trace-delivery",
+            "/v1/trace-credentials",
+            "/v1/traces",
+            "/v1/traces/retention",
+        ]);
+        await vi.waitFor(() => expect(studio.traceLive.phase).toBe("current"));
+
+        h.route = async () => response(500, {});
+        studio.pageChanged("developer");
+        await vi.waitFor(() =>
+            expect(studio.notice).toEqual({
+                message: "Trace refresh failed. Try refreshing again.",
+                error: true,
+                visible: true,
+            }),
+        );
+    });
+
+    it("openDetail and closeDetail stop detail polls and bump the view generation", () => {
+        const h = createHarness();
+        const { studio } = h;
+        startPolls(h);
+        const before = studio.viewGeneration;
+        studio.openDetail({ key: "run:a", title: "Run", label: "SFT" });
+        expect(studio.detail).toEqual({
+            key: "run:a",
+            title: "Run",
+            label: "SFT",
+        });
+        expect(studio.viewGeneration).toBe(before + 1);
+        expect(pollKeys.map((key) => studio.polls.has(key))).toEqual([
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+        ]);
+
+        studio.polls.start(managedPoll, { scope: "detail", delay: 2500, run });
+        studio.polls.start("environment.report", {
+            scope: "detail",
+            delay: 1000,
+            run,
+        });
+        studio.closeDetail();
+        expect(studio.detail).toBeNull();
+        expect(studio.viewGeneration).toBe(before + 2);
+        expect(studio.polls.has(managedPoll)).toBe(false);
+        expect(studio.polls.has("environment.report")).toBe(false);
+        expect(studio.polls.has("deployment.status")).toBe(true);
+    });
+
+    it("disconnect stops every poll, aborts a stream, resets records and bumps the epoch", async () => {
+        const h = createHarness();
+        const { studio } = h;
+        await studio.start();
+        startPolls(h);
+        studio.selected = { type: "x" };
+        studio.managed.items = [{ id: "run" }];
+        studio.inference.messages = [{ role: "user" }];
+        studio.connectDialogOpen = true;
+        studio.openDetail({ key: "k", title: "t", label: "l" });
+        const epoch = studio.epoch;
+        const generation = studio.viewGeneration;
+        const managed = studio.managed;
+
+        studio.disconnect(false);
+        expect(h.controllerAborts).toBe(1);
+        expect(pollKeys.some((key) => studio.polls.has(key))).toBe(false);
+        expect(studio.epoch).toBe(epoch + 1);
+        expect(studio.viewGeneration).toBeGreaterThan(generation);
+        expect(studio.session).toBeNull();
+        expect(studio.workspace).toBeNull();
+        expect(studio.selected).toBeNull();
+        expect(studio.updated).toBeNull();
+        expect(studio.schemas).toEqual({});
+        expect(studio.managed).not.toBe(managed);
+        expect(studio.managed.items).toEqual([]);
+        expect(studio.inference.messages).toEqual([]);
+        expect(studio.inference.controller).toBeNull();
+        expect(studio.detail).toBeNull();
+        expect(studio.connectDialogOpen).toBe(false);
+        expect(studio.checkingSession).toBe(false);
+        expect(h.sessionTimers()).toHaveLength(0);
+        expect(studio.notice.visible).toBe(false);
+        expect(h.timers.size).toBe(0);
+
+        studio.token = "t";
+        studio.disconnect();
+        expect(studio.token).toBe("");
+        expect(studio.notice).toEqual({
+            message: "Disconnected. Token and loaded records cleared.",
+            error: false,
+            visible: true,
+        });
+    });
+
+    it("connectWithToken loads the workspace, closes the dialog and announces it", async () => {
+        const h = createHarness();
+        const { studio } = h;
+        studio.connectionIssue = "old";
+        studio.sessionIssue = "old";
+        studio.connectDialogOpen = true;
+        await studio.connectWithToken("synthetic-token");
+        expect(studio.token).toBe("synthetic-token");
+        expect(studio.session).toBeNull();
+        expect(studio.connectionIssue).toBe("");
+        expect(studio.sessionIssue).toBe("");
+        expect(studio.workspace?.tenant).toBe("synthetic");
+        expect(studio.connectDialogOpen).toBe(false);
+        expect(studio.notice.message).toBe("Connected.");
+        expect(
+            h.calls.every(
+                (c) =>
+                    c.options.headers.Authorization ===
+                    "Bearer synthetic-token",
+            ),
+        ).toBe(true);
+    });
+
+    it("connectWithToken clears a rejected token and rethrows", async () => {
+        const h = createHarness();
+        const { studio } = h;
+        await studio.start();
+        studio.connectDialogOpen = true;
+        const epoch = studio.epoch;
+        h.route = async () => response(401, {});
+        studio.session = null;
+        const error = await failure(studio.connectWithToken("wrong"));
+        expect(error.message).toBe(
+            "Token not accepted. Check the token for this instance.",
+        );
+        expect(studio.token).toBe("");
+        expect(studio.epoch).toBe(epoch + 1);
+        expect(studio.connectDialogOpen).toBe(true);
+        expect(h.sessionTimers()).toHaveLength(0);
+    });
+
+    it("requireConnection guides each unconnected state", async () => {
+        const h = createHarness();
+        const { studio } = h;
+        expect(studio.requireConnection()).toBe(false);
+        expect(studio.notice.message).toBe(
+            "Opening your workspace. Only saved state is being checked.",
+        );
+        expect(h.calls).toHaveLength(0);
+
+        studio.checkingSession = false;
+        studio.connectionIssue = "Workspace temporarily unavailable.";
+        expect(studio.requireConnection()).toBe(false);
+        expect(h.calls.map((c) => c.path)).toEqual(["/v1/session"]);
+        await vi.waitFor(() => expect(studio.checkingSession).toBe(false));
+        expect(studio.workspace?.tenant).toBe("synthetic");
+        expect(studio.requireConnection()).toBe(true);
+
+        studio.disconnect(false);
+        studio.sessionIssue = "Your company session ended.";
+        expect(studio.requireConnection()).toBe(false);
+        expect(h.reloads).toBe(1);
+
+        studio.sessionIssue = "";
+        expect(studio.requireConnection()).toBe(false);
+        expect(studio.connectDialogOpen).toBe(true);
+    });
+
+    it("gateAction connects, retries or reloads", async () => {
+        const h = createHarness();
+        const { studio } = h;
+        studio.checkingSession = false;
+        await studio.gateAction("connect");
+        expect(studio.connectDialogOpen).toBe(true);
+        await studio.gateAction("connection-reload");
+        expect(h.reloads).toBe(1);
+        await studio.gateAction("connection-retry");
+        expect(studio.workspace?.tenant).toBe("synthetic");
+    });
+
+    it("refreshWorkspace announces success or the failure", async () => {
+        const h = createHarness();
+        const { studio } = h;
+        studio.checkingSession = false;
+        studio.token = "t";
+        await studio.refreshWorkspace();
+        expect(studio.notice).toMatchObject({
+            message: "Workspace refreshed.",
+            error: false,
+        });
+        h.route = async (path) =>
+            path === "/v1/plans"
+                ? response(400, { detail: "Bad plans" })
+                : h.normal(path);
+        await studio.refreshWorkspace();
+        expect(studio.notice).toMatchObject({
+            message: "Bad plans",
+            error: true,
+        });
+    });
+
+    it("signOut clears the workspace silently, then leaves through Access logout", async () => {
+        const h = createHarness();
+        const { studio } = h;
+        await studio.start();
+        studio.signOut();
+        expect(studio.session).toBeNull();
+        expect(studio.workspace).toBeNull();
+        expect(studio.notice.visible).toBe(false);
+        expect(h.assigned).toEqual(["/cdn-cgi/access/logout"]);
+    });
+
+    it("notices hide after 6.5 seconds, or 12 seconds for errors", async () => {
+        const h = createHarness();
+        const { studio } = h;
+        studio.notify("Saved.");
+        expect(studio.notice).toEqual({
+            message: "Saved.",
+            error: false,
+            visible: true,
+        });
+        expect([...h.timers.values()].map((t) => t.delay)).toEqual([6500]);
+        studio.notify("Failed.", true);
+        expect([...h.timers.values()].map((t) => t.delay)).toEqual([12000]);
+        expect(studio.notice.visible).toBe(true);
+        expect(await h.tick()).toBe(12000);
+        expect(studio.notice).toEqual({
+            message: "Failed.",
+            error: true,
+            visible: false,
+        });
+    });
+
+    it("trackForm counts open forms once per form and bumps the view generation", () => {
+        const { studio } = createHarness();
+        const before = studio.viewGeneration;
+        const first = studio.trackForm();
+        const second = studio.trackForm();
+        expect(studio.openForms).toBe(2);
+        expect(studio.viewGeneration).toBe(before + 2);
+        first();
+        first();
+        expect(studio.openForms).toBe(1);
+        second();
+        expect(studio.openForms).toBe(0);
+    });
+
+    it("refresh reads the OpenAPI schema only until it is loaded", async () => {
+        const h = createHarness();
+        const { studio } = h;
+        studio.token = "t";
+        h.route = async (path) =>
+            path === "/openapi.json"
+                ? response(200, {
+                      components: { schemas: { Plan: {} } },
+                      paths: { "/v1/plans": {} },
+                  })
+                : h.normal(path);
+        await studio.refresh();
+        expect(studio.schemas).toEqual({ Plan: {} });
+        expect(studio.apiPaths).toEqual({ "/v1/plans": {} });
+        expect(h.calls).toHaveLength(24);
+        await studio.refresh();
+        expect(h.calls.filter((c) => c.path === "/openapi.json")).toHaveLength(
+            1,
+        );
+        expect(studio.managed.error).toBe(
+            "Training runs could not be loaded. Showing the last saved state.",
+        );
+    });
+
+    it("refresh keeps going without the environment worker and loads models on the models page", async () => {
+        const h = createHarness();
+        const { studio } = h;
+        studio.token = "t";
+        studio.page = "models";
+        h.route = async (path) =>
+            path === "/v1/environments/worker"
+                ? response(500, {})
+                : path.startsWith("/v1/trained-models")
+                  ? response(200, {
+                        items: [],
+                        errors: [],
+                        query: "",
+                        next_cursor: null,
+                        checked_at: 1,
+                    })
+                  : h.normal(path);
+        await studio.refresh();
+        expect(studio.environmentWorker).toBeNull();
+        expect(studio.modelInventory).toMatchObject({
+            loaded: true,
+            loading: false,
+            checked_at: 1,
+        });
+        expect(h.calls.at(-1)?.path).toBe("/v1/trained-models?limit=50&query=");
+    });
+
+    it("a failed refresh records the usage error and the retention it read", async () => {
+        const h = createHarness();
+        const { studio } = h;
+        studio.token = "t";
+        studio.workspace = { tenant: "kept", errors: [] } as Workspace;
+        h.route = async (path) =>
+            path === "/v1/learning/reports"
+                ? response(503, {})
+                : path === "/v1/traces/retention"
+                  ? response(200, {
+                        state: "healthy",
+                        inbox: 1,
+                        last_cleanup: null,
+                    })
+                  : h.normal(path);
+        const error = await failure(studio.refresh());
+        expect(error.retryableRead).toBe(true);
+        expect(studio.inference.usageError).toBe(
+            "Usage could not be updated. Refresh usage before sending another request.",
+        );
+        expect(studio.traceRetention).toEqual({
+            state: "healthy",
+            inbox: 1,
+            last_cleanup: null,
+        });
+        expect(studio.workspace?.tenant).toBe("kept");
+    });
+
+    it("a refresh rejects an invalid trace page as a retryable read", async () => {
+        const h = createHarness();
+        const { studio } = h;
+        studio.token = "t";
+        h.route = async (path) =>
+            path === "/v1/traces"
+                ? response(200, {
+                      items: [{ id: 1 }],
+                      errors: [],
+                      next_cursor: null,
+                  })
+                : h.normal(path);
+        const error = await failure(studio.refresh());
+        expect(error.retryableRead).toBe(true);
+        expect(error.message).toBe(
+            "Could not reach this instance. Check the connection and try again.",
+        );
+    });
+
+    it("a reply after disconnect leaves the cleared state alone", async () => {
+        const h = createHarness();
+        const { studio } = h;
+        studio.token = "t";
+        const workspace = deferred<Response>();
+        h.route = (path) =>
+            path === "/v1/data/workspace" ? workspace.wait() : h.normal(path);
+        const refreshing = studio.refresh();
+        studio.disconnect(false);
+        workspace.resolve(h.normal("/v1/data/workspace"));
+        await failure(refreshing);
+        expect(studio.workspace).toBeNull();
+        expect(studio.updated).toBeNull();
+    });
+});

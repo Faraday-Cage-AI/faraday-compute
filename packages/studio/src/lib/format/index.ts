@@ -15,6 +15,16 @@ export function labelStatus(status: unknown): string {
     return String(status || "Unknown").replaceAll("_", " ");
 }
 
+/** A readable validation location, such as "body → spec → 1 → max steps". */
+export function locationLabel(location: unknown): string {
+    return Array.isArray(location) && location.length
+        ? location
+              .map((part) =>
+                  typeof part === "number" ? part + 1 : labelStatus(part),
+              )
+              .join(" → ")
+        : "Configuration";
+}
 const good = ["approved", "ready", "active", "passed", "Connected"];
 const bad = ["failed", "rejected", "delete_failed", "blocked"];
 const warn = ["pending", "applying", "submitted", "deleting"];

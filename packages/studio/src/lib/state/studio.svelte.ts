@@ -1,0 +1,445 @@
+import { defaultFetch } from "#lib/api/fetch.ts";
+import { api, type ApiOptions } from "#lib/api/request.ts";
+import type { Workspace } from "#lib/features/data/types.ts";
+import type { ClusterProfile } from "#lib/features/deployment/types.ts";
+import type { OpenApiDocument } from "#lib/features/developer/types.ts";
+import type {
+    EnvironmentReport,
+    EnvironmentWorker,
+    Environments,
+} from "#lib/features/environments/types.ts";
+import type {
+    Capability,
+    DecisionPolicy,
+    EvaluationReport,
+    LoadTest,
+    Scorecard,
+} from "#lib/features/evaluations/types.ts";
+import type {
+    InferenceAliases,
+    InferenceEndpoint,
+    InferenceRequestRecord,
+} from "#lib/features/inference/types.ts";
+import { refreshModelInventory } from "#lib/features/models/inventory.ts";
+import type { Correction } from "#lib/features/reviews/types.ts";
+import {
+    refreshTraceData,
+    traceRetentionRequest,
+} from "#lib/features/traces/data.ts";
+import {
+    applyTraceRead,
+    beginTraceRead,
+    currentTraceRead,
+    stopTraceWatch,
+    tracePageChanged,
+} from "#lib/features/traces/live.ts";
+import {
+    readManagedState,
+    stopManagedPolling,
+} from "#lib/features/training/managed.ts";
+import { readTrainingRecords } from "#lib/features/training/records.ts";
+import type { Plan, TrainingDrafts } from "#lib/features/training/types.ts";
+import { globalTimers, PollRegistry } from "#lib/polling/registry.ts";
+import { CompanySessionMachine } from "#lib/session/company.ts";
+import type { GateActionName } from "#lib/session/gate.ts";
+import type { CompanySession } from "#lib/session/types.ts";
+import { freshRecords } from "./records.ts";
+import type { Detail, Notice, PageId, StudioEnvironment } from "./types.ts";
+
+function browserEnvironment(): StudioEnvironment {
+    return {
+        fetch: defaultFetch,
+        reload: () => location.reload(),
+        assign: (url) => location.assign(url),
+        online: () =>
+            typeof navigator === "undefined" || navigator.onLine !== false,
+        timers: globalTimers,
+    };
+}
+
+const errorMessage = (error: unknown) =>
+    error instanceof Error ? error.message : String(error);
+
+/**
+ * Studio's connection, company session and loaded records. Pages read these fields and
+ * call these methods; the token stays in memory only.
+ */
+export class Studio {
+    readonly env: StudioEnvironment;
+    readonly polls: PollRegistry;
+    readonly #company: CompanySessionMachine;
+    readonly #initial = freshRecords();
+    #viewGeneration = 0;
+    #noticeTimer: unknown;
+
+    token = $state("");
+    session = $state<CompanySession | null>(null);
+    checkingSession = $state(true);
+    reopeningSession = $state(false);
+    sessionIssue = $state("");
+    connectionIssue = $state("");
+    /** Increments whenever the connection changes, so older responses are discarded. */
+    epoch = $state(0);
+    page = $state<PageId>("overview");
+    workspace = $state(this.#initial.workspace);
+    plans = $state(this.#initial.plans);
+    trainingDrafts = $state(this.#initial.trainingDrafts);
+    managed = $state(this.#initial.managed);
+    trainingRecords = $state(this.#initial.trainingRecords);
+    modelInventory = $state(this.#initial.modelInventory);
+    corrections = $state(this.#initial.corrections);
+    capabilities = $state(this.#initial.capabilities);
+    reports = $state(this.#initial.reports);
+    loadTests = $state(this.#initial.loadTests);
+    policies = $state(this.#initial.policies);
+    scorecards = $state(this.#initial.scorecards);
+    profiles = $state(this.#initial.profiles);
+    endpoints = $state(this.#initial.endpoints);
+    inferenceRequests = $state(this.#initial.inferenceRequests);
+    inferenceAliases = $state(this.#initial.inferenceAliases);
+    environments = $state(this.#initial.environments);
+    environmentReports = $state(this.#initial.environmentReports);
+    environmentWorker = $state(this.#initial.environmentWorker);
+    environmentPreview = $state(this.#initial.environmentPreview);
+    traces = $state(this.#initial.traces);
+    traceDelivery = $state(this.#initial.traceDelivery);
+    traceRetention = $state(this.#initial.traceRetention);
+    traceLive = $state(this.#initial.traceLive);
+    traceEnvironmentPreview = $state(this.#initial.traceEnvironmentPreview);
+    traceCredentials = $state(this.#initial.traceCredentials);
+    inference = $state(this.#initial.inference);
+    providerConfiguration = $state(this.#initial.providerConfiguration);
+    providerDraft = $state(this.#initial.providerDraft);
+    schemas = $state(this.#initial.schemas);
+    apiPaths = $state(this.#initial.apiPaths);
+    apiExample = $state(this.#initial.apiExample);
+    selected = $state(this.#initial.selected);
+    consoleLists = $state(this.#initial.consoleLists);
+    dataTab = $state("snapshots");
+    reviewTab = $state("corrections");
+    filter = $state(this.#initial.filter);
+    updated = $state(this.#initial.updated);
+    connectDialogOpen = $state(false);
+    detail = $state<Detail | null>(null);
+    /** Requests other than GET and HEAD that have not settled. */
+    writes = $state(0);
+    /** Forms open in a dialog, registered with `trackForm`. */
+    openForms = $state(0);
+    notice = $state<Notice>({ message: "", error: false, visible: false });
+
+    constructor(env: Partial<StudioEnvironment> = {}) {
+        this.env = { ...browserEnvironment(), ...env };
+        this.polls = new PollRegistry({ timers: this.env.timers });
+        this.#company = new CompanySessionMachine(this, this.env);
+    }
+
+    get connected(): boolean {
+        return Boolean(this.token || this.session);
+    }
+
+    /** Changes whenever a page, detail view or form opens, or the connection ends. */
+    get viewGeneration(): number {
+        return this.#viewGeneration;
+    }
+
+    /** Invalidates views opened earlier and returns the new generation. */
+    nextViewGeneration(): number {
+        return ++this.#viewGeneration;
+    }
+
+    api<T = unknown>(path: string, options?: ApiOptions): Promise<T> {
+        return api<T>(this, path, options);
+    }
+
+    post<T = unknown>(path: string, body?: unknown): Promise<T> {
+        return this.api<T>(path, {
+            method: "POST",
+            body: body === undefined ? undefined : JSON.stringify(body),
+        });
+    }
+
+    notify(message: string, error = false): void {
+        const timers = this.env.timers;
+        timers.clearTimeout(this.#noticeTimer);
+        this.notice = { message, error, visible: true };
+        this.#noticeTimer = timers.setTimeout(
+            () => {
+                this.notice.visible = false;
+            },
+            error ? 12000 : 6500,
+        );
+    }
+
+    start(): Promise<void> {
+        return this.connectCompanySession();
+    }
+
+    connectCompanySession(): Promise<void> {
+        return this.#company.connect();
+    }
+
+    expireSession(message?: string, recover = false): void {
+        this.#company.expire(message, recover);
+    }
+
+    canReopenCompanySession(): boolean {
+        return this.#company.canReopen();
+    }
+
+    disconnect(announce = true): void {
+        this.nextViewGeneration();
+        stopManagedPolling(this);
+        this.inference.controller?.abort();
+        stopTraceWatch(this);
+        this.#company.stop();
+        this.polls.stopAll();
+        this.#company.clearSessionTimer();
+        this.epoch++;
+        this.token = "";
+        this.session = null;
+        this.reopeningSession = false;
+        this.sessionIssue = "";
+        this.connectionIssue = "";
+        Object.assign(this, freshRecords());
+        this.detail = null;
+        this.connectDialogOpen = false;
+        if (announce)
+            this.notify("Disconnected. Token and loaded records cleared.");
+    }
+
+    /** Connects with an instance token. A rejected token is cleared and the error rethrown. */
+    async connectWithToken(token: string): Promise<void> {
+        this.#company.stop();
+        this.#company.clearSessionTimer();
+        this.epoch++;
+        this.session = null;
+        this.connectionIssue = "";
+        this.sessionIssue = "";
+        this.token = token;
+        try {
+            await this.refresh();
+            this.connectDialogOpen = false;
+            this.notify("Connected.");
+        } catch (error) {
+            this.token = "";
+            throw error;
+        }
+    }
+
+    async refreshWorkspace(): Promise<void> {
+        if (!this.requireConnection()) return;
+        try {
+            await this.refresh();
+            this.notify("Workspace refreshed.");
+        } catch (error) {
+            this.notify(errorMessage(error), true);
+        }
+    }
+
+    signOut(): void {
+        this.disconnect(false);
+        this.env.assign("/cdn-cgi/access/logout");
+    }
+
+    /** True when connected. Otherwise starts the next step towards a connection. */
+    requireConnection(): boolean {
+        if (this.checkingSession) {
+            this.notify(
+                "Opening your workspace. Only saved state is being checked.",
+            );
+            return false;
+        }
+        if (this.connectionIssue && !this.workspace) {
+            void this.connectCompanySession();
+            return false;
+        }
+        if (this.connected) return true;
+        if (this.sessionIssue) {
+            this.env.reload();
+            return false;
+        }
+        this.connectDialogOpen = true;
+        return false;
+    }
+
+    async gateAction(action: GateActionName): Promise<void> {
+        if (action === "connect") this.requireConnection();
+        else if (action === "connection-retry")
+            await this.connectCompanySession();
+        else if (action === "connection-reload") this.env.reload();
+    }
+
+    pageChanged(page: PageId): void {
+        this.nextViewGeneration();
+        stopManagedPolling(this);
+        this.closeDetail();
+        tracePageChanged(this);
+        this.polls.stopScope("page");
+        this.page = page;
+        this.selected = null;
+        this.filter = "";
+        if (page === "developer" && this.connected)
+            refreshTraceData(this).catch(() =>
+                this.notify(
+                    "Trace refresh failed. Try refreshing again.",
+                    true,
+                ),
+            );
+    }
+
+    openDetail(detail: Detail): void {
+        this.nextViewGeneration();
+        stopManagedPolling(this);
+        this.polls.stopScope("detail");
+        // The trace inbox does not update behind an open dialog.
+        stopTraceWatch(this);
+        this.detail = detail;
+    }
+
+    closeDetail(): void {
+        this.nextViewGeneration();
+        stopManagedPolling(this);
+        this.polls.stopScope("detail");
+        this.detail = null;
+    }
+
+    /** Registers an open form, which blocks a sign-in reload. Call the result when it closes. */
+    trackForm(): () => void {
+        this.openForms++;
+        this.nextViewGeneration();
+        let open = true;
+        return () => {
+            if (!open) return;
+            open = false;
+            this.openForms--;
+        };
+    }
+
+    /** Reads every workspace record. Rejects if any required read fails. */
+    async refresh(): Promise<void> {
+        const epoch = this.epoch;
+        const inference = this.inference;
+        const inferenceVersion = (inference.readVersion =
+            (inference.readVersion || 0) + 1);
+        stopTraceWatch(this);
+        const traceRead = beginTraceRead(this);
+        const retention = traceRetentionRequest(this);
+        const [
+            workspace,
+            plans,
+            trainingDrafts,
+            managed,
+            trainingRecords,
+            corrections,
+            capabilities,
+            reports,
+            loadTests,
+            policies,
+            scorecards,
+            profiles,
+            endpoints,
+            inferenceRequests,
+            inferenceAliases,
+            environments,
+            environmentReports,
+            environmentWorker,
+            traces,
+            traceDelivery,
+            traceRetention,
+            traceCredentials,
+            schema,
+        ] = await Promise.all([
+            this.api<Workspace>("/v1/data/workspace"),
+            this.api<Plan[]>("/v1/plans"),
+            this.api<TrainingDrafts>("/v1/training-drafts"),
+            readManagedState(this).catch(() => ({
+                error: "Training runs could not be loaded. Showing the last saved state.",
+            })),
+            readTrainingRecords(this),
+            this.api<Correction[]>("/v1/learning/corrections"),
+            this.api<Capability[]>("/v1/learning/capabilities"),
+            this.api<EvaluationReport[]>("/v1/learning/reports"),
+            this.api<LoadTest[]>("/v1/learning/load-tests"),
+            this.api<DecisionPolicy[]>("/v1/decisions/policies"),
+            this.api<Scorecard[]>("/v1/decisions/scorecards"),
+            this.api<ClusterProfile[]>("/v1/cluster/profiles"),
+            this.api<InferenceEndpoint[]>("/v1/inference/endpoints"),
+            this.api<InferenceRequestRecord[]>("/v1/inference/requests"),
+            this.api<InferenceAliases>("/v1/inference/aliases"),
+            this.api<Environments>("/v1/environments"),
+            this.api<EnvironmentReport[]>("/v1/environments/reports"),
+            this.api<EnvironmentWorker>("/v1/environments/worker").catch(
+                () => null,
+            ),
+            this.api("/v1/traces"),
+            this.api("/v1/inference/trace-delivery"),
+            retention,
+            this.api("/v1/trace-credentials"),
+            Object.keys(this.schemas).length
+                ? Promise.resolve(null)
+                : this.api<OpenApiDocument>("/openapi.json"),
+        ]).catch(async (error: unknown) => {
+            const health = await retention;
+            if (epoch === this.epoch) {
+                if (
+                    this.inference === inference &&
+                    inference.readVersion === inferenceVersion
+                ) {
+                    inference.usagePending = false;
+                    inference.usageError =
+                        "Usage could not be updated. Refresh usage before sending another request.";
+                }
+                if (currentTraceRead(this, traceRead))
+                    this.traceRetention = health;
+            }
+            throw error;
+        });
+        if (epoch !== this.epoch) return;
+        Object.assign(this.managed, managed);
+        applyTraceRead(this, traceRead, {
+            traces,
+            traceDelivery,
+            traceRetention,
+            traceCredentials,
+        });
+        Object.assign(this, {
+            workspace,
+            plans,
+            trainingDrafts,
+            trainingRecords,
+            corrections,
+            capabilities,
+            reports,
+            loadTests,
+            policies,
+            scorecards,
+            profiles,
+            environments,
+            environmentReports,
+            environmentWorker,
+            updated: Date.now(),
+        });
+        // A slower workspace refresh must not replace post-request accounting with
+        // the older allowance it read before a newer inference request completed.
+        if (
+            this.inference === inference &&
+            inference.readVersion === inferenceVersion
+        ) {
+            Object.assign(this, {
+                endpoints,
+                inferenceRequests,
+                inferenceAliases,
+            });
+            inference.usagePending = false;
+            inference.usageError = "";
+        }
+        if (schema) {
+            this.schemas = schema.components.schemas;
+            this.apiPaths = schema.paths;
+        }
+        if (this.page === "models" && !this.modelInventory.loading)
+            await refreshModelInventory(this);
+    }
+}
+
+export const studio = new Studio();

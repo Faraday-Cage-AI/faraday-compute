@@ -1,4 +1,4 @@
-import { labelStatus } from "#lib/format/index.ts";
+import { locationLabel } from "#lib/format/index.ts";
 import type { FieldSpec } from "./fields.ts";
 
 /** Forms whose validation locations map to field names in their own way. */
@@ -49,11 +49,7 @@ export function issueLabel(
     }
     title = title?.trim();
     if (title) return [group, title].filter(Boolean).join(" · ");
-    return loc.length
-        ? loc
-              .map((x) => (typeof x === "number" ? x + 1 : labelStatus(x)))
-              .join(" → ")
-        : "Configuration";
+    return locationLabel(loc);
 }
 
 /** One "<label>: <message>" line per issue. */
