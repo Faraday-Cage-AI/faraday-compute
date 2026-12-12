@@ -87,7 +87,7 @@ committed. Regenerate them from `origin/main` with synthetic data (`POST /v1/dat
 | C10 | Authentication and network failures show a focused recovery screen, not empty counters or dead controls | pending | |
 | C11 | Network/5xx failures while opening retry only the session and workspace reads, after 2, 5, 15 and 30 seconds | pending | |
 | C12 | A verified session keeps its expiry timer while the workspace is unavailable | pending | |
-| C13 | Repeated failure offers "Retry connection" and "Reload page", with no token prompt | pending | |
+| C13 | Repeated failure offers "Retry connection" and "Check company sign-in" (reloads the page), with no token prompt. The label follows the old code; `docs/studio.md` still says "Reload page" and is updated in step 6 | pending | |
 | C14 | Invalid/expired identity stops retries and clears loaded data | pending | |
 | C15 | A changed account or tenant during recovery requires reopening | pending | |
 | C16 | Disconnect and sign-out cancel pending recovery; responses from an older connection cannot reopen the workspace | pending | |

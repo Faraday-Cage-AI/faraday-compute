@@ -2,9 +2,13 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 import { playwright } from "@vitest/browser-playwright";
 import { fileURLToPath } from "node:url";
+import { defaultClientConditions } from "vite";
 import { defineConfig } from "vitest/config";
 
 const local = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+const clientConditions = [...defaultClientConditions];
+const runes = ({ filename }: { filename: string }) =>
+    filename.split(/[/\\]/).includes("node_modules") ? undefined : true;
 
 // Component tests compile Svelte without Kit's development server, so the $app modules
 // components use are replaced by the test doubles in src/lib/test.
@@ -14,15 +18,7 @@ export default defineConfig({
             {
                 plugins: [
                     tailwindcss(),
-                    svelte({
-                        configFile: false,
-                        compilerOptions: {
-                            runes: ({ filename }) =>
-                                filename.split(/[/\\]/).includes("node_modules")
-                                    ? undefined
-                                    : true,
-                        },
-                    }),
+                    svelte({ configFile: false, compilerOptions: { runes } }),
                 ],
                 resolve: {
                     alias: {
@@ -59,6 +55,18 @@ export default defineConfig({
                 },
             },
             {
+                // Studio only runs in the browser (ssr = false), so .svelte.ts modules are
+                // compiled for Svelte's client runtime here too. A server build would turn
+                // $state into plain fields and hide how the app's proxies behave.
+                plugins: [
+                    svelte({
+                        configFile: false,
+                        compilerOptions: { runes },
+                        dynamicCompileOptions: () => ({ generate: "client" }),
+                    }),
+                ],
+                resolve: { conditions: clientConditions },
+                ssr: { resolve: { conditions: clientConditions } },
                 test: {
                     name: "server",
                     expect: { requireAssertions: true },
