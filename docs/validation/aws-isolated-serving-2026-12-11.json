@@ -1,0 +1,399 @@
+{
+  "verified_at": "2026-12-12T06:00:08.506247+00:00",
+  "scope": "Two real model completions through the deployed Faraday API and Studio, using an existing two-step LoRA checkpoint on an isolated AWS GPU worker. Manual bounded provisioning, not the managed training controller.",
+  "customer_data_used": false,
+  "source": {
+    "worker_commit": "d5b194eef1fc73734d250373d6ece5ba8e8fb7b1",
+    "merged_commit": "2bf527ce9064f535fb202c8169ca215f31b21bd0",
+    "fix_prs": [
+      98,
+      99
+    ],
+    "operator_revision": "v71",
+    "worker_image_digest": "sha256:29e93f79dbad99a210a4cc631685a6ab1b1516a7dee67d1d36fa72c98b1275e1",
+    "base_image_digest": "sha256:dae217b5ca27590b82ef7dfdc268758eb52a91565b1cdf1f68fec656d7e53649",
+    "dependency_lock_unchanged": true,
+    "image_publication": "Existing qualified runtime layers plus reviewed source/config layer; ECR digest verified and this exact image executed on AWS"
+  },
+  "model": {
+    "base": "Qwen/Qwen3-0.6B",
+    "training_method": "LoRA SFT",
+    "training_steps": 2,
+    "new_training_in_this_run": false,
+    "artifact_sha256": "639ac5315d9a65eeaa2ceb58d078930ab630107bc27db1745838d1d8615c522d",
+    "quality_qualified": false,
+    "promoted": false,
+    "training_record_imported_in_this_run": false,
+    "inference_revision_and_history_recorded": true
+  },
+  "compute": {
+    "service": "Amazon SageMaker real-time endpoint",
+    "region": "us-east-1",
+    "instance_type": "ml.g6.xlarge",
+    "gpu": "NVIDIA L4",
+    "instance_count": 1,
+    "capacity_blocks_used": false,
+    "ordered_pools": [
+      "ml.g6.xlarge",
+      "ml.g6.2xlarge",
+      "ml.g5.xlarge",
+      "ml.g5.2xlarge"
+    ],
+    "selected_pool_fallback_exercised": false
+  },
+  "isolation": {
+    "sagemaker_network_isolation": true,
+    "policy_version": "linux-x86_64-v2",
+    "policy_source_sha256": "d77353073f573a890e64e85d45d45e6375f768dc0bcb734ab034a44928574866",
+    "uid": 10000,
+    "effective_capabilities": 0,
+    "seccomp_installed_before_model_import": true,
+    "outbound_connect_denied": true,
+    "credentials_in_worker": false,
+    "private_artifact_hash_verified": true,
+    "gateway_identity": "EKS Pod Identity",
+    "personal_profile_for_inference": false,
+    "private_link_used": false,
+    "cuda_diagnostic": {
+      "original_policy_cuda_initialization_failed": true,
+      "corrected_policy_cuda_available": true,
+      "tensor_result": 5,
+      "connect_still_denied": true
+    }
+  },
+  "startup": {
+    "submitted_at": "2026-12-12T05:43:04.795251+00:00",
+    "aws_in_service_at": "2026-12-12T05:48:56.445000+00:00",
+    "submit_to_in_service_seconds": 351.65,
+    "submit_to_first_worker_log_seconds": 315.081,
+    "first_worker_log_to_loaded_gpu_seconds": 7.761,
+    "queue_and_image_download_separately_measured": false
+  },
+  "requests": [
+    {
+      "id": "13238b32-2346-4d28-9c33-3182a6a9348f",
+      "status": "completed",
+      "started_at": "2026-12-12T05:51:26.816104+00:00",
+      "finished_at": "2026-12-12T05:51:28.547316+00:00",
+      "elapsed_ms": 1721.639,
+      "usage": {
+        "prompt_tokens": 26,
+        "completion_tokens": 12,
+        "total_tokens": 38
+      },
+      "finish_reason": "stop",
+      "failure_code": null,
+      "provider_request_id": "62b9fda5-3e73-47b9-8f01-c252a721f710",
+      "estimated_token_cost_usd": null,
+      "durable_history_verified": true,
+      "held_usd": "0.250000",
+      "entry_point": "deployed Faraday HTTP API",
+      "prompt": "What is 2 + 3? Reply with only the number. /no_think",
+      "output": "<think>\n\n</think>\n\n2 + 3 = 5",
+      "expected": "5",
+      "strict_answer_match": false,
+      "http_round_trip_seconds": 1.8228
+    },
+    {
+      "id": "cf486038-5d98-4468-9c2c-ce2ea106544e",
+      "status": "failed",
+      "started_at": "2026-12-12T05:51:28.582453+00:00",
+      "finished_at": "2026-12-12T05:51:29.195388+00:00",
+      "elapsed_ms": 601.403,
+      "usage": null,
+      "finish_reason": null,
+      "failure_code": "aws_denied",
+      "provider_request_id": null,
+      "estimated_token_cost_usd": null,
+      "durable_history_verified": true,
+      "held_usd": "0.250000",
+      "entry_point": "deployed Faraday HTTP API",
+      "prompt": "Invoice INV-1042 has status PAID. Return only the status, in uppercase. /no_think",
+      "expected": "PAID",
+      "failure_stage": "read-only DescribeModel before InvokeEndpoint",
+      "cloudtrail_error": "AccessDenied: no identity-based policy allows DescribeModel",
+      "cloudtrail_request_id": "38d5d597-b836-4f55-8dc6-c857ec4f1e6b",
+      "automatic_retry": false
+    },
+    {
+      "id": "c4aa49f1-a666-4d89-86c5-ecdd750aa983",
+      "status": "completed",
+      "started_at": "2026-12-12T05:58:11.809052+00:00",
+      "finished_at": "2026-12-12T05:58:12.891992+00:00",
+      "elapsed_ms": 1073.267,
+      "usage": {
+        "prompt_tokens": 17,
+        "completion_tokens": 8,
+        "total_tokens": 25
+      },
+      "finish_reason": "stop",
+      "failure_code": null,
+      "provider_request_id": "a57f7acb-4def-439b-8191-ce07a18776c2",
+      "estimated_token_cost_usd": null,
+      "durable_history_verified": true,
+      "held_usd": "0.250000",
+      "entry_point": "authenticated hosted Studio playground",
+      "prompt": "Reply with exactly READY. /no_think",
+      "output": "<think>\n\n</think>\n\nExactly READY.",
+      "expected": "READY",
+      "strict_answer_match": false,
+      "ui_response_verified": true
+    }
+  ],
+  "latency_boundary": "Faraday server elapsed time includes identity/deployment checks, AWS request and model response; excludes browser network and Cloudflare. HTTP round trip, where present, was measured inside the operator pod.",
+  "cloudwatch": {
+    "dimensions_selected": [
+      "EndpointName",
+      "VariantName"
+    ],
+    "duplicate_dimension_series_excluded": true,
+    "metrics": [
+      {
+        "metric": "Invocations",
+        "datapoints": [
+          {
+            "Timestamp": "2026-12-11 21:49:00-08:00",
+            "SampleCount": 1.0,
+            "Sum": 0.0,
+            "Minimum": 0.0,
+            "Maximum": 0.0,
+            "Unit": "None"
+          },
+          {
+            "Timestamp": "2026-12-11 21:50:00-08:00",
+            "SampleCount": 1.0,
+            "Sum": 0.0,
+            "Minimum": 0.0,
+            "Maximum": 0.0,
+            "Unit": "None"
+          },
+          {
+            "Timestamp": "2026-12-11 21:51:00-08:00",
+            "SampleCount": 1.0,
+            "Sum": 1.0,
+            "Minimum": 1.0,
+            "Maximum": 1.0,
+            "Unit": "None"
+          },
+          {
+            "Timestamp": "2026-12-11 21:52:00-08:00",
+            "SampleCount": 1.0,
+            "Sum": 0.0,
+            "Minimum": 0.0,
+            "Maximum": 0.0,
+            "Unit": "None"
+          },
+          {
+            "Timestamp": "2026-12-11 21:53:00-08:00",
+            "SampleCount": 1.0,
+            "Sum": 0.0,
+            "Minimum": 0.0,
+            "Maximum": 0.0,
+            "Unit": "None"
+          },
+          {
+            "Timestamp": "2026-12-11 21:54:00-08:00",
+            "SampleCount": 1.0,
+            "Sum": 0.0,
+            "Minimum": 0.0,
+            "Maximum": 0.0,
+            "Unit": "None"
+          },
+          {
+            "Timestamp": "2026-12-11 21:55:00-08:00",
+            "SampleCount": 1.0,
+            "Sum": 0.0,
+            "Minimum": 0.0,
+            "Maximum": 0.0,
+            "Unit": "None"
+          },
+          {
+            "Timestamp": "2026-12-11 21:56:00-08:00",
+            "SampleCount": 1.0,
+            "Sum": 0.0,
+            "Minimum": 0.0,
+            "Maximum": 0.0,
+            "Unit": "None"
+          },
+          {
+            "Timestamp": "2026-12-11 21:57:00-08:00",
+            "SampleCount": 1.0,
+            "Sum": 0.0,
+            "Minimum": 0.0,
+            "Maximum": 0.0,
+            "Unit": "None"
+          },
+          {
+            "Timestamp": "2026-12-11 21:58:00-08:00",
+            "SampleCount": 1.0,
+            "Sum": 1.0,
+            "Minimum": 1.0,
+            "Maximum": 1.0,
+            "Unit": "None"
+          }
+        ]
+      },
+      {
+        "metric": "OverheadLatency",
+        "datapoints": [
+          {
+            "Timestamp": "2026-12-11 21:51:00-08:00",
+            "SampleCount": 1.0,
+            "Sum": 55452.0,
+            "Minimum": 55452.0,
+            "Maximum": 55452.0,
+            "Unit": "Microseconds"
+          },
+          {
+            "Timestamp": "2026-12-11 21:58:00-08:00",
+            "SampleCount": 1.0,
+            "Sum": 34625.0,
+            "Minimum": 34625.0,
+            "Maximum": 34625.0,
+            "Unit": "Microseconds"
+          }
+        ]
+      },
+      {
+        "metric": "Invocation5XXErrors",
+        "datapoints": [
+          {
+            "Timestamp": "2026-12-11 21:51:00-08:00",
+            "SampleCount": 1.0,
+            "Sum": 0.0,
+            "Minimum": 0.0,
+            "Maximum": 0.0,
+            "Unit": "None"
+          },
+          {
+            "Timestamp": "2026-12-11 21:58:00-08:00",
+            "SampleCount": 1.0,
+            "Sum": 0.0,
+            "Minimum": 0.0,
+            "Maximum": 0.0,
+            "Unit": "None"
+          }
+        ]
+      },
+      {
+        "metric": "Invocation4XXErrors",
+        "datapoints": [
+          {
+            "Timestamp": "2026-12-11 21:51:00-08:00",
+            "SampleCount": 1.0,
+            "Sum": 0.0,
+            "Minimum": 0.0,
+            "Maximum": 0.0,
+            "Unit": "None"
+          },
+          {
+            "Timestamp": "2026-12-11 21:58:00-08:00",
+            "SampleCount": 1.0,
+            "Sum": 0.0,
+            "Minimum": 0.0,
+            "Maximum": 0.0,
+            "Unit": "None"
+          }
+        ]
+      },
+      {
+        "metric": "ModelLatency",
+        "datapoints": [
+          {
+            "Timestamp": "2026-12-11 21:51:00-08:00",
+            "SampleCount": 1.0,
+            "Sum": 860808.0,
+            "Minimum": 860808.0,
+            "Maximum": 860808.0,
+            "Unit": "Microseconds"
+          },
+          {
+            "Timestamp": "2026-12-11 21:58:00-08:00",
+            "SampleCount": 1.0,
+            "Sum": 280615.0,
+            "Minimum": 280615.0,
+            "Maximum": 280615.0,
+            "Unit": "Microseconds"
+          }
+        ]
+      }
+    ]
+  },
+  "permission_incident": {
+    "failed_request_preserved": true,
+    "failed_hold_preserved": true,
+    "role_policy_widened_to_recover": false,
+    "read_only_checks_passed_after_failure": 9,
+    "inference": "Intermittent denial after attaching the exact-resource policy is consistent with IAM propagation. This is not established by the error message alone.",
+    "production_follow_up": "Prepare workload permissions before marking an endpoint ready. Retry only bounded read-only readiness checks, persist operation/request IDs, and test stable readiness. Never replay an unknown model invocation."
+  },
+  "budget": {
+    "total_pilot_limit_usd": 35,
+    "all_pilot_conservative_holds_usd": 29.95,
+    "unallocated_usd": 5.05,
+    "this_series_reserved_usd": 3,
+    "this_endpoint_compute_upper_usd": 0.420137,
+    "prior_failed_endpoint_and_diagnostics_upper_usd": 0.732231,
+    "series_compute_upper_usd": 1.152368,
+    "compute_bound_basis": "Elapsed submission to confirmed absence at maximum pool price of USD 1.515/hour; diagnostic jobs end at AWS TrainingEndTime. This is an upper estimate, not an invoice.",
+    "actual_selected_instance_hourly_rate_usd": 1.1267,
+    "gateway_nested_hold_usd": 0.75,
+    "gateway_holds_are_within_series_reservation": true,
+    "gateway_holds_are_not_additional_token_charges": true,
+    "unknown_holds_released": false,
+    "invoice_reconciled": false,
+    "is_provider_billing_cap": false
+  },
+  "cleanup": {
+    "verified_at": "2026-12-12T05:59:43.141242+00:00",
+    "endpoint_absent": true,
+    "endpoint_config_deleted": true,
+    "model_deleted": true,
+    "cleanup_role_removed": true,
+    "schedule_removed_after_absence": true,
+    "temporary_invocation_permission_removed": true,
+    "elapsed_to_observed_absence_seconds": 998.346,
+    "conservative_compute_upper_usd": 0.420137,
+    "bill_reconciled": false,
+    "training_artifact_retained": true
+  },
+  "post_cleanup_verification": {
+    "invoke_policy_absent": true,
+    "cleanup_role_absent": true,
+    "cleanup_schedule_absent": true,
+    "active_faraday_endpoints": [],
+    "active_faraday_training_jobs": []
+  },
+  "platform": {
+    "endpoint_name": "qwen3-06b-qualification",
+    "paused_before_deletion": true,
+    "in_flight_at_pause": 0,
+    "request_count": 3,
+    "completed": 2,
+    "failed": 1,
+    "remaining_request_allowance": 0,
+    "history_retained": true,
+    "studio_screenshot_recorded": true
+  },
+  "limitations": [
+    "Two successful synthetic completions do not establish reliability, throughput, task quality, or an advantage over frontier models.",
+    "Neither answer met its strict requested output format, even after removing the empty thinking wrapper.",
+    "The managed AWS data-to-training-to-evaluation-to-hosting controller is not enabled. FC-41 and FC-42 remain open.",
+    "Existing 4B and 8B benchmark regressions remain unpromoted. No larger training run was launched here.",
+    "This test did not qualify human-feedback RLHF, online Harbor policy optimization, customer VPC private routing, or a sustained serving service.",
+    "Provisioning and readiness were operated manually; this is not yet a one-click managed launch.",
+    "Provider invoices and complete shared infrastructure costs remain unreconciled."
+  ],
+  "source_sha256": {
+    "aws-worker-startup.json": "8067b4f1ff34c888267750d3856d6721db159661aba13ef496564069470af192",
+    "aws-worker-final.json": "c5ccb3b550f7d474e6c40d98cb16d0862f29bb862ede43affeaeace50a07fd93",
+    "aws-worker-inference.json": "5b49af63846838fd129384ee03d3eb9ac9c9f68e63e46a033acddc352350af91",
+    "aws-worker-iam-evidence.json": "20c1ed929d9c4481d6968c4528fd29f0148340ce4dfc54389ebde2db2208987e",
+    "aws-worker-investigation-repeat.json": "e8d8980e7c398e0dfa245a17f8bb31eaef8f5ad4445f02bda979ee25f917f96b",
+    "aws-worker-cleanup.json": "04f17545a5761106e8596ec1eb833d954a267112cb61a801f46e2ae36f6150e3",
+    "aws-worker-cleanup-verified.json": "f27a0f329c875288ebf231bb80c04db3b80c46d615b5db7bcdaf5c65f6dbdd53",
+    "aws-worker-provider-metrics.json": "92382757f731c3fd6e1d7b250509ea68572c6a85826c5aec60261d7895b3a074",
+    "cuda-diagnostic-qualified.json": "869ee2337f35d6c12b5a80219704f7218cfcb09a9d14182e6b76b8b18abbbf13",
+    "aws-worker-image.json": "ad25c229eb0c59ccee47f459daffecd0648a5227a30cb43d033473432614813b"
+  }
+}

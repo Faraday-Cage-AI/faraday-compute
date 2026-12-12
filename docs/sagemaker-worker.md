@@ -95,11 +95,43 @@ workload role. Keep its request ID, usage, latency boundary and cost uncertainty
 in the durable inference ledger. A successful synthetic transport check does
 not establish model quality or approve a production release.
 
+Prepare workload permissions before exposing the endpoint as ready. In the live
+qualification, an exact-resource role policy passed a readiness check and one
+completion, then `DescribeModel` returned `AccessDenied`. Later read-only checks
+and a Studio completion passed without changing the policy. Treat permission
+propagation as a setup state: record the denied operation and AWS request ID,
+use bounded read-only readiness checks, and do not automatically replay model
+requests. A single successful readiness check is insufficient evidence of stable
+access immediately after an IAM change.
+
 On stop, disable dispatch first, delete the provider endpoint, and verify absence
 before removing its deletion schedule or releasing cost reservations. Retain
 request and attempt history. A deleted endpoint should remain visibly paused in
 Studio, with its evidence available for inspection. FC-41 owns the managed
 training controller; FC-42 owns this serving lifecycle and its failure tests.
+
+## Observed AWS qualification
+
+The [11 December serving receipt](validation/aws-isolated-serving-2026-12-11.json)
+records the exact worker image, LoRA artifact, request outcomes and cleanup.
+The corrected worker loaded the existing Qwen3-0.6B checkpoint on an L4 with
+network isolation, UID 10000 and zero effective capabilities. The deployed
+Faraday API and authenticated Studio returned real completions in 1.72 and
+1.07 seconds of server time. One intervening request failed its AWS permission
+check and remains visible in history with its budget hold.
+
+Cold startup took 351.65 seconds. The provider's two model-latency measurements
+were 860.808 and 280.615 milliseconds; these exclude the Faraday checks and
+browser path. The entire serving qualification, including the earlier failed
+endpoint and two diagnostics, has a conservative compute upper estimate of
+USD 1.152368 within its USD 3 reservation and the shared USD 35 pilot. This is
+not an invoice or a per-request price.
+
+Dispatch was paused and AWS endpoint, model/configuration, temporary invocation
+permission and deletion schedule/role were verified absent. The artifact and
+request history remain. Neither response passed its strict output-format check.
+This qualifies the bounded serving path, not model quality or automatic managed
+provisioning. The controller work above remains open.
 
 Sources: [AWS custom inference container contract](https://docs.aws.amazon.com/sagemaker/latest/dg/your-algorithms-inference-code.html),
 [AWS instance pools](https://docs.aws.amazon.com/sagemaker/latest/dg/realtime-endpoints-heterogeneous.html),
