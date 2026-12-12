@@ -67,6 +67,14 @@ class ManagedFiles:
     def model_folder(self, model):
         return plain_path(self.root / "models" / model["sha256"])
 
+    def reward_input(self, run):
+        if binding := run.get("reward_binding"):
+            return self.folder(binding["run_id"]) / "output" / "merged", binding
+        registered = next(
+            m for m in self.profile.models if m.name == run["request"]["reward_model"]
+        )
+        return self.model_folder(registered.model_dump()), registered.model_dump()
+
     def stage(self, run):
         source = run["source"]
         manifest = self.sources.load(source["kind"], source["id"])
@@ -111,18 +119,23 @@ class ManagedFiles:
                 feedback_origin=request["feedback_origin"], feedback_ref=request["feedback_ref"]
             )
         if request["recipe"]["method"] == "grpo":
-            reward = next(
-                model for model in self.profile.models if model.name == request["reward_model"]
-            )
-            inspect_model(self.model_folder(reward.model_dump()), reward.sha256)
-            verify_reward(self.model_folder(reward.model_dump()), reward.reward_sha256)
+            folder_path, reward = self.reward_input(run)
+            inspect_model(folder_path, reward["sha256"])
+            receipt = verify_reward(folder_path, reward["reward_sha256"])
+            if "reward_binding" in run and any(
+                receipt[k] != reward[k]
+                for k in ("dataset_sha256", "feedback_origin", "feedback_ref")
+            ):
+                raise Conflict("The reward model evidence changed")
+            if receipt["feedback_origin"] == "human" and source["evidence_kind"] == "synthetic":
+                raise Conflict("Synthetic qualification requires a synthetic reward model")
             contract.update(
-                reward_model_path=str(self.model_folder(reward.model_dump()))
+                reward_model_path=str(folder_path)
                 if local
                 else "/opt/ml/input/data/reward"
                 if aws
                 else "/reward",
-                reward_model_sha256=reward.reward_sha256,
+                reward_model_sha256=reward["reward_sha256"],
             )
         binding = binding_for(run["id"], contract)
         config = {

@@ -100,6 +100,7 @@ class ManagedRuns:
             "profile": self.profile.name,
             "execution": self.profile.compute.backend,
             "project": self.profile.project,
+            "reward_models": self.reward_choices(),
             "training_options": [
                 {
                     "method": method,
@@ -108,7 +109,7 @@ class ManagedRuns:
                     "training_file": TRAINING_FILES[method],
                     "models": names,
                 }
-                for method in ("sft", "dpo")
+                for method in ("sft", "dpo", "reward", "grpo")
                 if (names := self._models_for(method))
             ],
             "compute_rate": {
@@ -240,11 +241,16 @@ class ManagedRuns:
                 "name": options.name,
                 "source": {"kind": "datasets", "id": options.dataset},
                 "model": options.model or names[0],
+                "feedback_origin": options.feedback_origin,
+                "feedback_ref": options.feedback_ref,
+                "reward_model": options.reward_model,
                 "recipe": {
                     "method": options.method,
                     "lora_rank": options.lora_rank,
                     "max_steps": options.max_steps,
-                    "learning_rate": 0.00005 if options.method == "dpo" else 0.0002,
+                    "learning_rate": {"dpo": 5e-5, "reward": 5e-5, "grpo": 5e-6}.get(
+                        options.method, 2e-4
+                    ),
                     "gradient_accumulation_steps": 2,
                 },
                 "evaluation": {"metric": options.metric},
@@ -252,7 +258,7 @@ class ManagedRuns:
                 "serving_seconds": serving,
                 "serving_requests": options.serving_requests,
                 "max_training_usd": costs["training"],
-                "max_serving_usd": costs["serving"],
+                "max_serving_usd": 0 if options.method == "reward" else costs["serving"],
             }
         )
 
@@ -265,7 +271,7 @@ class ManagedRuns:
             db.execute("BEGIN")
             if self.journal.existing(db, request.id.hex, sha(encode(body))):
                 raise Conflict("Run already submitted. Check the existing run ID")
-            _, source, budget = self._validate(db, request)
+            _, source, budget, _ = self._validate(db, request)
             amount = request.max_training_usd + request.max_serving_usd
             self.journal.check_capacity(db, self.profile, amount)
             count = 0 if request.recipe.method == "reward" else request.serving_requests
@@ -281,6 +287,78 @@ class ManagedRuns:
                 "reserved": False,
             }
 
+    def reward_choices(self):
+        choices = [{"name": m.name} for m in self.profile.models if m.kind == "reward-model"]
+        if self.profile.compute.backend == "kubernetes" or not self._models_for("grpo"):
+            return choices
+        # List only workspace-local receipts. Revalidate the source and hashes at use.
+        names = {m.name for m in self.profile.models}
+        for run in self.journal.list():
+            if run["phase"] != "artifact_ready" or run["profile"] != self.profile.name:
+                continue
+            name = "reward-" + run["id"]
+            if name in names or run["result"]["artifact"]["kind"] != "reward-model":
+                continue
+            choices.append(
+                {
+                    "name": name,
+                    "run_id": run["id"],
+                    "label": run["request"]["name"],
+                    "dataset": run["source"]["id"],
+                    "models": [
+                        m.name
+                        for m in self.profile.models
+                        if m.kind == "causal-lm"
+                        and "grpo" in m.methods
+                        and m.sha256 == run["model"]["sha256"]
+                    ],
+                    "feedback_origin": run["result"]["training"]["feedback_origin"],
+                }
+            )
+        return choices
+
+    def reward_binding(self, db, request, source, model):
+        if not request.reward_model:
+            return None
+        registered = next((m for m in self.profile.models if m.name == request.reward_model), None)
+        if registered and registered.kind == "reward-model":
+            return None
+        invalid = "Choose a completed reward model from the same dataset and base model"
+        if (
+            registered
+            or self.profile.compute.backend == "kubernetes"
+            or not request.reward_model.startswith("reward-")
+        ):
+            raise Conflict(invalid)
+        try:
+            parent = self.journal.get(request.reward_model.removeprefix("reward-"), db)
+        except KeyError:
+            raise Conflict(invalid) from None
+        result = parent["result"]
+        if (
+            parent["phase"] != "artifact_ready"
+            or not result.get("cleanup_complete")
+            or result["artifact"]["kind"] != "reward-model"
+            or parent["request"]["recipe"]["method"] != "reward"
+            or parent["model"]["sha256"] != model.sha256
+            or parent["request"]["source"] != request.source.model_dump(mode="json")
+            or parent["source"]["policies"] != source["policies"]
+        ):
+            raise Conflict(invalid)
+        self.profile_matches(parent, db)
+        self.current_source(parent, db)
+        training = result["training"]
+        if any(parent["request"][k] != training[k] for k in ("feedback_origin", "feedback_ref")):
+            raise Conflict("Reward feedback does not match the reviewed run")
+        return dict(
+            run_id=parent["id"],
+            sha256=result["artifact"]["model_sha256"],
+            reward_sha256=training["reward_model_sha256"],
+            dataset_sha256=parent["source"]["sha256"],
+            feedback_origin=training["feedback_origin"],
+            feedback_ref=training["feedback_ref"],
+        )
+
     def _validate(self, db, request, serving_from=None):
         if self.profile is None or self.files is None:
             raise Conflict("Managed compute is not configured; the operator must connect it first")
@@ -289,10 +367,6 @@ class ManagedRuns:
         model = next((m for m in self.profile.models if m.name == request.model), None)
         if model is None or model.kind != "causal-lm" or request.recipe.method not in model.methods:
             raise Conflict("Choose a registered base model with this training method enabled")
-        if request.reward_model:
-            reward = next((m for m in self.profile.models if m.name == request.reward_model), None)
-            if reward is None or reward.kind != "reward-model":
-                raise Conflict("Choose a registered, verified reward model")
         self.controller.require_capabilities(request)
         source = self.source(request, db)
         if (
@@ -300,6 +374,9 @@ class ManagedRuns:
             or (self.profile.compute.aws and self.profile.compute.aws.synthetic_only)
         ) and source["evidence_kind"] != "synthetic":
             raise Conflict("This qualification profile accepts synthetic data only")
+        if request.feedback_origin == "human" and source["evidence_kind"] == "synthetic":
+            raise Conflict("Synthetic data cannot establish human feedback")
+        reward = self.reward_binding(db, request, source, model)
         budget = self.inference.budgets.summary(db, self.profile.inference_budget)
         if not budget["enabled"] or budget["config"]["project"] != self.profile.project:
             raise Conflict("The managed inference budget is paused or belongs to another project")
@@ -316,13 +393,15 @@ class ManagedRuns:
         amounts = self._amounts(
             request.training_timeout_seconds, request.serving_seconds, serving_from
         )
+        if request.recipe.method == "reward":
+            amounts.pop("serving")
         for stage, required in amounts.items():
             if required > getattr(request, f"max_{stage}_usd"):
                 raise Conflict(f"The {stage} deadline exceeds its declared full compute allowance")
-        return model, source, budget
+        return model, source, budget, reward
 
     def _admit(self, db, request, actor, *, draft=None, link=None, serving_from=None):
-        model, source, _ = self._validate(db, request, serving_from)
+        model, source, _, reward = self._validate(db, request, serving_from)
         if draft is not None and source != draft["source"]:
             raise Conflict(
                 "Source permissions or the approved data version changed; review the draft"
@@ -334,6 +413,7 @@ class ManagedRuns:
             source,
             model,
             actor,
+            reward_binding=reward,
             learning_draft=link,
             serving_from=serving_from,
         )

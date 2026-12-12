@@ -22,9 +22,11 @@ Changing a field clears the preview. Submit through either Studio or the API.
 | Training objective | Method | Data in the prepared dataset |
 | --- | --- | --- |
 | Learn from example answers | `sft` | `train.sft.jsonl` with prompt and completion |
-| Learn from preferences | `dpo` | `train.dpo.jsonl` with prompt, chosen and rejected |
+| Learn directly from preferences | `dpo` | `train.dpo.jsonl` with prompt, chosen and rejected |
+| Train a reward model | `reward` | `train.dpo.jsonl` plus feedback source and review reference |
+| Improve a policy with GRPO | `grpo` | `train.rl.jsonl` plus a verified reward model |
 
-Both train a LoRA adapter. Set `lora_rank` from 1 to 128 (default 16).
+Each method trains a LoRA adapter. Set `lora_rank` from 1 to 128 (default 16).
 DPO uses offline pairs, which can be synthetic or human-reviewed when policy
 allows. Reward-model training and GRPO have separate input and provenance
 requirements. Only use methods listed for the chosen model.
@@ -125,6 +127,48 @@ When the phase is `serving`, send [inference requests](inference.md) to
 `progress.endpoint.model`. To finish early, run
 `uv run examples/managed_lora.py stop run-plan.json` and check status until
 shutdown is confirmed.
+
+## Train from feedback
+
+Use DPO for a single pass over chosen and rejected answers. For RLHF,
+first train a reward model on reviewed pairs. Then use GRPO to sample policy
+responses and score them with that model. The two submissions have separate
+IDs and budgets. Studio and the API use the same `reward` and `grpo` methods.
+A synthetic trial exercises these stages with generated labels. Its training
+record says `synthetic_reward_rl`. A human-feedback run needs actual human
+preferences, a review reference and permission to use that dataset.
+
+1. Open **New training run** and choose **Train reward model**. Record where
+   the preferences came from. The review reference should be a non-secret
+   record identifier. For synthetic trials, use `synthetic`. When the run
+   reaches `artifact_ready`, it has produced a scorer. It has no chat endpoint.
+2. Review the scorer before using it. Artifact checks verify provenance and
+   integrity. They say nothing about ranking accuracy.
+3. Choose **Train policy (GRPO)** and select the same dataset and compatible
+   base model. Studio shows matching scorers. On SageMaker and local compute
+   a saved scorer can be used directly within the same profile. Kubernetes
+   requires a registered scorer. Review the second hold before submitting.
+   Only a policy that passes the held-out evaluation can serve requests.
+
+For the HTTP API, send the first body below to `POST /v1/managed-runs/prepare`.
+Review and submit its returned `request` as above. After the reward run is ready,
+use its `run_id` to look up the scorer name under `reward_models` in the catalog.
+Preview and submit the second body separately, replacing the placeholders.
+The catalog includes recent runs. For an older eligible run the name is
+`reward-` followed by its 32 lowercase hexadecimal ID characters.
+
+```json
+{"name":"score-v1","dataset":"<dataset-id>","method":"reward","feedback_origin":"synthetic","feedback_ref":"synthetic-pairs-v1","lora_rank":8,"max_steps":16}
+```
+
+```json
+{"name":"policy-v1","dataset":"<dataset-id>","method":"grpo","reward_model":"<catalog-name>","lora_rank":8,"max_steps":8,"metric":"json_match"}
+```
+
+With the [Python example](../examples/managed_lora.py), use `--method reward`
+with `--feedback-origin` and `--feedback-ref`, then `--method grpo` with
+`--reward-model`. Use separate plan files. The policy inherits the verified
+feedback origin from the reward model.
 
 ## Serve a saved model
 

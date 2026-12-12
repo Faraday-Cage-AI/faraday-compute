@@ -54,6 +54,9 @@ def execute(client, args):
             "metric": args.metric,
             "serving_requests": args.requests,
         }
+        for key in ("feedback_origin", "feedback_ref", "reward_model"):
+            if value := getattr(args, key, None):
+                options[key] = value
         if args.model:
             options["model"] = args.model
         preview = checked(client.post(RUNS + "/prepare", json=options))
@@ -86,8 +89,11 @@ def main():
     preview.add_argument("plan", type=Path)
     preview.add_argument("dataset", help="Prepared dataset ID")
     preview.add_argument("--name", default="lora-run")
-    preview.add_argument("--method", choices=["sft", "dpo"], required=True)
+    preview.add_argument("--method", choices=["sft", "dpo", "reward", "grpo"], required=True)
     preview.add_argument("--model")
+    preview.add_argument("--feedback-origin", choices=["human", "synthetic"])
+    preview.add_argument("--feedback-ref", help="Review record reference for reward training")
+    preview.add_argument("--reward-model", help="Reward name from catalog for GRPO")
     preview.add_argument("--rank", type=int, default=16)
     preview.add_argument("--steps", type=int, default=64)
     preview.add_argument("--requests", type=int, default=5, help="Maximum serving requests")

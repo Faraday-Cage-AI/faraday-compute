@@ -201,7 +201,17 @@ class ManagedStore:
             )
 
     def insert(
-        self, db, request, profile, source, model, actor, *, learning_draft=None, serving_from=None
+        self,
+        db,
+        request,
+        profile,
+        source,
+        model,
+        actor,
+        *,
+        learning_draft=None,
+        serving_from=None,
+        reward_binding=None,
     ):
         identifier = request.id.hex
         config = request.model_dump(mode="json")
@@ -229,6 +239,8 @@ class ManagedStore:
             "stop_requested": False,
             "result": {},
         }
+        if reward_binding:
+            body["reward_binding"] = reward_binding
         if learning_draft:
             body["learning_draft"] = learning_draft
         if serving_from:

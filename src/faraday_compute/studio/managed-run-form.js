@@ -15,7 +15,12 @@ function compatibleModels(catalog, method) {
   return managedModelOptions(catalog).filter(m => m.methods.includes(method)).map(m => m.name);
 }
 function managedLearningRate(method) {
-  return method === "dpo" ? 0.00005 : 0.0002;
+  return ({dpo: 0.00005, reward: 0.00005, grpo: 0.000005})[method] || 0.0002;
+}
+function managedRewards(catalog, dataset, model) {
+  const rewards = catalog.reward_models ?? catalog.models.filter(m => m.kind === "reward-model");
+  return rewards.filter(r => (!r.dataset || r.dataset === dataset) && (!r.models || r.models.includes(model)))
+    .map(r => ({value: r.name, label: r.run_id ? `${r.label} · ${r.feedback_origin} · ${r.run_id.slice(0, 8)}` : r.name}));
 }
 function managedRunRequest(values, id, draft = null) {
   if (draft) values = {...values, "recipe.method": draft.spec.method};
@@ -31,6 +36,9 @@ function managedRunRequest(values, id, draft = null) {
     serving_requests: values.serving_requests};
   if (recipe.method === "grpo") result.reward_model = values.reward_model;
   if (recipe.method === "reward") {
+    result.max_serving_usd = "0";
+    result.serving_seconds = result.serving_requests = 1;
+    result.evaluation = {};
     result.feedback_origin = values.feedback_origin;
     result.feedback_ref = values.feedback_ref;
   }
@@ -74,8 +82,8 @@ async function openManagedRun(draft = null) {
     {name: "model", label: "Base model", required: true, value: compatible[0], options: compatible.map(value => ({value, label: value}))},
     {...number("recipe.lora_rank", "LoRA rank", 16, 1, 128), advanced: false, hint: "A smaller rank trains fewer parameters."},
     {...number("recipe.max_steps", "Training steps", 64, 1, 10000), advanced: false},
-    {name: "reward_model", label: "Verified reward model", required: true, options: [{value: "", label: "Choose a reward model"}, ...catalog.models.filter(m => m.kind === "reward-model").map(m => ({value: m.name, label: m.name}))]},
-    {name: "feedback_origin", label: "Preference source", required: true, options: [{value: "", label: "Choose preference source"}, {value: "human", label: "Human-reviewed preferences"}, {value: "synthetic", label: "Synthetic preferences"}]},
+    {name: "reward_model", label: "Reward model", required: true, options: [{value: "", label: "Choose a reward model"}]},
+    {name: "feedback_origin", label: "Preference source", required: true, value: catalog.synthetic_only ? "synthetic" : "", options: [...(catalog.synthetic_only ? [] : [{value: "", label: "Choose preference source"}, {value: "human", label: "Human-reviewed preferences"}]), {value: "synthetic", label: "Synthetic preferences"}]},
     {name: "feedback_ref", label: "Review evidence", required: true, maxLength: 1000, hint: "A reference establishing where the preferences came from."},
     {name: "max_training_usd", label: "Training compute allowance (USD)", required: true, pattern: "[0-9]+(?:\\.[0-9]{1,6})?", value: managedCost(rate.hourly_usd, trainingTime + (rate.cleanup_seconds || 0), rate.run_overhead_usd)},
     {name: "max_serving_usd", label: "Evaluation + serving compute allowance (USD)", required: true, pattern: "[0-9]+(?:\\.[0-9]{1,6})?", value: managedCost(rate.hourly_usd, servingTime + (rate.cleanup_seconds || 0))},
@@ -115,6 +123,8 @@ async function openManagedRun(draft = null) {
   }, {extra: summary + `<div class="managed-form-summary"><span>${catalog.execution === "local-qualification" ? "Local CPU · Synthetic data only" : `${managedMoney(rate.hourly_usd)} / compute hour`}</span><p id="managed-cost-summary"></p><small>Storage and shared infrastructure are separate.</small>${catalog.execution === "local-qualification" ? "" : managedAllowance(catalog)}</div>`});
   $("#action-form").dataset.managedRun = "true";
   $("#action-form").dataset.managedDraftMethod = draft?.spec.method || "";
+  $("#action-form").dataset.rewardDataset = draft?.spec.source?.id || "";
+  $("#action-form").dataset.rewardBase = draft?.spec.model_choice || "";
   if (!draft) {
     const form = $("#action-form"), source = form.elements.namedItem("source");
     source.addEventListener("change", () => {
@@ -202,10 +212,26 @@ function updateManagedRunFields() {
   });
   show(["reward_model", "recipe.num_generations", "recipe.max_completion_length", "recipe.kl_beta"], method === "grpo");
   show(["feedback_origin", "feedback_ref"], method === "reward");
-  // Reward models have no chat evaluation or serving stage. The backend still
-  // validates a bounded lease, but its compute allowance can be zero only at a zero rate.
+  show(["max_serving_usd", "serving_seconds", "serving_requests", "evaluation.metric",
+    "evaluation.min_score", "evaluation.max_samples", "evaluation.max_tokens",
+    "evaluation.request_timeout_seconds"], method !== "reward");
+  if (method === "grpo") {
+    const select = item("reward_model"), previous = select.value;
+    const options = managedRewards(catalog, form.dataset.rewardDataset || item("source")?.value,
+      form.dataset.rewardBase || item("model")?.value);
+    const prompt = options.length ? "Choose a reward model" : "Train a reward model on this dataset first";
+    select.innerHTML = `<option value="">${prompt}</option>` + options.map(o =>
+      `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join("");
+    select.value = options.some(o => o.value === previous) ? previous : options.length === 1 ? options[0].value : "";
+  }
   const rate = catalog.compute_rate;
   const training = Number(item("training_timeout_seconds").value), serving = Number(item("serving_seconds").value);
+  if (method === "reward") {
+    $("#managed-cost-summary").textContent = Number.isInteger(training) && training > 0 && training <= 86400
+      ? `${managedMoney(managedCost(rate.hourly_usd, training + (rate.cleanup_seconds || 0), rate.run_overhead_usd))} training. Saves a scorer for GRPO. No inference endpoint.`
+      : "Choose a training time limit.";
+    return;
+  }
   const valid = [training, serving].every(n => Number.isInteger(n) && n >= 1 && n <= 86400);
   $("#managed-cost-summary").textContent = valid
     ? `Required allowance: ${managedMoney(managedCost(rate.hourly_usd, training + (rate.cleanup_seconds || 0), rate.run_overhead_usd))} training + ${managedMoney(managedCost(rate.hourly_usd, serving + (rate.cleanup_seconds || 0)))} evaluation and serving.${rate.cleanup_seconds ? " Includes a cleanup reserve." : ""}`
