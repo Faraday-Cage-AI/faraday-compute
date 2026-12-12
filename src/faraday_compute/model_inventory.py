@@ -55,7 +55,9 @@ class ModelInventory:
             target = self.runs.inference._describe(db, row)
             if not target["enabled"]:
                 return {**result, "state": "paused"}
-            if not target["credential_configured"]:
+            # IAM endpoints intentionally have no API-key credential. Live AWS
+            # readiness is checked before inference, never by this listing.
+            if not target["config"].get("aws") and not target["credential_configured"]:
                 return {**result, "state": "credentials_unavailable"}
             budget = target["budget"]
             if not budget or not budget["can_dispatch"]:
