@@ -23,10 +23,12 @@ class InferenceQueue:
 
     max_waiting = 32
     per_owner = 2
+    probe_seconds = 1.0
 
     def __init__(self, draining):
         self.draining = draining
         self.waiting: list[_Waiter] = []
+        self.next_probe: dict[str, float] = {}
 
     @staticmethod
     def reject(message, status=429):
@@ -37,6 +39,8 @@ class InferenceQueue:
         )
 
     def notify(self, endpoint):
+        if endpoint in self.next_probe:
+            self.next_probe[endpoint] = time.monotonic() + self.probe_seconds
         for waiter in self.waiting:
             if waiter.endpoint == endpoint and not waiter.wake.is_set():
                 waiter.wake.set()
@@ -50,16 +54,26 @@ class InferenceQueue:
             self.reject("The waiting list is full. No model call was made.")
         slot.wake.clear()
         self.waiting.append(slot)
+        self.next_probe.setdefault(slot.endpoint, time.monotonic() + self.probe_seconds)
         try:
-            # A stream or another process can free capacity without notifying us.
-            # Stagger fallback checks and bound them to avoid a burst of writers.
-            delay = 0.5 + 0.05 * (len(self.waiting) - 1)
-            try:
-                await asyncio.wait_for(slot.wake.wait(), min(delay, deadline - time.monotonic()))
-            except TimeoutError:
-                pass
+            # A stream or another process can free capacity silently. Only one
+            # waiter per endpoint probes the ledger after a quiet interval.
+            while not slot.wake.is_set() and not self.draining.is_set():
+                now = time.monotonic()
+                if now >= deadline:
+                    return
+                probe = self.next_probe[slot.endpoint]
+                if now >= probe:
+                    self.notify(slot.endpoint)
+                    continue
+                try:
+                    await asyncio.wait_for(slot.wake.wait(), min(deadline, probe) - now)
+                except TimeoutError:
+                    pass
         finally:
             self.waiting.remove(slot)
+            if not any(w.endpoint == slot.endpoint for w in self.waiting):
+                self.next_probe.pop(slot.endpoint)
 
     async def complete(self, service, request, body, identifier, seconds, **options):
         if not seconds:

@@ -172,6 +172,28 @@ def test_queue_bounds_and_cancelled_waiters():
         for t in tasks[1:]:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        assert not q.waiting
+        assert not q.waiting and not q.next_probe
+
+    asyncio.run(exercise())
+
+
+def test_shared_capacity_check_wakes_only_one_waiter_per_endpoint():
+    async def exercise():
+        q = InferenceQueue(Event())
+        q.probe_seconds = 10
+        slots = [_Waiter(str(i), "shared") for i in range(5)]
+        tasks = [asyncio.create_task(q.pause(s, float("inf"))) for s in slots]
+        await asyncio.sleep(0)
+        assert len(q.next_probe) == 1
+        q.notify("shared")
+        await tasks[0]
+        assert sum(s.wake.is_set() for s in slots) == 1
+        q.notify("shared")
+        await tasks[1]
+        assert sum(s.wake.is_set() for s in slots) == 2
+        for task in tasks[2:]:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        assert not q.next_probe
 
     asyncio.run(exercise())
