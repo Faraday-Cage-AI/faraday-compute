@@ -1517,6 +1517,54 @@ def test_cli_schedules_only_within_combined_cap(stopped_model):
         assert not cloud.calls
 
 
+def test_fast_start_cannot_idle_out_before_target(stopped_model):
+    runs, _, parent = stopped_model
+    at = int(time.time()) + 600
+    quote = SavedServing(runs).quote(parent, 900, 3, idle=30, ready_at=at)
+    assert quote["prewarm_at"] == at - 25
+    assert quote["prewarm_at"] + quote["idle_seconds"] > at
+
+
+@pytest.mark.parametrize("reason", ["stale", "paused"])
+def test_scheduled_retry_cannot_launch_after_expiry_or_pause(stopped_model, monkeypatch, reason):
+    runs, cloud, parent = stopped_model
+    child = scheduled_session(runs, parent)
+    key = child["id"]
+    monkeypatch.setattr(time, "time", lambda: child["prewarm_at"])
+    attempts = []
+
+    def throttle(**kwargs):
+        attempts.append(kwargs["EndpointName"])
+        raise error("ThrottlingException")
+
+    monkeypatch.setattr(cloud, "create_endpoint", throttle)
+    for _ in range(3):
+        runs.controller.tick(key)
+    assert runs.controller.job_operation(child, "candidate")["state"] == "rejected"
+    monkeypatch.setattr(
+        time, "time", lambda: child["ready_at"] if reason == "stale" else child["prewarm_at"] + 10
+    )
+    if reason == "paused":
+        summary = runs.inference.budgets.summary
+        monkeypatch.setattr(
+            runs.inference.budgets, "summary", lambda *a: {**summary(*a), "enabled": False}
+        )
+    for _ in range(5):
+        runs.controller.tick(key)
+    assert len(attempts) == 1 and runs.get(key)["phase"] == (
+        "failed" if reason == "paused" else "stopped"
+    )
+
+
+def test_l4_lookup_does_not_require_price_table(aws_managed, monkeypatch):
+    runs, _, _, _ = aws_managed
+    run, _ = evaluating(aws_managed, monkeypatch)
+    runs.controller.tick(run["id"])
+    offer = SavedServing(runs).quote(run["id"], 900, 3, prefer_warm=True, l4_only=True)
+    assert offer["action"] == "reuse" and offer["serving"]["instance"] == "ml.g6.xlarge"
+    assert "hourly_usd" not in offer["serving"]
+
+
 def test_automatic_l4_prewarm_and_reuse(stopped_model, monkeypatch):
     runs, cloud, parent = stopped_model
     app = FastAPI()
@@ -1548,8 +1596,10 @@ def test_automatic_l4_prewarm_and_reuse(stopped_model, monkeypatch):
         endpoint["ProductionVariants"] = [
             {"InstancePools": [{"InstanceType": "ml.g6.xlarge", "CurrentInstanceCount": 1}]}
         ]
-        # The test journal stamps publication with the real UTC clock.
-        monkeypatch.setattr(time, "time", lambda: datetime.now(UTC).timestamp())
+        monkeypatch.setattr(
+            "faraday_compute.managed_store.now",
+            lambda: datetime.fromtimestamp(time.time(), UTC).isoformat(),
+        )
         runs.controller.tick(key)
         runs.controller.tick(key)
         for _ in range(2):

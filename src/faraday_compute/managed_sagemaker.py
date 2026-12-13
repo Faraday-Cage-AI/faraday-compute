@@ -316,8 +316,10 @@ class SageMakerBackend:
         if time.time() >= contract["deadline"]:
             raise Conflict("AWS operation deadline passed before allocation")
         self.identity()
-        self.runs.controller.check(contract["run_id"])
+        run = self.runs.controller.check(contract["run_id"])
         client, resource, _, _ = self.resource(contract)
+        if resource == "endpoint" and "ready_at" in run.get("serving_from", {}):
+            self.runs.controller.check_scheduled_launch(run)
         try:
             getattr(client, "create_" + resource)(**contract["request"])
         except ClientError as exc:

@@ -14,6 +14,10 @@ from .source_data import encode, sha
 from .store import Conflict
 
 
+class ScheduledStartBlocked(Exception):
+    """A scheduled GPU must not be allocated, including on provider retries."""
+
+
 def warm_options(link):
     return {k: link[k] for k in ("ready_at", "prewarm_at", "l4_only") if k in link}
 
@@ -33,6 +37,9 @@ def warm_schedule(result, ready_at, seconds, idle):
     lead = math.ceil((startup + gate) / 1000) + min(10, idle // 4)
     if lead >= seconds:
         raise Conflict("Choose a session long enough for startup and evaluation")
+    # A faster allocation must not idle out before the requested time. Preserve
+    # the actual idle timeout and leave a few seconds for the first request.
+    lead = min(lead, idle - min(5, idle // 4))
     return {"ready_at": ready_at, "prewarm_at": ready_at - lead}
 
 

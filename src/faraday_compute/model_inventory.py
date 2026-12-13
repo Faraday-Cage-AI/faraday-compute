@@ -53,8 +53,10 @@ class ModelInventory:
             result.update(idle_seconds=limit, idle_expires_at=deadline)
         usage = run["result"].get("serving_usage", {})
         price = run.get("gpu_rates", {}).get("serving", {}).get(usage.get("instance"))
+        if usage.get("instance"):
+            result["instance"] = usage["instance"]
         if price:
-            result.update(instance=usage["instance"], hourly_usd=str(price))
+            result["hourly_usd"] = str(price)
         if startup := run["result"].get("endpoint_startup_ms"):
             result["startup_ms"] = startup
         controller = self.runs.controller

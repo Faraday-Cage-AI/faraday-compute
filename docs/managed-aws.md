@@ -403,7 +403,9 @@ Add `ready_at` (UTC Unix seconds within 24 hours) and optionally `l4_only=true`
 to the GET above. For a start offer, submit the same values with the reviewed
 limits and digest. The API calculates `prewarm_at` from the training run's
 endpoint startup (four minutes if unknown), evaluation time and up to ten
-seconds for handoff. If that time has passed, work starts immediately. A late
+seconds for handoff. It caps this lead below the idle limit so that an early
+finish stays usable at the target. Short idle limits may leave some startup
+time on the first request. If the start time has passed, work begins immediately. A late
 controller skips an unstarted request after the target. Readiness depends on
 capacity and evaluation. L4 placement permits only approved G6 instances.
 
