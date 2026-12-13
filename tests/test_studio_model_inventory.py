@@ -11,8 +11,8 @@ const assert=require('node:assert/strict');
 const state={epoch:1,page:'models',workspace:{},modelInventory:newModelInventory(),
  selected:null,inference:{pending:false},managed:{catalog:{available:true}}};
 let online=true,managedOpening=0,reads=[],writes=[],responder,opened=[],navigated=[],selectedModel;
-const elements={},$=s=>elements[s]||={innerHTML:'',setAttribute(){}};
-const document={addEventListener(){}};
+const elements={},$=s=>elements[s]||={innerHTML:'',setAttribute(){},contains(){return false}};
+const document={addEventListener(){},querySelector(){return null}};
 const timers=new Map();let counter=0;
 const setTimeout=fn=>{timers.set(++counter,fn);return counter;};
 const clearTimeout=id=>timers.delete(id);
@@ -135,4 +135,55 @@ c.serving.expires_at=1;
 assert.doesNotMatch(modelInventoryTable(),/Try model/);
 a.access.allowed=false;
 assert.doesNotMatch(modelInventoryTable(),/Start inference/);
+""")
+
+
+def test_visible_session_refresh_keeps_pages_and_stops_when_hidden_or_finished():
+    run(r"""
+(async()=>{
+ const m=model(), n=model('b');
+ m.serving.session_id='c'.repeat(32);
+ m.serving.session_phase='candidate';
+ const s=state.modelInventory;
+ responder=async()=>page([n,m],'',17);
+ await refreshModelInventory();
+ assert.match(modelInventoryTable(),/Starting GPU/);
+ const tick=async()=>{
+   const f=timers.get(modelSessionTimer);timers.delete(modelSessionTimer);await f();
+ };
+ document.hidden=true;
+ await tick();
+ assert.equal(reads.length,1);assert.equal(timers.size,0);
+ document.hidden=false;watchModelSessions();
+ responder=async path=>{
+   assert.equal(path,'/v1/trained-models/'+m.id);
+   return {...m,serving:{...m.serving,session_phase:'serving',available:true,requests_remaining:3}};
+ };
+ await tick();
+ assert.match(modelInventoryTable(),/Try model/);
+ assert.match(modelInventoryTable(),/3 left/);
+ assert.equal(s.next_cursor,17);assert.equal(s.items.length,2);
+ assert.equal(s.items[0],n);
+ responder=async()=>{throw Error('internal')};
+ await tick();assert.match(modelInventoryStatus(),/interrupted/);
+ responder=async()=>model();
+ await tick();assert.equal(timers.size,0);
+ assert.equal(modelInventoryStatus(),'');assert.doesNotMatch(modelInventoryTable(),/Try model/);
+ assert.equal(writes.length,0);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+
+
+def test_model_session_reply_cannot_replace_a_newer_list():
+    run(r"""
+(async()=>{
+ const m=model();m.serving.session_id='b'.repeat(32);
+ responder=async()=>page([m]);await refreshModelInventory();
+ let resolve;responder=()=>new Promise(r=>resolve=r);
+ const pending=timers.get(modelSessionTimer)();
+ responder=async()=>page([model('c')]);await refreshModelInventory();
+ resolve(m);await pending;
+ assert.equal(state.modelInventory.items[0].id,'c'.repeat(32));
+ assert.equal(writes.length,0);
+})().catch(e=>{console.error(e);process.exitCode=1;});
 """)

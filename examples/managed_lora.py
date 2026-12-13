@@ -43,19 +43,47 @@ def checked(response):
     return response.json()
 
 
-def warm_batch(client, run, prompts, parallel, max_tokens):
+class SessionError(ValueError):
+    """Safe, actionable CLI feedback before sending any prompts."""
+
+
+def ready_session(client, run, wait_seconds):
+    if type(wait_seconds) is not int or not 0 <= wait_seconds <= 3600:
+        raise SessionError("Choose a wait from 0 to 3600 seconds.")
+    deadline = time.monotonic() + wait_seconds
+    url = "/v1/trained-models/" + UUID(str(run)).hex
+    pinned = None
+    while True:
+        item = checked(client.get(url))
+        session = item["serving"]
+        if not item["access"]["allowed"]:
+            raise SessionError("Model access is blocked. No prompts sent.")
+        if pinned and session.get("session_id") != pinned:
+            raise SessionError("The session ended or changed. No prompts sent.")
+        left = deadline - time.monotonic()
+        if wait_seconds and left <= 0:
+            raise SessionError("Wait timed out. Check Studio. No prompts sent.")
+        if session["available"]:
+            return session
+        starting = session.get("session_phase") in ("queued", "staging", "candidate", "evaluating")
+        if not wait_seconds or not session.get("session_id") or not starting:
+            raise SessionError("No ready session. Check the model in Studio. No GPU started.")
+        pinned = session["session_id"]
+        time.sleep(min(3, left))
+        if time.monotonic() >= deadline:
+            raise SessionError("Wait timed out. Check Studio. No prompts sent.")
+
+
+def warm_batch(client, run, prompts, parallel, max_tokens, wait_seconds=0):
     """Resolve an already running model. Never provision or retry charged calls."""
     if not prompts or any(not isinstance(x, str) or not x.strip() for x in prompts):
         raise ValueError("Provide at least one nonempty text prompt")
     if parallel not in range(1, 5) or not 1 <= max_tokens <= 4096:
         raise ValueError("Invalid parallelism or output limit")
     start = time.perf_counter()
-    item = checked(client.get("/v1/trained-models/" + UUID(str(run)).hex))
-    session = item["serving"]
-    if not item["access"]["allowed"] or not session["available"]:
-        raise ValueError("No ready session. Check the model in Studio. No GPU started.")
+    session = ready_session(client, run, wait_seconds)
     if len(prompts) > session["requests_remaining"]:
-        raise ValueError("Too few requests left in this session. No prompts sent.")
+        raise SessionError("Too few requests left in this session. No prompts sent.")
     width = min(parallel, session["max_concurrency"], len(prompts))
     if width < 1 or session["model"] != "managed-" + UUID(session["session_id"]).hex:
         raise ValueError("Could not verify the managed session")
@@ -94,7 +122,9 @@ def warm_batch(client, run, prompts, parallel, max_tokens):
 def execute(client, args):
     if args.action == "batch":
         prompts = [json.loads(row) for row in args.prompts.read_text().splitlines() if row.strip()]
-        return warm_batch(client, args.run, prompts, args.parallel, args.max_tokens)
+        return warm_batch(
+            client, args.run, prompts, args.parallel, args.max_tokens, args.wait_seconds
+        )
     if args.action == "catalog":
         return checked(client.get(RUNS + "/catalog"))
     if args.action == "preview":
@@ -147,6 +177,12 @@ def main():
     batch.add_argument("prompts", type=Path)
     batch.add_argument("--parallel", type=int, choices=range(1, 5), default=4)
     batch.add_argument("--max-tokens", type=int, default=96)
+    batch.add_argument(
+        "--wait-seconds",
+        type=int,
+        default=0,
+        help="Wait for the current GPU startup and evaluation, up to 3600 seconds",
+    )
     preview = actions.add_parser("preview", help="Check a dataset and save a new plan for review")
     preview.add_argument("plan", type=Path)
     preview.add_argument("dataset", help="Prepared dataset ID")
@@ -176,6 +212,8 @@ def main():
             print(json.dumps(result, indent=2))
             if args.action == "batch" and any("error" in x for x in result["items"]):
                 raise SystemExit(1)
+    except SessionError as exc:
+        raise SystemExit(str(exc)) from None
     except httpx.HTTPStatusError as exc:
         raise SystemExit(
             f"Workspace returned HTTP {exc.response.status_code}. Check Studio."
