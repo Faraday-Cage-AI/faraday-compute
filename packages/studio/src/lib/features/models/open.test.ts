@@ -16,6 +16,7 @@ import {
     modelServingLabel,
     openTrainedModel,
     trainedModelLease,
+    trainedModelReady,
     tryOwnedModel,
 } from "./open.ts";
 import { trainedModel } from "./testing/fixtures.ts";
@@ -110,6 +111,38 @@ describe("trained model serving", () => {
                 sagemakerCatalog({ execution: "local-qualification" }),
             ),
         ).toBe(false);
+        expect(
+            canServeTrainedModel(
+                { ...m, serving: { ...m.serving, session_id: "d".repeat(32) } },
+                catalog,
+            ),
+        ).toBe(false);
+        expect(
+            canServeTrainedModel(
+                { ...m, serving: { ...m.serving, available: true } },
+                catalog,
+            ),
+        ).toBe(false);
+    });
+
+    it("is ready only while serving with a lease that has not ended", () => {
+        const m = trainedModel();
+        const now = 1_900_000_000_000;
+        expect(trainedModelReady(m, now)).toBe(false);
+        const serving = { ...m.serving, available: true };
+        expect(trainedModelReady({ serving }, now)).toBe(true);
+        expect(
+            trainedModelReady(
+                { serving: { ...serving, expires_at: now / 1000 + 60 } },
+                now,
+            ),
+        ).toBe(true);
+        expect(
+            trainedModelReady(
+                { serving: { ...serving, expires_at: now / 1000 - 1 } },
+                now,
+            ),
+        ).toBe(false);
     });
 });
 
@@ -164,6 +197,20 @@ describe("tryOwnedModel", () => {
         expect(studio.inference.model).toBe(m.serving.model);
         expect(studio.inference.stream).toBe(false);
         expect(writesOf(h.calls)).toHaveLength(0);
+    });
+
+    it("rejects a model whose serving lease has ended", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        const m = trainedModel();
+        serve(h, {
+            ...m,
+            serving: { ...m.serving, available: true, expires_at: 1 },
+        });
+        await expect(tryOwnedModel(studio, m.id)).rejects.toThrow(
+            /not available/,
+        );
+        expect(navigated()).toEqual([]);
     });
 
     it("rereads usage first and waits for a request in flight", async () => {

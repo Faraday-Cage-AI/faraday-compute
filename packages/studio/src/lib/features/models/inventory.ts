@@ -1,6 +1,16 @@
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import type { ModelInventory, TrainedModel } from "./types.ts";
 
+/** Milliseconds between typing in the model search and reading the first page. */
+export const modelSearchDelay = 250;
+
+/** The `studio.polls` key of the session status reads on the Models page. */
+export const modelSessionPoll = "models.sessions";
+
+/** Milliseconds between session status reads, and after a failed one. */
+export const modelSessionDelay = 4000;
+export const modelSessionRetryDelay = 12000;
+
 export function newModelInventory(): ModelInventory {
     return {
         items: [],
@@ -12,6 +22,9 @@ export function newModelInventory(): ModelInventory {
         loading: false,
         error: "",
         request: 0,
+        sessionError: false,
+        watching: false,
+        sessionIndex: 0,
     };
 }
 
@@ -69,8 +82,10 @@ export async function refreshModelInventory(
         s === studio.modelInventory &&
         request === s.request &&
         studio.connected;
+    studio.polls.stop(modelSessionPoll);
     s.loading = true;
     s.error = "";
+    s.sessionError = false;
     try {
         const page = await studio.api(
             `/v1/trained-models?limit=50&query=${encodeURIComponent(query)}${before ? `&before=${before}` : ""}`,
@@ -93,6 +108,138 @@ export async function refreshModelInventory(
                 ? "Refresh failed. Showing the last saved list; open a model to check its current status."
                 : "Models could not be loaded. Refresh to try again.";
     } finally {
-        if (current()) s.loading = false;
+        if (current()) {
+            s.loading = false;
+            watchModelSessions(studio);
+        }
     }
+}
+
+const searchTimers = new WeakMap<Studio, unknown>();
+
+/**
+ * Searches the inventory on the server for `query`. Clears the list and invalidates reads
+ * in flight at once, so a late reply for an earlier query cannot replace it, then reads
+ * the first page after `modelSearchDelay`.
+ */
+export function searchModelInventory(studio: Studio, query: string): void {
+    const timers = studio.env.timers;
+    timers.clearTimeout(searchTimers.get(studio));
+    studio.polls.stop(modelSessionPoll);
+    const s = studio.modelInventory;
+    Object.assign(s, {
+        query,
+        items: [],
+        errors: [],
+        next_cursor: null,
+        checked_at: null,
+        loaded: false,
+        loading: true,
+        error: "",
+        sessionError: false,
+        request: s.request + 1,
+    });
+    searchTimers.set(
+        studio,
+        timers.setTimeout(() => {
+            if (s !== studio.modelInventory) return;
+            s.loading = false;
+            if (studio.page === "models" && studio.connected)
+                void refreshModelInventory(studio);
+        }, modelSearchDelay),
+    );
+}
+
+const pageHidden = () =>
+    typeof document !== "undefined" && Boolean(document.hidden);
+
+/**
+ * Whether session statuses may be read now: on the Models page of a loaded workspace,
+ * with the tab visible and no detail view or form open.
+ */
+export function canWatchModels(studio: Studio): boolean {
+    return (
+        studio.page === "models" &&
+        Boolean(studio.workspace) &&
+        studio.connected &&
+        !pageHidden() &&
+        !studio.detail &&
+        !studio.form &&
+        studio.openForms === 0
+    );
+}
+
+/** Loaded models whose inference session is starting or serving. */
+export function activeModelSessions(s: ModelInventory): TrainedModel[] {
+    return s.items.filter(
+        (m) => m.access.allowed && (m.serving.session_id || m.serving_session),
+    );
+}
+
+const sameStatus = (a: TrainedModel, b: TrainedModel) =>
+    JSON.stringify(a.serving) === JSON.stringify(b.serving) &&
+    a.serving_session === b.serving_session &&
+    a.access.allowed === b.access.allowed &&
+    a.revision === b.revision;
+
+/**
+ * Rereads one active session's model at a time, in turn, and replaces its row when its
+ * status changed. Keeps the search, cursor and loaded pages. Stops when no session is
+ * active, the list is reloaded, or `canWatchModels` no longer holds; call it again when
+ * that may have changed, such as when a dialog closes or the tab shows again.
+ */
+export function watchModelSessions(studio: Studio): void {
+    const s = studio.modelInventory;
+    const epoch = studio.epoch;
+    const request = s.request;
+    const current = () =>
+        s === studio.modelInventory &&
+        epoch === studio.epoch &&
+        request === s.request &&
+        !s.loading &&
+        !s.error &&
+        canWatchModels(studio);
+    // A read in flight schedules the next one itself.
+    if (s.watching && studio.polls.has(modelSessionPoll)) return;
+    if (!activeModelSessions(s).length || !current()) {
+        studio.polls.stop(modelSessionPoll);
+        return;
+    }
+    studio.polls.start(modelSessionPoll, {
+        scope: "page",
+        delay: s.sessionError ? modelSessionRetryDelay : modelSessionDelay,
+        run: async (tick) => {
+            const active = activeModelSessions(s);
+            if (!current() || !active.length) return null;
+            const m = active[s.sessionIndex % active.length];
+            s.watching = true;
+            try {
+                const item = validateInventoryModel(
+                    await studio.api(
+                        `/v1/trained-models/${encodeURIComponent(m.id)}`,
+                    ),
+                );
+                if (!tick.active || !current()) return null;
+                if (item.id !== m.id) throw new Error("Unexpected model");
+                if (!sameStatus(item, m))
+                    s.items = s.items.map((old) =>
+                        old.id === m.id ? item : old,
+                    );
+                s.sessionError = false;
+            } catch {
+                if (!tick.active || !current()) return null;
+                s.sessionError = true;
+            } finally {
+                if (tick.active) {
+                    s.watching = false;
+                    s.sessionIndex++;
+                }
+            }
+            return current() && activeModelSessions(s).length
+                ? s.sessionError
+                    ? modelSessionRetryDelay
+                    : modelSessionDelay
+                : null;
+        },
+    });
 }

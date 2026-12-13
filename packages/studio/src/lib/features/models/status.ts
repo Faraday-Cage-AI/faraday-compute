@@ -1,0 +1,70 @@
+import { timestamp } from "#lib/format/index.ts";
+import type { ManagedCatalog } from "#lib/features/training/types.ts";
+import type { TrainedModel } from "./types.ts";
+
+/** Inference availability by `serving.state`. */
+export const modelServingLabels: Readonly<Record<string, string>> = {
+    serving: "Serving",
+    not_serving: "Not serving",
+    expired: "Serving ended",
+    source_blocked: "Access blocked",
+    controller_unavailable: "Compute offline",
+    paused: "Paused",
+    credentials_unavailable: "Credentials missing",
+    budget_unavailable: "Budget unavailable",
+    request_limit: "Request limit",
+    busy: "Busy",
+    unavailable: "Unavailable",
+};
+
+/** The model's inference status, "Unavailable" for an unknown state. */
+export function modelServingLabel(
+    model: Pick<TrainedModel, "serving">,
+): string {
+    const state = model.serving.state ?? "";
+    return Object.hasOwn(modelServingLabels, state)
+        ? modelServingLabels[state]
+        : "Unavailable";
+}
+
+/**
+ * Whether the saved weights can be served again: source access allowed, training
+ * stopped, evaluation passed, no session starting or serving, not itself a session, chat
+ * weights, and connected SageMaker compute.
+ */
+export function canServeTrainedModel(
+    model: TrainedModel,
+    catalog: ManagedCatalog | null,
+): boolean {
+    return Boolean(
+        model.access.allowed &&
+        model.phase === "stopped" &&
+        model.evaluation?.gate_passed &&
+        !model.serving_session &&
+        !model.serving_from &&
+        !model.serving.session_id &&
+        !model.serving.available &&
+        model.kind === "causal-lm" &&
+        catalog?.available &&
+        catalog.execution === "aws-sagemaker",
+    );
+}
+
+/** Whether the model takes inference requests now: serving, with its lease not yet ended. */
+export function trainedModelReady(
+    model: Pick<TrainedModel, "serving">,
+    now = Date.now(),
+): boolean {
+    const { available, expires_at } = model.serving;
+    return available && (!expires_at || expires_at * 1000 > now);
+}
+
+/** When the serving lease ends, shown only while the model can take requests. */
+export function trainedModelLease(
+    model: Pick<TrainedModel, "serving">,
+): string {
+    const { available, expires_at } = model.serving;
+    return available && expires_at
+        ? timestamp(expires_at * 1000)
+        : "Not serving";
+}

@@ -1,7 +1,232 @@
+<!--
+    @component
+    A trained model's detail: its evaluation and inference status, what can be done with
+    the saved weights, its training facts and identity. "Try model" rereads the model
+    before opening Inference and sends no prompt; "Serve again" asks for a cost estimate
+    first. The serving lease shows only while the model serves.
+-->
 <script lang="ts">
+    import { onMount } from "svelte";
+    import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
+    import TriangleAlertIcon from "@lucide/svelte/icons/triangle-exclamation-point";
+    import ActionButton from "#lib/components/studio/action-button.svelte";
+    import KeyValue from "#lib/components/studio/key-value.svelte";
+    import KeyValues from "#lib/components/studio/key-values.svelte";
+    import * as Alert from "#lib/components/ui/alert/index.js";
+    import { Button, buttonVariants } from "#lib/components/ui/button/index.js";
+    import * as Collapsible from "#lib/components/ui/collapsible/index.js";
+    import { Skeleton } from "#lib/components/ui/skeleton/index.js";
+    import {
+        loadManagedFiles,
+        type ManagedFiles,
+    } from "#lib/features/training/files.ts";
+    import {
+        isManagedMethod,
+        managedMethodLabels,
+    } from "#lib/features/training/managed.ts";
+    import { openManagedRun } from "#lib/features/training/open.ts";
+    import { openSavedServing } from "#lib/features/training/serving.ts";
+    import {
+        labelStatus,
+        timestamp,
+        type DateInput,
+    } from "#lib/format/index.ts";
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
+    import { useStudio } from "#lib/state/context.ts";
+    import { cn } from "#lib/utils.js";
+    import { validateInventoryModel } from "./inventory.ts";
+    import ModelBadge from "./model-badge.svelte";
+    import ModelFiles from "./model-files.svelte";
+    import {
+        canServeTrainedModel,
+        trainedModelLease,
+        trainedModelReady,
+        tryOwnedModel,
+    } from "./open.ts";
+    import { modelEvaluationLabel, modelSessionStatus } from "./session.ts";
+    import type { TrainedModel } from "./types.ts";
 
     let { detail }: DetailViewProps = $props();
+
+    const studio = useStudio();
+    const epoch = studio.epoch;
+
+    let model = $state<TrainedModel | null>(null);
+    let failure = $state("");
+    let files = $state<ManagedFiles | null>(null);
+
+    const id = $derived(detail.params?.id ?? "");
+    const catalog = $derived(studio.managed.catalog);
+
+    /** Whether this view's record is still the one on screen. */
+    const current = () =>
+        studio.epoch === epoch && studio.detail?.key === detail.key;
+
+    const message = (error: unknown) =>
+        error instanceof Error ? error.message : String(error);
+
+    onMount(async () => {
+        try {
+            const record = validateInventoryModel(
+                await studio.api(
+                    `/v1/trained-models/${encodeURIComponent(id)}`,
+                ),
+            );
+            if (!current()) return;
+            model = record;
+            studio.retitleDetail(
+                detail.key,
+                record.name || "Trained model",
+                record.base_model || "Trained model",
+            );
+        } catch (error) {
+            if (current()) failure = message(error);
+        }
+    });
+
+    async function showFiles(runId: string) {
+        const loaded = await loadManagedFiles(studio, runId);
+        if (current()) files = loaded;
+    }
+
+    const methodLabel = (method: string | undefined) =>
+        isManagedMethod(method) ? managedMethodLabels[method] : (method ?? "");
 </script>
 
-<p class="text-sm text-muted-foreground">{detail.title} cannot be shown yet.</p>
+{#if failure}
+    <Alert.Root variant="destructive">
+        <TriangleAlertIcon />
+        <Alert.Title>This model could not be loaded.</Alert.Title>
+        <Alert.Description>{failure}</Alert.Description>
+    </Alert.Root>
+{:else if !model}
+    <div class="flex flex-col gap-2" aria-busy="true">
+        <Skeleton class="h-5 w-32" />
+        <Skeleton class="h-4 w-2/3" />
+        <Skeleton class="h-24 w-full" />
+    </div>
+{:else}
+    {@const m = model}
+    {@const evaluation = modelEvaluationLabel(m)}
+    {@const status = modelSessionStatus(m, catalog)}
+    {@const session = m.serving_session || m.serving.session_id}
+    {@const canServe = canServeTrainedModel(m, catalog)}
+    <div class="flex flex-col gap-4">
+        <div class="flex flex-wrap items-center gap-2">
+            {#if evaluation.tone !== null}
+                <ModelBadge label={evaluation.label} tone={evaluation.tone} />
+            {:else}
+                <span class="text-sm text-muted-foreground">
+                    {evaluation.label}
+                </span>
+            {/if}
+            <ModelBadge label={status.label} tone={status.tone} />
+            {#if status.detail}
+                <small class="text-xs text-muted-foreground">
+                    {status.detail}
+                </small>
+            {/if}
+        </div>
+        <div class="flex flex-wrap gap-2">
+            {#if session}
+                <Button
+                    variant="outline"
+                    onclick={() => openManagedRun(studio, { id: session })}
+                >
+                    View session
+                </Button>
+            {:else if canServe}
+                <ActionButton
+                    action={() => openSavedServing(studio, { id: m.id })}
+                >
+                    Serve again
+                </ActionButton>
+            {/if}
+            <ActionButton
+                variant={canServe ? "outline" : "default"}
+                disabled={!m.access.allowed}
+                action={() => showFiles(m.id)}
+            >
+                Model files
+            </ActionButton>
+            {#if trainedModelReady(m)}
+                <ActionButton
+                    variant="outline"
+                    action={() => tryOwnedModel(studio, m.id)}
+                >
+                    Try model
+                </ActionButton>
+            {/if}
+            <Button
+                variant="outline"
+                onclick={() => openManagedRun(studio, { id: m.id })}
+            >
+                View training run
+            </Button>
+        </div>
+        {#if !m.access.allowed}
+            <Alert.Root variant="destructive">
+                <TriangleAlertIcon />
+                <Alert.Title>Source access is blocked.</Alert.Title>
+                {#if m.access.detail}
+                    <Alert.Description>{m.access.detail}</Alert.Description>
+                {/if}
+            </Alert.Root>
+        {/if}
+        <KeyValues>
+            <KeyValue label="Method" value={methodLabel(m.method)} />
+            <KeyValue
+                label="Data"
+                value="{m.source.name ?? ''} · {labelStatus(
+                    m.source.evidence_kind,
+                )}"
+            />
+            <KeyValue
+                label="Training"
+                value={m.training?.steps
+                    ? `${m.training.steps} steps`
+                    : "Unrecorded"}
+            />
+            <KeyValue label="Serving lease" value={trainedModelLease(m)} />
+        </KeyValues>
+        {#if files}
+            <ModelFiles {files} />
+        {/if}
+        <Collapsible.Root>
+            <Collapsible.Trigger
+                class={cn(
+                    buttonVariants({ variant: "ghost", size: "sm" }),
+                    "group/identity -ml-2.5",
+                )}
+            >
+                <ChevronRightIcon
+                    data-icon="inline-start"
+                    class="transition-transform group-data-[state=open]/identity:rotate-90"
+                />
+                Model identity
+            </Collapsible.Trigger>
+            <Collapsible.Content class="flex flex-col gap-2 pt-2">
+                <KeyValues>
+                    <KeyValue label="Run">
+                        <code class="font-mono text-xs break-all">{m.id}</code>
+                    </KeyValue>
+                    <KeyValue label="Weights SHA-256">
+                        <code class="font-mono text-xs break-all">
+                            {m.model_sha256 ?? ""}
+                        </code>
+                    </KeyValue>
+                    <KeyValue label="Manifest SHA-256">
+                        <code class="font-mono text-xs break-all">
+                            {m.artifact_sha256 ?? ""}
+                        </code>
+                    </KeyValue>
+                </KeyValues>
+                <p class="text-xs text-muted-foreground">
+                    Source approval checked {timestamp(
+                        m.checked_at as DateInput,
+                    )}. Model files are verified when opened.
+                </p>
+            </Collapsible.Content>
+        </Collapsible.Root>
+    </div>
+{/if}

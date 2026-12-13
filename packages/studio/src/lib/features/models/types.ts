@@ -9,6 +9,12 @@ export interface TrainedModelServing {
     state?: string;
     /** Unix seconds when the serving lease ends. */
     expires_at?: number | null;
+    /** The inference session starting or serving these weights. */
+    session_id?: string | null;
+    /** Such as "queued", "staging", "candidate" or "evaluating" while the session starts. */
+    session_phase?: string | null;
+    /** Requests the serving session still allows. */
+    requests_remaining?: number | null;
     [key: string]: unknown;
 }
 
@@ -49,6 +55,8 @@ export interface TrainedModel {
     serving_session?: string;
     /** Set when this record is itself an inference session of another run. */
     serving_from?: string;
+    /** How long the first serving session took to start, in milliseconds. */
+    original_startup_ms?: number | null;
     manifest_path?: string;
     files_verified_now?: boolean;
     checked_at?: unknown;
@@ -66,4 +74,10 @@ export interface ModelInventory {
     error: string;
     /** Increments with each read, so only the latest read applies. */
     request: number;
+    /** The last session status read failed; the next one waits longer. */
+    sessionError: boolean;
+    /** A session status read is in flight. */
+    watching: boolean;
+    /** Which active session the next status read checks, in turn. */
+    sessionIndex: number;
 }

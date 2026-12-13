@@ -1,6 +1,26 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHarness, response } from "#lib/test/studio-harness.ts";
-import { refreshModelInventory } from "./inventory.ts";
+import { runTimer, writesOf } from "#lib/features/training/testing/fixtures.ts";
+import {
+    connectHarness,
+    createHarness,
+    deferred,
+    response,
+    until,
+    type Harness,
+} from "#lib/test/studio-harness.ts";
+import {
+    activeModelSessions,
+    canWatchModels,
+    modelSearchDelay,
+    modelSessionDelay,
+    modelSessionPoll,
+    modelSessionRetryDelay,
+    refreshModelInventory,
+    searchModelInventory,
+    watchModelSessions,
+} from "./inventory.ts";
+import { modelSessionAction, modelSessionStatus } from "./session.ts";
+import { trainedModel } from "./testing/fixtures.ts";
 
 afterEach(() => {
     vi.unstubAllGlobals();
@@ -78,5 +98,195 @@ describe("refreshModelInventory", () => {
         await loading;
         expect(studio.modelInventory.items).toEqual([]);
         expect(studio.modelInventory.loading).toBe(false);
+    });
+});
+
+const page = (
+    items: unknown[],
+    query = "",
+    next_cursor: number | null = null,
+) => ({ items, query, next_cursor, errors: [], checked_at: "now" });
+
+/** A connected Studio on the Models page. */
+function onModels() {
+    const h = connectHarness(createHarness());
+    h.studio.page = "models";
+    return h;
+}
+
+const sessionTimer = (h: Harness) =>
+    [...h.timers].find(
+        ([, timer]) =>
+            timer.delay === modelSessionDelay ||
+            timer.delay === modelSessionRetryDelay,
+    );
+
+/** Runs the scheduled session status read. */
+async function tick(h: Harness) {
+    const entry = sessionTimer(h);
+    if (!entry) throw new Error("No session read is scheduled");
+    h.timers.delete(entry[0]);
+    await entry[1].fn();
+}
+
+describe("searchModelInventory", () => {
+    it("test_server_search_paginates_and_late_replies_cannot_replace_current_query", async () => {
+        const h = onModels();
+        const { studio } = h;
+        const initialReply = deferred<Response>();
+        h.route = () => initialReply.wait();
+        const initial = refreshModelInventory(studio);
+        searchModelInventory(studio, "older %_");
+        initialReply.resolve(response(200, page([trainedModel()])));
+        await initial;
+        expect(studio.modelInventory.items).toEqual([]);
+        expect(studio.modelInventory.loading).toBe(true);
+
+        h.route = async (path) => {
+            expect(path).toMatch(/query=older%20%25_/);
+            return response(200, page([trainedModel("b")], "older %_", 80));
+        };
+        await runTimer(h.timers, modelSearchDelay);
+        await until(() => !studio.modelInventory.loading);
+        expect(studio.modelInventory.items[0].id).toBe("b".repeat(32));
+
+        h.route = async (path) => {
+            expect(path).toMatch(/before=80/);
+            return response(200, page([trainedModel("c")], "older %_"));
+        };
+        await refreshModelInventory(studio, true);
+        expect(studio.modelInventory.items).toHaveLength(2);
+        expect(studio.modelInventory.next_cursor).toBeNull();
+
+        const delayedReply = deferred<Response>();
+        h.route = () => delayedReply.wait();
+        const delayed = refreshModelInventory(studio);
+        studio.disconnect(false);
+        delayedReply.resolve(
+            response(200, page([trainedModel("d")], "older %_")),
+        );
+        await delayed;
+        expect(studio.modelInventory.items).toEqual([]);
+        expect(writesOf(h.calls)).toHaveLength(0);
+    });
+
+    it("waits for typing to pause and reads only the latest query", async () => {
+        const h = onModels();
+        const { studio } = h;
+        h.route = async (path) =>
+            response(
+                200,
+                page([], decodeURIComponent(path.split("query=")[1])),
+            );
+        searchModelInventory(studio, "ll");
+        searchModelInventory(studio, "llama");
+        expect(h.calls).toHaveLength(0);
+        await runTimer(h.timers, modelSearchDelay);
+        await until(() => studio.modelInventory.loaded);
+        expect(h.calls.map((call) => call.path)).toEqual([
+            "/v1/trained-models?limit=50&query=llama",
+        ]);
+        expect([...h.timers.values()].map((t) => t.delay)).not.toContain(
+            modelSearchDelay,
+        );
+    });
+});
+
+describe("watchModelSessions", () => {
+    it("test_visible_session_refresh_keeps_pages_and_stops_when_hidden_or_finished", async () => {
+        const h = onModels();
+        const { studio } = h;
+        const m = trainedModel("a");
+        m.serving.session_id = "c".repeat(32);
+        m.serving.session_phase = "candidate";
+        const n = trainedModel("b");
+        h.route = async () => response(200, page([n, m], "", 17));
+        await refreshModelInventory(studio);
+        const s = studio.modelInventory;
+        expect(modelSessionStatus(s.items[1], null).label).toBe("Starting GPU");
+        const first = s.items[0];
+
+        vi.stubGlobal("document", { hidden: true });
+        await tick(h);
+        expect(h.calls).toHaveLength(1);
+        expect(sessionTimer(h)).toBeUndefined();
+
+        vi.stubGlobal("document", { hidden: false });
+        watchModelSessions(studio);
+        h.route = async (path) => {
+            expect(path).toBe(`/v1/trained-models/${m.id}`);
+            return response(200, {
+                ...m,
+                serving: {
+                    ...m.serving,
+                    session_phase: "serving",
+                    available: true,
+                    requests_remaining: 3,
+                },
+            });
+        };
+        await tick(h);
+        expect(modelSessionAction(s.items[1], null)).toEqual({ kind: "try" });
+        expect(modelSessionStatus(s.items[1], null).detail).toBe("3 left");
+        expect(s.next_cursor).toBe(17);
+        expect(s.items).toHaveLength(2);
+        expect(s.items[0]).toBe(first);
+
+        h.route = async () => response(500, { detail: "internal" });
+        await tick(h);
+        expect(s.sessionError).toBe(true);
+        expect(sessionTimer(h)?.[1].delay).toBe(modelSessionRetryDelay);
+
+        h.route = async () => response(200, trainedModel("a"));
+        await tick(h);
+        expect(sessionTimer(h)).toBeUndefined();
+        expect(s.sessionError).toBe(false);
+        expect(modelSessionAction(s.items[1], null).kind).not.toBe("try");
+        expect(writesOf(h.calls)).toHaveLength(0);
+    });
+
+    it("test_model_session_reply_cannot_replace_a_newer_list", async () => {
+        const h = onModels();
+        const { studio } = h;
+        const m = trainedModel();
+        m.serving.session_id = "b".repeat(32);
+        h.route = async () => response(200, page([m]));
+        await refreshModelInventory(studio);
+        const reply = deferred<Response>();
+        h.route = () => reply.wait();
+        const entry = sessionTimer(h);
+        if (!entry) throw new Error("No session read is scheduled");
+        h.timers.delete(entry[0]);
+        const pending = entry[1].fn();
+        await until(() => reply.requested);
+        h.route = async () => response(200, page([trainedModel("c")]));
+        await refreshModelInventory(studio);
+        reply.resolve(response(200, m));
+        await pending;
+        expect(studio.modelInventory.items.map((x) => x.id)).toEqual([
+            "c".repeat(32),
+        ]);
+        expect(writesOf(h.calls)).toHaveLength(0);
+    });
+
+    it("pauses behind a detail view or form and on other pages", async () => {
+        const h = onModels();
+        const { studio } = h;
+        const m = trainedModel();
+        m.serving.session_id = "b".repeat(32);
+        h.route = async () => response(200, page([m]));
+        await refreshModelInventory(studio);
+        expect(canWatchModels(studio)).toBe(true);
+        expect(activeModelSessions(studio.modelInventory)).toHaveLength(1);
+        studio.openDetail({ key: "x", title: "x", label: "x", view: "x" });
+        expect(canWatchModels(studio)).toBe(false);
+        await tick(h);
+        expect(h.calls).toHaveLength(1);
+        studio.closeDetail();
+        watchModelSessions(studio);
+        expect(sessionTimer(h)).toBeDefined();
+        studio.pageChanged("training");
+        expect(sessionTimer(h)).toBeUndefined();
+        expect(studio.polls.has(modelSessionPoll)).toBe(false);
     });
 });
