@@ -61,7 +61,7 @@
         /** Whether submitting is allowed with the live values. It must not write state. */
         canSubmit?: (values: FormValues) => boolean;
         /** Text of the submit button. */
-        submitLabel?: string;
+        submitLabel?: string | ((values: FormValues) => string);
         /** Makes the submit button destructive. */
         danger?: boolean;
         /** Text of the trigger that opens the advanced section. */
@@ -119,6 +119,11 @@
 
     const resolved = $derived(resolveFields(fields, current.values, update));
     const submittable = $derived(!canSubmit || canSubmit(current.values));
+    const submitText = $derived(
+        typeof submitLabel === "function"
+            ? submitLabel(current.values)
+            : submitLabel,
+    );
 
     // A pre effect, so that the opening's fields first render with its own state.
     $effect.pre(() => {
@@ -276,7 +281,7 @@
                 {#if busy}
                     <Spinner data-icon="inline-start" aria-hidden="true" />
                 {/if}
-                {submitLabel}
+                {submitText}
             </Button>
         </Dialog.Footer>
         <Button

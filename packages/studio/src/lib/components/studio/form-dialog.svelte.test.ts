@@ -458,3 +458,16 @@ it("gives the before and after content the live values", async () => {
         .element(dialog().getByTestId("after-values"))
         .toHaveTextContent("After: plan-a");
 });
+
+it("follows the live values when the submit label is a function", async () => {
+    await openDialog({
+        submitLabel: (values) =>
+            `Create ${String(values.name ?? "") || "plan"}`,
+    });
+    await expect.element(submit("Create plan")).toBeVisible();
+    await userEvent.fill(
+        dialog().getByRole("textbox", { name: "Name" }),
+        "triage",
+    );
+    await expect.element(submit("Create triage")).toBeVisible();
+});

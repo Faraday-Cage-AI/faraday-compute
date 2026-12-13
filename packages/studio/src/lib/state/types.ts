@@ -85,8 +85,11 @@ export interface FormRequest {
      * It is called inside `$derived`, so it must not write state. Allowed when left out.
      */
     canSubmit?: (values: FormValues) => boolean;
-    /** Text of the submit button, "Save" by default. */
-    submitLabel?: string;
+    /**
+     * Text of the submit button, "Save" by default. A function follows the live values; it
+     * is called inside `$derived`, so it must not write state.
+     */
+    submitLabel?: string | ((values: FormValues) => string);
     /** Makes the submit button destructive. */
     danger?: boolean;
     /** Text of the trigger that opens the advanced section. */
