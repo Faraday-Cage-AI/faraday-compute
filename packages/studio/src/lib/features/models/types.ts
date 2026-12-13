@@ -1,0 +1,93 @@
+import type { ManagedEvaluationResult } from "#lib/features/training/types.ts";
+
+/** Whether the model can take inference requests now, and why not. */
+export interface TrainedModelServing {
+    available: boolean;
+    /** The inference model name to send requests to. */
+    model?: string | null;
+    /** Such as "serving", "not_serving" or "expired". */
+    state?: string;
+    /** Unix seconds when the serving lease ends. */
+    expires_at?: number | null;
+    idle_expires_at?: number | null;
+    hourly_usd?: number | string | null;
+    /** The inference session starting or serving these weights. */
+    session_id?: string | null;
+    /** Such as "queued", "staging", "candidate" or "evaluating" while the session starts. */
+    session_phase?: string | null;
+    /** Requests the serving session still allows. */
+    requests_remaining?: number | null;
+    /** Prompts one batch may hold now; 0 while a request is in flight. */
+    max_batch_size?: number | null;
+    /** Requests the session is processing now. */
+    in_flight?: number | null;
+    /** Dollars held per request while it runs, such as "0.01". */
+    request_hold_usd?: string | number | null;
+    /** The most output tokens one request may ask for. */
+    max_output_tokens?: number | null;
+    [key: string]: unknown;
+}
+
+export interface TrainedModel {
+    id: string;
+    name: string;
+    source: {
+        id?: string;
+        kind?: string;
+        name?: string;
+        evidence_kind?: string;
+        [key: string]: unknown;
+    };
+    access: {
+        allowed?: boolean;
+        state?: string;
+        detail?: string;
+        [key: string]: unknown;
+    };
+    serving: TrainedModelServing;
+    created_at?: string;
+    updated_at?: string;
+    revision?: number;
+    /** The training run's phase, such as "stopped" or "serving". */
+    phase?: string;
+    base_model?: string;
+    method?: string;
+    kind?: "causal-lm" | "reward-model";
+    artifact_sha256?: string;
+    model_sha256?: string;
+    training?: {
+        steps?: number;
+        training_loss?: number;
+        learning_kind?: string;
+    };
+    evaluation?: ManagedEvaluationResult | null;
+    /** The active inference session serving these weights. */
+    serving_session?: string;
+    /** Set when this record is itself an inference session of another run. */
+    serving_from?: string;
+    /** How long the first serving session took to start, in milliseconds. */
+    original_startup_ms?: number | null;
+    manifest_path?: string;
+    files_verified_now?: boolean;
+    checked_at?: unknown;
+    [key: string]: unknown;
+}
+
+export interface ModelInventory {
+    items: TrainedModel[];
+    errors: unknown[];
+    next_cursor: number | null;
+    query: string;
+    checked_at: unknown;
+    loaded: boolean;
+    loading: boolean;
+    error: string;
+    /** Increments with each read, so only the latest read applies. */
+    request: number;
+    /** The last session status read failed; the next one waits longer. */
+    sessionError: boolean;
+    /** A session status read is in flight. */
+    watching: boolean;
+    /** Which active session the next status read checks, in turn. */
+    sessionIndex: number;
+}

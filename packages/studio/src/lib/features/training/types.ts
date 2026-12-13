@@ -1,0 +1,279 @@
+export interface TrainingDrafts {
+    items: Record<string, unknown>[];
+    errors: unknown[];
+    truncated: boolean;
+}
+
+/** A base or reward model the compute profile offers. */
+export interface ManagedCatalogModel {
+    name: string;
+    sha256?: string;
+    kind?: "causal-lm" | "reward-model";
+    /** Training method names, such as "sft". */
+    methods: string[];
+    license_ref?: string;
+}
+
+/** A trained reward model a GRPO run can score with. */
+export interface ManagedRewardModel {
+    name: string;
+    label?: string;
+    /** The run that trained it. */
+    run_id?: string;
+    /** Where its preferences came from, such as "human" or "synthetic". */
+    feedback_origin?: string;
+    /** The dataset it was trained on. A GRPO run must use the same one. */
+    dataset?: string;
+    /** The base models it can score. */
+    models?: string[];
+    [key: string]: unknown;
+}
+
+/** What the tenant may still spend on managed compute. */
+export interface ManagedComputeAllowance {
+    available_usd?: string;
+    active_runs: number;
+    max_active_runs: number;
+    /** No more runs can be recorded. */
+    history_full?: boolean;
+    [key: string]: unknown;
+}
+
+/** The tenant's remaining inference requests. */
+export interface ManagedInferenceAllowance {
+    enabled?: boolean;
+    remaining_requests?: number;
+    [key: string]: unknown;
+}
+
+/** Decimal strings, so allowances can be computed in exact micro units. */
+export interface ManagedComputeRate {
+    hourly_usd: string;
+    run_overhead_usd?: string;
+    cleanup_seconds?: number;
+    source_ref?: string;
+    scope?: string;
+    /** Hourly rates by GPU instance. The allowance uses `hourly_usd`, the highest. */
+    gpu_rates?: {
+        training: Record<string, string>;
+        serving: Record<string, string>;
+    };
+}
+
+export interface ManagedCatalog {
+    models: unknown[];
+    available?: boolean;
+    /** Why managed compute is unavailable. */
+    reason?: string;
+    profile?: string;
+    /** "aws-sagemaker", "kubernetes" or "local-qualification". */
+    execution?: string;
+    project?: string;
+    compute_rate?: ManagedComputeRate;
+    time_limits?: { training_seconds?: number; serving_seconds?: number };
+    compute_allowance?: ManagedComputeAllowance;
+    inference_allowance?: ManagedInferenceAllowance | null;
+    /** Only synthetic preferences may train a reward model. */
+    synthetic_only?: boolean;
+    /** Trained reward models. Without it, reward models are listed in `models`. */
+    reward_models?: ManagedRewardModel[];
+    [key: string]: unknown;
+}
+
+/** What a run was asked to do, as the API echoes it back. */
+export interface ManagedRunRequestRecord {
+    name: string;
+    model: string;
+    source?: { kind: string; id: string };
+    recipe: { method: string; max_steps?: number; [key: string]: unknown };
+    evaluation?: Record<string, unknown>;
+    max_training_usd?: string;
+    max_serving_usd?: string;
+    training_timeout_seconds?: number;
+    serving_seconds?: number;
+    serving_requests?: number;
+    [key: string]: unknown;
+}
+
+/** A held-out evaluation result of a run or trained model. */
+export interface ManagedEvaluationResult {
+    passed: number;
+    total: number;
+    gate_passed?: boolean;
+    score?: number;
+    min_score?: number;
+    metric?: string;
+    errors?: number;
+    batches?: number;
+    batch_size?: number;
+    evaluation_elapsed_ms?: number;
+    /** What the inference worker measured while loading, in milliseconds and bytes. */
+    worker_metrics?: {
+        runtime_load_ms?: number;
+        weights_load_ms?: number;
+        peak_allocated_bytes?: number;
+        [key: string]: unknown;
+    };
+    [key: string]: unknown;
+}
+
+/** What the worker has reported so far. Every part appears once it exists. */
+export interface ManagedProgress {
+    training?: {
+        steps: number;
+        training_loss?: number;
+        learning_kind?: string;
+        [key: string]: unknown;
+    };
+    artifact?: { kind?: string; [key: string]: unknown };
+    evaluation?: ManagedEvaluationResult;
+    endpoint?: {
+        model?: string;
+        max_concurrency?: number;
+        [key: string]: unknown;
+    };
+    /** How long the inference endpoint took to start, in milliseconds. */
+    endpoint_startup_ms?: number;
+    reason?: string;
+    /** Unix seconds. */
+    lease_expires_at?: number;
+    provider_status?: string;
+    /** The latest reported optimizer observations. `digest` changes with them. */
+    training_metrics?: {
+        steps?: number;
+        digest?: string;
+        [key: string]: unknown;
+    };
+    [key: string]: unknown;
+}
+
+/** One compute stage's allowance, hold and recorded charge, as decimal strings. */
+export interface ManagedComputeCharge {
+    stage: string;
+    reserved_usd?: string | null;
+    held_usd?: string | null;
+    recorded_charge_usd?: string | null;
+    [key: string]: unknown;
+}
+
+/** A stage's GPU instance, hourly rate and estimated total, as decimal strings. */
+export interface ManagedComputeEstimate {
+    instance?: string;
+    hourly_usd?: string;
+    estimated_usd?: string | null;
+    [key: string]: unknown;
+}
+
+export interface ManagedRun {
+    id: string;
+    tenant?: string;
+    created_at?: string;
+    updated_at?: string;
+    /** Such as "queued", "training", "serving" or "stopped". */
+    phase?: string;
+    /** Increases with every change, so an older copy never replaces a newer one. */
+    revision?: number;
+    request?: ManagedRunRequestRecord;
+    stop_requested?: boolean;
+    compute?: ManagedComputeCharge[];
+    /** Usage-based estimates by stage, such as "training" and "serving". */
+    compute_estimates?: Record<string, ManagedComputeEstimate>;
+    learning_draft?: {
+        id: string;
+        digest: string;
+        revision: number;
+        name: string;
+    };
+    /** Set on inference sessions: the run whose saved weights this session serves. */
+    serving_from?: string;
+    progress?: ManagedProgress;
+    [key: string]: unknown;
+}
+
+/** A run response with every part `upsertManagedRun` requires. */
+export type CheckedManagedRun = ManagedRun &
+    Required<Pick<ManagedRun, "revision" | "request" | "progress" | "compute">>;
+
+/** A submission whose response was interrupted. */
+export interface ManagedPending {
+    /** The run ID the client chose, as submitted. */
+    id: string;
+    /** The serialized body, sent again unchanged by a retry. */
+    body: string;
+    path: string;
+    /** The connection it was sent on. A new connection cannot retry it. */
+    epoch: number;
+}
+
+export interface ManagedState {
+    catalog: ManagedCatalog | null;
+    items: ManagedRun[];
+    tab: "runs" | "recorded" | "drafts";
+    filter: "all" | "active" | "inactive";
+    model: string;
+    checkedAt: number | null;
+    /** A submission whose response was interrupted, kept so it can be checked or retried. */
+    pending: ManagedPending | null;
+    error: string;
+}
+
+/** A run submission body. `id` is the run ID the client chose. */
+export interface ManagedSubmission {
+    id: string;
+    [key: string]: unknown;
+}
+
+/** The cost review of serving saved weights again, valid for these exact limits. */
+export interface ManagedServeQuote {
+    action: "start";
+    run_id: string;
+    artifact_sha256?: string;
+    serving_seconds: number;
+    serving_requests: number;
+    idle_seconds?: number;
+    max_serving_usd: string;
+    hourly_usd?: string;
+    cleanup_seconds?: number;
+    inference_reserve_per_request_usd: string;
+    quote_sha256: string;
+    /** How long the first serving of these weights took to start, in milliseconds. */
+    original_startup_ms?: number;
+    /** How many requests the endpoint serves at once. */
+    max_concurrency?: number;
+}
+
+/** A session already attached to these weights has no start token. */
+export type ManagedServeOffer =
+    | ManagedServeQuote
+    | {
+          action: "reuse" | "wait";
+          run_id: string;
+          serving: { session_id: string };
+          additional_compute_hold_usd: string;
+      };
+
+/** A saved learning draft, as the run form and draft form need it. */
+export interface LearningDraft {
+    id: string;
+    digest: string;
+    revision?: number;
+    spec: {
+        name?: string;
+        method: string;
+        max_steps?: number;
+        model_choice?: string | null;
+        source?: { kind: string; id: string } | null;
+        [key: string]: unknown;
+    };
+    source?: Record<string, unknown> | null;
+    plan_id?: string | null;
+    ready_for_setup?: boolean;
+    [key: string]: unknown;
+}
+
+export interface TrainingRecords {
+    items: Record<string, unknown>[];
+    errors: unknown[];
+    next_cursor: unknown;
+    error: string;
+}

@@ -1,5 +1,4 @@
 from contextlib import asynccontextmanager
-from pathlib import Path
 from threading import Event
 from typing import Annotated
 
@@ -43,7 +42,7 @@ from .providers import ProviderComparison
 from .service import Service
 from .source_api import UploadSource, data_router
 from .store import Conflict
-from .studio_assets import StudioFiles
+from .studio_assets import STUDIO_DIRECTORY, StudioFiles
 from .trace_api import trace_router
 from .trace_credential_api import trace_credential_router
 from .trace_credentials import TraceCredentialError
@@ -143,6 +142,8 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     def session(request: Request):
         return {"role": "operator", **request.state.principal, "tenant": settings.tenant}
 
+    studio = StudioFiles(STUDIO_DIRECTORY)
+
     @api.middleware("http")
     async def studio_headers(request, call_next):
         response = await call_next(request)
@@ -153,13 +154,8 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
                 else "no-store"
             )
         if request.url.path.startswith("/studio"):
-            # Assets have stable names; revalidate them when the installed package changes.
-            response.headers["Cache-Control"] = "no-cache"
-            response.headers["Content-Security-Policy"] = (
-                "default-src 'self'; script-src 'self'; style-src 'self'; "
-                "connect-src 'self'; img-src 'self' data:; object-src 'none'; "
-                "base-uri 'none'; frame-ancestors 'none'"
-            )
+            path = request.url.path.removeprefix("/studio")
+            response.headers.update(studio.headers(path, response.status_code))
             response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
@@ -342,7 +338,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         return setup.prepare(plan, profile_id)
 
     # Static UI is public, like /docs. Every operational API route still authenticates.
-    api.mount("/studio", StudioFiles(directory=Path(__file__).parent / "studio"), name="studio")
+    api.mount("/studio", studio, name="studio")
     register_json_models(
         api,
         [

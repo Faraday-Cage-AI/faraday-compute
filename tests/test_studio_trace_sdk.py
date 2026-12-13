@@ -41,27 +41,52 @@ def receiver(settings):
         sock.close()
 
 
+CODEGEN = ROOT / "packages/studio/src/lib/codegen"
+# Imports the Studio codegen ES modules and evaluates one expression with their
+# exports and the JSON parameters in scope. Strings are written as-is; other
+# values as JSON.
+CODEGEN_RUNNER = r"""
+const chunks = [];
+for await (const chunk of process.stdin) chunks.push(chunk);
+const { modules, expression, params } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+const scope = {};
+for (const url of modules) Object.assign(scope, await import(url));
+Object.assign(scope, params);
+const evaluate = new Function(...Object.keys(scope), `return (${expression});`);
+const value = evaluate(...Object.values(scope));
+process.stdout.write(typeof value === 'string' ? value : JSON.stringify(value));
+"""
+
+
+def codegen(modules, expression, params, check=True):
+    """Run ``expression`` against the named modules in packages/studio/src/lib/codegen."""
+    return subprocess.run(
+        ["node", "--input-type=module", "-e", CODEGEN_RUNNER],
+        cwd=ROOT,
+        check=check,
+        capture_output=True,
+        text=True,
+        input=json.dumps(
+            dict(
+                modules=[(CODEGEN / name).as_uri() for name in modules],
+                expression=expression,
+                params=params,
+            )
+        ),
+        timeout=10,
+    )
+
+
 def generated_example(mode, capture, recover, inline):
     expression = (
         "credentialSdkExample({capture}, recover)"
         if inline
         else "traceSdkExample(mode, null, recover)"
     )
-    generator = r"""
-const fs = require('fs'), vm = require('vm');
-const params = JSON.parse(fs.readFileSync(0, 'utf8'));
-const source = fs.readFileSync('src/faraday_compute/studio/traces.js', 'utf8') + '\n' +
-    fs.readFileSync('src/faraday_compute/studio/trace-credentials.js', 'utf8');
-process.stdout.write(vm.runInNewContext(source + '\n' + params.expression, params));
-"""
-    return subprocess.run(
-        ["node", "-e", generator],
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-        input=json.dumps(dict(mode=mode, capture=capture, recover=recover, expression=expression)),
-        timeout=10,
+    return codegen(
+        ["trace-sdk.js", "trace-credentials.js"],
+        expression,
+        dict(mode=mode, capture=capture, recover=recover),
     ).stdout
 
 

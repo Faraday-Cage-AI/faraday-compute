@@ -1,0 +1,123 @@
+import { pages, type PageRoute } from "#lib/navigation.ts";
+
+/** What a search result opens. */
+export type SearchAction =
+    "page" | "plan" | "artifact" | "correction" | "capability";
+
+export interface SearchResult {
+    action: SearchAction;
+    id: string;
+    name: string;
+    /** The record type shown next to the name, such as "Page" or "snapshots". */
+    type: string;
+    /** The artifact kind, for artifacts. */
+    kind?: string;
+    /** The page path, for pages. */
+    route?: PageRoute;
+}
+
+/** The loaded records the palette searches. Records come from the API, so fields may be missing. */
+export interface SearchSource {
+    plans: readonly unknown[];
+    workspace: { artifacts?: readonly unknown[] } | null;
+    corrections: readonly unknown[];
+    capabilities: readonly unknown[];
+}
+
+export const searchLimit = 12;
+
+/** Group headings in result order. */
+export const searchGroups: { action: SearchAction; heading: string }[] = [
+    { action: "page", heading: "Pages" },
+    { action: "plan", heading: "Plans" },
+    { action: "artifact", heading: "Data" },
+    { action: "correction", heading: "Corrections" },
+    { action: "capability", heading: "Lesson sets" },
+];
+
+function record(value: unknown): Record<string, unknown> {
+    return value && typeof value === "object"
+        ? (value as Record<string, unknown>)
+        : {};
+}
+
+function text(value: unknown): string {
+    return typeof value === "string"
+        ? value
+        : typeof value === "number"
+          ? String(value)
+          : "";
+}
+
+/**
+ * Pages and loaded records whose name or ID contains `query`, ignoring case, in the
+ * order pages, plans, data, corrections, lesson sets, and at most `searchLimit` of them.
+ * Records without an ID are left out, since nothing could open them.
+ */
+export function searchWorkspace(
+    source: SearchSource,
+    query: string,
+): SearchResult[] {
+    const results: SearchResult[] = pages.map((page) => ({
+        action: "page",
+        id: page.id,
+        name: page.label,
+        type: "Page",
+        route: page.route,
+    }));
+    for (const value of source.plans) {
+        const plan = record(value);
+        const id = text(plan.id);
+        const spec = record(plan.spec);
+        const kind = text(spec.kind);
+        results.push({
+            action: "plan",
+            id,
+            name: text(spec.name) || id,
+            type: kind ? `${kind} plan` : "Plan",
+        });
+    }
+    for (const value of source.workspace?.artifacts ?? []) {
+        const artifact = record(value);
+        const id = text(artifact.id);
+        const kind = text(artifact.kind);
+        results.push({
+            action: "artifact",
+            id,
+            name: text(artifact.name) || id,
+            type: kind || "Artifact",
+            kind,
+        });
+    }
+    for (const value of source.corrections) {
+        const correction = record(value);
+        const id = text(correction.id);
+        results.push({
+            action: "correction",
+            id,
+            name: text(record(correction.content).lesson_key) || id,
+            type: "Correction",
+        });
+    }
+    for (const value of source.capabilities) {
+        const capability = record(value);
+        const id = text(capability.id);
+        const content = record(capability.content);
+        const name = text(content.name);
+        const version = text(content.version);
+        results.push({
+            action: "capability",
+            id,
+            name: name ? (version ? `${name} v${version}` : name) : id,
+            type: "Lesson set",
+        });
+    }
+    const needle = query.toLowerCase();
+    return results
+        .filter(
+            (item) =>
+                item.id &&
+                `${item.name} ${item.id}`.toLowerCase().includes(needle),
+        )
+        .slice(0, searchLimit);
+}

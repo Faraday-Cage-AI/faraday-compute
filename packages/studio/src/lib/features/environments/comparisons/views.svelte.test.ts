@@ -1,0 +1,458 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { render } from "vitest-browser-svelte";
+import DetailHost from "#lib/shell/detail-host.svelte";
+import { resetShell } from "#lib/shell/testing/render-shell.ts";
+import { studioContext } from "#lib/state/context.ts";
+import {
+    connectHarness,
+    createHarness,
+    deferred,
+    type Harness,
+} from "#lib/test/studio-harness.ts";
+import {
+    openComparisonRequest,
+    openEnvironmentReport,
+    openPairedResults,
+} from "../open.ts";
+import { showEnvironmentPreview, startModelComparison } from "./actions.ts";
+import { comparisonDetailViews } from "./detail-views.ts";
+import { pairedPath } from "./paired.ts";
+import { reportPath } from "./report-poll.svelte.ts";
+import RequestLog from "./request-log.svelte";
+import {
+    acceptingWorker,
+    endpoint,
+    environment,
+    paired,
+    plan,
+    report,
+    requestEntry,
+    runId,
+} from "./testing/fixtures.ts";
+import type { ComparisonWorker } from "./types.ts";
+
+afterEach(() => {
+    resetShell();
+    vi.unstubAllGlobals();
+});
+
+const writes = (h: Harness) =>
+    h.calls.filter((c) => c.options.method && c.options.method !== "GET");
+
+async function setup() {
+    const h = connectHarness(createHarness());
+    h.studio.endpoints = [endpoint("baseline", { model: "local" })];
+    const screen = await render(DetailHost, {
+        props: { views: comparisonDetailViews },
+        context: studioContext(h.studio),
+    });
+    return { h, screen };
+}
+
+const dialog = () => page.getByRole("dialog");
+const other = { key: "other", title: "Other", label: "", view: "unknown" };
+
+it("test_preview_requires_available_worker_and_escapes_diagnostics", async () => {
+    const { h, screen } = await setup();
+    const unavailable: (ComparisonWorker | null)[] = [
+        null,
+        { running: false, accepting: false },
+        {
+            running: true,
+            accepting: false,
+            active: 4,
+            queued: 3,
+            max_active: 4,
+            available_slots: 0,
+        },
+    ];
+    for (const worker of unavailable) {
+        showEnvironmentPreview(h.studio, "env", plan({ worker }));
+        await expect
+            .element(dialog().getByRole("button", { name: "Refresh preview" }))
+            .toBeVisible();
+        expect(
+            dialog().getByRole("button", { name: "Run comparison" }).query(),
+        ).toBeNull();
+    }
+    showEnvironmentPreview(
+        h.studio,
+        "env",
+        plan({ worker: acceptingWorker() }),
+    );
+    await expect
+        .element(dialog().getByRole("button", { name: "Run comparison" }))
+        .toBeVisible();
+    expect(h.studio.environmentPreview?.started).toBe(false);
+
+    showEnvironmentPreview(
+        h.studio,
+        "env",
+        plan({
+            blockers: ["<img>"],
+            issues: [
+                { message: "<img>", next_step: "<script>", endpoint: "<bad>" },
+            ],
+        }),
+    );
+    await expect.element(dialog().getByText("<bad> · <img>")).toBeVisible();
+    await expect.element(dialog().getByText("<script>")).toBeVisible();
+    expect(
+        dialog().getByRole("button", { name: "Run comparison" }).query(),
+    ).toBeNull();
+    const container = screen.baseElement;
+    expect(container.querySelector("dialog img, [role=dialog] img")).toBeNull();
+    expect(container.querySelector("[role=dialog] script")).toBeNull();
+    expect(container.querySelector("[role=dialog] bad")).toBeNull();
+    expect(writes(h)).toEqual([]);
+});
+
+it("sends personal keys once and clears them when the run is submitted", async () => {
+    const { h } = await setup();
+    h.route = async (path) =>
+        path === "/v1/environments/env/runs"
+            ? h.response(500, { detail: "Request failed" })
+            : h.normal(path);
+    showEnvironmentPreview(
+        h.studio,
+        "env",
+        plan({
+            spec: {
+                models: ["baseline"],
+                split: "dev",
+                protocol: "json_actions",
+                personal_providers: ["openai"],
+            },
+        }),
+    );
+    const key = dialog().getByLabelText("OpenAI API key");
+    await expect.element(key).toBeVisible();
+    await dialog()
+        .getByRole("checkbox", { name: /I approve these destinations/ })
+        .click();
+    await dialog().getByRole("button", { name: "Run comparison" }).click();
+    await expect.element(key).toHaveFocus();
+    expect(writes(h)).toEqual([]);
+
+    await key.fill("sk-personal");
+    await dialog().getByRole("button", { name: "Run comparison" }).click();
+    await expect
+        .element(
+            dialog().getByText(
+                "Submission outcome is unknown. Check the saved report before starting another run.",
+            ),
+        )
+        .toBeVisible();
+    const sent = writes(h);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].options.headers).toMatchObject({
+        "Idempotency-Key": h.studio.environmentPreview?.runId,
+        "X-Faraday-OpenAI-Key": "sk-personal",
+    });
+    await expect.element(key).toHaveValue("");
+    await expect.element(key).toBeDisabled();
+    await expect
+        .element(dialog().getByRole("button", { name: "Run comparison" }))
+        .toBeDisabled();
+    expect(JSON.stringify(h.studio.environmentPreview)).not.toContain(
+        "sk-personal",
+    );
+});
+
+it("test_request_evidence_is_bounded_escaped_and_navigation_never_retries", async () => {
+    const entries = Array.from({ length: 12 }, (_, i) =>
+        requestEntry({ id: `r${i}` }),
+    );
+    const saved = report("completed", 0, {
+        request_costs: {
+            held_usd: "0",
+            recorded_charges_usd: "0",
+            awaiting_charge_review: 0,
+            unrecorded_accounting: 1,
+        },
+        request_evidence: entries,
+    });
+    const h = connectHarness(createHarness());
+    const log = await render(RequestLog, {
+        props: { report: saved },
+        context: studioContext(h.studio),
+    });
+    await expect
+        .element(page.getByText(/Latest 10 of 12 recorded\s+attempts/))
+        .toBeVisible();
+    await expect.element(page.getByText(/incomplete ledger/)).toBeVisible();
+    expect(
+        page.getByRole("button", { name: "Inspect request" }).elements(),
+    ).toHaveLength(10);
+    expect(log.container.querySelector("img, bad")).toBeNull();
+    await page.getByRole("button", { name: "Inspect request" }).first().click();
+    expect(h.studio.detail).toMatchObject({
+        key: `comparison-request:${runId}:r11`,
+        params: { id: runId, request: "r11" },
+    });
+    await log.unmount();
+
+    const { h: shown, screen } = await setup();
+    let gate = deferred<Response>();
+    shown.route = async (path) =>
+        path === reportPath(runId) ? gate.wait() : shown.normal(path);
+    openComparisonRequest(shown.studio, runId, "r11");
+    await vi.waitFor(() => expect(gate.requested).toBe(true));
+    shown.studio.openDetail(other);
+    gate.resolve(shown.response(200, saved));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(shown.studio.detail?.key).toBe("other");
+    expect(screen.baseElement.textContent).not.toContain("Back to comparison");
+
+    gate = deferred<Response>();
+    openComparisonRequest(shown.studio, runId, "r11");
+    await vi.waitFor(() => expect(gate.requested).toBe(true));
+    gate.resolve(shown.response(200, saved));
+    await expect.element(dialog().getByText(/rejected before/)).toBeVisible();
+    await expect
+        .element(
+            dialog().getByText(
+                "There is no recorded reservation to reconcile for this attempt.",
+            ),
+        )
+        .toBeVisible();
+    expect(screen.baseElement.querySelector("[role=dialog] img")).toBeNull();
+    await dialog().getByRole("button", { name: "Back to comparison" }).click();
+    expect(shown.studio.detail?.key).toBe(`environment-report:${runId}`);
+    expect(writes(shown)).toEqual([]);
+});
+
+it("test_closed_replaced_or_disconnected_results_never_reopen", async () => {
+    const { h, screen } = await setup();
+    for (const change of [
+        (harness: Harness) => harness.studio.closeDetail(),
+        (harness: Harness) => harness.studio.openDetail(other),
+        (harness: Harness) => {
+            harness.studio.epoch++;
+            harness.studio.disconnect(false);
+        },
+    ]) {
+        connectHarness(h);
+        const gate = deferred<Response>();
+        h.route = async (path) =>
+            path.startsWith(pairedPath(runId)) ? gate.wait() : h.normal(path);
+        openPairedResults(h.studio, runId);
+        await vi.waitFor(() => expect(gate.requested).toBe(true));
+        change(h);
+        const after = h.studio.detail?.key ?? null;
+        gate.resolve(h.response(200, paired()));
+        await new Promise((r) => setTimeout(r, 0));
+        expect(h.studio.detail?.key ?? null).toBe(after);
+        expect(screen.baseElement.textContent).not.toContain(
+            "independent groups",
+        );
+    }
+    expect(writes(h)).toEqual([]);
+});
+
+it("test_change_baseline_and_export_keep_exact_snapshot_without_dispatch", async () => {
+    const { h } = await setup();
+    const reads: string[] = [];
+    h.route = async (path) => {
+        if (path.startsWith(pairedPath(runId))) {
+            reads.push(path);
+            const data = paired();
+            return h.response(200, {
+                ...data,
+                baseline: path.includes("baseline=") ? "candidate" : "baseline",
+            });
+        }
+        return h.normal(path);
+    };
+    openPairedResults(h.studio, runId);
+    await expect
+        .element(dialog().getByRole("button", { name: "Update comparison" }))
+        .toBeVisible();
+    expect(reads).toEqual([pairedPath(runId)]);
+    await expect
+        .element(dialog().getByText(/2 independent groups/))
+        .toBeVisible();
+    await expect
+        .element(dialog().getByText(/at least 20 groups/))
+        .toBeVisible();
+    await expect.element(dialog().getByText("+50.0 pp")).toBeVisible();
+    expect(dialog().element().querySelector("img")).toBeNull();
+
+    await dialog().getByRole("button", { name: "Download comparison" }).click();
+    expect(h.downloads.map((d) => d.filename)).toEqual([
+        `paired-comparison-${runId}.json`,
+    ]);
+    expect(JSON.parse(await h.downloads[0].blob.text()).baseline).toBe(
+        "baseline",
+    );
+
+    await dialog()
+        .getByRole("combobox", { name: "Baseline" })
+        .selectOptions("candidate");
+    await dialog().getByRole("button", { name: "Update comparison" }).click();
+    await vi.waitFor(() =>
+        expect(reads).toEqual([
+            pairedPath(runId),
+            pairedPath(runId, "candidate"),
+        ]),
+    );
+    await expect
+        .element(dialog().getByRole("combobox", { name: "Baseline" }))
+        .toHaveValue("candidate");
+
+    h.studio.closeDetail();
+    await expect.element(dialog()).not.toBeInTheDocument();
+    expect(h.downloads).toHaveLength(1);
+    expect(writes(h)).toEqual([]);
+});
+
+it("offers next steps when a comparison cannot open its form yet", async () => {
+    const { h } = await setup();
+    h.studio.endpoints = [];
+    startModelComparison(h.studio);
+    await expect
+        .element(dialog().getByRole("link", { name: "Add a model" }))
+        .toBeVisible();
+    await expect
+        .element(dialog().getByRole("link", { name: "View models" }))
+        .toBeVisible();
+
+    h.studio.endpoints = [endpoint("baseline", { model: "local" })];
+    h.studio.environments = { items: [], errors: [] };
+    startModelComparison(h.studio);
+    await expect
+        .element(dialog().getByRole("button", { name: "Use sample tasks" }))
+        .toBeVisible();
+    await expect
+        .element(dialog().getByRole("button", { name: "Import workflow" }))
+        .toBeVisible();
+
+    h.studio.environments = {
+        items: [
+            environment("a", "First tasks"),
+            environment("b", "Second tasks"),
+            environment("c", "Withdrawn tasks", false),
+        ],
+        errors: [],
+    } as unknown as typeof h.studio.environments;
+    startModelComparison(h.studio, "baseline");
+    await expect.element(dialog().getByText("First tasks")).toBeVisible();
+    await expect.element(dialog().getByText("Second tasks")).toBeVisible();
+    expect(dialog().getByText("Withdrawn tasks").query()).toBeNull();
+    await dialog()
+        .getByRole("button", { name: /Second tasks/ })
+        .click();
+    expect(h.studio.form?.title).toBe("Benchmark models");
+    expect(
+        h.studio.form?.fields.find((f) => f.name === "models")?.value,
+    ).toEqual(["baseline"]);
+    expect(writes(h)).toEqual([]);
+});
+
+it("follows an active report and offers a new review once it finishes", async () => {
+    const { h } = await setup();
+    let saved = report("running", 1);
+    h.route = async (path) =>
+        path === reportPath(runId) ? h.response(200, saved) : h.normal(path);
+    openEnvironmentReport(h.studio, runId);
+    await expect
+        .element(dialog().getByRole("group", { name: "Comparison actions" }))
+        .toBeVisible();
+    expect(
+        dialog()
+            .getByRole("button", { name: "Review a new comparison" })
+            .query(),
+    ).toBeNull();
+    await vi.waitFor(() =>
+        expect(h.readTimers().map(([, t]) => t.delay)).toContain(1000),
+    );
+
+    saved = report("completed", 2);
+    await h.tick();
+    await expect
+        .element(
+            dialog().getByRole("button", { name: "Review a new comparison" }),
+        )
+        .toBeVisible();
+    expect(h.readTimers()).toEqual([]);
+
+    await dialog().getByRole("button", { name: "Download report" }).click();
+    await vi.waitFor(() =>
+        expect(h.downloads.map((d) => d.filename)).toEqual([
+            `workflow-report-${runId}.json`,
+        ]),
+    );
+    await dialog()
+        .getByRole("button", { name: "Review a new comparison" })
+        .click();
+    expect(h.studio.form?.title).toBe("Benchmark models");
+    expect(writes(h)).toEqual([]);
+});
+
+it("test_unfinished_comparison_does_not_claim_zero_usage_or_cost", async () => {
+    const { h } = await setup();
+    const pendingCase = {
+        model: "baseline",
+        task_id: "task",
+        status: "pending",
+        tokens: 0,
+        usage_complete: true,
+        estimated_token_cost_usd: 0,
+    };
+    let saved = report("incomplete", 0, {
+        status: "incomplete",
+        cases: [pendingCase],
+        request_accounting: { pending: 1 },
+    });
+    h.route = async (path) =>
+        path === reportPath(runId) ? h.response(200, saved) : h.normal(path);
+    openEnvironmentReport(h.studio, runId);
+    const outcomes = () =>
+        dialog().getByRole("table", { name: "Task outcomes" });
+    await expect.element(outcomes()).toBeVisible();
+    const cells = () =>
+        [...outcomes().element().querySelectorAll("tbody td")].map((td) =>
+            td.textContent?.trim(),
+        );
+    expect(cells().slice(2)).toEqual(["Unknown", "Unknown"]);
+    expect(dialog().element().textContent).not.toContain("older run");
+
+    saved = report("incomplete", 0, {
+        status: "incomplete",
+        cases: [{ ...pendingCase, status: "completed" }],
+        request_accounting: { pending: 0 },
+    });
+    h.studio.openDetail(other);
+    openEnvironmentReport(h.studio, runId);
+    await vi.waitFor(() => expect(cells().slice(2)).toEqual(["0", "$0"]));
+});
+
+it("offers the request's budget review and keeps the way back to the comparison", async () => {
+    const { h } = await setup();
+    const saved = report("completed", 1, {
+        request_evidence: [
+            requestEntry({ id: "r1", review_budget: "approved" }),
+            requestEntry({ id: "r2", review_budget: undefined }),
+        ],
+    });
+    h.route = async (path) =>
+        path === reportPath(runId) ? h.response(200, saved) : h.normal(path);
+    openComparisonRequest(h.studio, runId, "r2");
+    await expect
+        .element(dialog().getByRole("button", { name: "Back to comparison" }))
+        .toBeVisible();
+    await expect.element(dialog().getByText("Attempt ID")).toBeVisible();
+    expect(
+        dialog().getByRole("button", { name: "Review budget" }).query(),
+    ).toBeNull();
+
+    openComparisonRequest(h.studio, runId, "r1");
+    await dialog().getByRole("button", { name: "Review budget" }).click();
+    expect(h.studio.detail).toMatchObject({
+        key: "inference-budget:approved",
+        view: "inference-budget",
+        params: { name: "approved", runId },
+    });
+    expect(writes(h)).toEqual([]);
+});

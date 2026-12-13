@@ -1,0 +1,261 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { render } from "vitest-browser-svelte";
+import FormHost from "#lib/components/studio/form-host.svelte";
+import { savedDraft } from "#lib/features/training/testing/draft-fixtures.ts";
+import {
+    managedRun,
+    runId,
+    sagemakerCatalog,
+    writesOf,
+} from "#lib/features/training/testing/fixtures.ts";
+import type {
+    CheckedManagedRun,
+    ManagedCatalog,
+} from "#lib/features/training/types.ts";
+import { studioContext } from "#lib/state/context.ts";
+import { gotoCalls } from "#lib/test/app-navigation.ts";
+import {
+    connectHarness,
+    createHarness,
+    type Harness,
+} from "#lib/test/studio-harness.ts";
+import "../../layout.css";
+import TrainingPage from "./+page.svelte";
+
+beforeEach(() => {
+    gotoCalls.length = 0;
+});
+
+afterEach(() => {
+    vi.unstubAllGlobals();
+});
+
+const offline: ManagedCatalog = {
+    available: false,
+    models: [],
+    reason: "Managed compute is not configured for this tenant.",
+};
+
+interface Options {
+    catalog?: ManagedCatalog;
+    runs?: CheckedManagedRun[];
+    setup?: (h: Harness) => void;
+}
+
+async function show({ catalog = offline, runs = [], setup }: Options = {}) {
+    const h = connectHarness(createHarness(), {
+        artifacts: [
+            { kind: "datasets", id: "da7a5e70001", name: "support" },
+        ] as never,
+    });
+    h.studio.page = "training";
+    h.studio.managed.catalog = catalog;
+    h.studio.managed.items = runs;
+    h.route = async (url) => {
+        if (url === "/v1/managed-runs/catalog") return h.response(200, catalog);
+        if (url === "/v1/managed-runs") return h.response(200, { items: runs });
+        return h.normal(url);
+    };
+    setup?.(h);
+    const context = studioContext(h.studio);
+    render(TrainingPage, { context });
+    render(FormHost, { context });
+    await expect
+        .element(page.getByRole("group", { name: "Training actions" }))
+        .toBeVisible();
+    return h;
+}
+
+const tab = (name: RegExp) => page.getByRole("tab", { name });
+const panel = () => page.getByRole("tabpanel");
+const managedReads = (h: Harness) =>
+    h.calls.filter((c) => c.path.startsWith("/v1/managed-runs")).length;
+
+it("test_training_tabs_keep_drafts_reachable_without_compute_or_model_requests", async () => {
+    const h = await show({
+        setup: (h) => {
+            h.studio.trainingDrafts.items = [savedDraft()] as never;
+        },
+    });
+
+    await expect
+        .element(page.getByRole("button", { name: "New draft" }))
+        .toBeVisible();
+    await expect
+        .element(page.getByRole("button", { name: "New run" }))
+        .not.toBeInTheDocument();
+    const notice = panel().getByText("Compute not connected", {
+        exact: true,
+    });
+    const empty = page.getByRole("heading", { name: "No training runs yet" });
+    await expect.element(notice).toBeVisible();
+    await expect.element(empty).toBeVisible();
+    expect(
+        notice.element().compareDocumentPosition(empty.element()) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await expect
+        .element(page.getByRole("link", { name: "Set up compute" }))
+        .toHaveAttribute("href", "/studio/deployment");
+    await expect.element(tab(/^Drafts/)).toHaveTextContent("Drafts 1");
+
+    h.studio.filter = "old-run-name";
+    await page.getByRole("button", { name: "Active", exact: true }).click();
+    h.studio.managed.model = "tiny";
+    await tab(/^Drafts/).click();
+    expect(h.studio.managed.tab).toBe("drafts");
+    expect(h.studio.filter).toBe("");
+    await expect
+        .element(tab(/^Drafts/))
+        .toHaveAttribute("aria-selected", "true");
+    await expect
+        .element(
+            page.getByRole("button", {
+                name: "support-learning",
+                exact: true,
+            }),
+        )
+        .toBeVisible();
+    await expect
+        .element(page.getByRole("searchbox", { name: "Search drafts" }))
+        .toBeVisible();
+    await expect
+        .element(page.getByRole("searchbox", { name: "Search runs" }))
+        .not.toBeInTheDocument();
+    const reads = managedReads(h);
+
+    await tab(/^Runs/).click();
+    expect(h.studio.managed.filter).toBe("active");
+    expect(h.studio.managed.model).toBe("tiny");
+    await expect
+        .element(page.getByRole("button", { name: "Active", exact: true }))
+        .toHaveAttribute("aria-pressed", "true");
+
+    // Drafts never read runs or the catalog on their own.
+    await tab(/^Drafts/).click();
+    expect(managedReads(h)).toBe(reads);
+    expect(h.calls.some((c) => c.path.startsWith("/v1/trained-models"))).toBe(
+        false,
+    );
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("offers a new run only on the runs tab with compute, and disables it while a submission is pending", async () => {
+    const h = await show({
+        catalog: sagemakerCatalog({
+            models: [{ name: "tiny", kind: "causal-lm", methods: ["sft"] }],
+        }),
+    });
+    const newRun = page.getByRole("button", { name: "New run" });
+    await expect.element(newRun).toBeEnabled();
+    await newRun.click();
+    await expect
+        .element(page.getByRole("dialog", { name: "New training run" }))
+        .toBeVisible();
+    h.studio.closeForm();
+
+    h.studio.managed.pending = {
+        id: "x",
+        body: "{}",
+        path: "/v1/managed-runs",
+        epoch: h.studio.epoch,
+    };
+    await expect.element(newRun).toBeDisabled();
+    await expect
+        .element(panel().getByText("Check your last submission"))
+        .toBeVisible();
+    await expect
+        .element(panel().getByRole("button", { name: "Retry same request" }))
+        .toBeVisible();
+    await tab(/^Drafts/).click();
+    await expect
+        .element(page.getByRole("button", { name: "New draft" }))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("filters runs by status, base model and name, and clears the filters", async () => {
+    const first = { ...managedRun("serving"), progress: {} };
+    const second = {
+        ...managedRun("stopped"),
+        id: "c".repeat(32),
+        request: {
+            name: "second-run",
+            model: "other",
+            recipe: { method: "dpo" },
+            serving_requests: 5,
+        },
+    };
+    const h = await show({
+        catalog: sagemakerCatalog({
+            models: [{ name: "tiny", kind: "causal-lm", methods: ["sft"] }],
+        }),
+        runs: [first, second],
+    });
+    const row = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+    await expect.element(row("first-run")).toBeVisible();
+    await expect.element(row("second-run")).toBeVisible();
+
+    await page.getByRole("button", { name: "Active", exact: true }).click();
+    await expect.element(row("second-run")).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "All", exact: true }).click();
+    await page
+        .getByRole("combobox", { name: "Filter by base model" })
+        .selectOptions("other");
+    await expect.element(row("first-run")).not.toBeInTheDocument();
+    await page.getByRole("searchbox", { name: "Search runs" }).fill("first");
+    await expect
+        .element(page.getByRole("heading", { name: "No matching runs" }))
+        .toBeVisible();
+    await page.getByRole("button", { name: "Clear filters" }).click();
+    await expect.element(row("first-run")).toBeVisible();
+    await expect.element(row("second-run")).toBeVisible();
+
+    await row("first-run").click();
+    expect(h.studio.detail).toMatchObject({
+        key: `managed-run:${runId}`,
+        view: "managed-run",
+    });
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("shows a failed list read with a retry", async () => {
+    const h = await show({
+        setup: (h) => {
+            h.studio.managed.error = "Training runs could not be loaded.";
+        },
+    });
+    await expect
+        .element(panel().getByText("Training runs could not be loaded."))
+        .toBeVisible();
+    await panel().getByRole("button", { name: "Retry" }).click();
+    await expect.poll(() => h.studio.managed.error).toBe("");
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("shows each run as a card on phones", async () => {
+    await page.viewport(390, 844);
+    try {
+        await show({
+            catalog: sagemakerCatalog({
+                models: [{ name: "tiny", kind: "causal-lm", methods: ["sft"] }],
+            }),
+            runs: [managedRun("serving")],
+        });
+        const table = page.getByRole("table").element();
+        expect(getComputedStyle(table.querySelector("thead")!).display).toBe(
+            "none",
+        );
+        expect(getComputedStyle(table.querySelector("tbody")!).display).toBe(
+            "block",
+        );
+        const row = table.querySelector("tbody tr")!;
+        expect(getComputedStyle(row).display).toBe("grid");
+        const status = row.querySelector('td[data-label="Status"]')!;
+        expect(getComputedStyle(status, "::before").content).toBe('"Status"');
+    } finally {
+        await page.viewport(1280, 720);
+    }
+});

@@ -1,0 +1,40 @@
+<!--
+    @component
+    The replies of one model batch with their receipt ids, or, when the replies could not
+    be confirmed, the receipt ids to check in Inference. Text shows as typed, never as markup.
+-->
+<script lang="ts">
+    import type { DetailViewProps } from "#lib/shell/detail-views.ts";
+    import { batchView } from "./batch.ts";
+
+    let { detail }: DetailViewProps = $props();
+
+    const view = $derived(batchView(detail.params));
+</script>
+
+{#if view.kind === "results"}
+    <div class="flex flex-col gap-4">
+        {#each view.replies as reply (reply.id)}
+            <section class="flex flex-col gap-1.5">
+                <h3 class="text-sm font-semibold">{reply.label}</h3>
+                <pre
+                    class="rounded-md bg-muted p-3 font-mono text-xs break-words whitespace-pre-wrap">{reply.text}</pre>
+                <small class="font-mono text-xs text-muted-foreground">
+                    {reply.id}
+                </small>
+            </section>
+        {/each}
+    </div>
+{:else}
+    <div class="flex flex-col gap-3 text-sm">
+        <p>
+            Results could not be confirmed. Check Inference before submitting
+            again.
+        </p>
+        <ul class="flex flex-col gap-1 font-mono text-xs">
+            {#each view.ids as id (id)}
+                <li>{id}</li>
+            {/each}
+        </ul>
+    </div>
+{/if}

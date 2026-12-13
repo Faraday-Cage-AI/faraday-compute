@@ -1,0 +1,130 @@
+import { pages } from "../src/lib/navigation.ts";
+import { expectSignedOutGate, isPhone, navigation, url } from "./helpers.ts";
+import { expect, test } from "./fixtures.ts";
+
+test("every page loads from the fallback page under the strict CSP and waits for a workspace", async ({
+    page,
+}) => {
+    for (const item of pages) {
+        await page.goto(url(item.path));
+        await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+            item.label,
+        );
+        await expect(page).toHaveTitle("Faraday Compute");
+        await expectSignedOutGate(page);
+        await expect(page.getByText("No data loaded")).toBeVisible();
+    }
+});
+
+test("old #page links open the matching page and unknown names open Overview", async ({
+    page,
+}) => {
+    await page.goto("/studio/#training");
+    await expect(page).toHaveURL(url("/training"));
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+        "Training",
+    );
+
+    await page.goto("/studio/#evals");
+    await expect(page).toHaveURL(url("/evals"));
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+        "Evaluations",
+    );
+
+    await page.goto("/studio/#no-such-page");
+    await expect(page).toHaveURL(url("/"));
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+        "Overview",
+    );
+});
+
+test("navigating moves focus to the main content", async ({ page }) => {
+    await page.goto(url("/"));
+    const nav = await navigation(page);
+    await nav.getByRole("link", { name: "Reviews", exact: true }).click();
+    await expect(page).toHaveURL(url("/reviews"));
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Reviews");
+    await expect(page.getByRole("main")).toBeFocused();
+    if (isPhone(page)) {
+        await expect(
+            page.getByRole("dialog", { name: "Navigation" }),
+        ).toBeHidden();
+        await expect(
+            page.getByRole("button", { name: "Toggle navigation" }),
+        ).toHaveAttribute("aria-expanded", "false");
+    }
+    await expect(
+        (await navigation(page)).getByRole("link", {
+            name: "Reviews",
+            exact: true,
+        }),
+    ).toHaveAttribute("aria-current", "page");
+
+    // The route announcer reads the new title to screen readers but takes no space.
+    const announcer = page.locator("#svelte-announcer");
+    await expect(announcer).toHaveText("Faraday Compute");
+    await expect(announcer).toHaveCSS("width", "1px");
+    await expect(announcer).toHaveCSS("position", "absolute");
+});
+
+test("the collapsed sidebar survives a reload and is the only stored value", async ({
+    page,
+}) => {
+    test.skip(isPhone(page), "Phones show the navigation as a sheet.");
+    await page.goto(url("/"));
+    const collapse = page.getByRole("button", { name: "Collapse sidebar" });
+    await expect(collapse).toHaveAttribute("aria-expanded", "true");
+    await collapse.click();
+    const expand = page.getByRole("button", { name: "Expand sidebar" });
+    await expect(expand).toHaveAttribute("aria-expanded", "false");
+
+    await page.reload();
+    await expect(expand).toBeVisible();
+    await expect(
+        page.locator('[data-slot="sidebar"][data-state="collapsed"]'),
+    ).toBeVisible();
+    // Icons keep their page names.
+    await expect(
+        page.getByRole("link", { name: "Training", exact: true }),
+    ).toBeVisible();
+    expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([
+        "faraday.sidebar.compact",
+    ]);
+
+    await expand.click();
+    await expect(
+        page.getByRole("button", { name: "Collapse sidebar" }),
+    ).toBeVisible();
+    // Section labels fade back in; the accessibility check runs once they are opaque.
+    await expect(
+        page.locator('[data-sidebar="group-label"]').first(),
+    ).toHaveCSS("opacity", "1");
+});
+
+test("on phones the header opens the navigation and Escape closes it", async ({
+    page,
+}) => {
+    test.skip(!isPhone(page), "Desktop shows the sidebar inline.");
+    await page.goto(url("/training"));
+    const toggle = page.getByRole("button", { name: "Toggle navigation" });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(
+        page.getByRole("link", { name: "Overview", exact: true }),
+    ).toBeHidden();
+
+    await toggle.click();
+    const sheet = page.getByRole("dialog", { name: "Navigation" });
+    await expect(sheet).toBeVisible();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(
+        sheet.getByRole("link", { name: "Training", exact: true }),
+    ).toHaveAttribute("aria-current", "page");
+    await expect(
+        sheet.getByRole("button", { name: "Connect", exact: true }),
+    ).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(sheet).toBeHidden();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(toggle).toBeFocused();
+});

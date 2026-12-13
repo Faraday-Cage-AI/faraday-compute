@@ -1,0 +1,925 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+    connectHarness,
+    createHarness,
+    deferred,
+    response,
+    until,
+} from "#lib/test/studio-harness.ts";
+import {
+    canServeManagedRun,
+    clearManagedFilters,
+    loadManagedActivity,
+    loadManagedRun,
+    managedActive,
+    managedActivity,
+    managedAllowance,
+    managedAvailability,
+    managedCheckedTime,
+    managedComputeEstimates,
+    managedEvaluationRows,
+    managedLeaseNotice,
+    managedListSummary,
+    managedMethodLabel,
+    managedModelChoices,
+    managedMoney,
+    managedPendingNotice,
+    managedPerformance,
+    managedPoll,
+    managedRunActions,
+    managedRunDetail,
+    managedRunMessage,
+    managedStages,
+    managedStatusLabel,
+    managedStatusTone,
+    managedTrainingSummary,
+    matchingManagedRuns,
+    newManagedState,
+    managedUpdatesInterrupted,
+    recoverManagedRun,
+    retryManagedRun,
+    retryPendingManagedRun,
+    sessionDuration,
+    sessionTiming,
+    startManagedListPolling,
+    startManagedRunPolling,
+    stopManagedPolling,
+    stopManagedRun,
+    submitManagedRun,
+    upsertManagedRun,
+} from "./managed.ts";
+import {
+    managedRun as record,
+    runId,
+    sagemakerCatalog,
+    servableRun,
+    writesOf,
+} from "./testing/fixtures.ts";
+
+afterEach(() => {
+    vi.unstubAllGlobals();
+});
+
+describe("managed run submissions", () => {
+    it("test_uncertain_submission_preserves_exact_request_and_never_automatically_retries", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        const writes = () => writesOf(h.calls);
+        const body = {
+            id: record().id,
+            name: "first",
+            max_training_usd: "1.000001",
+        };
+        h.route = async () => {
+            throw new Error("lost response");
+        };
+        expect(await submitManagedRun(studio, body)).toBeNull();
+        expect(writes()).toHaveLength(1);
+        const exact = studio.managed.pending?.body;
+        expect(exact).toBe(JSON.stringify(body));
+        body.name = "edited";
+        await expect(submitManagedRun(studio, body)).rejects.toThrow(
+            /previous submission/,
+        );
+        expect(writes()).toHaveLength(1);
+
+        h.route = async () => response(200, {});
+        await retryManagedRun(studio);
+        expect(studio.managed.pending?.body).toBe(exact);
+        expect(writes()[1].options.body).toBe(exact);
+
+        h.route = async () => response(409, { detail: "unavailable" });
+        await retryManagedRun(studio);
+        expect(studio.managed.pending?.body).toBe(exact);
+        expect(writes()[2].options.body).toBe(exact);
+
+        h.route = async () => response(200, record("queued"));
+        await retryManagedRun(studio);
+        expect(writes()[3].options.body).toBe(exact);
+        expect(writes()[3].path).toBe("/v1/managed-runs");
+        expect(studio.managed.pending).toBeNull();
+        expect(studio.managed.items).toHaveLength(1);
+
+        h.route = async () => response(422, { detail: "invalid budget" });
+        await expect(submitManagedRun(studio, { id: "id-2" })).rejects.toThrow(
+            /invalid budget/,
+        );
+        expect(studio.managed.pending).toBeNull();
+
+        const reply = deferred<Response>();
+        h.route = () => reply.wait();
+        const delayed = submitManagedRun(studio, { id: "id-3" });
+        studio.epoch++;
+        studio.managed = newManagedState();
+        reply.resolve(response(200, record("queued")));
+        expect(await delayed).toBeNull();
+        expect(studio.managed.items).toEqual([]);
+        expect(studio.managed.pending).toBeNull();
+    });
+
+    it("treats a request timeout as uncertain and keeps it pending", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        h.route = async () => response(408, { detail: "timeout" });
+        expect(await submitManagedRun(studio, { id: runId })).toBeNull();
+        expect(studio.managed.pending?.id).toBe(runId);
+        expect(managedPendingNotice(studio.managed)).toEqual({
+            title: "Check your last submission",
+            message:
+                "The response was interrupted. Run aaaaaaaaaa may already exist.",
+            hint: "Retries keep the same run ID and choices.",
+        });
+        expect(managedPendingNotice(newManagedState())).toBeNull();
+    });
+
+    it("refuses a retry when nothing is pending or the connection changed", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        await expect(retryManagedRun(studio)).rejects.toThrow(
+            "Check the previous submission first.",
+        );
+        h.route = async () => {
+            throw new Error("lost");
+        };
+        await submitManagedRun(studio, { id: runId });
+        studio.epoch++;
+        await expect(retryManagedRun(studio)).rejects.toThrow(
+            "Check the previous submission first.",
+        );
+        expect(writesOf(h.calls)).toHaveLength(1);
+    });
+
+    it("recovers a pending submission only once its run is confirmed", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        expect(await recoverManagedRun(studio)).toBeNull();
+        h.route = async () => {
+            throw new Error("lost");
+        };
+        const id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        await submitManagedRun(studio, { id });
+
+        h.route = async () => response(404, { detail: "missing" });
+        await expect(recoverManagedRun(studio)).rejects.toThrow(
+            "No run is recorded yet. Retry the same request to keep its ID and avoid a duplicate.",
+        );
+        expect(h.calls.at(-1)?.path).toBe(`/v1/managed-runs/${id}`);
+        h.route = async () => response(503, { detail: "down" });
+        await expect(recoverManagedRun(studio)).rejects.toThrow(
+            "Could not confirm this run. Keep its ID and check again.",
+        );
+        h.route = async () =>
+            response(200, { ...record(), id: "b".repeat(32) });
+        await expect(recoverManagedRun(studio)).rejects.toThrow(
+            "Run identity was not confirmed.",
+        );
+        expect(studio.managed.pending).not.toBeNull();
+
+        h.route = async () => response(200, record("queued"));
+        const run = await recoverManagedRun(studio);
+        expect(run?.id).toBe(runId);
+        expect(studio.managed.pending).toBeNull();
+        expect(studio.managed.items.map((r) => r.id)).toEqual([runId]);
+        expect(studio.detail).toMatchObject({
+            key: `managed-run:${runId}`,
+            view: "managed-run",
+            params: { id: runId },
+        });
+        expect(writesOf(h.calls)).toHaveLength(1);
+    });
+
+    it("loads the stopping run after a stop request", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        h.route = async () =>
+            response(200, { ...record("training", 2), stop_requested: true });
+        const run = await stopManagedRun(studio, runId);
+        expect(h.calls[0].path).toBe(`/v1/managed-runs/${runId}/stop`);
+        expect(h.calls[0].options.method).toBe("POST");
+        expect(run && managedStatusLabel(run)).toBe("Stopping");
+        expect(studio.managed.items).toHaveLength(1);
+    });
+});
+
+describe("upsertManagedRun", () => {
+    it("rejects incomplete responses and never replaces a newer revision", () => {
+        const managed = newManagedState();
+        expect(() => upsertManagedRun(managed, { id: runId })).toThrow(
+            "Run response is incomplete. Check its status again.",
+        );
+        expect(() =>
+            upsertManagedRun(managed, { ...record(), id: "RUN" }),
+        ).toThrow(/incomplete/);
+        expect(upsertManagedRun(managed, record("training", 3))).toBe(true);
+        expect(upsertManagedRun(managed, record("queued", 2))).toBe(false);
+        expect(managed.items[0].phase).toBe("training");
+        expect(upsertManagedRun(managed, record("serving", 3))).toBe(true);
+        expect(managed.items.map((r) => r.phase)).toEqual(["serving"]);
+    });
+
+    it("keeps the newest 100 runs, newest first", () => {
+        const managed = newManagedState();
+        managed.items = Array.from({ length: 100 }, (_, i) => ({
+            ...record(),
+            id: i.toString(16).padStart(32, "0"),
+            created_at: `2026-12-08T00:00:${String(i % 60).padStart(2, "0")}Z`,
+        }));
+        const newest = {
+            ...record(),
+            id: "f".repeat(32),
+            created_at: "2026-12-10T00:00:00Z",
+        };
+        upsertManagedRun(managed, newest);
+        expect(managed.items).toHaveLength(100);
+        expect(managed.items[0].id).toBe(newest.id);
+    });
+});
+
+describe("managed run list", () => {
+    it("test_run_filters_combine_and_clear_without_losing_current_results", () => {
+        const h = createHarness();
+        const { studio } = h;
+        const first = record("training");
+        const second = {
+            ...record("stopped"),
+            id: "b".repeat(32),
+            request: {
+                ...record().request,
+                name: "support-v2",
+                model: "other",
+            },
+        };
+        const third = {
+            ...record("serving"),
+            id: "c".repeat(32),
+            request: { ...record().request, name: "support-v3" },
+        };
+        const managed = studio.managed;
+        managed.items = [first, second, third];
+        managed.filter = "active";
+        managed.model = "tiny";
+        studio.filter = "support";
+        expect(
+            matchingManagedRuns(managed, studio.filter).map((r) => r.id),
+        ).toEqual([third.id]);
+        expect(managedListSummary(managed, studio.filter)).toEqual({
+            text: "1 run of 3",
+            filtered: true,
+        });
+        managed.filter = "inactive";
+        expect(matchingManagedRuns(managed, studio.filter)).toHaveLength(0);
+        // New rows from polling use the same filters; they never reset a selected model.
+        const next = {
+            ...second,
+            id: "d".repeat(32),
+            request: { ...second.request, model: "tiny" },
+        };
+        upsertManagedRun(managed, next);
+        expect(matchingManagedRuns(managed, studio.filter)[0].id).toBe(next.id);
+        clearManagedFilters(studio);
+        expect(studio.filter).toBe("");
+        expect(managed.model).toBe("");
+        expect(managed.filter).toBe("all");
+        expect(matchingManagedRuns(managed, studio.filter)).toHaveLength(4);
+        expect(managedListSummary(managed, "")).toEqual({
+            text: "4 runs",
+            filtered: false,
+        });
+        const hostile = {
+            ...first,
+            request: { ...first.request, model: "<img src=x>" },
+        };
+        managed.items = [hostile];
+        // The value is text for the select option; rendering escapes it.
+        expect(managedModelChoices(managed)).toEqual(["<img src=x>"]);
+        managed.items = Array(100).fill(first);
+        expect(managedListSummary(managed, "").text).toMatch(
+            /Latest 100 loaded/,
+        );
+    });
+
+    it("searches names, models, IDs and methods, and keeps the chosen model", () => {
+        const managed = newManagedState();
+        const dpo = {
+            ...record(),
+            id: "e".repeat(32),
+            request: {
+                ...record().request,
+                model: "zeta",
+                recipe: { method: "dpo" },
+            },
+        };
+        managed.items = [record(), dpo];
+        expect(matchingManagedRuns(managed, "DPO").map((r) => r.id)).toEqual([
+            dpo.id,
+        ]);
+        expect(matchingManagedRuns(managed, "eeee")).toHaveLength(1);
+        managed.model = "alpha";
+        expect(managedModelChoices(managed)).toEqual(["alpha", "tiny", "zeta"]);
+    });
+
+    it("reports availability, errors first, then compute setup", () => {
+        const managed = newManagedState();
+        expect(managedAvailability(managed)).toEqual({
+            kind: "setup",
+            status: "Compute not connected",
+            reason: "Managed compute is not configured.",
+        });
+        managed.catalog = { models: [], available: false, reason: "Offline" };
+        expect(managedAvailability(managed)).toMatchObject({
+            reason: "Offline",
+        });
+        managed.catalog = {
+            models: [],
+            available: true,
+            execution: "local-qualification",
+        };
+        expect(managedAvailability(managed)).toEqual({
+            kind: "local",
+            message:
+                "Local CPU qualification · Synthetic data only · No external compute charge",
+        });
+        managed.catalog = sagemakerCatalog();
+        expect(managedAvailability(managed)).toEqual({ kind: "ready" });
+        managed.error = "Training runs could not be loaded.";
+        expect(managedAvailability(managed)).toEqual({
+            kind: "error",
+            message: "Training runs could not be loaded.",
+        });
+    });
+
+    it("shows when the list was last checked", () => {
+        expect(managedCheckedTime(null)).toBe("");
+        expect(managedCheckedTime(Date.now())).toMatch(/^Updated /);
+    });
+});
+
+describe("managed run labels", () => {
+    it("labels sessions and their staging with the saved-weight check", () => {
+        const session = {
+            ...record("staging"),
+            serving_from: "b".repeat(32),
+        };
+        expect(managedStatusLabel(session)).toBe("Checking weights");
+        expect(managedStatusLabel(record("staging"))).toBe("Preparing data");
+        expect(managedStatusLabel(record("verifying"))).toBe(
+            "Checking weights",
+        );
+        expect(managedMethodLabel(session)).toBe("Inference session");
+        expect(managedMethodLabel(record())).toBe("SFT · examples");
+        expect(
+            managedMethodLabel({
+                ...record(),
+                request: { ...record().request, recipe: { method: "sft_env" } },
+            }),
+        ).toBe("sft_env");
+        expect(managedRunMessage(session)).toBe(
+            "Checking saved weights and data permissions.",
+        );
+        expect(managedRunMessage(record("staging"))).toBe(
+            "Checking permissions and preparing the training partition.",
+        );
+        expect(managedRunDetail(session)).toEqual({
+            key: `managed-run:${runId}`,
+            title: "first-run",
+            label: "tiny · Inference session",
+            view: "managed-run",
+            params: { id: runId },
+        });
+    });
+
+    it("labels stopping, unknown phases and status tones", () => {
+        const stopping = { ...record("training"), stop_requested: true };
+        expect(managedStatusLabel(stopping)).toBe("Stopping");
+        expect(managedRunMessage(stopping)).toMatch(/^Stop requested/);
+        expect(
+            managedStatusLabel({ ...record("stopped"), stop_requested: true }),
+        ).toBe("Stopped");
+        expect(managedStatusLabel(record("new_phase"))).toBe("new phase");
+        expect(managedStatusLabel(record("evaluation_failed"))).toBe(
+            "Below quality threshold",
+        );
+        expect(managedStatusTone(record("serving"))).toBe("good");
+        expect(managedStatusTone(record("attention"))).toBe("bad");
+        expect(managedStatusTone(record("training"))).toBe("");
+        expect(managedActive(record("artifact_ready"))).toBe(false);
+        expect(managedActive(record("queued"))).toBe(true);
+        expect(
+            managedRunMessage({
+                ...record("training"),
+                progress: { provider_status: "allocating" },
+            }),
+        ).toBe("Waiting for GPU capacity.");
+        expect(managedRunMessage(record("unknown"))).toBe(
+            "Check the recorded activity.",
+        );
+    });
+
+    it("formats recorded amounts without claiming a missing one", () => {
+        expect(managedMoney(null)).toBe("Unrecorded");
+        expect(managedMoney(undefined)).toBe("Unrecorded");
+        expect(managedMoney("1.236250")).toMatch(/^\$1.23625$/);
+    });
+});
+
+describe("managed run progress", () => {
+    it("test_rendering_escapes_names_and_does_not_claim_streaming_metrics_or_rlhf", () => {
+        const r = record();
+        const stages = managedStages(r);
+        expect(stages.map((s) => s.value)).toEqual([
+            "Awaiting result",
+            "Awaiting export",
+            "Awaiting result",
+            "Not serving",
+        ]);
+        expect(JSON.stringify(stages)).not.toMatch(/%|RLHF/);
+        const failed = {
+            ...r,
+            phase: "evaluation_failed",
+            progress: {
+                artifact: {},
+                evaluation: {
+                    score: 0,
+                    min_score: 0.9,
+                    passed: 0,
+                    total: 4,
+                    errors: 0,
+                    metric: "exact_match",
+                },
+            },
+        };
+        const actions = managedRunActions(failed, newManagedState());
+        expect(actions.files).toBe(true);
+        expect(actions.tryModel).toBe(false);
+        const rows = managedEvaluationRows(failed.progress.evaluation);
+        expect(rows).toEqual([
+            ["Score", "0.0%"],
+            ["Required", "90.0%"],
+            ["Metric", "exact match"],
+            ["Cases / errors", "4 / 0"],
+        ]);
+    });
+
+    it("shows reused training and checked weights for an inference session", () => {
+        const session = {
+            ...record("staging"),
+            serving_from: "b".repeat(32),
+        };
+        expect(managedStages(session)).toEqual([
+            { label: "Training", value: "Reused", done: true },
+            { label: "Weights", value: "Checking", done: false },
+            { label: "Evaluation", value: "Awaiting result", done: false },
+            { label: "Inference", value: "Not serving", done: false },
+        ]);
+        const serving = {
+            ...record("serving"),
+            progress: {
+                training: { steps: 80, training_loss: 0.123456 },
+                artifact: { kind: "causal-lm" },
+                evaluation: { passed: 4, total: 4, gate_passed: true },
+                lease_expires_at: 1_900_000_000,
+            },
+        };
+        expect(managedStages(serving).map((s) => [s.value, s.done])).toEqual([
+            ["80 steps", true],
+            ["Verified", true],
+            ["4 / 4 passed", true],
+            ["Serving", true],
+        ]);
+        expect(managedTrainingSummary(serving)).toBe(
+            "80 optimizer steps · Loss 0.1235",
+        );
+        expect(managedLeaseNotice(serving)).toMatch(
+            /^Serving ends .+\. Request allowance: 100\.$/,
+        );
+        expect(managedLeaseNotice({ ...serving, stop_requested: true })).toBe(
+            "",
+        );
+        const reported = {
+            ...record(),
+            progress: { training_metrics: { steps: 12 } },
+        };
+        expect(managedStages(reported)[0].value).toBe("12 steps reported");
+        const reward = {
+            ...record(),
+            request: { ...record().request, recipe: { method: "reward" } },
+        };
+        expect(managedStages(reward)[2].value).toBe("Not a chat model");
+    });
+
+    it("lists evaluation batches, their size and time when recorded", () => {
+        expect(
+            managedEvaluationRows({
+                score: 0.95,
+                min_score: 0.9,
+                passed: 19,
+                total: 20,
+                errors: 1,
+                metric: "contains",
+                batches: 3,
+                batch_size: 8,
+                evaluation_elapsed_ms: 1234,
+            }).slice(4),
+        ).toEqual([
+            ["Evaluation batches", "3 · up to 8 cases each"],
+            ["Evaluation time", "1.23 s"],
+        ]);
+    });
+
+    it("offers Serve again only for passed, stopped chat weights on SageMaker, or the active session", () => {
+        const managed = newManagedState();
+        const parent = servableRun();
+        expect(canServeManagedRun(parent, null)).toBe(false);
+        managed.catalog = sagemakerCatalog({ execution: "kubernetes" });
+        expect(canServeManagedRun(parent, managed.catalog)).toBe(false);
+        managed.catalog = sagemakerCatalog();
+        expect(canServeManagedRun(parent, managed.catalog)).toBe(true);
+        expect(managedRunActions(parent, managed)).toMatchObject({
+            session: null,
+            serve: true,
+            tryModel: false,
+            files: true,
+            stop: false,
+        });
+        expect(
+            canServeManagedRun(
+                { ...parent, serving_from: "b".repeat(32) },
+                managed.catalog,
+            ),
+        ).toBe(false);
+        const failed = {
+            ...parent,
+            progress: {
+                ...parent.progress,
+                evaluation: { passed: 1, total: 4, gate_passed: false },
+            },
+        };
+        expect(canServeManagedRun(failed, managed.catalog)).toBe(false);
+        const reward = {
+            ...parent,
+            progress: {
+                ...parent.progress,
+                artifact: { kind: "reward-model" },
+            },
+        };
+        expect(canServeManagedRun(reward, managed.catalog)).toBe(false);
+
+        const session = {
+            ...record("serving"),
+            id: "c".repeat(32),
+            serving_from: parent.id,
+        };
+        managed.items = [session, parent];
+        const actions = managedRunActions(parent, managed);
+        expect(actions.session?.id).toBe(session.id);
+        expect(actions.serve).toBe(false);
+        managed.items = [{ ...session, phase: "stopped" }, parent];
+        expect(managedRunActions(parent, managed).serve).toBe(true);
+        expect(managedRunActions(session, managed)).toMatchObject({
+            session: null,
+            serve: false,
+            tryModel: true,
+            stop: true,
+        });
+    });
+});
+
+describe("managed run catalog and sessions", () => {
+    it("labels the RLHF stages, a starting GPU and a saved reward model", () => {
+        const reward = {
+            ...record(),
+            request: { ...record().request, recipe: { method: "reward" } },
+        };
+        const grpo = {
+            ...record(),
+            request: { ...record().request, recipe: { method: "grpo" } },
+        };
+        expect(managedMethodLabel(reward)).toBe("RLHF 1 · Train reward model");
+        expect(managedMethodLabel(grpo)).toBe("RLHF 2 · Train policy (GRPO)");
+        expect(managedStatusLabel(record("candidate"))).toBe("Preparing model");
+        expect(
+            managedStatusLabel({
+                ...record("candidate"),
+                progress: { provider_status: "loading_model" },
+            }),
+        ).toBe("Starting GPU");
+        expect(managedRunMessage(record("artifact_ready"))).toBe(
+            "Reward model saved. Choose GRPO with the same dataset and base model to train a policy.",
+        );
+    });
+
+    it("test_compute_and_request_headroom_render_even_when_exhausted", () => {
+        const catalog = sagemakerCatalog({
+            synthetic_only: true,
+            compute_allowance: {
+                available_usd: "0.000001",
+                active_runs: 1,
+                max_active_runs: 1,
+            },
+            inference_allowance: { enabled: true, remaining_requests: 1 },
+        });
+        expect(managedAllowance(catalog)).toEqual({
+            compute: "$0.000001 available",
+            inference: "1 request left",
+            activeRuns: "1 / 1 · At capacity",
+            atCapacity: true,
+            syntheticOnly: true,
+        });
+        catalog.compute_allowance = {
+            ...catalog.compute_allowance!,
+            active_runs: 0,
+        };
+        catalog.inference_allowance = { enabled: true, remaining_requests: 0 };
+        expect(managedAllowance(catalog)).toMatchObject({
+            activeRuns: "0 / 1",
+            inference: "0 requests left",
+        });
+        catalog.inference_allowance = { enabled: false };
+        expect(managedAllowance(catalog)?.inference).toBe("Paused");
+        catalog.inference_allowance = null;
+        expect(managedAllowance(catalog)?.inference).toBe("Unavailable");
+        catalog.compute_allowance = {
+            active_runs: 0,
+            max_active_runs: 1,
+            history_full: true,
+        };
+        expect(managedAllowance(catalog)?.compute).toBe("Run history full");
+        delete catalog.compute_allowance;
+        expect(managedAllowance(catalog)).toBeNull();
+        expect(managedAllowance(null)).toBeNull();
+    });
+
+    it("test_serving_performance_and_warm_session_shortcut_use_real_measurements", () => {
+        const managed = newManagedState();
+        managed.catalog = sagemakerCatalog();
+        const parent = servableRun();
+        expect(managedPerformance(parent.progress)).toEqual({
+            entries: [],
+            note: "",
+        });
+        const now = Date.now();
+        const active = {
+            ...record("serving"),
+            id: "b".repeat(32),
+            serving_from: parent.id,
+            progress: {
+                endpoint_startup_ms: 309456,
+                endpoint: { max_concurrency: 4 },
+                lease_expires_at: now / 1000 + 120,
+                evaluation: {
+                    passed: 4,
+                    total: 4,
+                    worker_metrics: {
+                        runtime_load_ms: 15470,
+                        weights_load_ms: 3310,
+                        peak_allocated_bytes: 1610612736,
+                        internal: "private",
+                    },
+                },
+            },
+        };
+        managed.items = [active, parent];
+        const actions = managedRunActions(parent, managed, now);
+        expect(actions.warm?.id).toBe(active.id);
+        expect(actions.session?.id).toBe(active.id);
+        expect(actions.serve).toBe(false);
+        expect(managedStages(parent, true)[3]).toEqual({
+            label: "Inference",
+            value: "Serving",
+            done: true,
+        });
+        expect(
+            managedRunActions(parent, managed, now + 121000).warm,
+        ).toBeNull();
+        managed.items = [{ ...active, stop_requested: true }, parent];
+        expect(managedRunActions(parent, managed, now).warm).toBeNull();
+        const performance = managedPerformance(active.progress);
+        expect(performance.entries).toEqual([
+            ["AWS endpoint startup", "309.46 s"],
+            ["Worker initialization", "15.47 s"],
+            ["Loading model files", "3.31 s"],
+            ["Peak PyTorch GPU memory", "1.50 GiB"],
+            ["Concurrent request limit", "4"],
+        ]);
+        expect(performance.note).toBe(
+            "Endpoint startup includes worker initialization and model loading.",
+        );
+        expect(JSON.stringify(performance)).not.toMatch(/private/);
+    });
+
+    it("test_gpu_estimates_distinguish_fallback_hourly_rate_from_recorded_charge", () => {
+        const r = record();
+        expect(managedComputeEstimates(r)).toEqual([]);
+        expect(
+            managedComputeEstimates({
+                ...r,
+                compute_estimates: {
+                    training: {
+                        instance: "ml.g5.xlarge",
+                        hourly_usd: "1.408",
+                        estimated_usd: "0.140800",
+                    },
+                    serving: { instance: "ml.g6.xlarge", hourly_usd: "1.1267" },
+                },
+            }),
+        ).toEqual([
+            "training · ml.g5.xlarge · $1.408/h · $0.1408 est.",
+            "serving · ml.g6.xlarge · $1.1267/h",
+        ]);
+    });
+
+    it("test_saved_session_timer_uses_the_real_lease_and_rate", () => {
+        const now = Date.now();
+        const r = {
+            ...record("candidate"),
+            serving_from: "a".repeat(32),
+            created_at: new Date(now - 81000).toISOString(),
+            progress: {
+                lease_expires_at: now / 1000 + 647,
+                provider_status: "loading_model",
+            },
+        };
+        expect(managedStatusLabel(r)).toBe("Starting GPU");
+        expect(sessionTiming(r, now)).toEqual([
+            ["Elapsed", "1m 21s"],
+            ["Time left", "10m 47s"],
+        ]);
+        const serving = {
+            ...r,
+            phase: "serving",
+            progress: { ...r.progress, endpoint_startup_ms: 265500 },
+            compute_estimates: { serving: { hourly_usd: "1.515" } },
+        };
+        expect(sessionTiming(serving, now)).toEqual([
+            ["GPU startup", "4m 26s"],
+            ["Time left", "10m 47s"],
+            ["Serving rate", "$1.515/h"],
+        ]);
+        expect(
+            sessionTiming({ ...serving, stop_requested: true }, now),
+        ).toEqual([]);
+        expect(sessionTiming(record("serving"), now)).toEqual([]);
+        expect(sessionDuration(45.4)).toBe("45s");
+        expect(sessionDuration(-3)).toBe("0s");
+        expect(sessionDuration(309)).toBe("5m 09s");
+    });
+
+    it("lists the latest activity first without metric reports", () => {
+        const events = [
+            { action: "created", at: "2026-12-09T01:00:00Z" },
+            { action: "metrics", actor: "training-metrics" },
+            { action: "phase", detail: { phase: "training" } },
+        ];
+        expect(managedActivity(events).map((e) => e.label)).toEqual([
+            "training",
+            "created",
+        ]);
+        expect(() => managedActivity({})).toThrow(/Activity/);
+    });
+});
+
+describe("managed run polling", () => {
+    const managedReads = (h: ReturnType<typeof createHarness>) =>
+        h.calls.filter((c) => c.path.startsWith("/v1/managed-runs"));
+
+    it("test_late_run_list_cannot_replace_drafts_and_run_polling_resumes_on_return", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        const messages: string[] = [];
+        const catalog = deferred<Response>();
+        const runs = deferred<Response>();
+        h.route = (path) =>
+            path === "/v1/managed-runs/catalog" ? catalog.wait() : runs.wait();
+        startManagedListPolling(studio, (m) => messages.push(m));
+        expect(h.readTimers().map(([, t]) => t.delay)).toEqual([2500]);
+        const read = h.tick();
+        await until(() => runs.requested);
+        expect(managedReads(h)).toHaveLength(2);
+        // Leaving the runs tab or the connection stops the poll and drops the late read.
+        stopManagedPolling(studio);
+        studio.epoch++;
+        catalog.resolve(response(200, sagemakerCatalog()));
+        runs.resolve(response(200, { items: [record()] }));
+        await read;
+        expect(studio.managed.items).toEqual([]);
+        expect(h.readTimers()).toHaveLength(0);
+        expect(messages).toEqual([]);
+
+        h.route = async (path) =>
+            response(
+                200,
+                path === "/v1/managed-runs/catalog"
+                    ? sagemakerCatalog()
+                    : { items: [record()] },
+            );
+        const stop = startManagedListPolling(studio, (m) => messages.push(m));
+        expect(await h.tick()).toBe(2500);
+        expect(studio.managed.items).toHaveLength(1);
+        expect(studio.managed.catalog?.available).toBe(true);
+        expect(h.readTimers().map(([, t]) => t.delay)).toEqual([3000]);
+        h.route = async () => response(503, { detail: "down" });
+        await h.tick();
+        expect(messages.at(-1)).toBe(managedUpdatesInterrupted);
+        expect(studio.managed.items).toHaveLength(1);
+        stop();
+        expect(h.readTimers()).toHaveLength(0);
+        expect(writesOf(h.calls)).toHaveLength(0);
+    });
+
+    it("test_polling_cannot_undo_stop_or_write_into_another_session_or_dialog", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        studio.openDetail(managedRunDetail(record()));
+        const reply = deferred<Response>();
+        h.route = () => reply.wait();
+        const seen: number[] = [];
+        startManagedRunPolling(
+            studio,
+            runId,
+            () => {},
+            (run) => seen.push(run.revision),
+        );
+        const first = h.tick();
+        await until(() => reply.requested);
+        // A stop answered meanwhile is newer than the poll's reply.
+        upsertManagedRun(studio.managed, {
+            ...record("training", 2),
+            stop_requested: true,
+        });
+        reply.resolve(response(200, record("training", 1)));
+        await first;
+        expect(studio.managed.items[0].stop_requested).toBe(true);
+        expect(studio.managed.items[0].revision).toBe(2);
+
+        // A reply arriving after another detail opened is dropped.
+        const late = deferred<Response>();
+        h.route = () => late.wait();
+        const second = h.tick();
+        await until(() => late.requested);
+        studio.openDetail({ ...managedRunDetail(record()), key: "other" });
+        late.resolve(response(200, record("serving", 3)));
+        await second;
+        expect(studio.managed.items[0].revision).toBe(2);
+        expect(h.readTimers()).toHaveLength(0);
+        expect(seen).toEqual([1]);
+        expect(writesOf(h.calls)).toHaveLength(0);
+    });
+
+    it("keeps another view's poll when an older caller stops", () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        const stopList = startManagedListPolling(studio, () => {});
+        startManagedRunPolling(studio, runId, () => {});
+        stopList();
+        expect(studio.polls.has(managedPoll)).toBe(true);
+        studio.closeDetail();
+        expect(studio.polls.has(managedPoll)).toBe(false);
+    });
+
+    it("loads a run into the open detail and its activity", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        studio.openDetail({
+            key: `managed-run:${runId}`,
+            title: "Training run",
+            label: "Training run",
+            view: "managed-run",
+            params: { id: runId },
+        });
+        h.route = async (path) =>
+            path.endsWith("/events")
+                ? response(200, [{ action: "created" }])
+                : response(200, record("serving"));
+        const run = await loadManagedRun(studio, runId);
+        expect(run?.phase).toBe("serving");
+        expect(studio.detail?.title).toBe("first-run");
+        expect(studio.detail?.label).toBe("tiny · SFT · examples");
+        expect(await loadManagedActivity(studio, runId)).toEqual([
+            { label: "created", at: expect.any(String) },
+        ]);
+        const slow = deferred<Response>();
+        h.route = () => slow.wait();
+        const pending = loadManagedRun(studio, runId);
+        studio.closeDetail();
+        slow.resolve(response(200, record("stopped", 5)));
+        expect(await pending).toBeNull();
+        expect(studio.managed.items[0].phase).toBe("serving");
+    });
+
+    it("retries the pending submission and opens its run once confirmed", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        h.route = async () => {
+            throw new Error("lost");
+        };
+        await submitManagedRun(studio, { id: runId });
+        await retryPendingManagedRun(studio);
+        expect(studio.notice.message).toBe(
+            "The outcome is still unconfirmed. Check status before starting another run.",
+        );
+        h.route = async () => response(200, record("queued"));
+        await retryPendingManagedRun(studio);
+        expect(studio.detail?.key).toBe(`managed-run:${runId}`);
+        expect(writesOf(h.calls)).toHaveLength(3);
+    });
+});

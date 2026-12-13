@@ -4,15 +4,36 @@ Start with a narrow workflow or reproducible failure. Keep customer data and cre
 issues, tests, commits and logs. Use synthetic fixtures. Preserve the distinction between planned,
 submitted, observed ready, evaluation passed, release eligible, and production traffic changed.
 
-Use Python 3.11+ and Node.js 22.15+ (for executing Studio's generated SDK examples in the
-HTTP integration checks). Durable trace outbox checks use a POSIX local filesystem.
+Use Python 3.11+ and Node.js 22.17+ (for building and testing Studio, and for executing its
+generated SDK examples in the HTTP integration checks). Durable trace outbox checks use a POSIX
+local filesystem.
 
 ```bash
 uv sync --locked --dev
 npm ci --prefix packages/telemetry-node --ignore-scripts
+npm ci --prefix packages/studio --ignore-scripts
 make check
 uv build
 ```
+
+Studio's source is in `packages/studio` (SvelteKit, Svelte 5, TypeScript, Tailwind CSS and
+shadcn-svelte). `make studio` builds it into `src/faraday_compute/studio/`, which git ignores.
+`make check` builds it too, and `uv build` fails without that build. For hot reload, run
+`uv run faraday serve` and, in a second terminal, `make studio-dev`; the Vite server proxies `/v1`,
+`/openapi.json` and `/docs` to port 8080 (`FARADAY_STUDIO_API` overrides the target). From
+`packages/studio`:
+
+```bash
+npm run check                    # svelte-kit sync and svelte-check
+npm run lint                     # Prettier and ESLint
+npm run test:unit                # Vitest in Node
+npx playwright install chromium  # once, for the next two commands
+npm run test:component           # Vitest browser mode
+npm run test:e2e                 # builds Studio, then Playwright at desktop and 390 px widths
+```
+
+The end-to-end tests start `faraday serve` on port 18765 (`FARADAY_E2E_PORT`) with a random token
+and a temporary data directory.
 
 For training changes, also run `uv run --extra training pytest tests/test_data_training.py -q`.
 Tests should cover data leakage, scoring, approval/integrity, tenant boundaries, network policy,

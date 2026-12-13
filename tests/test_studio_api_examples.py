@@ -8,58 +8,54 @@ import subprocess
 import threading
 import time
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import uvicorn
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
+from test_studio_trace_sdk import codegen
 from test_trace_outcomes import credential
 
 from faraday_compute.api import create_app
 from faraday_compute.trace_models import TraceCapture
 from faraday_compute.traces import TraceService
 
-STUDIO = Path(__file__).resolve().parents[1] / "src/faraday_compute/studio"
-
 
 def generated_examples(document, tenant):
-    script = r"""
-const fs = require('node:fs'), crypto = require('node:crypto');
-const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-const state = {workspace:{tenant:input.tenant}, schemas:input.schema.components.schemas,
-  apiPaths:input.schema.paths, apiExample:null, token:'NEVER-COPY-THIS-TOKEN',
-  session:{email:'PRIVATE-EMAIL'}};
-const json = value => JSON.stringify(value, null, 2);
-""" + (STUDIO / "api-examples.js").read_text()
-    script += r"""
+    # The token and session canaries are in scope beside the inputs; the
+    # generator must still never copy them into JSON or shell code.
+    expression = r"""(() => {
+const selection = defaultApiExampleSelection({timingId: crypto.randomUUID(),
+  traceId: crypto.randomUUID(), outcomeId: crypto.randomUUID(),
+  observedAt: new Date().toISOString()});
+const input = {tenant, schemas: schema.components.schemas, apiPaths: schema.paths, selection};
 const values = [];
 for (const [route, variant] of [['trace','timing'], ['trace','workflow'], ['outcome','shipment'],
   ['source','jsonl'], ['source','csv'], ['environment','tasks']]) {
-  const session = apiExampleSession();
-  session.route = route;
-  session.variants[route] = variant;
-  values.push(apiRequestExample());
+  selection.route = route;
+  selection.variants[route] = variant;
+  values.push(apiRequestExample(input));
 }
-const identities = JSON.stringify(state.apiExample);
-apiRequestExample(); apiRequestExample();
-if (identities !== JSON.stringify(state.apiExample)) throw Error('Unstable retry identity');
-state.apiExample.access = true;
-const withAccess = apiRequestExample();
-state.apiExample.route = 'trace'; state.apiExample.variants.trace = 'workflow';
-const repeated = apiRequestExample();
-state.apiPaths = {};
-const missing = apiRequestExample();
-process.stdout.write(JSON.stringify({values, withAccess, repeated, missing}));
-"""
-    result = subprocess.run(
-        ["node", "-e", script],
-        input=json.dumps({"schema": document, "tenant": tenant}),
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=10,
+const identities = JSON.stringify(selection);
+apiRequestExample(input); apiRequestExample(input);
+if (identities !== JSON.stringify(selection)) throw Error('Unstable retry identity');
+selection.access = true;
+const withAccess = apiRequestExample(input);
+selection.route = 'trace'; selection.variants.trace = 'workflow';
+const repeated = apiRequestExample(input);
+const missing = apiRequestExample({...input, apiPaths: {}});
+return {values, withAccess, repeated, missing};
+})()"""
+    result = codegen(
+        ["api-examples.js"],
+        expression,
+        {
+            "schema": document,
+            "tenant": tenant,
+            "token": "NEVER-COPY-THIS-TOKEN",
+            "session": {"email": "PRIVATE-EMAIL"},
+        },
     )
     assert "NEVER-COPY-THIS-TOKEN" not in result.stdout and "PRIVATE-EMAIL" not in result.stdout
     return json.loads(result.stdout)

@@ -1,4 +1,5 @@
 import json
+import re
 
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
@@ -14,12 +15,18 @@ def client_for(settings):
 def test_studio_is_public_but_every_data_operation_requires_auth(settings):
     with TestClient(create_app(settings)) as client:
         page = client.get("/studio/")
-        assert page.status_code == 200 and "Faraday Compute" in page.text
+        assert page.status_code == 200, page.text
+        assert "Faraday Compute" in page.text
         assert settings.token not in page.text
-        assert "script-src 'self'" in page.headers["content-security-policy"]
+        policy = page.headers["content-security-policy"]
+        script_src = next(part for part in policy.split("; ") if part.startswith("script-src "))
+        assert "'self'" in script_src and "'sha256-" in script_src, policy
         assert page.headers["cache-control"] == "no-cache"
-        assert client.get("/studio/studio.css?v=2").headers["cache-control"] == "no-cache"
-        assert client.get("/studio/studio.js").status_code == 200
+        asset = re.search(r'"(/studio/_app/immutable/[^"]+)"', page.text)
+        assert asset, page.text
+        immutable = client.get(asset.group(1))
+        assert immutable.status_code == 200, immutable.text
+        assert immutable.headers["cache-control"] == "public, max-age=31536000, immutable"
         assert client.get("/v1/data/workspace").status_code == 401
         assert client.post("/v1/data/demo").status_code == 401
         assert client.post("/v1/data/imports", json={}).status_code == 401

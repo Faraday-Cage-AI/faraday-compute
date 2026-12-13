@@ -1,0 +1,158 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { render } from "vitest-browser-svelte";
+import { studioContext } from "#lib/state/context.ts";
+import type { Detail } from "#lib/state/types.ts";
+import {
+    connectHarness,
+    createHarness,
+    deferred,
+} from "#lib/test/studio-harness.ts";
+import { openTrainingRecord } from "./open.ts";
+import RecordsPanel from "./records-panel.svelte";
+import { recordedRun } from "./testing/draft-fixtures.ts";
+import TrainingRecordView from "./training-record-view.svelte";
+
+afterEach(() => {
+    vi.unstubAllGlobals();
+});
+
+const record = recordedRun({ task: "<img src=x onerror=alert(1)>" });
+const path = `/v1/training-records/${record.id}`;
+
+it("test_receipt_is_inspectable_without_a_serving_action_and_untrusted_text_is_escaped", async () => {
+    const h = connectHarness(createHarness());
+    h.studio.trainingRecords.items = [record];
+    h.route = async (url) =>
+        url === path ? h.response(200, record) : h.normal(url);
+    const context = studioContext(h.studio);
+    const table = await render(RecordsPanel, { context });
+    await expect.element(page.getByText("11/12 → 4/12")).toBeVisible();
+    await expect.element(page.getByText("Below base model")).toBeVisible();
+    await expect.element(page.getByText("Not serving")).toBeVisible();
+
+    await page.getByRole("button", { name: "synthetic-pilot" }).click();
+    expect(h.studio.detail).toMatchObject({
+        key: `training-record:${record.id}`,
+        label: "synthetic/model · Recorded cloud run",
+        view: "training-record",
+    });
+    const detail = await render(TrainingRecordView, {
+        props: { detail: h.studio.detail as Detail },
+        context,
+    });
+    await expect
+        .element(detail.getByText(/Quality fell below the base model/))
+        .toBeVisible();
+    await expect
+        .element(detail.getByText(/Cloud capacity unavailable · 2 attempts/))
+        .toBeVisible();
+    await expect
+        .element(detail.getByText("<img src=x onerror=alert(1)>"))
+        .toBeVisible();
+    await expect
+        .element(detail.getByText(/invoice is not reconciled/))
+        .toBeVisible();
+    expect(detail.container.querySelector("img")).toBe(null);
+    for (const container of [table.container, detail.container]) {
+        expect(container.querySelector('a[href^="s3:"]')).toBe(null);
+        expect(container.textContent).not.toMatch(
+            /Try model|Serve again|New run/,
+        );
+    }
+    expect(h.readTimers()).toHaveLength(0);
+    expect(h.calls.some((c) => c.options.method)).toBe(false);
+});
+
+it("refreshes recorded runs, shows read notices and searches by name, model or job", async () => {
+    const h = connectHarness(createHarness());
+    h.studio.trainingRecords = {
+        items: [record],
+        errors: [{ id: "bad" }],
+        next_cursor: "next",
+        error: "",
+    };
+    const other = recordedRun({
+        name: "second-run",
+        model: "other/model",
+        provider_job_name: "job-2",
+        evaluation: { total: 4, baseline_passed: 1, trained_passed: 3 },
+    });
+    other.id = "b".repeat(32);
+    h.route = async (url) =>
+        url === "/v1/training-records?limit=100"
+            ? h.response(200, {
+                  items: [record, other],
+                  errors: [],
+                  next_cursor: null,
+              })
+            : h.normal(url);
+    await render(RecordsPanel, { context: studioContext(h.studio) });
+    await expect
+        .element(page.getByText("1 recorded run(s) failed integrity checks."))
+        .toBeVisible();
+    await expect.element(page.getByText(/Latest 100 shown/)).toBeVisible();
+
+    await page
+        .getByRole("button", { name: "Refresh recorded training" })
+        .click();
+    await expect.element(page.getByText("second-run")).toBeVisible();
+    await expect.element(page.getByText("Recorded evaluation")).toBeVisible();
+    await expect
+        .element(page.getByText(/integrity checks/))
+        .not.toBeInTheDocument();
+
+    await page
+        .getByRole("searchbox", { name: "Search recorded runs" })
+        .fill("job-2");
+    await expect
+        .element(page.getByText("synthetic-pilot"))
+        .not.toBeInTheDocument();
+    await expect.element(page.getByText("second-run")).toBeVisible();
+    await page
+        .getByRole("searchbox", { name: "Search recorded runs" })
+        .fill("nothing");
+    await expect
+        .element(page.getByText("No matching recorded runs"))
+        .toBeVisible();
+
+    h.route = async () => {
+        throw new Error("private");
+    };
+    await page
+        .getByRole("button", { name: "Refresh recorded training" })
+        .click();
+    await expect
+        .element(
+            page.getByText(
+                /could not be refreshed. Showing the last saved state/,
+            ),
+        )
+        .toBeVisible();
+    expect(h.studio.trainingRecords.items).toHaveLength(2);
+});
+
+it("a late record read cannot cross into another session or detail", async () => {
+    for (const change of [
+        (h: ReturnType<typeof createHarness>) => h.studio.epoch++,
+        (h: ReturnType<typeof createHarness>) => h.studio.closeDetail(),
+    ]) {
+        const h = connectHarness(createHarness());
+        const gate = deferred<Response>();
+        h.route = async (url) => (url === path ? gate.wait() : h.normal(url));
+        openTrainingRecord(h.studio, { id: record.id });
+        const detail = h.studio.detail as Detail;
+        const view = await render(TrainingRecordView, {
+            props: { detail },
+            context: studioContext(h.studio),
+        });
+        await vi.waitFor(() => expect(gate.requested).toBe(true));
+        change(h);
+        gate.resolve(h.response(200, record));
+        await new Promise((r) => setTimeout(r, 0));
+        expect(h.studio.selected).toBe(null);
+        expect(detail.title).toBe("Recorded cloud run");
+        expect(view.container.textContent).not.toContain("Execution");
+        await view.unmount();
+    }
+});
