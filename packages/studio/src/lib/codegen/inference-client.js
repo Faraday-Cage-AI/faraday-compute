@@ -98,7 +98,7 @@ with OpenAI(
     base_url=${JSON.stringify(origin + "/v1")},
     api_key=os.environ["FARADAY_INFERENCE_TOKEN"],
     max_retries=0,
-    timeout=130.0,
+    timeout=145.0,
     default_headers={${headers}
     },
     http_client=DefaultHttpx2Client(trust_env=False, follow_redirects=False),
@@ -126,7 +126,7 @@ with OpenAI(
                     messages=[{"role": "user", "content": prompt}],
                     max_tokens=min(${limit}, access["max_output_tokens"]),
                     stream=False,
-                    extra_headers={"Idempotency-Key": request_id},
+                    extra_headers={"Idempotency-Key": request_id, "X-Faraday-Queue-Seconds": "15"},
                 )
                 print(response.choices[0].message.content)
     except APIError as error:
@@ -138,7 +138,7 @@ with OpenAI(
     return {
         check: `${curl} --max-time 15 \\\n  '${origin}/v1/inference/credentials/self' \\\n${common}`,
         body: payload,
-        call: `# Save approved input as request.json. Set and retain REQUEST_ID before sending.\n${curl} --max-time 130 \\\n  '${origin}/v1/chat/completions' \\\n${common} \\\n  -H "Content-Type: application/json" \\\n  -H "Idempotency-Key: \${REQUEST_ID:?Set a fresh UUID}" \\\n  --data-binary @request.json`,
+        call: `# Save approved input as request.json. Set and retain REQUEST_ID before sending.\n${curl} --max-time 145 \\\n  '${origin}/v1/chat/completions' \\\n${common} \\\n  -H "Content-Type: application/json" \\\n  -H "X-Faraday-Queue-Seconds: 15" \\\n  -H "Idempotency-Key: \${REQUEST_ID:?Set a fresh UUID}" \\\n  --data-binary @request.json`,
         status: `${curl} --max-time 15 \\\n  "${origin}/v1/inference/requests/\${REQUEST_ID:?Use the original request UUID}" \\\n${common}`,
         python,
     };

@@ -37,7 +37,13 @@ export interface InferenceAwsConfig {
     bedrock_api?: string;
     account_id?: string;
     region?: string;
-    private_route?: boolean;
+    /** The required private VPC endpoint, or null for the regional endpoint. */
+    private_route?: {
+        vpc_id?: string;
+        endpoint_id?: string;
+        policy_sha256?: string;
+        [key: string]: unknown;
+    } | null;
     inference_profile?: {
         identifier?: string;
         destination_regions?: string[];

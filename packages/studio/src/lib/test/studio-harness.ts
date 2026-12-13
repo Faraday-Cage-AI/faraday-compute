@@ -70,7 +70,7 @@ export function createHarness() {
                   ? { components: { schemas: {} }, paths: {} }
                   : path === "/v1/training-records?limit=100"
                     ? { items: [], errors: [], next_cursor: null }
-                    : path === "/v1/traces"
+                    : path === "/v1/traces" || path === "/v1/inference/aliases"
                       ? { items: [], errors: [], next_cursor: null }
                       : path === "/v1/trace-credentials"
                         ? { items: [], errors: [] }
