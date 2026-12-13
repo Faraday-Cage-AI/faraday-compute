@@ -51,6 +51,8 @@ def execute(client, args):
             "method": args.method,
             "lora_rank": args.rank,
             "max_steps": args.steps,
+            "batch_size": args.batch_size,
+            "gradient_accumulation_steps": args.gradient_accumulation_steps,
             "metric": args.metric,
             "serving_requests": args.requests,
         }
@@ -96,6 +98,8 @@ def main():
     preview.add_argument("--reward-model", help="Reward name from catalog for GRPO")
     preview.add_argument("--rank", type=int, default=16)
     preview.add_argument("--steps", type=int, default=64)
+    preview.add_argument("--batch-size", type=int, default=1)
+    preview.add_argument("--gradient-accumulation-steps", type=int, default=2)
     preview.add_argument("--requests", type=int, default=5, help="Maximum serving requests")
     preview.add_argument("--metric", choices=["exact_match", "json_match"], default="exact_match")
     for action, help_text in (

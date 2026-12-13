@@ -242,6 +242,8 @@ def test_managed_example_preserves_reviewed_request(aws_managed, tmp_path, metho
         method=method,
         rank=8,
         steps=24,
+        batch_size=2,
+        gradient_accumulation_steps=1,
         requests=5,
         metric="json_match",
         plan=plan,
@@ -307,6 +309,8 @@ def test_prepare_lora_uses_real_admission_without_holds_or_dispatch(aws_managed,
         lora_rank=8,
         metric="json_match",
         max_steps=24,
+        batch_size=2,
+        gradient_accumulation_steps=1,
     )
     with TestClient(app) as client:
         initial = client.get(path + "/catalog").json()
@@ -317,6 +321,8 @@ def test_prepare_lora_uses_real_admission_without_holds_or_dispatch(aws_managed,
         for change in (
             {"lora_rank": 0},
             {"lora_rank": 129},
+            {"batch_size": 33},
+            {"gradient_accumulation_steps": 0},
             {"method": "lora"},
             {"lora_rank": True},
             {"instance_type": "unapproved"},
@@ -331,6 +337,8 @@ def test_prepare_lora_uses_real_admission_without_holds_or_dispatch(aws_managed,
         assert payload["counts"]["test"] and payload["data_origin"] == "synthetic"
         assert body["model"] == "tiny" and body["recipe"]["method"] == method
         assert body["recipe"]["lora_rank"] == 8 and body["recipe"]["max_steps"] == 24
+        assert body["recipe"]["batch_size"] == 2
+        assert body["recipe"]["gradient_accumulation_steps"] == 1
         assert body["evaluation"]["metric"] == "json_match"
         assert payload["inference_hold_usd"] == "0.050000"
         assert Decimal(payload["compute_hold_usd"]) > 0
@@ -607,6 +615,8 @@ def exported(fixture):
         if isinstance(key, tuple) and key[0] == "training_job"
     )
     job["TrainingJobStatus"] = "Completed"
+    job["ResourceConfig"].update(SelectedInstanceType="ml.g5.xlarge", SelectedInstanceCount=1)
+    job["BillableTimeInSeconds"] = 360
     job["ModelArtifacts"] = {
         "S3ModelArtifacts": backend.storage.uri(
             f"{backend.storage.prefix(run)}/outputs/{job['TrainingJobName']}/output/model.tar.gz"
@@ -636,6 +646,9 @@ def evaluating(aws_managed, monkeypatch, pass_gate=True):
     runs.controller.tick(run["id"])
     endpoint_key = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
     cloud.objects[endpoint_key]["EndpointStatus"] = "InService"
+    cloud.objects[endpoint_key]["ProductionVariants"] = [
+        {"InstancePools": [{"InstanceType": "ml.g6.xlarge", "CurrentInstanceCount": 1}]}
+    ]
     cloud.objects[endpoint_key]["LastModifiedTime"] = cloud.objects[endpoint_key][
         "CreationTime"
     ] + timedelta(milliseconds=217518)
@@ -1390,3 +1403,109 @@ def test_reward_then_grpo_uses_only_the_same_reviewed_source(aws_managed):
     (merged / "config.json").write_text("changed")
     with pytest.raises(ValueError, match="mismatch"):
         runs.files.stage(runs.journal.get(current["id"]))
+
+
+def test_price_first_contracts_keep_capacity_fallback_and_reserve(
+    aws_managed, monkeypatch, tmp_path
+):
+    from faraday_compute.managed_sagemaker_contracts import instance_order
+    from faraday_compute.managed_sagemaker_models import reviewed_rates
+
+    runs, _, cloud, request = aws_managed
+    original = runs.prepare(request)
+    path = tmp_path / "rates.json"
+    monkeypatch.setenv("FARADAY_SAGEMAKER_RATES", str(path))
+    rates = {
+        "region": "us-east-1",
+        "reviewed_on": "2026-12-12",
+        "training": {"ml.g5.xlarge": "1.1", "ml.g6.xlarge": "1.4"},
+        "serving": {"ml.g5.xlarge": "1.2", "ml.g6.xlarge": "1.3"},
+    }
+    path.write_text(json.dumps(rates))
+    runs.rates = reviewed_rates(runs.profile.compute)
+    assert runs.catalog()["compute_rate"]["gpu_rates"] == rates
+    assert runs.prepare(request) == {**original, "gpu_rates": rates}
+
+    run = staged(aws_managed)
+    # Simulate a later reload before AWS reads the journal.
+    runs.rates = None
+    assert runs.get(run["id"])["gpu_rates"] == rates
+    runs.controller.tick(run["id"])
+    job = next(body for name, body in cloud.calls if name == "create_training_job")
+    order = ["ml.g5.xlarge", "ml.g6.xlarge"]
+    assert job["ResourceConfig"]["InstancePreferences"] == [{"InstanceType": x} for x in order]
+    aws = runs.profile.compute.aws
+    assert instance_order(aws, run, "serving") == order
+    assert instance_order(aws, {}, "serving") == aws.instance_types
+    rates["serving"]["ml.g5.xlarge"] = "1.3"
+    assert instance_order(aws, {"gpu_rates": rates}, "serving") == aws.instance_types
+    assert instance_order(aws, {"gpu_rates": rates}, "training") == order
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"region": "us-west-2"},
+        {"serving": {}},
+        {"training": {"ml.g5.xlarge": "1", "other": "1"}},
+        {"training": {"ml.g5.xlarge": "1", "ml.g6.xlarge": "1.516"}},
+        {"serving": {"ml.g5.xlarge": "1", "ml.g6.xlarge": "0"}},
+    ],
+)
+def test_price_table_rejected_outside_profile(aws_managed, monkeypatch, tmp_path, change):
+    from faraday_compute.managed_sagemaker_models import reviewed_rates
+
+    runs, _, cloud, _ = aws_managed
+    path = tmp_path / "prices.json"
+    monkeypatch.setenv("FARADAY_SAGEMAKER_RATES", str(path))
+    table = {"ml.g5.xlarge": "1.408", "ml.g6.xlarge": "1.127"}
+    path.write_text(
+        json.dumps(
+            {
+                "region": "us-east-1",
+                "reviewed_on": "2026-12-12",
+                "training": table,
+                "serving": table,
+            }
+            | change
+        )
+    )
+    with pytest.raises(ValueError):
+        reviewed_rates(runs.profile.compute)
+    assert not cloud.calls
+
+
+def test_costs_follow_selected_instances_and_do_not_release_holds(aws_managed, monkeypatch):
+    runs, _, cloud, _ = aws_managed
+    runs.rates = {
+        "training": {"ml.g5.xlarge": "1.408", "ml.g6.xlarge": "1.127"},
+        "serving": {"ml.g5.xlarge": "1.408", "ml.g6.xlarge": "1.1267"},
+    }
+    run, key = evaluating(aws_managed, monkeypatch, True)
+    config = next(b for name, b in cloud.calls if name == "create_endpoint_config")
+    assert config["ProductionVariants"][0]["InstancePools"] == [
+        {"InstanceType": "ml.g6.xlarge", "Priority": 1},
+        {"InstanceType": "ml.g5.xlarge", "Priority": 2},
+    ]
+    current = runs.get(run["id"])
+    assert current["compute_estimates"]["training"] == {
+        "instance": "ml.g5.xlarge",
+        "seconds": 360,
+        "hourly_usd": "1.408",
+        "estimated_usd": "0.140800",
+    }
+    assert current["compute_estimates"]["serving"] == {
+        "instance": "ml.g6.xlarge",
+        "hourly_usd": "1.1267",
+    }
+    runs.controller.tick(run["id"])
+    runs.stop(run["id"], "test")
+    runs.controller.tick(run["id"])
+    cloud.objects.pop(key)
+    for _ in range(5):
+        runs.controller.tick(run["id"])
+    done = runs.get(run["id"])
+    assert done["phase"] == "stopped"
+    assert "estimated_usd" in done["compute_estimates"]["serving"]
+    assert done["compute"] == current["compute"]
+    assert all(c["recorded_charge_usd"] is None for c in done["compute"])

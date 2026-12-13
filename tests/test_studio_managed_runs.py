@@ -617,3 +617,20 @@ assert.equal(body.feedback_ref,"pair-1");
 assert.equal(managedLearningRate("grpo"),0.000005);
 assert.ok(!("reward_model" in body));
 """)
+
+
+def test_gpu_estimates_distinguish_fallback_hourly_rate_from_recorded_charge():
+    run(r"""
+const r = record();
+r.compute = [{stage:"training",reserved_usd:"1.5",held_usd:"1.5",recorded_charge_usd:null}];
+assert(!managedComputeHTML(r).includes("billable seconds"));
+r.compute_estimates = {
+  training:{instance:"ml.g5.xlarge",hourly_usd:"1.408",estimated_usd:"0.140800"},
+  serving:{instance:"ml.g6.xlarge",hourly_usd:"1.1267"}
+};
+const html=managedComputeHTML(r);
+assert(html.includes("ml.g5.xlarge · $1.408/h · $0.1408 est."));
+assert(html.includes("ml.g6.xlarge · $1.1267/h</p>"));
+assert(html.includes("Unrecorded") && html.includes("Held"));
+assert(html.includes("startup through cleanup"));
+""")

@@ -2,12 +2,21 @@
 
 import json
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from .managed_files import read_file
 from .source_data import encode, sha
 
 RUN_TAG = "faraday.compute/managed-run"
 CONTRACT_TAG = "faraday.compute/contract-sha256"
+
+
+def instance_order(aws, run, stage):
+    # Existing runs retain their original priority, including after a controller restart.
+    if "gpu_rates" not in run:
+        return aws.instance_types
+    rates = run["gpu_rates"][stage]
+    return sorted(aws.instance_types, key=lambda name: Decimal(rates[name]))
 
 
 def job_name(backend, run, role):
@@ -92,7 +101,9 @@ def training_contracts(backend, run, deadline):
         ],
         "OutputDataConfig": {"S3OutputPath": backend.storage.uri(prefix + "/outputs/")},
         "ResourceConfig": {
-            "InstancePreferences": [{"InstanceType": x} for x in aws.instance_types],
+            "InstancePreferences": [
+                {"InstanceType": x} for x in instance_order(aws, run, "training")
+            ],
             "InstanceCount": 1,
             "VolumeSizeInGB": aws.volume_gib,
         },
@@ -163,7 +174,7 @@ def serving_contracts(backend, run, deadline):
                 "InitialVariantWeight": 1.0,
                 "InstancePools": [
                     {"InstanceType": value, "Priority": index + 1}
-                    for index, value in enumerate(aws.instance_types)
+                    for index, value in enumerate(instance_order(aws, run, "serving"))
                 ],
                 "InferenceAmiVersion": aws.inference_ami,
                 "VariantInstanceProvisionTimeoutInSeconds": aws.provision_seconds,

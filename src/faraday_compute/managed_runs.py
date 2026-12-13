@@ -2,6 +2,7 @@
 
 import json
 import time
+from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 
 from .inference import InferenceService
@@ -12,6 +13,7 @@ from .managed_models import (
     ManagedRunCreate,
     ManagedRunOptions,
 )
+from .managed_sagemaker_models import reviewed_rates
 from .managed_store import TERMINAL, ManagedStore
 from .source_data import encode, sha
 from .store import Conflict, Store
@@ -20,9 +22,37 @@ from .training_drafts import TRAINING_FILES, TrainingDrafts
 from .training_metrics import metrics_summary
 
 
+def compute_estimates(run):
+    """Report observed AWS placement separately from pending holds and billing."""
+    estimates = {}
+    for stage in ("training", "serving"):
+        usage = run["result"].get(stage + "_usage")
+        if not usage:
+            continue
+        price = run.get("gpu_rates", {}).get(stage, {}).get(usage["instance"])
+        if not price:
+            continue
+        row = {"instance": usage["instance"], "hourly_usd": price}
+        estimates[stage] = row
+        if stage == "training":
+            seconds = usage["seconds"]
+        elif run["result"].get("cleanup_complete"):
+            start = datetime.fromisoformat(usage["created_at"])
+            end = datetime.fromisoformat(run["updated_at"])
+            if end < start:
+                continue
+            seconds = (end - start).total_seconds()
+        else:
+            continue
+        row["seconds"] = seconds
+        row["estimated_usd"] = format(Decimal(price) * Decimal(str(seconds)) / 3600, ".6f")
+    return estimates
+
+
 class ManagedRuns:
     def __init__(self, settings, profile: ManagedProfile | None = None, inference=None):
         self.settings, self.profile = settings, profile
+        self.rates = reviewed_rates(profile.compute) if profile else None
         self.store = Store(settings.data_dir)
         self.journal = ManagedStore(self.store, settings.tenant)
         self.drafts = TrainingDrafts(settings)
@@ -113,6 +143,7 @@ class ManagedRuns:
                 if (names := self._models_for(method))
             ],
             "compute_rate": {
+                **({"gpu_rates": self.rates} if self.rates else {}),
                 "hourly_usd": str(self.profile.compute.full_hourly_usd),
                 "run_overhead_usd": str(self.profile.compute.per_run_overhead_usd),
                 "cleanup_seconds": self.profile.compute.aws.cleanup_seconds
@@ -161,6 +192,11 @@ class ManagedRuns:
                     "compute",
                 )
             }
+            | (
+                {"gpu_rates": run["gpu_rates"], "compute_estimates": compute_estimates(run)}
+                if "gpu_rates" in run
+                else {}
+            )
             | (
                 {
                     "learning_draft": {
@@ -251,7 +287,8 @@ class ManagedRuns:
                     "learning_rate": {"dpo": 5e-5, "reward": 5e-5, "grpo": 5e-6}.get(
                         options.method, 2e-4
                     ),
-                    "gradient_accumulation_steps": 2,
+                    "batch_size": options.batch_size,
+                    "gradient_accumulation_steps": options.gradient_accumulation_steps,
                 },
                 "evaluation": {"metric": options.metric},
                 "training_timeout_seconds": training,
@@ -285,6 +322,7 @@ class ManagedRuns:
                 "compute_hold_usd": format(amount, ".6f"),
                 "inference_hold_usd": format(unit * count, ".6f"),
                 "reserved": False,
+                **({"gpu_rates": self.rates} if self.rates else {}),
             }
 
     def reward_choices(self):
@@ -413,6 +451,7 @@ class ManagedRuns:
             source,
             model,
             actor,
+            gpu_rates=self.rates,
             reward_binding=reward,
             learning_draft=link,
             serving_from=serving_from,

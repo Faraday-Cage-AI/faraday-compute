@@ -340,6 +340,19 @@ class SageMakerBackend:
             status = current["TrainingJobStatus"]
             if status == "Completed":
                 self.storage.collect(self.runs.journal.get(identifier), current)
+                resource = current.get("ResourceConfig", {})
+                seconds = current.get("BillableTimeInSeconds")
+                instance = resource.get("SelectedInstanceType")
+                if (
+                    instance in self.aws.instance_types
+                    and resource.get("SelectedInstanceCount") == 1
+                    and type(seconds) is int
+                    and seconds >= 0
+                ):
+                    return {
+                        "phase": "succeeded",
+                        "training_usage": {"instance": instance, "seconds": seconds},
+                    }
                 return {"phase": "succeeded"}
             stage = {
                 "Starting": "allocating",
@@ -461,6 +474,23 @@ class SageMakerBackend:
             self.owned(contract, current)
             if contract["kind"] == "Job":
                 created, ready = current.get("CreationTime"), current.get("LastModifiedTime")
+                pools = [
+                    pool
+                    for variant in current.get("ProductionVariants", [])
+                    for pool in variant.get("InstancePools", [])
+                    if pool.get("CurrentInstanceCount")
+                ]
+                if (
+                    isinstance(created, datetime)
+                    and created.tzinfo
+                    and len(pools) == 1
+                    and pools[0]["CurrentInstanceCount"] == 1
+                    and pools[0].get("InstanceType") in self.aws.instance_types
+                ):
+                    startup["serving_usage"] = {
+                        "instance": pools[0]["InstanceType"],
+                        "created_at": created.isoformat(),
+                    }
                 if (
                     isinstance(created, datetime)
                     and isinstance(ready, datetime)

@@ -372,6 +372,40 @@ Storage and shared infrastructure need their own allowance. A stop schedule is a
 cleanup control, not an AWS billing cap. Holds remain until measured charges are
 explicitly reconciled with billing evidence; a completed job never means zero cost.
 
+### Prefer lower hourly prices
+
+Set `FARADAY_SAGEMAKER_RATES` on the operator to a reviewed local JSON file.
+For example, for a profile permitting only the two types below, use the following
+shape with current USD prices in the workload region.
+
+```json
+{
+  "region": "us-east-1",
+  "reviewed_on": "2026-12-12",
+  "training": {"ml.g6.xlarge": "1.127", "ml.g5.xlarge": "1.408"},
+  "serving": {"ml.g6.xlarge": "1.1267", "ml.g5.xlarge": "1.408"}
+}
+```
+
+The operator loads the file at startup. Both tables must exactly match the
+profile pool and stay within its hourly ceiling. Review prices and restart the
+operator after changes. New runs record both tables, including saved-model
+restarts. Existing runs keep their original order. With no file the profile
+order applies. A tie preserves profile order. AWS can select a higher-priced
+option when capacity is limited. Compare time and quality as well as hourly rates.
+
+Studio and the run API show `compute_estimates` for observed single-instance
+placements. Training uses SageMaker billable seconds. Serving uses the elapsed
+window from endpoint creation through confirmed cleanup at the initial ready
+rate. Missing placement or timing leaves the corresponding estimate absent.
+These gross estimates exclude credits, storage and shared overhead. Reconcile
+against AWS billing separately.
+
+Use `batch_size` and `gradient_accumulation_steps` in the compact preview API
+(or `--batch-size` and `--gradient-accumulation-steps` in the example) to
+process more rows per forward pass. Keep their product fixed to compare the
+same effective batch and verify memory use and held-out quality before adopting it.
+
 ### Check SageMaker credits
 
 Run this on a billing workstation with the payer profile and the 12-digit account

@@ -91,6 +91,7 @@ class SavedServing:
             "serving_requests": requests,
             "max_serving_usd": str(amount),
             "hourly_usd": str(rate),
+            **({"gpu_rates": runs.rates} if runs.rates else {}),
             "cleanup_seconds": aws.cleanup_seconds,
             "inference_reserve_per_request_usd": str(per_request),
         }
