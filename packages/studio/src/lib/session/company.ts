@@ -22,6 +22,8 @@ export interface SessionHost {
 export interface SessionEnvironment {
     fetch: FetchFunction;
     reload(): void;
+    /** Opens `url` in place of the current page, leaving no history entry. */
+    replace(url: string): void;
     online(): boolean;
     timers: Timers;
 }
@@ -31,6 +33,10 @@ interface ConnectionView {
     failures: number;
     timer?: unknown;
 }
+
+// Server tests cannot load $app/paths, so this repeats `resolve("/chat")` for the
+// `/studio` base set in vite.config.ts.
+export const memberChatPath = "/studio/chat";
 
 const retryDelays = [2000, 5000, 15000, 30000];
 const handoffInterval = 60000;
@@ -175,6 +181,12 @@ export class CompanySessionMachine {
             const remaining = session.expires_at * 1000 - Date.now();
             if (remaining <= 0) {
                 this.expire(undefined, true);
+                return;
+            }
+            if (session.role === "member") {
+                // Members only have chat access. Leave before any workspace read.
+                this.stop();
+                this.#env.replace(memberChatPath);
                 return;
             }
             host.session = session;

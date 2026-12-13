@@ -19,6 +19,20 @@ const reads = (options: { method?: string }) =>
     !options.method || options.method === "GET";
 
 describe("company connections", () => {
+    it("member goes to chat before any operator requests", async () => {
+        const h = createHarness();
+        const { studio } = h;
+        h.route = async () => response(200, { ...h.session, role: "member" });
+        await studio.connectCompanySession();
+        expect(h.replaced).toEqual(["/studio/chat"]);
+        expect(h.calls.map((call) => call.path)).toEqual(["/v1/session"]);
+        expect(studio.session).toBeNull();
+        expect(studio.workspace).toBeNull();
+        expect(studio.checkingSession).toBe(false);
+        expect(h.timers.size).toBe(0);
+        expect(h.reloads).toBe(0);
+    });
+
     it("session and workspace recover without replacing valid identity or writing", async () => {
         const h = createHarness();
         const { studio } = h;
