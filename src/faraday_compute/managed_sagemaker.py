@@ -202,6 +202,15 @@ class SageMakerBackend:
         request = copy.deepcopy(contract["request"])
         tags = request.pop("Tags", None)
         request.pop("ClientToken", None)
+        if resource == "model":
+            # DescribeModel omits the optional ETag in us-east-1. Keep the
+            # original pin in the signed contract tag, check S3 on dispatch,
+            # and still reject any *different* ETag returned by the provider.
+            source = request["PrimaryContainer"].get("ModelDataSource", {}).get("S3DataSource")
+            if source and "ETag" in source:
+                observed = current.get("PrimaryContainer", {}).get("ModelDataSource", {})
+                if "ETag" not in observed.get("S3DataSource", {}):
+                    source.pop("ETag")
         if not contains(current, request):
             raise Conflict("AWS resource no longer matches its admitted contract")
         if resource == "training_job" and current.get("RetryStrategy", {}).get(
@@ -272,13 +281,13 @@ class SageMakerBackend:
                 }
             return self.storage.ensure_inputs(contract)
         if contract["kind"] == "Archive":
-            if uid == contract["sha256"]:
+            if uid == contract["sha256"] and "output_etag" not in contract:
                 return {**contract, "uid": uid}
-            if "source_run_id" in contract:
+            if "source_run_id" in contract or "output_etag" in contract:
                 # Recover a pending intent with a fresh read. Never upload or
                 # overwrite the training run's object from a serving session.
                 run = self.runs.journal.get(contract["run_id"])
-                if contract != self.storage.check_saved_archive(run):
+                if contract != self.storage.serving_archive(run):
                     raise Conflict("The saved archive contract changed")
                 return {**contract, "uid": contract["sha256"]}
             self.storage.upload(
@@ -336,7 +345,10 @@ class SageMakerBackend:
         if role == "training":
             status = current["TrainingJobStatus"]
             if status == "Completed":
-                self.storage.collect(self.runs.journal.get(identifier), current)
+                archive = self.storage.collect(self.runs.journal.get(identifier), current)
+                result = {"phase": "succeeded"}
+                if archive is not None:
+                    result["training_archive"] = archive
                 resource = current.get("ResourceConfig", {})
                 seconds = current.get("BillableTimeInSeconds")
                 instance = resource.get("SelectedInstanceType")
@@ -346,11 +358,8 @@ class SageMakerBackend:
                     and type(seconds) is int
                     and seconds >= 0
                 ):
-                    return {
-                        "phase": "succeeded",
-                        "training_usage": {"instance": instance, "seconds": seconds},
-                    }
-                return {"phase": "succeeded"}
+                    result["training_usage"] = {"instance": instance, "seconds": seconds}
+                return result
             stage = {
                 "Starting": "allocating",
                 "Pending": "allocating",

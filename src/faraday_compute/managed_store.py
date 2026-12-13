@@ -253,6 +253,10 @@ class ManagedStore:
             if request.max_training_usd or learning_draft:
                 raise Conflict("Saved models only reserve serving compute")
             body["serving_from"] = serving_from
+        elif profile.compute.aws and request.recipe.method != "reward":
+            # Persist once at admission. Operator restarts must never reset the idle timer.
+            if defaults := profile.compute.aws.session_defaults:
+                body["idle_seconds"] = defaults.idle_seconds
         body["digest"] = sha(encode(body))
         db.execute(
             "INSERT INTO managed_runs VALUES(?,?,?,?,?,?,?)",

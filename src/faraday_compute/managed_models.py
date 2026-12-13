@@ -252,4 +252,10 @@ class ManagedProfile(StrictModel):
     def distinct_models(self):
         if len({model.name for model in self.models}) != len(self.models):
             raise ValueError("Model names must be unique within the compute profile")
+        defaults = self.compute.aws and self.compute.aws.session_defaults
+        if defaults and not any(
+            m.name == defaults.sft_model and m.kind == "causal-lm" and "sft" in m.methods
+            for m in self.models
+        ):
+            raise ValueError("The default SFT model must support supervised training")
         return self

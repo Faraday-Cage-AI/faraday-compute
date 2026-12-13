@@ -14,7 +14,7 @@ from .managed_models import (
     ManagedRunOptions,
 )
 from .managed_sagemaker_models import reviewed_rates, serving_digest
-from .managed_serving import idle_deadline
+from .managed_serving import idle_deadline, idle_limit
 from .managed_store import TERMINAL, ManagedStore
 from .source_data import encode, sha
 from .store import Conflict, Store
@@ -134,8 +134,10 @@ class ManagedRuns:
                     "per_request_usd": unit,
                     "remaining_requests": int(Decimal(budget["available_usd"]) // Decimal(unit)),
                 }
+        defaults = self.profile.compute.aws and self.profile.compute.aws.session_defaults
         return {
             "available": bool(self.controller and self.controller.accepting()),
+            **({"session_defaults": defaults.model_dump(mode="json")} if defaults else {}),
             "compute_allowance": compute,
             "inference_allowance": requests,
             "synthetic_only": self.profile.compute.backend == "local-qualification"
@@ -221,11 +223,7 @@ class ManagedRuns:
                 else {}
             )
             | ({"serving_from": run["serving_from"]["run_id"]} if "serving_from" in run else {})
-            | (
-                {"idle_seconds": run["serving_from"]["idle_seconds"]}
-                if run.get("serving_from", {}).get("idle_seconds")
-                else {}
-            )
+            | ({"idle_seconds": idle_limit(run)} if idle_limit(run) else {})
             | {
                 "progress": {
                     k: result[k]
@@ -284,9 +282,25 @@ class ManagedRuns:
 
     def _expand(self, options):
         names = self._models_for(options.method)
-        if options.model is None and len(names) != 1:
-            raise Conflict("Choose one compatible model from the training catalog")
         aws = self.profile.compute.aws
+        defaults = aws and aws.session_defaults
+        model = options.model
+        if model is None and defaults and options.method == "sft":
+            model = defaults.sft_model
+        if model is None and len(names) != 1:
+            raise Conflict("Choose one compatible model from the training catalog")
+        metric, requests, steps = options.metric, options.serving_requests, options.max_steps
+        if defaults and options.method != "reward":
+            if (
+                options.method == "sft"
+                and model == defaults.sft_model
+                and "max_steps" not in options.model_fields_set
+            ):
+                steps = defaults.sft_steps
+            if "metric" not in options.model_fields_set:
+                metric = defaults.metric
+            if "serving_requests" not in options.model_fields_set:
+                requests = defaults.serving_requests
         training = min(900, aws.max_training_seconds) if aws else 900
         serving = min(900, aws.max_serving_seconds) if aws else 900
         costs = self._amounts(training, serving)
@@ -295,24 +309,24 @@ class ManagedRuns:
                 "id": options.id,
                 "name": options.name,
                 "source": {"kind": "datasets", "id": options.dataset},
-                "model": options.model or names[0],
+                "model": model or names[0],
                 "feedback_origin": options.feedback_origin,
                 "feedback_ref": options.feedback_ref,
                 "reward_model": options.reward_model,
                 "recipe": {
                     "method": options.method,
                     "lora_rank": options.lora_rank,
-                    "max_steps": options.max_steps,
+                    "max_steps": steps,
                     "learning_rate": {"dpo": 5e-5, "reward": 5e-5, "grpo": 5e-6}.get(
                         options.method, 2e-4
                     ),
                     "batch_size": options.batch_size,
                     "gradient_accumulation_steps": options.gradient_accumulation_steps,
                 },
-                "evaluation": {"metric": options.metric},
+                "evaluation": {"metric": metric},
                 "training_timeout_seconds": training,
                 "serving_seconds": serving,
-                "serving_requests": options.serving_requests,
+                "serving_requests": requests,
                 "max_training_usd": costs["training"],
                 "max_serving_usd": 0 if options.method == "reward" else costs["serving"],
             }
@@ -332,10 +346,16 @@ class ManagedRuns:
             self.journal.check_capacity(db, self.profile, amount)
             count = 0 if request.recipe.method == "reward" else request.serving_requests
             unit = Decimal(budget["config"]["reserve_per_request_usd"])
+            defaults = self.profile.compute.aws and self.profile.compute.aws.session_defaults
             return {
                 "request": body,
                 "adapter": "lora",
                 "training_file": source["file"],
+                **(
+                    {"idle_seconds": defaults.idle_seconds, "serving_weights": "merged"}
+                    if defaults and count
+                    else {}
+                ),
                 "counts": source["counts"],
                 "data_origin": source["evidence_kind"],
                 "compute_hold_usd": format(amount, ".6f"),

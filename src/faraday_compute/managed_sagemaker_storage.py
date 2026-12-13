@@ -2,7 +2,9 @@
 
 import base64
 import hashlib
+import json
 import os
+import re
 import shutil
 import tarfile
 import tempfile
@@ -19,6 +21,22 @@ try:
     from isal import igzip as archive_gzip
 except ImportError:  # Local installs without the AWS extra.
     import gzip as archive_gzip
+
+
+def training_output_key(aws, tenant, identifier):
+    job = f"{aws.prefix}-{identifier}-t"
+    return f"{aws.prefix}/{tenant}/runs/{identifier}/outputs/{job}/output/model.tar.gz"
+
+
+def _etag(response):
+    # SageMaker expects an unquoted object identifier. The ETag is a version
+    # condition, never the content digest (these are often multipart objects).
+    tag = response.get("ETag", "")
+    if not isinstance(tag, str) or not re.fullmatch(r'"[0-9a-f]{32}(?:-[0-9]+)?"', tag):
+        raise Conflict("Missing or invalid training output ETag")
+    if response.get("ServerSideEncryption") not in {"AES256", "aws:kms"}:
+        raise Conflict("Missing training output encryption")
+    return tag[1:-1]
 
 
 def extract_artifact(archive, destination, maximum):
@@ -206,16 +224,23 @@ class SageMakerStorage:
         key = f"{self.prefix(run)}/outputs/{job['TrainingJobName']}/output/model.tar.gz"
         if job.get("ModelArtifacts", {}).get("S3ModelArtifacts") != self.uri(key):
             raise Conflict("AWS returned an artifact outside this run's output prefix")
-        if (destination / "training-artifact.json").exists():
-            import json
-
+        direct = self.aws.use_training_archive
+        existing = (destination / "training-artifact.json").exists()
+        if existing:
             digest = json.loads(read_file(destination / "training-artifact.json"))["sha256"]
             self.runs.files.artifact(run, digest)
-            return
-        obj = self.backend.client("s3").get_object(Bucket=self.aws.bucket, Key=key)
+            if not direct:
+                return
+        if direct and key != training_output_key(self.aws, run["tenant"], run["id"]):
+            raise Conflict("Unexpected training job identity")
+        obj = self.backend.client("s3").get_object(
+            Bucket=self.aws.bucket, Key=key, ExpectedBucketOwner=self.aws.account_id
+        )
         maximum = self.aws.max_artifact_bytes
         try:
             length = obj["ContentLength"]
+            etag = _etag(obj) if direct else None
+            archive_hash = hashlib.sha256()
             if not 0 < length <= maximum or shutil.disk_usage(folder).free < maximum + length:
                 raise Conflict("Artifact exceeds the local import or free-space allowance")
             with tempfile.TemporaryDirectory(prefix=".aws-import-", dir=folder) as temporary:
@@ -227,6 +252,8 @@ class SageMakerStorage:
                         total += len(block)
                         if total > length:
                             raise Conflict("AWS artifact exceeds its declared size")
+                        if direct:
+                            archive_hash.update(block)
                         out.write(block)
                     out.flush()
                     os.fsync(out.fileno())
@@ -235,20 +262,28 @@ class SageMakerStorage:
                 extracted = temporary / "extracted"
                 extracted.mkdir(mode=0o700)
                 extract_artifact(archive, extracted, maximum)
-                import json
-
                 from .training_artifact import TrainingBinding, verify
 
-                digest = json.loads(read_file(extracted / "run/training-artifact.json"))["sha256"]
+                received = json.loads(read_file(extracted / "run/training-artifact.json"))["sha256"]
+                if existing and received != digest:
+                    raise Conflict("Training output changed during recovery")
                 verify(
                     extracted / "run",
                     TrainingBinding.model_validate(run["result"]["training_input"]["binding"]),
-                    digest,
+                    received,
                 )
                 # The target starts empty and the verified tree becomes visible atomically.
-                if destination.exists():
-                    destination.rmdir()
-                os.replace(extracted / "run", destination)
+                if not existing:
+                    if destination.exists():
+                        destination.rmdir()
+                    os.replace(extracted / "run", destination)
+                if direct:
+                    return {
+                        "bytes": length,
+                        "sha256": archive_hash.hexdigest(),
+                        "output_etag": etag,
+                        "artifact_sha256": received,
+                    }
         finally:
             obj["Body"].close()
 
@@ -257,6 +292,8 @@ class SageMakerStorage:
         link = run["serving_from"]
         digest, size = link["archive_sha256"], link["archive_bytes"]
         owner = {"tenant": run["tenant"], "id": link["run_id"]}
+        if "output_etag" in link:
+            return self.checked_output(run, link["run_id"], digest, size, link["output_etag"])
         key = f"{self.prefix(owner)}/serving/{digest}/model.tar.gz"
         try:
             head = self.backend.client("s3").head_object(
@@ -284,9 +321,42 @@ class SageMakerStorage:
             "source_run_id": link["run_id"],
         }
 
+    def checked_output(self, run, source, digest, size, etag):
+        if not self.aws.use_training_archive or not 0 < size <= self.aws.max_artifact_bytes:
+            raise Conflict("Direct serving is outside the profile limits")
+        key = training_output_key(self.aws, run["tenant"], source)
+        try:
+            head = self.backend.client("s3").head_object(
+                Bucket=self.aws.bucket,
+                Key=key,
+                ExpectedBucketOwner=self.aws.account_id,
+                IfMatch=f'"{etag}"',
+            )
+        except (ClientError, BotoCoreError, OSError):
+            raise Conflict("Could not verify the training output") from None
+        if _etag(head) != etag or head.get("ContentLength") != size:
+            raise Conflict("The training output changed after verification")
+        return {
+            "kind": "Archive",
+            "role": "candidate",
+            "run_id": run["id"],
+            "key": key,
+            "bytes": size,
+            "sha256": digest,
+            "output_etag": etag,
+            **({"source_run_id": source} if source != run["id"] else {}),
+        }
+
     def serving_archive(self, run):
         if "serving_from" in run:
             return self.check_saved_archive(run)
+        if self.aws.use_training_archive:
+            receipt = run["result"].get("training_archive", {})
+            if receipt.get("artifact_sha256") != run["result"]["artifact"]["sha256"]:
+                raise Conflict("Model does not match the verified training output")
+            return self.checked_output(
+                run, run["id"], receipt["sha256"], receipt["bytes"], receipt["output_etag"]
+            )
         folder = self.runs.files.folder(run["id"])
         artifact = self.runs.files.artifact(run, run["result"]["artifact"]["sha256"])
         archive = folder / "serving.tar.gz"

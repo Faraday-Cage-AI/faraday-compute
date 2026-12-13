@@ -373,9 +373,47 @@ ready and batch duration.
 An optional idle timer starts after the model passes evaluation. Pending
 requests prevent idle shutdown and settled requests reset the timer. Set
 it to zero to disable or use at least 10 seconds below the session lifetime.
-The absolute AWS cutoff stays in force. Studio defaults to 120 idle seconds
-on new saved-model sessions. API calls that omit the field keep the previous
-behavior.
+The absolute AWS cutoff stays in force. Studio uses 120 idle seconds for
+new saved-model sessions unless the workspace specifies a different value.
+Explicit saved-model API requests retain their own reviewed limits.
+
+### Set workspace defaults for merged LoRA
+
+Under `compute.aws` in a new profile, an operator can set the following fields.
+
+```json
+{
+  "use_training_archive": true,
+  "max_artifact_bytes": 10737418240,
+  "session_defaults": {
+    "sft_model": "qwen3-4b",
+    "sft_steps": 210,
+    "metric": "json_match",
+    "serving_requests": 32,
+    "idle_seconds": 300
+  }
+}
+```
+
+Register the chosen causal model with SFT enabled. Set the compute ceiling
+from the remaining allowance after previous holds and charges. Keep the same
+inference budget. Switch profiles only when no run is active.
+
+Studio and the compact prepare API use the configured SFT model and step count
+when omitted. Explicit choices take precedence. Each training run retains its
+adapter and exports merged weights for inference. After a passing evaluation,
+the same endpoint stays available until it reaches the idle, request or absolute
+time limit. Reopening that model with `prefer_warm=true` returns the session
+without a second reservation. No GPU is kept running between expired leases.
+
+With `use_training_archive`, the operator hashes the SageMaker output during
+import, verifies its extracted model and adapter against the training receipt,
+and serves the original encrypted archive with a pinned S3 ETag. The worker
+independently verifies the reviewed artifact before loading it. Retain the
+original job output for as long as the model should be restartable. This avoids
+a second gzip pass and the 5 GiB single-upload limit on serving archives. The
+operator's compressed and expanded size bounds still apply. Existing profiles
+keep their original archive format and digest.
 
 ### Run multiple prompts on one GPU
 

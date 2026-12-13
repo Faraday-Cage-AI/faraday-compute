@@ -148,13 +148,26 @@ def serving_contracts(backend, run, deadline):
     image = aws.serving_image
     if "serving_digest" in run:
         image = image.split("@", 1)[0] + "@" + run["serving_digest"]
+    uri = backend.storage.uri(archive["key"])
+    source = {"ModelDataUrl": uri}
+    if "output_etag" in archive:
+        source = {
+            "ModelDataSource": {
+                "S3DataSource": {
+                    "S3Uri": uri,
+                    "S3DataType": "S3Object",
+                    "CompressionType": "Gzip",
+                    "ETag": archive["output_etag"],
+                }
+            }
+        }
     model = {
         "ModelName": name,
         "ExecutionRoleArn": aws.execution_role_arn,
         "EnableNetworkIsolation": True,
         "PrimaryContainer": {
             "Image": image,
-            "ModelDataUrl": backend.storage.uri(archive["key"]),
+            **source,
             "Environment": {
                 "FARADAY_ARTIFACT_SHA256": run["result"]["artifact"]["sha256"],
                 "FARADAY_SERVING_LIMITS": json.dumps(limits, separators=(",", ":")),

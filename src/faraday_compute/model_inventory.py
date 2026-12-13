@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import TypeAdapter
 
 from .managed_models import Digest
-from .managed_serving import active_session, idle_deadline
+from .managed_serving import active_session, idle_deadline, idle_limit
 from .source_data import encode, sha
 from .store import Conflict, now
 
@@ -48,7 +48,7 @@ class ModelInventory:
         deadline = idle_deadline(db, run)
         if deadline is not None and time.time() >= deadline:
             return {**result, "state": "expired"}
-        if limit := run.get("serving_from", {}).get("idle_seconds"):
+        if limit := idle_limit(run):
             result.update(idle_seconds=limit, idle_expires_at=deadline)
         usage = run["result"].get("serving_usage", {})
         price = run.get("gpu_rates", {}).get("serving", {}).get(usage.get("instance"))

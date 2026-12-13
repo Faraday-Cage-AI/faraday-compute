@@ -5,6 +5,7 @@ from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 
 from .managed_models import ManagedRunCreate, ServeSavedModel
+from .managed_sagemaker_storage import training_output_key
 from .managed_store import TERMINAL
 from .model_snapshot import plain_path
 from .source_data import encode, sha
@@ -64,13 +65,26 @@ class SavedServing:
             raise Conflict("This model has no verified serving archive")
         archive = op["contract"]
         prefix = f"{aws.prefix}/{parent['tenant']}/runs/{identifier}/serving"
+        maximum = min(aws.max_artifact_bytes, 5 * 1024**3)
+        expected_key = f"{prefix}/{archive['sha256']}/model.tar.gz"
+        if "output_etag" in archive:
+            receipt = result.get("training_archive", {})
+            if (
+                not previous.use_training_archive
+                or not aws.use_training_archive
+                or receipt.get("artifact_sha256") != result["artifact"]["sha256"]
+                or any(receipt.get(k) != archive[k] for k in ("bytes", "sha256", "output_etag"))
+            ):
+                raise Conflict("Saved model does not match the verified training output")
+            maximum = aws.max_artifact_bytes
+            expected_key = training_output_key(aws, parent["tenant"], identifier)
         if (
             archive not in result["candidate_operations"]
             or archive["run_id"] != identifier
             or archive["kind"] != "Archive"
             or op["receipt"] != {**archive, "uid": archive["sha256"]}
-            or not 0 < archive["bytes"] <= min(aws.max_artifact_bytes, 5 * 1024**3)
-            or archive["key"] != f"{prefix}/{archive['sha256']}/model.tar.gz"
+            or not 0 < archive["bytes"] <= maximum
+            or archive["key"] != expected_key
         ):
             raise Conflict("Saved serving archive does not match the published model")
         budget = runs.inference.budgets.summary(db, profile.inference_budget)
@@ -188,6 +202,8 @@ class SavedServing:
             }
             if body.idle_seconds:
                 link["idle_seconds"] = body.idle_seconds
+            if "output_etag" in archive:
+                link["output_etag"] = archive["output_etag"]
             run = runs._admit(db, request, actor, serving_from=link)
             if run["source"] != parent["source"]:
                 raise Conflict("The saved model's source changed")
@@ -217,9 +233,15 @@ class SavedServing:
         }
 
 
+def idle_limit(run):
+    if "serving_from" in run:
+        return run["serving_from"].get("idle_seconds")
+    return run.get("idle_seconds")
+
+
 def idle_deadline(db, run):
     """Start the idle clock at publication and reset only after a request settles."""
-    limit = run.get("serving_from", {}).get("idle_seconds")
+    limit = idle_limit(run)
     if not limit or run["phase"] != "serving":
         return None
     activity = db.execute(

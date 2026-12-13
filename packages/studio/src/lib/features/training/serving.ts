@@ -116,6 +116,9 @@ export function openSavedServing(
     const timers = studio.env.timers;
     const path = `/v1/managed-runs/${parentId}/serve`;
     const max = studio.managed.catalog?.time_limits?.serving_seconds || 86400;
+    const defaults = studio.managed.catalog?.session_defaults;
+    const limit = Math.min(max, 900);
+    const idle = defaults?.idle_seconds ?? 120;
     const id = crypto.randomUUID();
     let quote: ManagedServeOffer | null = null;
     let revision = 0;
@@ -127,7 +130,7 @@ export function openSavedServing(
             type: "number",
             notifyOnInput: true,
             label: "Time limit, including startup (seconds)",
-            value: Math.min(max, 900),
+            value: limit,
             min: 1,
             max,
             step: 1,
@@ -138,7 +141,11 @@ export function openSavedServing(
             type: "number",
             notifyOnInput: true,
             label: "Requests after evaluation",
-            value: 5,
+            value: Math.min(
+                defaults?.serving_requests ?? 5,
+                studio.managed.catalog?.inference_allowance
+                    ?.remaining_requests || 5,
+            ),
             min: 1,
             max: 9999,
             step: 1,
@@ -149,7 +156,7 @@ export function openSavedServing(
             type: "number",
             notifyOnInput: true,
             label: "Stop after inactivity (seconds)",
-            value: max > 120 ? 120 : 0,
+            value: limit > idle ? idle : 0,
             min: 0,
             max,
             step: 1,
