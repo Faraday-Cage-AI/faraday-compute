@@ -336,6 +336,19 @@ class ManagedController:
                     target = "stopping" if run["phase"] == "queued" else "attention"
                     response = getattr(error, "response", {})
                     failure = {"type": type(error).__name__}
+                    operation = getattr(error, "operation_name", None)
+                    if isinstance(operation, str) and operation in {
+                        "ListTags",
+                        "DescribeEndpoint",
+                        "DescribeEndpointConfig",
+                        "DescribeModel",
+                        "DeleteEndpoint",
+                        "DeleteEndpointConfig",
+                        "DeleteModel",
+                        "GetSchedule",
+                        "DeleteSchedule",
+                    }:
+                        failure["aws_operation"] = operation
                     for key, value in {
                         "aws_code": response.get("Error", {}).get("Code"),
                         "request_id": response.get("ResponseMetadata", {}).get("RequestId"),

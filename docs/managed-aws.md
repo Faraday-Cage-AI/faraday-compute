@@ -354,6 +354,11 @@ Groups run sequentially. A final single prompt uses the chat endpoint.
 If a group fails, the CLI returns its IDs for review and reports the count
 of unsent prompts. No failed group is retried as individual requests.
 
+Check quality at the batch size you plan to use. A reply can change when
+the same model processes different groups of prompts. Compare each case
+against its expected answer and check for new mistakes even when the total
+score is unchanged. Use `--parallel 1` to submit one prompt at a time.
+
 For direct API use, send a workspace-authenticated
 `POST /v1/inference/batches` with fresh UUIDs in the body. Application
 credentials retain their existing single-request scope.
@@ -377,6 +382,12 @@ transaction. A failed admission rolls them all back. An admitted group uses
 one signed SageMaker invocation after live account and deployment checks.
 One oversized or invalid worker response can fail the entire group.
 Check each `GET /v1/inference/requests/{id}` before resubmitting any prompts.
+
+When a serving resource disappears between an AWS description and its tag
+lookup during cleanup, the controller checks its name again. The controller
+waits for a deleting endpoint and releases its dependencies only after AWS
+confirms absence. If the resource still exists and ownership cannot be
+verified, the run requires operator review.
 
 ### Read startup metrics
 

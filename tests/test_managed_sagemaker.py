@@ -989,6 +989,88 @@ def test_transient_tag_read_during_cleanup_retries_observation(aws_managed, monk
     assert sum(n == "create_endpoint" for n, _ in cloud.calls) == 1
 
 
+@pytest.mark.parametrize("state", ["gone", "deleting"])
+def test_endpoint_vanishes_between_describe_and_tags(aws_managed, monkeypatch, state):
+    runs, _, cloud, _ = aws_managed
+    run, key = evaluating(aws_managed, monkeypatch)
+    identifier = run["id"]
+    runs.controller.tick(identifier)
+    runs.controller.stopping(identifier, "Serving request limit reached", "stopped")
+    runs.controller.tick(identifier)
+    assert cloud.objects[key]["EndpointStatus"] == "Deleting"
+    before = runs.get(identifier)["compute"]
+
+    def vanished(ResourceArn):
+        assert ResourceArn == cloud.objects[key]["EndpointArn"]
+        if state == "gone":
+            cloud.objects.pop(key)
+        raise ClientError(
+            {"Error": {"Code": "ValidationException", "Message": "Could not find resource"}},
+            "ListTags",
+        )
+
+    tags = cloud.list_tags
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            cloud,
+            "list_tags",
+            lambda **kw: vanished(**kw) if ":endpoint/" in kw["ResourceArn"] else tags(**kw),
+        )
+        start = len(cloud.calls)
+        runs.controller.tick(identifier)
+        assert sum(op == "describe_endpoint" for op, _ in cloud.calls[start:]) == 2
+        assert runs.get(identifier)["phase"] == "stopping"
+        assert ("schedule", key[1]) in cloud.objects
+        if state == "deleting":
+            assert not any(op == "delete_endpoint_config" for op, _ in cloud.calls)
+            cloud.objects.pop(key)
+    for _ in range(5):
+        runs.controller.tick(identifier)
+    assert runs.get(identifier)["phase"] == "stopped"
+    assert runs.get(identifier)["compute"] == before
+    assert "operator_failure" not in runs.journal.get(identifier)["result"]
+    assert ("schedule", key[1]) not in cloud.objects
+    for action in ("create_endpoint", "delete_endpoint", "delete_endpoint_config", "delete_model"):
+        assert sum(op == action for op, _ in cloud.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("code", "message", "reads"),
+    [
+        ("ValidationException", "Could not find resource", 2),
+        ("ResourceNotFoundException", "missing", 2),
+        ("ValidationException", "Invalid request", 1),
+        ("AccessDeniedException", "not found", 1),
+    ],
+)
+def test_tag_error_never_authorizes_removal_of_live_resources(
+    aws_managed, monkeypatch, code, message, reads
+):
+    runs, _, cloud, _ = aws_managed
+    run, key = evaluating(aws_managed, monkeypatch)
+    identifier = run["id"]
+    runs.controller.stopping(identifier, "Test stop", "stopped")
+
+    def tag_error(**kwargs):
+        raise ClientError({"Error": {"Code": code, "Message": message}}, "ListTags")
+
+    monkeypatch.setattr(cloud, "list_tags", tag_error)
+    start = len(cloud.calls)
+    runs.controller.tick(identifier)
+    after = cloud.calls[start:]
+    assert sum(op == "describe_endpoint" for op, _ in after) == reads
+    assert not any(op.startswith("delete_") for op, _ in after)
+    assert cloud.objects[key]["EndpointStatus"] == "InService"
+    assert ("schedule", key[1]) in cloud.objects
+    row = runs.journal.get(identifier)
+    assert row["phase"] == "attention"
+    assert row["result"]["operator_failure"] == {
+        "type": "ClientError",
+        "aws_operation": "ListTags",
+        "aws_code": code,
+    }
+
+
 def test_stop_in_evaluation_never_republishes_or_marks_operator_failure(aws_managed, monkeypatch):
     runs, backend, _, _ = aws_managed
     run, _ = evaluating(aws_managed, monkeypatch)
