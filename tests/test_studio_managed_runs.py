@@ -550,7 +550,8 @@ function notify(){}
  parent.progress={artifact:{kind:'causal-lm'},evaluation:{gate_passed:true,score:1,min_score:1}};
  assert.match(managedProgressHTML(parent),/Serve again/);
  const path='/v1/managed-runs/'+id+'/serve';
- const quote={run_id:id,serving_seconds:900,serving_requests:5,max_serving_usd:'1.236250',
+ const quote={run_id:id,original_startup_ms:309000,max_concurrency:3,
+  serving_seconds:900,serving_requests:5,max_serving_usd:'1.236250',
   inference_reserve_per_request_usd:'0.01',quote_sha256:'b'.repeat(64)};
  responder=()=>new Promise(resolve=>{waiting=resolve});
  const opened=openSavedServing(id);
@@ -562,6 +563,9 @@ function notify(){}
  waiting(quote);await opened;
  assert.equal($('#action-submit').disabled,false);
  assert.match($('#serving-cost').textContent,/1.23625/);
+ assert.match($('#serving-facts').innerHTML,/5m 09s/);
+ assert.match($('#serving-facts').innerHTML,/Up to 3/);
+ assert.ok($('#serving-cost').textContent.includes("$0.03 request hold"));
  assert.equal(writes.length,0);
  assert.equal(reads[1].path,path+'?serving_seconds=900&serving_requests=3');
  responder=async()=>{throw Error('interrupted')};
@@ -633,4 +637,21 @@ assert(html.includes("ml.g5.xlarge · $1.408/h · $0.1408 est."));
 assert(html.includes("ml.g6.xlarge · $1.1267/h</p>"));
 assert(html.includes("Unrecorded") && html.includes("Held"));
 assert(html.includes("startup through cleanup"));
+""")
+
+
+def test_saved_session_timer_uses_the_real_lease_and_rate():
+    run(r"""
+const r=record("candidate");
+r.serving_from="a".repeat(32);
+r.created_at=new Date(Date.now()-81000).toISOString();
+r.progress={lease_expires_at:Date.now()/1000+647,provider_status:"loading_model"};
+assert.match(managedProgressHTML(r),/Starting GPU/);
+assert.match(sessionTiming(r),/1m 21s/);
+assert.match(sessionTiming(r),/10m 47s/);
+r.phase="serving";r.progress.endpoint_startup_ms=265500;
+r.compute_estimates={serving:{hourly_usd:'1.515'}};
+assert.match(sessionTiming(r),/4m 26s/);
+assert.ok(sessionTiming(r).includes("$1.515/h"));
+r.stop_requested=true;assert.equal(sessionTiming(r),"");
 """)

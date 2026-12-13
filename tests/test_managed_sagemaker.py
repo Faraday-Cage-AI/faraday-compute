@@ -1157,7 +1157,11 @@ def test_serving_only_session_rechecks_gate_without_a_training_job(stopped_model
     assert [item["id"] for item in inventory.list()["items"]] == [parent]
     assert inventory.get(parent)["serving_session"] == identifier
     assert inventory.get(parent)["serving"] == inventory.get(identifier)["serving"]
-    assert inventory.get(parent)["serving"]["available"]
+    serving = inventory.get(parent)["serving"]
+    assert serving["available"]
+    assert serving["session_id"] == identifier and serving["session_phase"] == "serving"
+    assert serving["in_flight"] == 0 and serving["requests_remaining"] == 3
+    assert serving["max_concurrency"] == 1
     names = [op for op, _ in cloud.calls]
     assert names.count("create_endpoint") == 1 and names.index("create_schedule") < names.index(
         "create_endpoint"
@@ -1509,3 +1513,80 @@ def test_costs_follow_selected_instances_and_do_not_release_holds(aws_managed, m
     assert "estimated_usd" in done["compute_estimates"]["serving"]
     assert done["compute"] == current["compute"]
     assert all(c["recorded_charge_usd"] is None for c in done["compute"])
+
+
+def test_pinned_inference_worker_keeps_the_reviewed_repository_and_freezes_at_admission(
+    stopped_model,
+    monkeypatch,
+):
+    from faraday_compute.managed_sagemaker_models import serving_digest
+
+    runs, cloud, parent = stopped_model
+    service = SavedServing(runs)
+    original = review_session(runs, parent)
+    key = "FARADAY_SAGEMAKER_SERVING_DIGEST"
+    for bad in ("", "latest", "another/repo@sha256:" + "d" * 64, "sha256:" + "A" * 64):
+        monkeypatch.setenv(key, bad)
+        with pytest.raises(ValueError, match="digest"):
+            serving_digest(runs.profile.compute)
+    digest = "sha256:" + "d" * 64
+    monkeypatch.setenv(key, digest)
+    runs.serving_digest = serving_digest(runs.profile.compute)
+    with pytest.raises(Conflict, match="Review"):
+        service.submit(parent, original, "operator")
+    q = service.quote(parent, 900, 4)
+    assert q["original_startup_ms"] == 217518 and q["max_concurrency"] == 1
+    assert q["serving_digest"] == digest and not cloud.calls
+    child = service.submit(parent, review_session(runs, parent), "operator")
+    assert child["serving_digest"] == digest
+    runs.serving_digest = None
+    for _ in range(3):
+        runs.controller.tick(child["id"])
+    model = next(req for name, req in cloud.calls if name == "create_model")
+    repo = runs.profile.compute.aws.serving_image.split("@")[0]
+    assert model["PrimaryContainer"]["Image"] == repo + "@" + digest
+    assert model["EnableNetworkIsolation"]
+    assert "serving_digest" not in runs.get(parent)
+
+
+def test_batch_reuses_reserved_session_limits_and_never_retries():
+    import httpx
+
+    batch = runpy.run_path(str(Path("examples/managed_lora.py")))["warm_batch"]
+    parent = uuid4()
+    live = uuid4().hex
+    session = {
+        "available": False,
+        "model": "managed-" + live,
+        "session_id": live,
+        "requests_remaining": 2,
+        "max_concurrency": 2,
+    }
+    sent = []
+
+    def handle(request):
+        if request.method == "GET":
+            assert request.url.path == "/v1/trained-models/" + parent.hex
+            return httpx.Response(200, json={"access": {"allowed": True}, "serving": session})
+        assert request.url.path == "/v1/chat/completions"
+        data = json.loads(request.content)
+        assert data["model"] == session["model"]
+        sent.append(request.headers["Idempotency-Key"])
+        if data["messages"][0]["content"] == "second":
+            raise httpx.ReadTimeout("interrupted", request=request)
+        return httpx.Response(200, json={"ok": True})
+
+    with httpx.Client(
+        base_url="https://workspace.test", transport=httpx.MockTransport(handle)
+    ) as c:
+        with pytest.raises(ValueError, match="No ready"):
+            batch(c, parent, ["one"], 4, 96)
+        session["available"] = True
+        with pytest.raises(ValueError, match="Too few"):
+            batch(c, parent, ["a", "b", "c"], 4, 96)
+        assert not sent
+        result = batch(c, parent, ["first", "second"], 4, 96)
+    assert result["parallel"] == 2 and result["session"] == live
+    assert result["items"][0]["response"] == {"ok": True}
+    assert "error" in result["items"][1]
+    assert len(sent) == len(set(sent)) == 2

@@ -30,6 +30,12 @@ class ModelInventory:
             "state": "not_serving",
             "expires_at": run["result"].get("lease_expires_at"),
         }
+        if (
+            source_usable
+            and not run["stop_requested"]
+            and run["phase"] in {"queued", "staging", "candidate", "evaluating", "serving"}
+        ):
+            result.update(session_phase=run["phase"], session_id=run["id"])
         if not endpoint:
             return result
         if not source_usable:
@@ -65,7 +71,12 @@ class ModelInventory:
                 return {**result, "state": "budget_unavailable"}
             if target["requests_remaining"] < 1:
                 return {**result, "state": "request_limit"}
-            if target["pending"] >= target["config"]["limits"]["max_concurrency"]:
+            result.update(
+                requests_remaining=target["requests_remaining"],
+                max_concurrency=target["config"]["limits"]["max_concurrency"],
+                in_flight=target["pending"],
+            )
+            if target["pending"] >= result["max_concurrency"]:
                 return {**result, "state": "busy"}
         except (Conflict, KeyError, ValueError, TypeError):
             return {**result, "state": "unavailable"}
@@ -129,6 +140,7 @@ class ModelInventory:
             "source": {key: run["source"][key] for key in ("id", "kind", "name", "evidence_kind")},
             "access": access,
             "evaluation": run["result"].get("evaluation"),
+            "original_startup_ms": run["result"].get("endpoint_startup_ms"),
             "serving": self.serving(db, active, access["allowed"]),
             **({"serving_session": session_id} if session_id else {}),
             **({"serving_from": run["serving_from"]["run_id"]} if "serving_from" in run else {}),

@@ -3,8 +3,10 @@
 import argparse
 import json
 import os
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 
@@ -41,7 +43,58 @@ def checked(response):
     return response.json()
 
 
+def warm_batch(client, run, prompts, parallel, max_tokens):
+    """Resolve an already running model. Never provision or retry charged calls."""
+    if not prompts or any(not isinstance(x, str) or not x.strip() for x in prompts):
+        raise ValueError("Provide at least one nonempty text prompt")
+    if parallel not in range(1, 5) or not 1 <= max_tokens <= 4096:
+        raise ValueError("Invalid parallelism or output limit")
+    start = time.perf_counter()
+    item = checked(client.get("/v1/trained-models/" + UUID(str(run)).hex))
+    session = item["serving"]
+    if not item["access"]["allowed"] or not session["available"]:
+        raise ValueError("No ready session. Check the model in Studio. No GPU started.")
+    if len(prompts) > session["requests_remaining"]:
+        raise ValueError("Too few requests left in this session. No prompts sent.")
+    width = min(parallel, session["max_concurrency"], len(prompts))
+    if width < 1 or session["model"] != "managed-" + UUID(session["session_id"]).hex:
+        raise ValueError("Could not verify the managed session")
+    ready = time.perf_counter()
+
+    def ask(prompt):
+        key = str(uuid4())
+        request = {
+            "model": session["model"],
+            "max_tokens": max_tokens,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        try:
+            response = checked(
+                client.post(
+                    "/v1/chat/completions",
+                    json=request,
+                    headers={"Idempotency-Key": key, "X-Faraday-Queue-Seconds": "15"},
+                )
+            )
+        except (httpx.HTTPError, ValueError):
+            return {"id": key, "error": "Check the request receipt before retrying"}
+        return {"id": key, "response": response}
+
+    with ThreadPoolExecutor(max_workers=width) as pool:
+        results = list(pool.map(ask, prompts))
+    return {
+        "session": session["session_id"],
+        "parallel": width,
+        "lookup_ms": round((ready - start) * 1000, 2),
+        "batch_ms": round((time.perf_counter() - ready) * 1000, 2),
+        "items": results,
+    }
+
+
 def execute(client, args):
+    if args.action == "batch":
+        prompts = [json.loads(row) for row in args.prompts.read_text().splitlines() if row.strip()]
+        return warm_batch(client, args.run, prompts, args.parallel, args.max_tokens)
     if args.action == "catalog":
         return checked(client.get(RUNS + "/catalog"))
     if args.action == "preview":
@@ -87,6 +140,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("catalog", help="List permitted models, methods and allowances")
+    batch = actions.add_parser(
+        "batch", help="Use a running session for a JSONL file of prompt strings"
+    )
+    batch.add_argument("run", type=UUID, help="Original training run ID")
+    batch.add_argument("prompts", type=Path)
+    batch.add_argument("--parallel", type=int, choices=range(1, 5), default=4)
+    batch.add_argument("--max-tokens", type=int, default=96)
     preview = actions.add_parser("preview", help="Check a dataset and save a new plan for review")
     preview.add_argument("plan", type=Path)
     preview.add_argument("dataset", help="Prepared dataset ID")
@@ -112,7 +172,10 @@ def main():
     args = parser.parse_args()
     try:
         with connection() as client:
-            print(json.dumps(execute(client, args), indent=2))
+            result = execute(client, args)
+            print(json.dumps(result, indent=2))
+            if args.action == "batch" and any("error" in x for x in result["items"]):
+                raise SystemExit(1)
     except httpx.HTTPStatusError as exc:
         raise SystemExit(
             f"Workspace returned HTTP {exc.response.status_code}. Check Studio."

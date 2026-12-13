@@ -111,3 +111,13 @@ def reviewed_rates(compute):
         if max(table.values()) > compute.full_hourly_usd:
             raise ValueError("SageMaker price exceeds the compute ceiling")
     return rates.model_dump(mode="json")
+
+
+def serving_digest(compute):
+    """Optionally roll the serving worker within the profile's approved ECR repository."""
+    digest = os.getenv("FARADAY_SAGEMAKER_SERVING_DIGEST")
+    if digest is None or not compute.aws:
+        return None
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+        raise ValueError("Expected a pinned SHA-256 inference worker digest")
+    return digest

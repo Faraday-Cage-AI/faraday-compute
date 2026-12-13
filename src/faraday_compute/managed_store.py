@@ -213,6 +213,7 @@ class ManagedStore:
         serving_from=None,
         reward_binding=None,
         gpu_rates=None,
+        serving_digest=None,
     ):
         identifier = request.id.hex
         config = request.model_dump(mode="json")
@@ -240,6 +241,8 @@ class ManagedStore:
             "stop_requested": False,
             "result": {},
         }
+        if serving_digest:
+            body["serving_digest"] = serving_digest
         if gpu_rates:
             body["gpu_rates"] = gpu_rates
         if reward_binding:
