@@ -62,7 +62,11 @@ class ManagedRuns:
         self.controller = None
         self.inference.managed_guard = self.inference_guard
 
-    def inference_guard(self, db, identifier, request=None):
+    def batch_limit(self, run):
+        aws = self.profile.compute.aws if self.profile else None
+        return min(aws.evaluation_width(run), aws.inference_width(run)) if aws else 1
+
+    def inference_guard(self, db, identifier, request=None, *, batch_size=1):
         from .inference_models import InferenceError
 
         if request and request.stream:
@@ -77,6 +81,10 @@ class ManagedRuns:
         except (Conflict, KeyError, OSError, ValueError):
             raise InferenceError(403, "This managed model is no longer available") from None
         backend = self.controller.backend
+        if batch_size > 1 and (
+            not getattr(backend, "uses_iam", False) or batch_size > self.batch_limit(run)
+        ):
+            raise InferenceError(422, "Batch exceeds the current worker limit")
         if getattr(backend, "uses_iam", False) and not backend.guard_current(identifier):
             raise InferenceError(503, "Checking automatic shutdown. Retry shortly.")
 

@@ -43,9 +43,83 @@ function modelSessionStatus(m) {
     ? `<small class="model-base">First startup · ${Math.ceil(m.original_startup_ms / 1000)}s</small>` : "";
   return badge(label, "") + timing;
 }
+function modelBatchSize(m) {
+  const s = m.serving;
+  return sessionRank(m) === 0 && Number.isInteger(s.max_batch_size) && s.max_batch_size >= 2 &&
+    s.in_flight === 0 && s.session_id && s.model === "managed-" + s.session_id
+    ? Math.min(s.max_batch_size, 8) : 0;
+}
+function batchPrompts(text) {
+  return text.split(/\r?\n/).filter(line => line.trim());
+}
+function batchReply(result, session, items) {
+  if (result.model !== session.model || !Array.isArray(result.items) || result.items.length !== items.length)
+    throw Error("Incomplete batch");
+  return result.items.map((row, index) => {
+    const text = row.choices?.[0]?.message?.content;
+    if (row.id !== items[index].id || row.model !== session.model || typeof text !== "string")
+      throw Error("Unmatched batch receipt");
+    const ended = row.choices[0].finish_reason === "length" ? " · Output limit reached" : "";
+    return '<div class="detail-section"><strong>Reply ' + (index + 1) + ended +
+      '</strong><pre class="code">' + esc(text) + '</pre><small class="mono">' + esc(row.id) + '</small></div>';
+  }).join("");
+}
+async function openModelBatch(id) {
+  const epoch = state.epoch, token = ++managedOpening;
+  const read = async () => validateInventoryModel(await api("/v1/trained-models/" + encodeURIComponent(id)));
+  const m = await read();
+  if (!connected() || state.epoch !== epoch || token !== managedOpening || state.page !== "models") return;
+  const s = m.serving, max = modelBatchSize(m);
+  if (!max || m.id !== id) throw Error("This session is busy or no longer available. Refresh Models.");
+  let sent = false;
+  openForm("Run batch", m.name + " · One request per line. Uses the running GPU.", [
+    {name:"prompts", label:"Prompts", type:"textarea", rows:6, required:true, maxLength:128000,
+      placeholder:"Enter one prompt per line", hint:"Use 2 to " + max + " prompts. Each reply has its own receipt."},
+    {name:"max_tokens", label:"Output tokens per reply", type:"number", min:1, max:s.max_output_tokens,
+      value:Math.min(96, s.max_output_tokens), required:true, step:1, advanced:true},
+  ], "Run batch", async values => {
+    const prompts = batchPrompts(values.prompts);
+    if (sent) throw Error("Check the request receipts before starting a new batch.");
+    if (prompts.length < 2 || prompts.length > max) throw Error("Enter 2 to " + max + " prompts.");
+    const current = await read();
+    if (!active() || current.id !== id || current.serving.session_id !== s.session_id ||
+        modelBatchSize(current) < prompts.length) throw Error("Session changed or busy. No prompts sent.");
+    if (input.value !== values.prompts) throw Error("Prompts changed. Review them before sending.");
+    const items = prompts.map(prompt => ({prompt, id:crypto.randomUUID()}));
+    sent = true;
+    let content;
+    try {
+      const result = await api("/v1/inference/batches", {method:"POST", timeoutMs:130000,
+        body:JSON.stringify({model:s.model, max_tokens:values.max_tokens, items})});
+      content = batchReply(result, s, items);
+    } catch {
+      if (!active()) return;
+      state.modelInventory.loaded = false;
+      showDetail("Check batch receipts", m.name, '<p>Results could not be confirmed. Check Inference before submitting again.</p>' +
+        items.map(item => '<p class="mono">' + esc(item.id) + '</p>').join(""));
+      return;
+    }
+    if (!active()) return;
+    state.modelInventory.loaded = false;
+    showDetail("Batch results", m.name + " · " + items.length + " replies", content);
+  });
+  const form = $("#action-form"), submit = $("#action-submit"), input = form.elements.namedItem("prompts");
+  const active = () => epoch === state.epoch && connected() && $("#action-dialog").open &&
+    form.elements.namedItem("prompts") === input;
+  const update = () => {
+    if (form.dataset.busy === "true") return;
+    const n = batchPrompts(input.value).length;
+    submit.disabled = n < 2 || n > max || sent;
+    const hold = (n * Number(s.request_hold_usd)).toFixed(6).replace(/0+$/, "").replace(/\.$/, "");
+    submit.textContent = submit.disabled ? "Run batch" : "Run " + n + " prompts · $" + hold + " hold";
+  };
+  input.addEventListener("input", update);
+  update();
+}
 function modelSessionAction(m) {
   const attrs = `data-id="${esc(m.id)}"`;
-  if (sessionRank(m) === 0) return button("Try model", "owned-inference", attrs, "primary");
+  if (sessionRank(m) === 0) return (modelBatchSize(m) ? button("Run batch", "owned-batch", attrs, "text-button") : "") +
+    button("Try model", "owned-inference", attrs, "primary");
   const active = m.serving_session || m.serving.session_id;
   if (m.access.allowed && active) return button("View session", "managed-open", `data-id="${esc(active)}"`);
   if (canStartModel(m)) return button("Start inference", "managed-serve", attrs);
@@ -184,7 +258,7 @@ function watchModelSessions() {
   }, s.sessionError ? 12000 : 4000);
 }
 document.addEventListener("visibilitychange", watchModelSessions);
-document.addEventListener("close", () => queueMicrotask(watchModelSessions), true);
+document.addEventListener("close", () => queueMicrotask(syncModelInventory), true);
 function syncModelInventory() {
   const s = state.modelInventory;
   if (state.page === "models" && state.workspace && connected() && !s.loaded && !s.loading && !s.error)
@@ -220,6 +294,7 @@ async function inspectOwnedModel(id) {
     `<div id="managed-run-files"></div><details class="detail-section"><summary>Model identity</summary>${kv([["Run", `<code>${m.id}</code>`], ["Weights SHA-256", `<code>${esc(m.model_sha256)}</code>`], ["Manifest SHA-256", `<code>${esc(m.artifact_sha256)}</code>`]])}<p class="hint">Source approval checked ${esc(timestamp(m.checked_at))}. Model files are verified when opened.</p></details>`);
 }
 async function modelInventoryAction(action, b) {
+  if (action === "owned-batch") return openModelBatch(b.dataset.id);
   if (action === "owned-refresh") return refreshModelInventory();
   if (action === "owned-more") return refreshModelInventory(true);
   if (action === "owned-open") return inspectOwnedModel(b.dataset.id);

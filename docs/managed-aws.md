@@ -341,6 +341,45 @@ The wait does not extend the lease. The default is zero. The reported
 `lookup_ms` includes any wait. Studio also refreshes active rows while
 the Models page is visible.
 
+### Run multiple prompts on one GPU
+
+On **Models**, choose **Run batch** on a ready model, enter one prompt per
+line and review the total request hold. The batch uses the current session.
+Each reply includes its own request ID.
+
+The CLI groups prompts automatically on an idle worker that advertises
+`serving.max_batch_size` of at least two. Use `--parallel 4` to cap the
+group at four, or `--separate` to compare individual chat requests.
+Groups run sequentially. A final single prompt uses the chat endpoint.
+If a group fails, the CLI returns its IDs for review and reports the count
+of unsent prompts. No failed group is retried as individual requests.
+
+For direct API use, send a workspace-authenticated
+`POST /v1/inference/batches` with fresh UUIDs in the body. Application
+credentials retain their existing single-request scope.
+
+```json
+{
+  "model": "managed-0123456789abcdef0123456789abcdef",
+  "max_tokens": 96,
+  "items": [
+    {"id": "1291e9ee-eed9-47fd-8c95-7af676093442", "prompt": "Classify a duplicate invoice."},
+    {"id": "1d89cb4e-7ed4-4af0-9408-842d501fc140", "prompt": "Classify a missing SKU."}
+  ]
+}
+```
+
+Use the direct model ID and the current limits returned by
+`GET /v1/trained-models/{training_run_id}`. The API accepts two to eight text
+prompts, subject to both worker batch limits, concurrency and remaining budget.
+Each item uses one slot. The operator acquires all reservations in one
+transaction. A failed admission rolls them all back. An admitted group uses
+one signed SageMaker invocation after live account and deployment checks.
+One oversized or invalid worker response can fail the entire group.
+Check each `GET /v1/inference/requests/{id}` before resubmitting any prompts.
+
+### Read startup metrics
+
 For new deployments Studio shows measured AWS endpoint startup when the
 provider supplies both timestamps. This includes worker initialization, which
 includes tokenizer and model loading. Do not add those durations. The worker

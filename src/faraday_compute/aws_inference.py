@@ -386,7 +386,7 @@ class AwsCompleter(HTTPCompleter):
         return aws_request_url(target)
 
     def evaluate_batch(self, target, bodies):
-        """One signed invocation for a single managed run's held-out prompts."""
+        """One signed invocation for one managed evaluation or explicit prompt batch."""
         if target.aws.service != "sagemaker" or not 2 <= len(bodies) <= 32:
             raise ValueError("Use a bounded SageMaker evaluation batch")
         cases = [

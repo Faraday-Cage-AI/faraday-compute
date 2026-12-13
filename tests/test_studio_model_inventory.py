@@ -187,3 +187,27 @@ def test_model_session_reply_cannot_replace_a_newer_list():
  assert.equal(writes.length,0);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """)
+
+
+def test_batch_form_limits_and_receipts_are_bound_to_one_session():
+    run(r"""
+const m=model();
+const id="b".repeat(32);
+Object.assign(m.serving,{available:true,state:"serving",session_id:id,model:"managed-"+id,
+ max_batch_size:4,in_flight:0,requests_remaining:8,max_output_tokens:96});
+assert.match(modelSessionAction(m),/Run batch/);
+assert.deepEqual(batchPrompts("  a  \r\n\nb\n"),["  a  ","b"]);
+const items=[{id:"one"},{id:"two"}];
+const result={model:m.serving.model,items:items.map(({id})=>({id,model:m.serving.model,
+ choices:[{message:{content:"<private>"},finish_reason:"length"}]}))};
+const html=batchReply(result,m.serving,items);
+assert.doesNotMatch(html,/<private>/);assert.match(html,/Output limit/);
+assert.ok(html.includes("two"));
+assert.throws(()=>batchReply(result,m.serving,items.reverse()),/Unmatched/);
+m.serving.in_flight=1;
+assert.doesNotMatch(modelSessionAction(m),/Run batch/);
+m.serving.in_flight=0;m.serving.max_batch_size=1;
+assert.doesNotMatch(modelSessionAction(m),/Run batch/);
+m.serving.max_batch_size=4;m.access.allowed=false;
+assert.doesNotMatch(modelSessionAction(m),/Run batch/);
+""")

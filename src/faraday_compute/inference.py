@@ -5,6 +5,7 @@ import os
 import time
 import urllib.error
 import uuid
+from contextlib import nullcontext
 from decimal import Decimal
 
 from .aws_inference import AwsCompleter, AwsFailure, access_plan, readiness
@@ -186,9 +187,14 @@ class InferenceService:
         request=None,
         alias=None,
         admission_check=None,
+        transaction=None,
+        batch=None,
     ):
-        with self.store.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
+        # The batch caller already holds BEGIN IMMEDIATE. All row reservations
+        # must commit together before any worker receives a prompt.
+        with self.store.connection() if transaction is None else nullcontext(transaction) as db:
+            if transaction is None:
+                db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM inference_requests WHERE id=?", (request_id,)).fetchone():
                 raise InferenceError(
                     409,
@@ -204,10 +210,13 @@ class InferenceService:
             managed = db.execute(
                 "SELECT run_id FROM managed_endpoints WHERE endpoint=?", (endpoint.name,)
             ).fetchone()
+            if batch and (not managed or endpoint.name != "managed-" + managed["run_id"]):
+                raise InferenceError(422, "Select a directly managed GPU session")
             if managed:
                 if self.managed_guard is None:
                     raise InferenceError(503, "Managed model controller is unavailable")
-                self.managed_guard(db, managed["run_id"], request)
+                options = {"batch_size": batch[1]} if batch else {}
+                self.managed_guard(db, managed["run_id"], request, **options)
             if not profile["enabled"]:
                 raise InferenceError(403, "This endpoint is disabled.", code="endpoint_paused")
             if not profile["requests_remaining"]:
@@ -215,6 +224,22 @@ class InferenceService:
                     429,
                     "This endpoint has used its request allowance. Review usage with the operator.",
                     code="request_allowance",
+                )
+            # The worker has one generation lock. A packed invocation must own
+            # the idle worker through settlement, including across API processes.
+            if profile["pending"] and (
+                (batch and batch[0] == request_id)
+                or (
+                    not batch
+                    and db.execute(
+                        "SELECT 1 FROM inference_requests WHERE endpoint=? AND status='pending' "
+                        "AND json_extract(body, '$.batch_id') IS NOT NULL LIMIT 1",
+                        (endpoint.name,),
+                    ).fetchone()
+                )
+            ):
+                raise InferenceError(
+                    429, "Wait for the active requests to finish.", code="endpoint_busy"
                 )
             if profile["pending"] >= endpoint.limits.max_concurrency:
                 raise InferenceError(
@@ -240,6 +265,8 @@ class InferenceService:
                 "estimated_token_cost_usd": None,
                 "elapsed_ms": None,
             }
+            if batch:
+                body["batch_id"], body["batch_size"] = batch
             if guarded:
                 body["runner_tracking"] = "file-lock-v1"
             if alias:
