@@ -4,9 +4,10 @@
 // results and inference easy to reach, with River's console as a UX reference.
 function newModelInventory() {
   return {items: [], errors: [], next_cursor: null, query: "", checked_at: null,
-    loaded: false, loading: false, error: "", request: 0};
+    loaded: false, loading: false, error: "", request: 0,
+    sessionError: false, watching: false, sessionIndex: 0};
 }
-let modelSearchTimer;
+let modelSearchTimer, modelSessionTimer;
 const modelServingLabels = {serving: "Serving", not_serving: "Not serving", expired: "Serving ended",
   source_blocked: "Access blocked", controller_unavailable: "Compute offline", paused: "Paused",
   credentials_unavailable: "Credentials missing", budget_unavailable: "Budget unavailable",
@@ -75,7 +76,8 @@ function modelInventoryTable() {
 }
 function modelInventoryStatus() {
   const s = state.modelInventory;
-  return (s.error ? `<p class="alert-box">${esc(s.error)}</p>` : "") +
+  return (s.sessionError ? '<p class="alert-box">Session updates interrupted. Retrying…</p>' : "") +
+    (s.error ? `<p class="alert-box">${esc(s.error)}</p>` : "") +
     (s.errors.length ? `<p class="alert-box">${s.errors.length} model records could not be verified on this page. An operator needs to check storage.</p>` : "");
 }
 function modelInventoryFooter() {
@@ -109,7 +111,8 @@ async function refreshModelInventory(append = false) {
   if (append && (!before || s.loading || s.error)) return;
   const request = ++s.request;
   const current = () => epoch === state.epoch && s === state.modelInventory && request === s.request && connected();
-  s.loading = true; s.error = ""; paintModelInventory();
+  clearTimeout(modelSessionTimer);
+  s.loading = true; s.error = ""; s.sessionError = false; paintModelInventory();
   try {
     const page = await api(`/v1/trained-models?limit=50&query=${encodeURIComponent(query)}${before ? `&before=${before}` : ""}`);
     if (!current()) return;
@@ -125,20 +128,75 @@ async function refreshModelInventory(append = false) {
       ? "Refresh failed. Showing the last saved list; open a model to check its current status."
       : "Models could not be loaded. Refresh to try again.";
   } finally {
-    if (current()) { s.loading = false; paintModelInventory(); }
+    if (current()) { s.loading = false; paintModelInventory(); watchModelSessions(); }
   }
 }
+// Refresh only active sessions. Preserve the current search, cursor and loaded pages.
+function canWatchModels() {
+  return state.page === "models" && state.workspace && connected() && !document.hidden &&
+    !document.querySelector("dialog[open]");
+}
+function watchModelSessions() {
+  clearTimeout(modelSessionTimer);
+  const s = state.modelInventory, epoch = state.epoch, request = s.request;
+  const current = () => s === state.modelInventory && epoch === state.epoch &&
+    request === s.request && !s.loading && !s.error && canWatchModels();
+  const active = s.items.filter(m => m.access.allowed && (m.serving.session_id || m.serving_session));
+  if (!active.length || s.watching || !current()) return;
+  const m = active[s.sessionIndex % active.length];
+  modelSessionTimer = setTimeout(async () => {
+    if (!current() || s.watching) return;
+    s.watching = true;
+    try {
+      const item = validateInventoryModel(await api("/v1/trained-models/" + m.id));
+      if (!current()) return;
+      if (item.id !== m.id) throw Error("Unexpected model");
+      const changed = JSON.stringify(item.serving) !== JSON.stringify(m.serving) ||
+        item.serving_session !== m.serving_session || item.access.allowed !== m.access.allowed ||
+        item.revision !== m.revision;
+      if (changed) {
+        const focused = $("#model-inventory-table").contains(document.activeElement)
+          ? document.activeElement : null;
+        s.items = s.items.map(old => old.id === m.id ? item : old);
+        paintModelInventory();
+        if (focused?.dataset.id) {
+          const buttons = $("#model-inventory-table").querySelectorAll("button[data-id]");
+          const choices = [...buttons].filter(b => b.dataset.id === focused.dataset.id);
+          (choices.find(b => b.dataset.action === focused.dataset.action) || choices[0])?.focus({preventScroll:true});
+        }
+      }
+      if (s.sessionError) {
+        s.sessionError = false;
+        $("#model-inventory-status").innerHTML = modelInventoryStatus();
+      }
+    } catch {
+      if (current()) {
+        s.sessionError = true;
+        $("#model-inventory-status").innerHTML = modelInventoryStatus();
+      }
+    } finally {
+      s.watching = false;
+      if (s === state.modelInventory) {
+        s.sessionIndex++;
+        watchModelSessions();
+      }
+    }
+  }, s.sessionError ? 12000 : 4000);
+}
+document.addEventListener("visibilitychange", watchModelSessions);
+document.addEventListener("close", () => queueMicrotask(watchModelSessions), true);
 function syncModelInventory() {
   const s = state.modelInventory;
   if (state.page === "models" && state.workspace && connected() && !s.loaded && !s.loading && !s.error)
     refreshModelInventory();
+  else watchModelSessions();
 }
 function searchModelInventory(query) {
   clearTimeout(modelSearchTimer);
   const s = state.modelInventory;
   // Invalidate in-flight reads immediately, before the debounce starts.
   Object.assign(s, {query, items: [], errors: [], next_cursor: null, checked_at: null,
-    loaded: false, loading: true, error: "", request: s.request + 1});
+    loaded: false, loading: true, error: "", sessionError: false, request: s.request + 1});
   paintModelInventory();
   modelSearchTimer = setTimeout(() => {
     if (s !== state.modelInventory) return;

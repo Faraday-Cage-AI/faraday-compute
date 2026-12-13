@@ -333,6 +333,14 @@ IDs. It will not start compute or retry interrupted requests. Check each
 receipt before resubmitting failed items. Use a lower parallelism setting for
 latency-sensitive work. The default of four assumes queued work.
 
+If the session is starting, add `--wait-seconds 600` to check every three
+seconds while the current GPU loads and evaluates. The CLI remembers that
+session ID and exits without sending prompts if it changes, access is revoked,
+evaluation fails, time runs out or the remaining allowance is too small.
+The wait does not extend the lease. The default is zero. The reported
+`lookup_ms` includes any wait. Studio also refreshes active rows while
+the Models page is visible.
+
 For new deployments Studio shows measured AWS endpoint startup when the
 provider supplies both timestamps. This includes worker initialization, which
 includes tokenizer and model loading. Do not add those durations. The worker

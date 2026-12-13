@@ -1590,3 +1590,59 @@ def test_batch_reuses_reserved_session_limits_and_never_retries():
     assert result["items"][0]["response"] == {"ok": True}
     assert "error" in result["items"][1]
     assert len(sent) == len(set(sent)) == 2
+
+
+@pytest.mark.parametrize(
+    "outcome", ["success", "replacement", "timeout", "denied", "failed", "limited"]
+)
+def test_batch_waits_only_for_the_existing_session(outcome):
+    import httpx
+
+    batch = runpy.run_path("examples/managed_lora.py")["warm_batch"]
+    parent = uuid4()
+    current = uuid4().hex
+    clock = [0]
+    batch.__globals__["time"] = SimpleNamespace(
+        monotonic=lambda: clock[0],
+        perf_counter=lambda: clock[0],
+        sleep=lambda delay: clock.__setitem__(0, clock[0] + delay),
+    )
+    sent = []
+
+    def handle(req):
+        if req.method == "GET":
+            assert req.url.path == "/v1/trained-models/" + parent.hex
+            now = clock[0]
+            active = uuid4().hex if now and outcome == "replacement" else current
+            ready = now >= 6
+            session = {
+                "available": ready,
+                "session_id": active,
+                "session_phase": "serving" if ready else "evaluating" if now else "candidate",
+                "requests_remaining": 0 if outcome == "limited" else 1,
+                "max_concurrency": 4,
+                "model": "managed-" + active,
+            }
+            if now and outcome == "failed":
+                session = {"available": False}
+            return httpx.Response(
+                200,
+                json={"access": {"allowed": not (now and outcome == "denied")}, "serving": session},
+            )
+        assert req.url.path == "/v1/chat/completions" and clock[0] == 6
+        sent.append(json.loads(req.content)["model"])
+        return httpx.Response(200, json={"ok": True})
+
+    with httpx.Client(
+        base_url="https://workspace.test", transport=httpx.MockTransport(handle)
+    ) as client:
+        if outcome == "success":
+            result = batch(client, parent, ["one"], 4, 96, wait_seconds=10)
+            assert sent == ["managed-" + current]
+            assert result["lookup_ms"] == 6000
+        else:
+            with pytest.raises(ValueError, match="No prompts sent"):
+                batch(
+                    client, parent, ["one"], 4, 96, wait_seconds=2 if outcome == "timeout" else 10
+                )
+            assert not sent
