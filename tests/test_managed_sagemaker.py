@@ -721,11 +721,11 @@ def test_foreign_artifact_is_rejected_even_with_existing_verified_local_export(a
         backend.storage.collect(run, job)
 
 
-def evaluating(aws_managed, monkeypatch, pass_gate=True):
+def evaluating(aws_managed, monkeypatch, pass_gate=True, *, prepared=None):
     from faraday_compute import aws_inference
 
     runs, backend, cloud, _ = aws_managed
-    run, job = exported(aws_managed)
+    run, job = prepared or exported(aws_managed)
     for _ in range(5):
         runs.controller.tick(run["id"])
         if runs.get(run["id"])["phase"] == "candidate":
@@ -774,6 +774,154 @@ def evaluating(aws_managed, monkeypatch, pass_gate=True):
 
     monkeypatch.setattr(backend, "completion", lambda _: completion)
     return run, endpoint_key
+
+
+def test_workspace_sft_defaults_are_opt_in_and_preserve_explicit_options(aws_managed):
+    from faraday_compute.managed_models import ManagedRunOptions
+    from faraday_compute.managed_sagemaker_models import SessionDefaults
+
+    runs, backend, cloud, request = aws_managed
+    raw = runs.profile.model_dump(mode="json")
+    assert "session_defaults" not in raw["compute"]["aws"]
+    assert "use_training_archive" not in raw["compute"]["aws"]
+    assert ManagedProfile.model_validate(raw).model_dump(mode="json") == raw
+    options = ManagedRunOptions(name="inventory", dataset=request.source.id, method="sft")
+    defaults = SessionDefaults(
+        sft_model="large", sft_steps=210, metric="json_match", serving_requests=32, idle_seconds=300
+    )
+    backend.aws.session_defaults = defaults
+    with pytest.raises(ValueError, match="default SFT model"):
+        ManagedProfile.model_validate(runs.profile.model_dump(mode="json"))
+    runs.profile.models.append(
+        runs.profile.models[0].model_copy(update={"name": "large", "methods": ["sft"]})
+    )
+    assert runs.catalog()["session_defaults"] == defaults.model_dump()
+    preview = runs.prepare(options)
+    r = preview["request"]
+    assert r["model"] == "large" and r["recipe"]["max_steps"] == 210
+    assert r["recipe"]["lora_rank"] == 16 and r["evaluation"]["metric"] == "json_match"
+    assert r["serving_requests"] == 32 and preview["idle_seconds"] == 300
+    assert preview["serving_weights"] == "merged" and not preview["reserved"]
+    explicit = options.model_copy(
+        update={"max_steps": 64, "model": "tiny", "serving_requests": 5, "metric": "exact_match"}
+    )
+    r = runs.prepare(explicit)["request"]
+    assert r["model"] == "tiny" and r["recipe"]["max_steps"] == 64
+    assert r["serving_requests"] == 5 and r["evaluation"]["metric"] == "exact_match"
+    assert not cloud.calls
+
+
+def direct_output(fixture, monkeypatch):
+    import shutil
+
+    from faraday_compute.managed_sagemaker_models import SessionDefaults
+
+    runs, backend, cloud, _ = fixture
+    backend.aws.use_training_archive = True
+    backend.aws.session_defaults = SessionDefaults(
+        sft_model="tiny", idle_seconds=300, serving_requests=32
+    )
+    run, job = exported(fixture)
+    folder = runs.files.folder(run["id"]) / "output"
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz") as tar:
+        tar.add(folder, arcname="run")
+    shutil.rmtree(folder)
+    folder.mkdir()
+    key = job["ModelArtifacts"]["S3ModelArtifacts"].split("/", 3)[3]
+    metadata = {
+        "ContentLength": stream.tell(),
+        "ServerSideEncryption": "aws:kms",
+        "ETag": '"' + "b" * 32 + '-19"',
+    }
+    cloud.data[key] = metadata
+
+    def get_object(**kwargs):
+        assert kwargs == {"Key": key, "Bucket": backend.aws.bucket, "ExpectedBucketOwner": ACCOUNT}
+        return {**metadata, "Body": io.BytesIO(stream.getvalue())}
+
+    monkeypatch.setattr(cloud, "get_object", get_object)
+    return run, job, key
+
+
+def test_direct_output_serves_merged_weights_and_reuses_first_gpu(aws_managed, monkeypatch):
+    runs, backend, cloud, _ = aws_managed
+    run, job, key = direct_output(aws_managed, monkeypatch)
+    identifier = run["id"]
+    # Reconcile the case where import committed before the journal did.
+    receipt = backend.storage.collect(run, job)
+    evaluating(aws_managed, monkeypatch, prepared=(run, job))
+    runs.controller.tick(identifier)
+    current = runs.journal.get(identifier)
+    assert current["phase"] == "serving" and current["result"]["training_archive"] == receipt
+    assert not (runs.files.folder(identifier) / "serving.tar.gz").exists()
+    assert not any(
+        op == "put_object" and "/serving/" in kwargs["Key"] for op, kwargs in cloud.calls
+    )
+    model = next(v for k, v in cloud.calls if k == "create_model")
+    container = model["PrimaryContainer"]
+    assert container["Environment"]["FARADAY_ARTIFACT_SHA256"] == receipt["artifact_sha256"]
+    assert container["ModelDataSource"]["S3DataSource"] == {
+        "S3Uri": backend.storage.uri(key),
+        "S3DataType": "S3Object",
+        "CompressionType": "Gzip",
+        "ETag": "b" * 32 + "-19",
+    }
+    contract = next(c for c in current["result"]["candidate_operations"] if c["kind"] == "Model")
+    observed = backend.read(contract)
+    source = observed["PrimaryContainer"]["ModelDataSource"]["S3DataSource"]
+    source.pop("ETag")
+    backend.owned(contract, observed)
+    source["ETag"] = "wrong"
+    with pytest.raises(Conflict, match="contract"):
+        backend.owned(contract, observed)
+    offer = SavedServing(runs).quote(identifier, 900, 5, prefer_warm=True)
+    assert offer["action"] == "reuse" and offer["additional_compute_hold_usd"] == "0"
+    assert (
+        offer["serving"]["session_id"] == identifier and runs.get(identifier)["idle_seconds"] == 300
+    )
+    monkeypatch.setattr(time, "time", lambda: offer["serving"]["idle_expires_at"] + 1)
+    runs.controller.tick(identifier)
+    assert runs.get(identifier)["progress"]["reason"] == "Idle limit reached"
+    assert sum(op == "create_endpoint" for op, _ in cloud.calls) == 1
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_direct_restart_checks_original_archive_without_reupload(aws_managed, monkeypatch, changed):
+    runs, _, cloud, _ = aws_managed
+    run, job, key = direct_output(aws_managed, monkeypatch)
+    _, endpoint = evaluating(aws_managed, monkeypatch, prepared=(run, job))
+    parent = run["id"]
+    runs.controller.tick(parent)
+    runs.stop(parent, "operator")
+    runs.controller.tick(parent)
+    cloud.objects.pop(endpoint)
+    for _ in range(5):
+        runs.controller.tick(parent)
+    assert runs.get(parent)["phase"] == "stopped"
+    cloud.calls.clear()
+    if changed:
+        cloud.data[key]["ETag"] = '"' + "a" * 32 + '"'
+    child = SavedServing(runs).submit(parent, review_session(runs, parent), "operator")
+    for _ in range(4):
+        runs.controller.tick(child["id"])
+    assert not any(op in {"create_training_job", "put_object"} for op, _ in cloud.calls)
+    assert sum(op == "create_endpoint" for op, _ in cloud.calls) == int(not changed)
+    if not changed:
+        model = next(v for k, v in cloud.calls if k == "create_model")
+        assert model["PrimaryContainer"]["ModelDataSource"]["S3DataSource"]["S3Uri"].endswith(key)
+
+
+@pytest.mark.parametrize("field", ["ETag", "ServerSideEncryption", "ContentLength"])
+def test_direct_archive_rejects_missing_pins_and_truncation(aws_managed, monkeypatch, field):
+    _, backend, cloud, _ = aws_managed
+    run, job, key = direct_output(aws_managed, monkeypatch)
+    if field == "ContentLength":
+        cloud.data[key][field] += 1
+    else:
+        del cloud.data[key][field]
+    with pytest.raises(Conflict):
+        backend.storage.collect(run, job)
 
 
 def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(

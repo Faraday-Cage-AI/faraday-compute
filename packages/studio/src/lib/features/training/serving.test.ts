@@ -54,6 +54,25 @@ const costText = (request: FormRequest, values: FormValues) =>
     request.update?.(values).serving_cost?.label;
 
 describe("openSavedServing", () => {
+    it("uses the workspace idle limit and caps the session at the remaining allowance", () => {
+        const h = connectHarness(createHarness());
+        h.studio.managed.catalog = sagemakerCatalog({
+            session_defaults: {
+                sft_model: "large",
+                sft_steps: 210,
+                metric: "json_match",
+                serving_requests: 32,
+                idle_seconds: 300,
+            },
+            inference_allowance: { remaining_requests: 21 },
+        });
+        const { values } = open(h);
+        expect(values).toMatchObject({
+            serving_requests: 21,
+            idle_seconds: 300,
+            serving_seconds: 900,
+        });
+    });
     it("test_serve_again_uses_only_the_latest_quote_and_preserves_interrupted_submission", async () => {
         const h = connectHarness(createHarness());
         const { studio } = h;

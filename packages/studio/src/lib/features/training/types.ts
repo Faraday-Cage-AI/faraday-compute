@@ -62,6 +62,13 @@ export interface ManagedComputeRate {
 
 export interface ManagedCatalog {
     models: unknown[];
+    session_defaults?: {
+        sft_model: string;
+        sft_steps: number;
+        metric: string;
+        idle_seconds: number;
+        serving_requests: number;
+    };
     available?: boolean;
     /** Why managed compute is unavailable. */
     reason?: string;

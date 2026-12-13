@@ -12,6 +12,16 @@ from pydantic import Field, model_serializer, model_validator
 from .models import Image, StrictModel
 
 
+class SessionDefaults(StrictModel):
+    """Reviewed defaults for a workspace. The absolute lease and request caps still apply."""
+
+    sft_model: str = Field(min_length=1)
+    sft_steps: int = Field(default=64, strict=True, ge=1, le=10000)
+    serving_requests: int = Field(strict=True, ge=1, le=9900)
+    idle_seconds: int = Field(strict=True, ge=10, le=86399)
+    metric: Literal["exact_match", "contains", "json_match"] = "exact_match"
+
+
 class SageMakerCompute(StrictModel):
     region: str = Field(pattern=r"^[a-z]{2}-[a-z]+-\d$")
     account_id: str = Field(pattern=r"^\d{12}$")
@@ -37,6 +47,8 @@ class SageMakerCompute(StrictModel):
     evaluation_batch_size: int = Field(default=1, ge=1, le=32, strict=True)
     inference_batch_size: int = Field(default=1, ge=1, le=8, strict=True)
     max_artifact_bytes: int = Field(default=4 * 1024**3, strict=True, ge=1024, le=64 * 1024**3)
+    use_training_archive: bool = Field(default=False, strict=True)
+    session_defaults: SessionDefaults | None = None
     inference_ami: Literal["al2023-ami-sagemaker-inference-gpu-4-1"] = (
         "al2023-ami-sagemaker-inference-gpu-4-1"
     )
@@ -49,6 +61,10 @@ class SageMakerCompute(StrictModel):
             data.pop("evaluation_batch_size", None)
         if self.inference_batch_size == 1:
             data.pop("inference_batch_size", None)
+        if not self.use_training_archive:
+            data.pop("use_training_archive", None)
+        if self.session_defaults is None:
+            data.pop("session_defaults", None)
         return data
 
     def evaluation_width(self, run):
@@ -66,6 +82,8 @@ class SageMakerCompute(StrictModel):
 
     @model_validator(mode="after")
     def scoped_roles(self):
+        if self.session_defaults and self.session_defaults.idle_seconds >= self.max_serving_seconds:
+            raise ValueError("The default idle period must be shorter than the serving limit")
         pattern = rf"arn:aws:iam::{self.account_id}:role/[A-Za-z0-9_+=,.@/-]+"
         if any(
             not re.fullmatch(pattern, value)

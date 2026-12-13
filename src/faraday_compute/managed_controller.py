@@ -14,7 +14,7 @@ from .evaluator import NoRedirect, evaluate
 from .inference_models import InferenceEndpoint
 from .managed_backend import KubernetesBackend, LocalQualification
 from .managed_files import read_file, write_once
-from .managed_serving import SavedServing, idle_deadline
+from .managed_serving import SavedServing, idle_deadline, idle_limit
 from .managed_store import TERMINAL
 from .managed_wait import ProviderWait, ShutdownGuardLost
 from .source_data import encode, sha
@@ -233,11 +233,14 @@ class ManagedController:
                 ):
                     self.save(identifier, result={"provider_status": state["provider_status"]})
                 if state["phase"] == "succeeded":
-                    usage = state.get("training_usage")
                     self.save(
                         identifier,
                         phase="verifying",
-                        result={"training_usage": usage} if usage else {},
+                        result={
+                            k: state[k]
+                            for k in ("training_usage", "training_archive")
+                            if k in state
+                        },
                     )
                 elif state["phase"] in {"failed", "absent", "unknown"}:
                     self.stopping(identifier, "Training ended without a successful job receipt")
@@ -298,7 +301,7 @@ class ManagedController:
                     if self.serving_exhausted(run):
                         self.stopping(identifier, "Serving request limit reached", "stopped")
                         return
-                    if run.get("serving_from", {}).get("idle_seconds"):
+                    if idle_limit(run):
                         with self.store.connection() as db:
                             deadline = idle_deadline(db, run)
                         if deadline is not None and time.time() >= deadline:

@@ -10,6 +10,7 @@ import {
     openManagedRunForm,
     runFormContext,
     runFormCost,
+    runFormFields,
     runFormRateLabel,
 } from "./run-form.ts";
 import { compatibleModels, managedObjectives } from "./run-request.ts";
@@ -27,6 +28,38 @@ const dataset = {
     name: "support",
     metric: "json_match",
 };
+
+it("applies the workspace LoRA defaults without selecting an incompatible model", () => {
+    const catalog = sagemakerCatalog({
+        models: [
+            { name: "small", kind: "causal-lm", methods: ["sft", "dpo"] },
+            { name: "large", kind: "causal-lm", methods: ["sft"] },
+        ],
+        session_defaults: {
+            sft_model: "large",
+            sft_steps: 210,
+            metric: "json_match",
+            serving_requests: 32,
+            idle_seconds: 300,
+        },
+        inference_allowance: { remaining_requests: 23 },
+    });
+    const values = (method: string) =>
+        Object.fromEntries(
+            runFormFields(catalog, [], method).map((f) => [f.name, f.value]),
+        );
+    expect(values("sft")).toMatchObject({
+        model: "large",
+        "recipe.max_steps": 210,
+        "recipe.lora_rank": 16,
+        "evaluation.metric": "json_match",
+        serving_requests: 23,
+    });
+    expect(values("dpo")).toMatchObject({
+        model: "small",
+        "recipe.max_steps": 64,
+    });
+});
 
 function host(catalog: ManagedCatalog) {
     const h = connectHarness(createHarness(), {

@@ -165,7 +165,10 @@ export function runFormCost(
     return (
         `Required allowance: ${trainingCost()} training + ` +
         `${managedMoney(managedCost(rate.hourly_usd, (serving as number) + cleanup))} evaluation and serving.` +
-        (rate.cleanup_seconds ? " Includes a cleanup reserve." : "")
+        (rate.cleanup_seconds ? " Includes a cleanup reserve." : "") +
+        (catalog.session_defaults
+            ? ` The GPU stops after ${catalog.session_defaults.idle_seconds} idle seconds or at the time limit, whichever comes first.`
+            : "")
     );
 }
 
@@ -178,6 +181,9 @@ export function runFormFields(
     const rate = catalog.compute_rate ?? { hourly_usd: "0" };
     const objectives = managedObjectives(catalog);
     const compatible = compatibleModels(catalog, method);
+    const defaults = catalog.session_defaults;
+    const useDefault =
+        method === "sft" && defaults && compatible.includes(defaults.sft_model);
     const maxTraining = catalog.time_limits?.training_seconds || 86400;
     const maxServing = catalog.time_limits?.serving_seconds || 86400;
     const trainingTime = Math.min(900, maxTraining);
@@ -239,16 +245,25 @@ export function runFormFields(
             name: "model",
             label: "Base model",
             required: true,
-            value: compatible[0] ?? "",
+            value: useDefault ? defaults.sft_model : (compatible[0] ?? ""),
             options: compatible.map((value) => ({ value, label: value })),
         },
         {
             ...number("recipe.lora_rank", "LoRA rank", 16, 1, 128),
             advanced: false,
-            hint: "A smaller rank trains fewer parameters.",
+            hint:
+                defaults && method === "sft"
+                    ? "Faraday merges the adapter into the model for inference. You can download both."
+                    : "A smaller rank trains fewer parameters.",
         },
         {
-            ...number("recipe.max_steps", "Training steps", 64, 1, 10000),
+            ...number(
+                "recipe.max_steps",
+                "Training steps",
+                useDefault ? defaults.sft_steps : 64,
+                1,
+                10000,
+            ),
             advanced: false,
         },
         {
@@ -338,7 +353,7 @@ export function runFormFields(
             name: "evaluation.metric",
             label: "Evaluation metric",
             required: true,
-            value: "exact_match",
+            value: defaults?.metric ?? "exact_match",
             advanced: true,
             options: [
                 { value: "exact_match", label: "Exact match" },
@@ -392,7 +407,10 @@ export function runFormFields(
         number(
             "serving_requests",
             "Inference request allowance",
-            Math.min(5, catalog.inference_allowance?.remaining_requests || 5),
+            Math.min(
+                defaults?.serving_requests ?? 5,
+                catalog.inference_allowance?.remaining_requests || 5,
+            ),
             1,
             10000,
         ),
