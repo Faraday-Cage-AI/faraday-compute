@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import TypeAdapter
 
 from .managed_models import Digest
-from .managed_serving import active_session, idle_deadline, idle_limit
+from .managed_serving import active_session, idle_deadline, idle_limit, warm_options
 from .source_data import encode, sha
 from .store import Conflict, now
 
@@ -37,6 +37,7 @@ class ModelInventory:
             and run["phase"] in {"queued", "staging", "candidate", "evaluating", "serving"}
         ):
             result.update(session_phase=run["phase"], session_id=run["id"])
+            result.update(warm_options(run.get("serving_from", {})))
         if not endpoint:
             return result
         if not source_usable:

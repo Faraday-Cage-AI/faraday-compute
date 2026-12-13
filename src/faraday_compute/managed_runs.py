@@ -14,7 +14,7 @@ from .managed_models import (
     ManagedRunOptions,
 )
 from .managed_sagemaker_models import reviewed_rates, serving_digest
-from .managed_serving import idle_deadline, idle_limit
+from .managed_serving import idle_deadline, idle_limit, warm_options
 from .managed_store import TERMINAL, ManagedStore
 from .source_data import encode, sha
 from .store import Conflict, Store
@@ -223,6 +223,7 @@ class ManagedRuns:
                 else {}
             )
             | ({"serving_from": run["serving_from"]["run_id"]} if "serving_from" in run else {})
+            | warm_options(run.get("serving_from", {}))
             | ({"idle_seconds": idle_limit(run)} if idle_limit(run) else {})
             | {
                 "progress": {

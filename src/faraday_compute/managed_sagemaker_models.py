@@ -11,6 +11,8 @@ from pydantic import Field, model_serializer, model_validator
 
 from .models import Image, StrictModel
 
+L4_TYPES = frozenset({"ml.g6.xlarge", "ml.g6.2xlarge"})
+
 
 class SessionDefaults(StrictModel):
     """Reviewed defaults for a workspace. The absolute lease and request caps still apply."""

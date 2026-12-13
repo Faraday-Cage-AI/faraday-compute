@@ -14,6 +14,7 @@ from .evaluator import NoRedirect, evaluate
 from .inference_models import InferenceEndpoint
 from .managed_backend import KubernetesBackend, LocalQualification
 from .managed_files import read_file, write_once
+from .managed_models import ManagedRunCreate
 from .managed_serving import SavedServing, idle_deadline, idle_limit
 from .managed_store import TERMINAL
 from .managed_wait import ProviderWait, ShutdownGuardLost
@@ -189,6 +190,29 @@ class ManagedController:
                         result={"cleanup_complete": True},
                     )
                 return
+            link = run.get("serving_from", {})
+            if (
+                "prewarm_at" in link
+                and run["phase"] in {"queued", "staging", "candidate"}
+                and not run["result"].get("candidate_operations")
+            ):
+                now = time.time()
+                if now < link["prewarm_at"]:
+                    return
+                if now >= link["ready_at"]:
+                    self.stopping(identifier, "Missed scheduled start", "stopped")
+                    return
+                # Approval may have changed since admission. Recheck before AWS dispatch,
+                # without allocating another compute hold or creating another session.
+                if run["phase"] == "candidate":
+                    try:
+                        with self.store.connection() as db:
+                            self.runs._validate(
+                                db, ManagedRunCreate.model_validate(run["request"]), link
+                            )
+                    except Conflict:
+                        self.stopping(identifier, "Scheduled session no longer authorized")
+                        return
             try:
                 run = self.check(identifier)
             except Conflict:

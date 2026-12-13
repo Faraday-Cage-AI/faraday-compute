@@ -76,6 +76,8 @@ def managed_router(runs):
         serving_requests: int = Query(1, ge=1, le=9999),
         idle_seconds: int = Query(0, ge=0, le=86400),
         prefer_warm: bool = False,
+        ready_at: int | None = Query(None, gt=0, le=4102444800),
+        l4_only: bool = False,
     ):
         return call(
             saved.quote,
@@ -84,6 +86,8 @@ def managed_router(runs):
             serving_requests,
             idle_seconds,
             prefer_warm,
+            ready_at,
+            l4_only,
         )
 
     @router.post("/{identifier}/serve", status_code=202)

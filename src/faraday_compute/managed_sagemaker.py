@@ -10,6 +10,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError, ParamValidationError
 
 from .managed_sagemaker_contracts import job_name, schedule, serving_contracts, training_contracts
+from .managed_sagemaker_models import L4_TYPES
 from .managed_sagemaker_storage import SageMakerStorage
 from .managed_wait import ProviderWait, ShutdownGuardLost
 from .source_data import encode, sha
@@ -505,6 +506,13 @@ class SageMakerBackend:
                     for pool in variant.get("InstancePools", [])
                     if pool.get("CurrentInstanceCount")
                 ]
+                if run.get("serving_from", {}).get("l4_only") and (
+                    len(pools) != 1
+                    or pools[0].get("CurrentInstanceCount") != 1
+                    or pools[0].get("InstanceType")
+                    not in L4_TYPES.intersection(self.aws.instance_types)
+                ):
+                    raise Conflict("Could not verify a single approved L4 on the endpoint")
                 if (
                     isinstance(created, datetime)
                     and created.tzinfo

@@ -1455,6 +1455,137 @@ def test_serve_route_is_a_read_then_idempotent_admission(stopped_model):
     assert not cloud.calls
 
 
+def scheduled_session(runs, parent):
+    service = SavedServing(runs)
+    ready_at = int(time.time()) + 600
+    quote = service.quote(parent, 900, 3, 300, True, ready_at, True)
+    assert quote["action"] == "start" and quote["l4_only"]
+    assert time.time() < quote["prewarm_at"] <= ready_at - 228
+    body = ServeSavedModel(
+        id=uuid4(),
+        **{
+            k: quote[k]
+            for k in (
+                "serving_seconds",
+                "serving_requests",
+                "max_serving_usd",
+                "quote_sha256",
+                "ready_at",
+                "l4_only",
+                "idle_seconds",
+            )
+        },
+    )
+    for change in ({"ready_at": ready_at + 1}, {"l4_only": False}):
+        with pytest.raises(Conflict, match="Review"):
+            service.submit(parent, body.model_copy(update=change), "operator")
+    child = service.submit(parent, body, "operator")
+    assert service.submit(parent, body, "operator") == child
+    assert child["ready_at"] == ready_at and child["prewarm_at"] == quote["prewarm_at"]
+    return child
+
+
+def test_cli_schedules_only_within_combined_cap(stopped_model):
+    runs, cloud, parent = stopped_model
+    cli = runpy.run_path("examples/managed_lora.py")
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def principal(request, call_next):
+        request.state.principal = {}
+        return await call_next(request)
+
+    app.include_router(managed_router(runs))
+    args = SimpleNamespace(
+        action="prewarm",
+        run=parent,
+        in_minutes=10,
+        seconds=900,
+        requests=3,
+        idle_seconds=300,
+        l4_only=True,
+        start_within_usd="0.01",
+    )
+    with TestClient(app) as client:
+        with pytest.raises(cli["SessionError"], match="exceeds"):
+            cli["execute"](client, args)
+        args.start_within_usd = "10"
+        scheduled = cli["execute"](client, args)
+        assert scheduled["action"] == "scheduled"
+        child = runs.get(scheduled["session_id"])
+        assert child["l4_only"] and child["ready_at"] == scheduled["ready_at"]
+        assert not cloud.calls
+
+
+def test_automatic_l4_prewarm_and_reuse(stopped_model, monkeypatch):
+    runs, cloud, parent = stopped_model
+    app = FastAPI()
+    app.include_router(managed_router(runs))
+    url = f"/v1/managed-runs/{parent}/serve?prefer_warm=true&l4_only=true&idle_seconds=300"
+    with TestClient(app) as client:
+        with pytest.raises(Conflict, match="next 24 hours"):
+            SavedServing(runs).quote(parent, 900, 3, 300, ready_at=1)
+        target = int(time.time()) + 600
+        assert client.get(url + f"&ready_at={target}").json()["ready_at"] == target
+        child = scheduled_session(runs, parent)
+        key = child["id"]
+        runs.controller.tick(key)
+        pending = client.get(url).json()
+        assert pending["action"] == "wait" and pending["serving"]["session_id"] == key
+        assert pending["serving"]["prewarm_at"] == child["prewarm_at"]
+        assert runs.get(key)["phase"] == "queued" and not cloud.calls
+        monkeypatch.setattr(time, "time", lambda: child["prewarm_at"])
+        for _ in range(3):
+            runs.controller.tick(key)
+        config = next(b for name, b in cloud.calls if name == "create_endpoint_config")
+        assert config["ProductionVariants"][0]["InstancePools"] == [
+            {"InstanceType": "ml.g6.xlarge", "Priority": 1}
+        ]
+        endpoint = next(
+            v for k, v in cloud.objects.items() if isinstance(k, tuple) and k[0] == "endpoint"
+        )
+        endpoint["EndpointStatus"] = "InService"
+        endpoint["ProductionVariants"] = [
+            {"InstancePools": [{"InstanceType": "ml.g6.xlarge", "CurrentInstanceCount": 1}]}
+        ]
+        # The test journal stamps publication with the real UTC clock.
+        monkeypatch.setattr(time, "time", lambda: datetime.now(UTC).timestamp())
+        runs.controller.tick(key)
+        runs.controller.tick(key)
+        for _ in range(2):
+            offer = client.get(url).json()
+            assert offer["action"] == "reuse" and offer["additional_compute_hold_usd"] == "0"
+            assert offer["serving"]["idle_seconds"] == 300
+        assert sum(op == "create_endpoint" for op, _ in cloud.calls) == 1
+        assert not any(op == "create_training_job" for op, _ in cloud.calls)
+
+
+@pytest.mark.parametrize("reason", ["cancel", "stale", "paused"])
+def test_scheduled_start_fails_closed(stopped_model, monkeypatch, reason):
+    runs, cloud, parent = stopped_model
+    service = SavedServing(runs)
+    with pytest.raises(Conflict, match="idle limit"):
+        service.quote(parent, 900, 3, ready_at=int(time.time()) + 600)
+    child = scheduled_session(runs, parent)
+    key = child["id"]
+    if reason == "cancel":
+        runs.stop(key, "operator")
+    elif reason == "stale":
+        monkeypatch.setattr(time, "time", lambda: child["ready_at"])
+    else:
+        monkeypatch.setattr(time, "time", lambda: child["prewarm_at"])
+        summary = runs.inference.budgets.summary
+        monkeypatch.setattr(
+            runs.inference.budgets,
+            "summary",
+            lambda *a: {**summary(*a), "enabled": False, "can_dispatch": False},
+        )
+    for _ in range(5):
+        runs.controller.tick(key)
+    assert runs.get(key)["phase"] == ("failed" if reason == "paused" else "stopped")
+    assert not any(op.startswith("create_") for op, _ in cloud.calls)
+
+
 def test_warm_lookup_wait_and_idle_shutdown(stopped_model, monkeypatch):
     runs, cloud, parent = stopped_model
     service = SavedServing(runs)

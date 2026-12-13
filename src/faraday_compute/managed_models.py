@@ -94,6 +94,8 @@ class ServeSavedModel(StrictModel):
     serving_requests: int = Field(strict=True, ge=1, le=9999)
     max_serving_usd: USD
     idle_seconds: int = Field(default=0, strict=True, ge=0, le=86400)
+    ready_at: int | None = Field(default=None, strict=True, gt=0, le=4102444800)
+    l4_only: bool = Field(default=False, strict=True)
 
 
 class ManagedRunCreate(StrictModel):

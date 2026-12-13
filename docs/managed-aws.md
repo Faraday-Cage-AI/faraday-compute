@@ -383,6 +383,37 @@ The absolute AWS cutoff stays in force. Studio uses 120 idle seconds for
 new saved-model sessions unless the workspace specifies a different value.
 Explicit saved-model API requests retain their own reviewed limits.
 
+### Schedule one GPU before the first request
+
+In Studio open a saved model, choose **Start inference**, then set **First
+request** to a local time. For a batch due in 10 minutes the CLI equivalent is
+
+```sh
+uv run examples/managed_lora.py prewarm "$TRAINING_RUN_ID" --in-minutes 10 \
+  --l4-only --start-within-usd 1.56 --seconds 900 --idle-seconds 300 --requests 32
+uv run examples/managed_lora.py batch "$TRAINING_RUN_ID" prompts.jsonl --wait-seconds 720
+```
+
+The dollar cap is an example. The first command reserves one workspace slot
+and compute allowance now. The second waits for that session and sends prompts
+as soon as it passes evaluation. Omit the second command until you need it.
+Use the session ID to cancel before launch. A restart preserves the schedule.
+
+Add `ready_at` (UTC Unix seconds within 24 hours) and optionally `l4_only=true`
+to the GET above. For a start offer, submit the same values with the reviewed
+limits and digest. The API calculates `prewarm_at` from the training run's
+endpoint startup (four minutes if unknown), evaluation time and up to ten
+seconds for handoff. If that time has passed, work starts immediately. A late
+controller skips an unstarted request after the target. Readiness depends on
+capacity and evaluation. L4 placement permits only approved G6 instances.
+
+Waiting in the queue uses no GPU time. Hosting includes startup, evaluation
+and idle time. Scheduled sessions require a positive idle limit, which starts
+when evaluation passes and resets after each completed request. A warm lookup
+does not reset the clock. The original lease and request limits always apply.
+Connect later with the original training ID and `prefer_warm=true` without a
+new target. The result is `wait` or `reuse` while that session is active.
+
 ### Set workspace defaults for merged LoRA
 
 Under `compute.aws` in a new profile, an operator can set the following fields.
