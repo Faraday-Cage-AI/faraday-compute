@@ -93,7 +93,15 @@ def managed(settings):
 def test_disabled_api_is_authenticated_and_does_not_start_a_run(settings):
     with TestClient(create_app(settings)) as client:
         assert client.get("/v1/managed-runs/catalog").status_code == 401
+        assert client.post("/v1/managed-runs/prepare", json={}).status_code == 401
         client.headers["Authorization"] = "Bearer " + settings.token
+        assert (
+            client.post(
+                "/v1/managed-runs/prepare",
+                json={"name": "adapter", "method": "sft", "dataset": "a" * 64},
+            ).status_code
+            == 409
+        )
         assert client.get("/v1/managed-runs/catalog").json()["available"] is False
         assert (
             client.post(

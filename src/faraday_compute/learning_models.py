@@ -157,9 +157,12 @@ class Target(Contract):
         if self.reasoning_effort is not None and self.provider not in {
             "openai",
             "gemini",
+            "river",
             "custom",
         }:
             raise ValueError("This preset does not support an explicit reasoning effort")
+        if self.provider == "river" and self.completion_limit_parameter != "max_tokens":
+            raise ValueError("River requires max_tokens")
         return self
 
 

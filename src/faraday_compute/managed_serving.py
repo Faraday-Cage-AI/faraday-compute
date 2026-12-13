@@ -91,6 +91,12 @@ class SavedServing:
             "serving_requests": requests,
             "max_serving_usd": str(amount),
             "hourly_usd": str(rate),
+            "max_concurrency": aws.inference_width(
+                {"request": {**request, "serving_requests": requests}}
+            ),
+            "original_startup_ms": result.get("endpoint_startup_ms"),
+            **({"serving_digest": runs.serving_digest} if runs.serving_digest else {}),
+            **({"gpu_rates": runs.rates} if runs.rates else {}),
             "cleanup_seconds": aws.cleanup_seconds,
             "inference_reserve_per_request_usd": str(per_request),
         }

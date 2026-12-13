@@ -4,12 +4,89 @@ Per Datta, Compute build chat, 10 December 2026: compare models on completed
 tasks using the same evaluations, including cost. A provider's token price is
 not the cost of getting a task done.
 
+## Use your own key
+
+### Workflow benchmarks
+
+Select **Inference → Models → Benchmark**, choose the models and preview the
+request limit. For direct OpenAI or Anthropic endpoints without a workspace key,
+Studio asks for a masked key per provider on the review screen. Choose JSON
+actions. Each key pays for all selected models from that provider in this run.
+Check the destinations, data and cost limits before submitting.
+
+For the API, include `"personal_providers": ["openai", "anthropic"]` in the
+normal `POST /v1/environments/{id}/benchmark-plan` payload. Include only
+providers whose calls you want to pay for. Use approved direct endpoints.
+Never send credentials with the preview. After reviewing the plan, submit
+its unchanged spec with `approved: true`, `approved_plan` set to the returned
+`approval_digest` and a new `Idempotency-Key` UUID to
+`POST /v1/environments/{id}/runs`. Pass only the selected headers
+`X-Faraday-OpenAI-Key` and/or `X-Faraday-Anthropic-Key`. Use a trusted HTTPS
+workspace and exclude request headers from access logs and telemetry.
+
+The worker keeps these keys in process memory while queued and running.
+They are excluded from reports, plans and the queue database. Cancelling
+stops new work. Calls already authorized may finish. A restart interrupts
+unfinished comparisons without replay. Inspect the run ID before retrying.
+Workspace permissions, model limits, trace rules and budget holds still apply.
+
+### One reply
+
+For an approved direct OpenAI or Anthropic endpoint, open **Inference →
+Playground**, select the model and turn streaming off. Enter your provider key
+in the masked field. A key supplied there pays for one reply. The workspace
+still checks its own permissions, request limits and budget. Without a personal
+key, a configured endpoint uses the operator credential.
+
+The key passes through the workspace to the named provider. Use a trusted HTTPS
+workspace and suppress request headers in proxy logs and telemetry. The input
+clears on submission. Faraday omits the key from endpoint records, receipts,
+saved messages, traces and exports. Do not enter it in a prompt or endpoint
+setup field. Streaming and aliases cannot use this header. For workflow benchmarks, use the separate per-run headers below.
+
+For a benchmark, use an authenticated `httpx.Client` named `client` with the
+approved workspace origin, redirects disabled and no automatic retries. Supply
+each key through the calling process's secret manager. Keep the workspace
+authorization header. Send the provider and key together on each request.
+
+```python
+import os
+from uuid import uuid4
+
+
+def benchmark_case(client, provider, endpoint, prompt):
+    variable = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}[provider]
+    request_id = str(uuid4())
+    print("Receipt", request_id)
+    reply = client.post(
+        "/v1/chat/completions",
+        headers={
+            "Idempotency-Key": request_id,
+            "X-Faraday-Provider": provider,
+            "X-Faraday-Provider-Key": os.environ[variable],
+        },
+        json={
+            "model": endpoint,
+            "messages": [{"role": "user", "content": prompt}],
+            "stream": False,
+            "max_tokens": 96,
+        },
+    )
+    reply.raise_for_status()
+    return reply.json()
+```
+
+Use the same approved inputs for each endpoint. Save each request ID before
+the next attempt. Look up interrupted requests at
+`GET /v1/inference/requests/{id}` before deciding whether to spend again.
+A shared scheduled comparison still requires operator credentials.
+
 ## Set up once
 
 In **Inference → Add endpoint**, choose OpenAI, Anthropic, Google Gemini,
 Bedrock, Together, Fireworks, Baseten or a private endpoint. Enter the exact
-model and revision, data permission and shared budget. Keep API keys in the
-host's secret manager; Studio accepts variable names only. Saving a setup
+model and revision, data permission and shared budget. For shared credentials, use the
+host's secret manager. Endpoint settings take a variable name only. Saving a setup
 does not send requests, open network access or register the destination.
 Approve the saved version on the operator host when ready.
 

@@ -1,7 +1,11 @@
 """Operator-owned AWS placement. Customer requests cannot supply cloud resources."""
 
+import os
 import re
-from typing import Literal
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from typing import Annotated, Literal
 
 from pydantic import Field, model_serializer, model_validator
 
@@ -31,6 +35,7 @@ class SageMakerCompute(StrictModel):
     synthetic_only: bool = False
     enable_thinking: bool | None = None
     evaluation_batch_size: int = Field(default=1, ge=1, le=32, strict=True)
+    inference_batch_size: int = Field(default=1, ge=1, le=8, strict=True)
     max_artifact_bytes: int = Field(default=4 * 1024**3, strict=True, ge=1024, le=64 * 1024**3)
     inference_ami: Literal["al2023-ami-sagemaker-inference-gpu-4-1"] = (
         "al2023-ami-sagemaker-inference-gpu-4-1"
@@ -42,13 +47,22 @@ class SageMakerCompute(StrictModel):
         data = handler(self)
         if self.evaluation_batch_size == 1:
             data.pop("evaluation_batch_size", None)
+        if self.inference_batch_size == 1:
+            data.pop("inference_batch_size", None)
         return data
 
     def evaluation_width(self, run):
+        return self._width(run, self.evaluation_batch_size)
+
+    def inference_width(self, run):
+        return self._width(run, min(self.inference_batch_size, run["request"]["serving_requests"]))
+
+    @staticmethod
+    def _width(run, desired):
         request = run["request"]
         tokens = request["recipe"]["max_length"] + request["evaluation"]["max_tokens"]
         # Bound the worst-case padded generation, even if one prompt is unusually long.
-        return max(1, min(self.evaluation_batch_size, 8192 // tokens))
+        return max(1, min(desired, 8192 // tokens))
 
     @model_validator(mode="after")
     def scoped_roles(self):
@@ -65,3 +79,45 @@ class SageMakerCompute(StrictModel):
         ):
             raise ValueError("Use a digest-pinned serving image in the configured AWS registry")
         return self
+
+
+HourlyRate = Annotated[Decimal, Field(gt=0, decimal_places=6, allow_inf_nan=False)]
+
+
+class SageMakerRates(StrictModel):
+    region: str
+    reviewed_on: date
+    training: dict[str, HourlyRate]
+    serving: dict[str, HourlyRate]
+
+
+def reviewed_rates(compute):
+    """Load operator prices once. Never expand placement or lower the admission ceiling."""
+    path = os.getenv("FARADAY_SAGEMAKER_RATES")
+    if not path or not compute.aws:
+        return None
+    from .connectors import strict_json
+
+    with Path(path).open("rb") as stream:
+        data = stream.read(16385)
+    if len(data) > 16384:
+        raise ValueError("SageMaker price table is too large")
+    rates = SageMakerRates.model_validate(strict_json(data.decode("utf-8")))
+    if rates.region != compute.aws.region:
+        raise ValueError("SageMaker price region does not match the compute profile")
+    for table in (rates.training, rates.serving):
+        if table.keys() != set(compute.aws.instance_types):
+            raise ValueError("SageMaker prices must cover exactly the approved instance types")
+        if max(table.values()) > compute.full_hourly_usd:
+            raise ValueError("SageMaker price exceeds the compute ceiling")
+    return rates.model_dump(mode="json")
+
+
+def serving_digest(compute):
+    """Optionally roll the serving worker within the profile's approved ECR repository."""
+    digest = os.getenv("FARADAY_SAGEMAKER_SERVING_DIGEST")
+    if digest is None or not compute.aws:
+        return None
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+        raise ValueError("Expected a pinned SHA-256 inference worker digest")
+    return digest

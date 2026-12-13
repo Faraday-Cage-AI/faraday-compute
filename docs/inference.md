@@ -1,5 +1,9 @@
 # Inference on AWS
 
+[Use a personal OpenAI or Anthropic key for one reply](frontier-task-benchmarks.md#use-your-own-key)
+in the playground or through the API. The selected provider bills the supplied key.
+
+
 Per Datta, product chat, 7 December 2026: start with AWS and defer broader cloud setup.
 Studio's **Inference → Add endpoint** starts with Amazon Bedrock. Choose a private AWS endpoint
 when your own model is already reachable. An existing endpoint does not require a new GPU cluster.
@@ -219,6 +223,14 @@ Use a fresh UUID for each intended call. Reusing an ID returns 409 without anoth
 not replay a response, because responses are not stored. Omit the header to let Faraday generate an ID.
 The response includes standard text choices and usage plus `faraday` request metadata. A complete usage
 record is required to show tokens or a token-cost estimate; missing usage is `null`, never zero.
+
+For an AWS runtime HTTP failure, look up the request ID before resubmitting.
+The gateway returns 502 and records a `failure_code` on the receipt.
+AWS 429 maps to `aws_throttled`, 408 or 504 to `aws_runtime_timeout` and
+503 to `aws_runtime_busy`. Other 4xx and 5xx responses use `aws_runtime_rejected`
+and `aws_runtime_error` respectively. An unexpected HTTP error uses
+`aws_runtime_http`. Faraday discards the provider's error body and keeps the
+original attempt against the allowance. A new call can incur another charge.
 
 ### Stream a text reply
 

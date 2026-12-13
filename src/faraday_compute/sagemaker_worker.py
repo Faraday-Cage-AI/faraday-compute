@@ -22,7 +22,7 @@ def application(runtime):
     from fastapi.responses import JSONResponse
     from pydantic import Field
 
-    from .inference_api import InferenceBodyLimit
+    from .body_limit import InferenceBodyLimit
     from .models import StrictModel
     from .trained_serving import ServingRequest
 
@@ -75,6 +75,7 @@ def application(runtime):
 
 
 def load_runtime(root: Path):
+    started = time.monotonic()
     from .connectors import strict_json
     from .managed_files import read_file
     from .trained_serving import ServingLimits, TrainedModel
@@ -105,6 +106,7 @@ def load_runtime(root: Path):
     runtime = TrainedModel(root / "run", binding, digest, limits)
     if runtime.model.device.type != "cuda":
         raise RuntimeError("The model was not loaded on the GPU")
+    runtime.runtime_load_ms = round((time.monotonic() - started) * 1000)
     return runtime
 
 
@@ -129,6 +131,8 @@ def main():
         json.dumps(
             {
                 "gpu_inference_ready": True,
+                "runtime_load_ms": runtime.runtime_load_ms,
+                "weights_load_ms": runtime.weights_load_ms,
                 "gpu": runtime.torch.cuda.get_device_name(0),
                 "artifact_sha256": runtime.artifact["sha256"],
                 "model_sha256": runtime.artifact["model"]["sha256"],

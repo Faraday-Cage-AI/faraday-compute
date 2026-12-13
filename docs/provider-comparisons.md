@@ -42,7 +42,22 @@ max_regression: 0
 uv run faraday providers configure selection.yaml > targets.json
 ```
 
-Other preset IDs are `openai`, `anthropic`, `gemini`, `fireworks`, `baseten` and `bedrock`.
+Other preset IDs are `openai`, `anthropic`, `gemini`, `river`, `fireworks`, `baseten` and `bedrock`.
+
+For [River](https://docs.river.ai/guides/inference/), use `provider: river` and
+set `RIVER_API_KEY` only in the process making approved calls. Pick a
+[served model](https://docs.river.ai/guides/inference-models/) and record its
+revision. The preset uses `max_tokens`. For short structured answers on
+Qwen3.8-27B-FP8, choose `reasoning_effort: none` if appropriate. Check
+[the supported controls](https://docs.river.ai/guides/inference-controls/)
+for other models. River request IDs are retained with measured attempts.
+
+In Studio, add River under **Inference**, review its pricing and data policy,
+and attach a bounded budget. Compare endpoints on identical approved tasks in
+**Environments** using JSON actions. Compare the score, missing responses,
+latency and cost per passed task. Keep model and revision visible if they
+differ. Include startup and idle time for a dedicated GPU. Request holds
+are reservations, and token prices alone cannot establish a cost advantage.
 For task completion, budgets and cost per passing task, use [frontier task benchmarks](frontier-task-benchmarks.md). Bedrock requires `region`, such as
 `us-east-1`. This preset uses a Bedrock API key with Bearer authentication, not AWS access keys,
 SigV4 or Converse. Baseten's preset is for Model APIs, not its deployment management API.

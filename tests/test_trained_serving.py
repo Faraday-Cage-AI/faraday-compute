@@ -331,6 +331,8 @@ def test_real_training_export_evaluation_and_inference(
 
 
 def check_batch_worker(output, binding, digest, limits, body, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
     from faraday_compute.sagemaker_worker import application
 
     runtime = TrainedModel(output, binding, digest, limits.model_copy(update={"max_requests": 7}))
@@ -387,6 +389,28 @@ def check_batch_worker(output, binding, digest, limits, body, monkeypatch):
             assert runtime.used == 9 and not runtime.lock.locked()
         runtime.lease_deadline = time.monotonic() - 1
         assert batch(cases).status_code == 503
+
+    live = TrainedModel(
+        output,
+        binding,
+        digest,
+        limits.model_copy(update={"max_requests": 3, "inference_batch_size": 3}),
+    )
+    original = live.model.generate
+    live.batcher.window_seconds = 1
+    widths.clear()
+    with TestClient(application(live)) as client, ThreadPoolExecutor(3) as pool:
+        with monkeypatch.context() as patch:
+            patch.setattr(live.model, "generate", capture)
+            futures = [pool.submit(client.post, "/invocations", json=item) for item in requests]
+            chats = [future.result(timeout=10).json() for future in futures]
+            assert len(widths) == 1 and sorted(widths[0]) == [1, 2, 3]
+        assert live.used == 3
+        assert len({x["id"] for x in chats}) == 3
+        for chat, evaluation in zip(chats, results, strict=True):
+            assert chat["choices"] == evaluation["response"]["choices"]
+            assert chat["usage"] == evaluation["response"]["usage"]
+        assert client.post("/invocations", json=requests[0]).status_code == 429
 
 
 @pytest.mark.parametrize("thinking", [None, False, True])

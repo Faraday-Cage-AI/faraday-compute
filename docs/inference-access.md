@@ -1,4 +1,33 @@
-# Use models from an application
+# Give a teammate or service access to a model
+
+## Teammates
+
+In a workspace with company sign-in, open **Inference → Manage → Application
+access → Add teammate**. Choose the person's exact Cloudflare Access email,
+models, allowance and expiry. Review the destination and recording policy,
+then select **Grant chat access**. Share the usual Studio URL. This action
+sends no email and creates no bearer token. The person must already pass the
+edge access policy. Keep them off the operator list.
+
+Members open a separate chat page. Each submission sends one message. The
+page displays the amount reserved per request and the remaining personal
+allowance. Clearing the page leaves server receipts and any approved recording
+intact. A member can check only their own receipts. Revoking the grant blocks
+new admissions. A replacement starts with a separate history and allowance.
+
+Operators can also submit the application policy below with an extra
+`member_email` field to `POST /v1/inference/credentials/members`. The grant is
+bound to tenant, team, audience, Studio origin and email. Only one unexpired,
+unrevoked grant per identity is allowed. The browser includes the grant ID
+from `GET /v1/inference/credentials/self` as `X-Faraday-Member` when submitting.
+This guards against a change of account between opening and sending. The ID
+alone confers no access. Models, request limits, shared budget reservations and
+rate limits are checked again at admission.
+
+Use a distinct deployment, data directory, Access application and scoped AWS
+resources for each customer. Member grants share a single company's workspace.
+
+## Backend applications
 
 Per Datta, Compute build chat, 9 December 2026: make inference and cross-system
 setup easy while keeping cost and data governance central.
@@ -81,6 +110,34 @@ budget. Operator charge reconciliation is reflected in both the application and
 shared budget. Limits enforce local admission, not a provider billing cap or a
 verified invoice. Provider charges, idle compute and other operating costs can
 differ from the declared reserve. A completed request is not proof of task quality.
+
+## Share a running model
+
+Give each backend a separate credential with its own limits. All credentials
+for a model share its request count and budget. An allowance caps one
+application's consumption. It does not guarantee dedicated capacity. Keep
+the combined allowances inside the shared budget if every app needs its full
+allowance. Give users of separate companies their own workspaces. Studio
+sign-in grants operator access within that workspace.
+
+For non-streaming requests, Studio and its Python and curl examples send
+`X-Faraday-Queue-Seconds: 15`. Existing clients can send this header with
+an integer from 0 to 15. Omit it or use 0 for immediate admission. Allow
+the extra wait in your client timeout. Streaming requests require 0 or no header.
+
+If a model or shared budget has no free concurrency slot, a caller can wait
+in memory on the operator. Up to 32 requests can wait per process, including
+up to two per credential or operator identity. Waiting creates no hold, starts
+no compute and does not extend the serving lease. Admission checks the original
+model revision, credential, remaining requests, budget and lease before
+dispatch. Changing an alias while a client waits invalidates that request.
+
+A full queue or elapsed wait returns HTTP 429 with
+`X-Faraday-Request-Accepted: false`. An operator restart can return 503 with
+the same header. Application-specific rate and concurrency limits, depleted
+budgets and paused endpoints still reject requests directly. The server
+never repeats a provider call. If a connection breaks, check the original
+request ID before sending anything again.
 
 ## Replace or revoke
 

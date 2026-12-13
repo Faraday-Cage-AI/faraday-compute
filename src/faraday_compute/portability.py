@@ -30,6 +30,7 @@ class Completion:
     reasoning_tokens: int | None = None
     finish_reason: str | None = None
     tool_calls: tuple[dict, ...] = ()
+    worker_metrics: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,14 @@ def _identifier(value, limit=200):
     )
 
 
+def _request_id(headers, target):
+    if getattr(target, "provider", None) == "river":
+        identifier = _identifier(headers.get("x-river-request-id"))
+        if identifier:
+            return identifier
+    return _identifier(headers.get("x-request-id")) or _identifier(headers.get("x-amzn-requestid"))
+
+
 def _token_detail(usage: dict, group: str, key: str, total_key: str) -> int | None:
     detail = usage.get(group)
     if detail is None:
@@ -68,11 +77,17 @@ def _token_detail(usage: dict, group: str, key: str, total_key: str) -> int | No
 
 
 class HTTPCompleter:
-    def __init__(self, spec: ComparisonSpec | CompletionSettings):
+    def __init__(self, spec: ComparisonSpec | CompletionSettings, *, request_key=None):
         self.spec = spec
         self.keys = {}
+        if request_key is not None and len(spec.targets) != 1:
+            raise ValueError("A request key is limited to a single endpoint")
         for target in spec.targets:
-            key = os.getenv(target.api_key_env, "")
+            key = (
+                request_key.get_secret_value()
+                if request_key is not None
+                else os.getenv(target.api_key_env, "")
+            )
             if not key:
                 raise ValueError(
                     f"Set {target.api_key_env} before starting any evaluation requests"
@@ -120,9 +135,7 @@ class HTTPCompleter:
         with self.open_request(request) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
             headers = getattr(response, "headers", {})
-            request_id = _identifier(headers.get("x-request-id")) or _identifier(
-                headers.get("x-amzn-requestid")
-            )
+            request_id = _request_id(headers, target)
         if len(raw) > MAX_RESPONSE_BYTES:
             raise ValueError("Response exceeds limit")
         response = json.loads(raw)
@@ -173,6 +186,9 @@ class HTTPCompleter:
                 usage, "completion_tokens_details", "reasoning_tokens", "completion_tokens"
             ),
             finish_reason=_identifier(response["choices"][0].get("finish_reason")),
+            worker_metrics=response.get("worker_metrics")
+            if getattr(getattr(target, "aws", None), "service", None) == "sagemaker"
+            else None,
         )
 
     def request_url(self, target):

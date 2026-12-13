@@ -21,6 +21,7 @@ from .environment_runtime import (
 from .environment_schedule import batches
 from .inference import InferenceService
 from .inference_models import ChatRequest
+from .provider_config import personal_destination
 from .source_data import encode, sha
 from .source_eligibility import SourceEligibility
 from .store import Conflict, now
@@ -109,6 +110,8 @@ class EnvironmentService:
                 endpoints.append(self.inference.endpoint(name))
             except (KeyError, ValueError):
                 raise ComparisonBlocked([issue("endpoint_unavailable", endpoint=name)]) from None
+        if set(spec.personal_providers) - {e["config"]["provider"] for e in endpoints}:
+            raise ComparisonBlocked([issue("personal_provider")])
         reservations, issues, capture_contracts = {}, [], {}
         if len(tasks) < spec.concurrency:
             issues.append(issue("comparison_tasks"))
@@ -146,7 +149,13 @@ class EnvironmentService:
                 item["reserved_usd"] += per_model * Decimal(
                     budget["config"]["reserve_per_request_usd"]
                 )
-            if endpoint["credential_configured"] is False:
+            config = endpoint["config"]
+            if config["provider"] in spec.personal_providers:
+                if not personal_destination(
+                    config["provider"], config["base_url"], config.get("aws")
+                ):
+                    issues.append(issue("personal_provider", endpoint=name))
+            elif endpoint["credential_configured"] is False:
                 issues.append(issue("credential_missing", endpoint=name))
             for task in tasks:
                 reference = self.session(task, spec)
@@ -179,7 +188,10 @@ class EnvironmentService:
         body = {
             "environment_id": identifier,
             "evidence_kind": manifest["evidence_kind"],
-            "spec": spec.model_dump(mode="json"),
+            # Keep existing approvals valid when no personal credentials are requested.
+            "spec": spec.model_dump(
+                mode="json", exclude=set() if spec.personal_providers else {"personal_providers"}
+            ),
             "cases_per_model": sum(
                 len(b["task_ids"]) for b in schedule if b["model"] == spec.models[0]
             ),
@@ -347,11 +359,17 @@ class EnvironmentService:
         *,
         prepared=None,
         authorize=None,
+        provider_keys=None,
     ) -> dict:
+        if set(spec.personal_providers) != set(provider_keys or {}):
+            raise ComparisonBlocked([issue("personal_provider")])
         plan = self.plan(identifier, spec)
         if plan["blockers"]:
             raise ComparisonBlocked(plan["issues"])
-        if prepared and plan["approval_digest"] != prepared["plan"]["approval_digest"]:
+        if prepared and (
+            plan["approval_digest"] != prepared["plan"]["approval_digest"]
+            or (provider_keys and self.approval_digest(prepared["plan"]) != plan["approval_digest"])
+        ):
             raise ComparisonBlocked([issue("choices_changed")])
         tasks = self.artifacts.tasks(identifier, spec.split)[: spec.max_cases]
         manifest = self.artifacts.load("environments", identifier)
@@ -360,7 +378,7 @@ class EnvironmentService:
             report["status"] = "incomplete"
         else:
             self._insert_report(report)
-        return self._execute(spec, tasks, manifest, report, authorize)
+        return self._execute(spec, tasks, manifest, report, authorize, provider_keys)
 
     def _insert_report(self, report):
         with self.store.connection() as db:
@@ -377,10 +395,12 @@ class EnvironmentService:
                 (report["id"], json.dumps(report)),
             )
 
-    def _execute(self, spec, tasks, manifest, report, authorize):
+    def _execute(self, spec, tasks, manifest, report, authorize, provider_keys=None):
         from .environment_execution import ComparisonExecution
 
-        execution = ComparisonExecution(self, spec, tasks, manifest, report, authorize)
+        execution = ComparisonExecution(
+            self, spec, tasks, manifest, report, authorize, provider_keys
+        )
         if self.settings.workflow_engine == "harbor":
             from .harbor_rollouts import run
 

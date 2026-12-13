@@ -143,6 +143,9 @@ def test_index_redirects_and_other_methods_are_rejected(tmp_path):
         assert redirect.is_redirect
         assert redirect.headers["location"] == "http://testserver/studio/"
         assert redirect.headers["cache-control"] == "no-cache"
+        chat = client.get("/studio/chat.html")
+        assert chat.is_redirect
+        assert chat.headers["location"] == "http://testserver/studio/chat"
         proxied = TestClient(client.app, root_path="/proxy", follow_redirects=False)
         location = proxied.get("/proxy/studio/index.html").headers["location"]
         assert location == "http://testserver/proxy/studio/"

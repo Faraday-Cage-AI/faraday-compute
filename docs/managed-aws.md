@@ -12,6 +12,164 @@ The [12 December cloud proof](managed-cloud-proof-2026-12-12.md) records one rea
 managed SFT run through evaluated API/Studio inference and automatic shutdown,
 with remaining reliability and method qualifications identified separately.
 
+## Train through the API
+
+Choose **Training → New training run** in Studio or use an authenticated
+HTTP client. Both routes use the same JSON. **Check run & view API request**
+validates the form and shows the exact submission. **Copy JSON** keeps the run ID.
+Changing a field clears the preview. Submit through either Studio or the API.
+
+| Training objective | Method | Data in the prepared dataset |
+| --- | --- | --- |
+| Learn from example answers | `sft` | `train.sft.jsonl` with prompt and completion |
+| Learn directly from preferences | `dpo` | `train.dpo.jsonl` with prompt, chosen and rejected |
+| Train a reward model | `reward` | `train.dpo.jsonl` plus feedback source and review reference |
+| Improve a policy with GRPO | `grpo` | `train.rl.jsonl` plus a verified reward model |
+
+Each method trains a LoRA adapter. Set `lora_rank` from 1 to 128 (default 16).
+DPO uses offline pairs, which can be synthetic or human-reviewed when policy
+allows. Reward-model training and GRPO have separate input and provenance
+requirements. Only use methods listed for the chosen model.
+
+The example assumes an authenticated `httpx.Client` called `client` with its base
+URL set to the workspace origin. Use a workspace identity with training access.
+An inference-only key cannot start training. A synthetic workspace can use
+`POST /v1/data/demo`. For approved exports, see [company data](company-data.md)
+and use `POST /v1/data/imports` followed by `POST /v1/data/datasets`.
+
+```python
+def checked(response):
+    response.raise_for_status()
+    return response.json()
+
+
+catalog = checked(client.get("/v1/managed-runs/catalog"))
+print(catalog["training_options"], catalog["compute_allowance"])
+dataset = checked(client.post("/v1/data/demo"))["dataset"]["id"]
+preview = checked(
+    client.post(
+        "/v1/managed-runs/prepare",
+        json={
+            "name": "inventory-v1",
+            "dataset": dataset,
+            "method": "sft",
+            "lora_rank": 16,
+            "metric": "json_match",
+            "max_steps": 64,
+            "serving_requests": 5,
+        },
+    )
+)
+print(preview["training_file"], preview["counts"])
+print(preview["compute_hold_usd"], preview["inference_hold_usd"])
+submission = preview["request"]
+```
+
+For DPO change `method` to `"dpo"` and supply a dataset with preference pairs.
+Specify `model` when multiple models support a method. The short form caps each
+stage at 900 seconds or the workspace maximum, whichever is lower. The default
+evaluation is exact match. To change advanced settings, edit the full submission
+and send it back to `/prepare` to check it. A preview reserves nothing. Admission
+rechecks the data, model, permissions, limits and remaining funds.
+
+Save the complete submission before dispatch. The following call starts
+billable work when compute is enabled. If the connection drops, replay the same
+body with the same ID.
+
+```python
+run = checked(client.post("/v1/managed-runs", json=submission))
+path = "/v1/managed-runs/" + run["id"]
+print(checked(client.get(path))["phase"])
+```
+
+| Action | API |
+| --- | --- |
+| Poll phase and evaluation | `GET /v1/managed-runs/{id}` |
+| Inspect training steps and transitions | `GET /v1/managed-runs/{id}/metrics` and `/events` |
+| Inspect the export | `GET /v1/managed-runs/{id}/artifact` |
+| Download an approved file | `GET /v1/managed-runs/{id}/files/adapter/{filename}` or `/files/merged/{filename}` |
+| Send a prompt once the phase is `serving` | `POST /v1/chat/completions` with `progress.endpoint.model` and a fresh idempotency key |
+| Retrieve a request receipt | `GET /v1/inference/requests/{request_id}` |
+| End the run early | `POST /v1/managed-runs/{id}/stop` |
+
+## Run the Python example
+
+Use [managed_lora.py](../examples/managed_lora.py) from a trusted operator shell in
+this checkout. Set `FARADAY_WORKSPACE` to the approved HTTPS origin and supply
+`FARADAY_API_TOKEN` through your secret manager. On an approved Cloudflare service
+route, also set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`. Browser sign-in
+and inference-only tokens cannot authenticate this example.
+
+Use a prepared dataset ID from Studio or the data API. These commands check
+availability and create a private local plan. They allocate no compute.
+
+```bash
+uv run examples/managed_lora.py catalog
+uv run examples/managed_lora.py preview run-plan.json "$DATASET_ID" --method sft --rank 16 --metric json_match
+```
+
+For preference pairs, use `--method dpo` and a new plan filename. Choose
+`--model` if the catalog has more than one compatible entry. Review the resolved
+recipe, evaluation, serving limits and both holds. Use only plans you created
+and reviewed. Plans contain workspace and dataset identifiers. Keep them private.
+
+**Submit starts billable work.** A retry with the same file keeps the original
+run ID. Use status first after a dropped connection. Metrics can remain
+`not_reported` until SageMaker returns the training output.
+
+```bash
+uv run examples/managed_lora.py submit run-plan.json
+uv run examples/managed_lora.py status run-plan.json
+uv run examples/managed_lora.py metrics run-plan.json
+```
+
+When the phase is `serving`, send [inference requests](inference.md) to
+`progress.endpoint.model`. To finish early, run
+`uv run examples/managed_lora.py stop run-plan.json` and check status until
+shutdown is confirmed.
+
+## Train from feedback
+
+Use DPO for a single pass over chosen and rejected answers. For RLHF,
+first train a reward model on reviewed pairs. Then use GRPO to sample policy
+responses and score them with that model. The two submissions have separate
+IDs and budgets. Studio and the API use the same `reward` and `grpo` methods.
+A synthetic trial exercises these stages with generated labels. Its training
+record says `synthetic_reward_rl`. A human-feedback run needs actual human
+preferences, a review reference and permission to use that dataset.
+
+1. Open **New training run** and choose **Train reward model**. Record where
+   the preferences came from. The review reference should be a non-secret
+   record identifier. For synthetic trials, use `synthetic`. When the run
+   reaches `artifact_ready`, it has produced a scorer. It has no chat endpoint.
+2. Review the scorer before using it. Artifact checks verify provenance and
+   integrity. They say nothing about ranking accuracy.
+3. Choose **Train policy (GRPO)** and select the same dataset and compatible
+   base model. Studio shows matching scorers. On SageMaker and local compute
+   a saved scorer can be used directly within the same profile. Kubernetes
+   requires a registered scorer. Review the second hold before submitting.
+   Only a policy that passes the held-out evaluation can serve requests.
+
+For the HTTP API, send the first body below to `POST /v1/managed-runs/prepare`.
+Review and submit its returned `request` as above. After the reward run is ready,
+use its `run_id` to look up the scorer name under `reward_models` in the catalog.
+Preview and submit the second body separately, replacing the placeholders.
+The catalog includes recent runs. For an older eligible run the name is
+`reward-` followed by its 32 lowercase hexadecimal ID characters.
+
+```json
+{"name":"score-v1","dataset":"<dataset-id>","method":"reward","feedback_origin":"synthetic","feedback_ref":"synthetic-pairs-v1","lora_rank":8,"max_steps":16}
+```
+
+```json
+{"name":"policy-v1","dataset":"<dataset-id>","method":"grpo","reward_model":"<catalog-name>","lora_rank":8,"max_steps":8,"metric":"json_match"}
+```
+
+With the [Python example](../examples/managed_lora.py), use `--method reward`
+with `--feedback-origin` and `--feedback-ref`, then `--method grpo` with
+`--reward-model`. Use separate plan files. The policy inherits the verified
+feedback origin from the reward model.
+
 ## Serve a saved model
 
 Open **Models**, choose a stopped model with a passing evaluation, then select
@@ -124,7 +282,7 @@ validated by `managed_sagemaker_models.SageMakerCompute`:
   single run into one signed invocation. It defaults to 1. Pin a serving image
   built with batch support before enabling it in a new profile. Start with 4
   and compare scores, token totals, peak GPU memory and elapsed evaluation time
-  against the same model and dataset at 1. Interactive chat stays single-request.
+  against the same model and dataset at 1.
   The operator limits batches to 32 prompts and reduces the width until the
   padded input and output bounds fit 8,192 tokens, falling back to single
   requests for longer contexts. The worker counts each prompt against its
@@ -132,6 +290,65 @@ validated by `managed_sagemaker_models.SageMakerCompute`:
   and model. Stop takes effect between invocations. An incomplete batch fails
   the gate without a retry. The report counts the full wait for each case
   in a batch. Use wall time across the whole evaluation to measure throughput.
+- Optional `compute.aws.inference_batch_size` controls simultaneous chat calls on
+  one SageMaker worker. The default is 1. A value of 4 enables up to four pending
+  calls. The operator caps this at eight, the session request count and 8,192
+  padded tokens across the batch. The inference budget and each application key
+  can impose a lower concurrency limit. Use a new profile with a compatible pinned
+  worker image. Existing profiles keep their single-request behavior.
+
+Clients keep using `POST /v1/chat/completions` with a distinct idempotency key
+for each prompt. The gateway reserves each request independently. Clients can
+[wait for a free slot](inference-access.md#share-a-running-model) before reservation.
+With batching enabled the worker waits up to 50 ms to combine calls with the
+same output limit on the same model. A full batch starts immediately.
+Each caller receives only its own response and token counts. Worker wait time counts
+toward the generation deadline. When the session reaches its request limit,
+automatic shutdown waits for pending calls to settle. The separate AWS lease
+deadline still applies. An uncertain generation is never replayed automatically.
+
+To use an already running model, read `GET /v1/trained-models/{training_run_id}`.
+When `serving.available` is true, use `serving.model` for chat. Studio's **Try
+model** action opens that session without starting another GPU or extending
+the lease. If a session is still loading, check `serving_session` for the ID to
+watch in Training.
+
+On Models, ready sessions appear first. **Try model** rechecks availability,
+**View session** opens the existing run, and **Start inference** opens a quote.
+The first startup is historical, measured on the original run. A different GPU
+or image may take longer. Startup, evaluation and requests all share one lease.
+The saved model API exposes the session ID, free request allowance and the
+configured maximum concurrency. Admission still checks every request.
+
+Use an existing session for a batch with a trusted workspace and an approved
+input file containing one JSON string per line.
+
+```sh
+uv run examples/managed_lora.py batch "$TRAINING_RUN_ID" prompts.jsonl --parallel 4
+```
+
+The client resolves the original run to a ready session, caps parallelism at
+the endpoint limit and returns results in input order with individual receipt
+IDs. It will not start compute or retry interrupted requests. Check each
+receipt before resubmitting failed items. Use a lower parallelism setting for
+latency-sensitive work. The default of four assumes queued work.
+
+If the session is starting, add `--wait-seconds 600` to check every three
+seconds while the current GPU loads and evaluates. The CLI remembers that
+session ID and exits without sending prompts if it changes, access is revoked,
+evaluation fails, time runs out or the remaining allowance is too small.
+The wait does not extend the lease. The default is zero. The reported
+`lookup_ms` includes any wait. Studio also refreshes active rows while
+the Models page is visible.
+
+For new deployments Studio shows measured AWS endpoint startup when the
+provider supplies both timestamps. This includes worker initialization, which
+includes tokenizer and model loading. Do not add those durations. The worker
+verifies the local artifact while initializing the installed runtime and checks
+the files again after loading. Peak GPU memory covers PyTorch allocations on the
+worker through evaluation. Driver and other non-PyTorch memory are excluded.
+These optional metrics need no additional AWS permissions. Omitted metrics
+mean no measurement was available.
 
 The API's workload role must use automatically renewed container, instance or web
 identity credentials. Personal SSO and static keys are rejected for provisioning.
@@ -154,6 +371,20 @@ remove the deployment replacement gap.
 
 ## Cost and evidence
 
+Studio shows the current workspace's compute allowance, remaining requests and
+active runs in Training and in the run form. The same snapshot is available in
+`GET /v1/managed-runs/catalog` as `compute_allowance`, `inference_allowance` and
+`synthetic_only`. Compute availability deducts both open holds and recorded
+charges from the profile limit. Stopping a worker frees a run slot and keeps
+its outstanding hold.
+
+Remaining requests are the shared inference budget divided by its per-request
+reserve, rounded down. A null allowance means there is no matching budget.
+SageMaker admission checks the requested response count before starting a chat
+model training job. Other clients can still use that allowance while training
+runs. Each request reserves its own funds at dispatch. The catalog contains no
+organization credit balances.
+
 Serving archives use gzip level 1 to reduce packaging time on the operator.
 Artifact hashes, safe file handling and unprivileged ownership remain enforced.
 In a local check on a 64 MiB prefix of the pinned Qwen3-4B safetensors, level 1
@@ -168,6 +399,95 @@ pool. The Studio form includes this reserve and respects workspace time limits.
 Storage and shared infrastructure need their own allowance. A stop schedule is a
 cleanup control, not an AWS billing cap. Holds remain until measured charges are
 explicitly reconciled with billing evidence; a completed job never means zero cost.
+
+### Smaller serving image for eager inference
+
+For merged models using the eager PyTorch runtime on Linux amd64 with the
+reviewed Python 3.12 CUDA 13 training image, build a separate serving image.
+
+```sh
+docker buildx build --platform linux/amd64 --network=none --provenance=false \
+  --build-arg TRAINING_IMAGE="$PINNED_TRAINING_IMAGE" \
+  -f deploy/sagemaker-inference.Dockerfile -t "$SERVING_TAG" --load .
+```
+
+The image splits CUDA and PyTorch into reusable layers. Training packages,
+Triton compilation and dataset tooling are omitted. Keep the full image for
+workloads requiring those dependencies. Qualify actual GPU inference and
+compare the same verified weights, evaluation set and model outputs before
+rolling out. Check end-to-end cold startup separately from warm request latency.
+
+Publish to the profile’s existing serving repository and set
+`FARADAY_SAGEMAKER_SERVING_DIGEST` on the operator to the reviewed image
+digest, including the `sha256:` prefix. A customer request cannot select
+a registry, repository or digest. New quotes bind that selection and new
+runs pin it before dispatch. Remove the setting to return future runs to the
+profile image. Existing sessions retain the image selected at admission.
+
+### Prefer lower hourly prices
+
+Set `FARADAY_SAGEMAKER_RATES` on the operator to a reviewed local JSON file.
+For example, for a profile permitting only the two types below, use the following
+shape with current USD prices in the workload region.
+
+```json
+{
+  "region": "us-east-1",
+  "reviewed_on": "2026-12-12",
+  "training": {"ml.g6.xlarge": "1.127", "ml.g5.xlarge": "1.408"},
+  "serving": {"ml.g6.xlarge": "1.1267", "ml.g5.xlarge": "1.408"}
+}
+```
+
+The operator loads the file at startup. Both tables must exactly match the
+profile pool and stay within its hourly ceiling. Review prices and restart the
+operator after changes. New runs record both tables, including saved-model
+restarts. Existing runs keep their original order. With no file the profile
+order applies. A tie preserves profile order. AWS can select a higher-priced
+option when capacity is limited. Compare time and quality as well as hourly rates.
+
+Studio and the run API show `compute_estimates` for observed single-instance
+placements. Training uses SageMaker billable seconds. Serving uses the elapsed
+window from endpoint creation through confirmed cleanup at the initial ready
+rate. Missing placement or timing leaves the corresponding estimate absent.
+These gross estimates exclude credits, storage and shared overhead. Reconcile
+against AWS billing separately.
+
+Use `batch_size` and `gradient_accumulation_steps` in the compact preview API
+(or `--batch-size` and `--gradient-accumulation-steps` in the example) to
+process more rows per forward pass. Keep their product fixed to compare the
+same effective batch and verify memory use and held-out quality before adopting it.
+
+### Check SageMaker credits
+
+Run this on a billing workstation with the payer profile and the 12-digit account
+that runs the workloads. Keep the output private. Studio and the training role
+do not need billing access.
+
+```sh
+uv run --locked python scripts/aws_credits.py --profile "$BILLING_PROFILE" --account "$WORKLOAD_ACCOUNT"
+```
+
+The profile needs `billing:GetCreditAllocationHistory`, `billing:GetCredits` and,
+for a linked account, `organizations:DescribeAccount`. The script checks the caller
+with STS. It reads the current UTC month's
+[allocations](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_billing_GetCreditAllocationHistory.html)
+and the [credit inventory](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_billing_GetCredits.html).
+It only prints details for grants applied to that account's SageMaker usage and
+makes no Cost Explorer requests.
+
+- A positive `offset_usd` means AWS recorded a reduction for SageMaker in that
+  account. A null value means no matching record was found. Charges may arrive later.
+- `estimated_bill` means at least one allocation can still change.
+- `estimated_remaining_usd` belongs to the whole grant. Other services and accounts
+  can draw on it. A missing grant or balance remains unknown.
+
+Compare the offset with the gross SageMaker usage for the same account and billing
+period in AWS Billing. These records cover the entire service. They cannot tell
+you the cost of one model, whether a future job is covered, or what a separate
+vendor charged. The check never releases a hold or changes admission limits.
+
+### Cloud qualification
 
 Cloud qualification must record a real nonzero optimizer update, artifact digests,
 held-out results, an inference request, timings, conservative cost and confirmed

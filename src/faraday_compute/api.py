@@ -12,6 +12,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .access import OperatorAuthentication
 from .api_schema import register_json_models
+from .body_limit import InferenceBodyLimit
 from .cluster import ClusterProfile, ClusterSetup, check_cluster
 from .config import Settings
 from .decision_api import decision_router
@@ -23,7 +24,7 @@ from .environment_models import EnvironmentImport
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
 from .inference import InferenceError, InferenceService
-from .inference_api import InferenceBodyLimit, inference_router
+from .inference_api import inference_router
 from .inference_credential_api import inference_credential_router
 from .inference_credentials import InferenceCredentialError
 from .kubernetes import ClusterError
@@ -139,7 +140,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
 
     @api.get("/v1/session")
     def session(request: Request):
-        return {**request.state.principal, "tenant": settings.tenant, "role": "operator"}
+        return {"role": "operator", **request.state.principal, "tenant": settings.tenant}
 
     studio = StudioFiles(STUDIO_DIRECTORY)
 
@@ -295,7 +296,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         return service.release_check(model_id, evaluation_id, baseline_id)
 
     api.include_router(learning_router(LearningService(settings)))
-    api.include_router(inference_router(inference))
+    api.include_router(inference_router(inference, draining))
     api.include_router(
         environment_router(
             environments, comparisons, EnvironmentActivity(environments, training_drafts)

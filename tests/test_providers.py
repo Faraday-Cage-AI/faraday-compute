@@ -80,7 +80,7 @@ def test_configuration_cli_and_api_do_not_touch_providers(settings, monkeypatch,
         assert client.get("/v1/providers").status_code == 401
         assert client.post("/v1/providers/configuration", json=request).status_code == 401
         client.headers["Authorization"] = f"Bearer {settings.token}"
-        assert len(client.get("/v1/providers").json()["providers"]) == 8
+        assert len(client.get("/v1/providers").json()["providers"]) == 9
         response = client.post("/v1/providers/configuration", json=request)
         assert response.headers["Cache-Control"] == "no-store"
         assert response.json() == config.model_dump()
@@ -130,6 +130,7 @@ def test_provider_selection_requires_explicit_region_revision_and_unique_names()
             "https://generativelanguage.googleapis.com/v1beta/openai",
             "max_completion_tokens",
         ),
+        ("river", "https://api.river.ai/v1", "max_tokens"),
         ("together", "https://api.together.ai/v1", "max_tokens"),
         ("fireworks", "https://api.fireworks.ai/inference/v1", "max_tokens"),
         ("baseten", "https://inference.baseten.co/v1", "max_tokens"),
@@ -167,7 +168,7 @@ def test_provider_wire_contracts_and_bounded_metadata(monkeypatch, provider, url
     requests = []
 
     class Response:
-        headers = {"x-request-id": "request-123"}
+        headers = {"x-request-id": "request-123", "x-river-request-id": "river-123"}
 
         def __enter__(self):
             return self
@@ -189,12 +190,12 @@ def test_provider_wire_contracts_and_bounded_metadata(monkeypatch, provider, url
     monkeypatch.setattr(urllib.request, "build_opener", lambda *args: Opener())
     complete = HTTPCompleter(spec)
     result = complete(target, [{"role": "user", "content": "example"}])
-    assert result.request_id == "request-123"
+    assert result.request_id == ("river-123" if provider == "river" else "request-123")
     assert result.response_model == "reported/model-revision"
     assert result.cached_prompt_tokens == 25 and result.reasoning_tokens == 5
     assert result.usage_reported and result.finish_reason == "stop"
     assert requests[0][limit_key] == spec.max_tokens
-    if provider in {"openai", "anthropic", "gemini"}:
+    if provider in {"openai", "anthropic", "gemini", "river"}:
         assert "temperature" not in requests[0]
     else:
         assert requests[0]["temperature"] == 0

@@ -3,10 +3,12 @@
 import copy
 import io
 import json
+import runpy
 import tarfile
 import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -219,6 +221,158 @@ def aws_managed(settings, tmp_path):
     inference.close()
 
 
+@pytest.mark.parametrize("method", ["sft", "dpo"])
+def test_managed_example_preserves_reviewed_request(aws_managed, tmp_path, method):
+    execute = runpy.run_path(str(Path("examples/managed_lora.py")))["execute"]
+    runs, _, cloud, request = aws_managed
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def principal(request, call_next):
+        request.state.principal = {}
+        return await call_next(request)
+
+    app.include_router(managed_router(runs))
+    plan = tmp_path / "example-plan.json"
+    options = SimpleNamespace(
+        action="preview",
+        name="example",
+        dataset=request.source.id,
+        model=None,
+        method=method,
+        rank=8,
+        steps=24,
+        batch_size=2,
+        gradient_accumulation_steps=1,
+        requests=5,
+        metric="json_match",
+        plan=plan,
+    )
+    with TestClient(app, base_url="https://example.test") as client:
+
+        def invoke(action):
+            return execute(client, SimpleNamespace(action=action, plan=plan))
+
+        assert invoke("catalog")["available"]
+        preview = execute(client, options)
+        assert preview["request"]["recipe"]["method"] == method
+        assert preview["reserved"] is False and plan.stat().st_mode & 0o777 == 0o600
+        with pytest.raises(FileExistsError):
+            execute(client, options)
+        with TestClient(app, base_url="https://different.test") as other:
+            with pytest.raises(ValueError, match="another workspace"):
+                execute(other, SimpleNamespace(action="submit", plan=plan))
+        assert not runs.list()["items"] and not cloud.calls
+        run = invoke("submit")
+        assert run["request"] == preview["request"]
+        assert invoke("submit") == invoke("status") == run
+        assert invoke("metrics")["run_id"] == run["id"]
+        assert invoke("stop")["stop_requested"]
+        assert len(runs.list()["items"]) == 1 and not cloud.calls
+
+
+def test_managed_example_connection(monkeypatch):
+    connection = runpy.run_path(str(Path("examples/managed_lora.py")))["connection"]
+    monkeypatch.setenv("FARADAY_API_TOKEN", "only-for-test")
+    monkeypatch.delenv("CF_ACCESS_CLIENT_SECRET", raising=False)
+    monkeypatch.setenv("CF_ACCESS_CLIENT_ID", "example")
+    for origin in ("http://test", "https://u:test@host", "https://host/path", "https://host?q=1"):
+        monkeypatch.setenv("FARADAY_WORKSPACE", origin)
+        with pytest.raises(ValueError, match="HTTPS workspace"):
+            connection()
+    monkeypatch.setenv("FARADAY_WORKSPACE", "https://example.test")
+    with pytest.raises(ValueError, match="both company access"):
+        connection()
+    monkeypatch.setenv("CF_ACCESS_CLIENT_SECRET", "example-secret")
+    with connection() as client:
+        assert not client.follow_redirects and not client.trust_env
+        assert client.headers["Authorization"] == "Bearer only-for-test"
+        assert client.headers["CF-Access-Client-Secret"] == "example-secret"
+
+
+@pytest.mark.parametrize("method", ["sft", "dpo"])
+def test_prepare_lora_uses_real_admission_without_holds_or_dispatch(aws_managed, method):
+    runs, _, cloud, request = aws_managed
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def principal(request, call_next):
+        request.state.principal = {}
+        return await call_next(request)
+
+    app.include_router(managed_router(runs))
+    path = "/v1/managed-runs"
+    compact = dict(
+        name="adapter",
+        dataset=request.source.id,
+        method=method,
+        lora_rank=8,
+        metric="json_match",
+        max_steps=24,
+        batch_size=2,
+        gradient_accumulation_steps=1,
+    )
+    with TestClient(app) as client:
+        initial = client.get(path + "/catalog").json()
+        option = next(x for x in initial["training_options"] if x["method"] == method)
+        assert option["training_file"] == f"train.{method}.jsonl"
+        assert option["adapter"] == "lora" and option["models"] == ["tiny"]
+        assert option["rank"] == {"min": 1, "max": 128, "default": 16}
+        for change in (
+            {"lora_rank": 0},
+            {"lora_rank": 129},
+            {"batch_size": 33},
+            {"gradient_accumulation_steps": 0},
+            {"method": "lora"},
+            {"lora_rank": True},
+            {"instance_type": "unapproved"},
+        ):
+            assert client.post(path + "/prepare", json=compact | change).status_code == 422
+        preview = client.post(path + "/prepare", json=compact)
+        assert preview.status_code == 200, preview.text
+        payload = preview.json()
+        body = payload["request"]
+        assert payload["reserved"] is False and payload["adapter"] == "lora"
+        assert payload["training_file"] == option["training_file"]
+        assert payload["counts"]["test"] and payload["data_origin"] == "synthetic"
+        assert body["model"] == "tiny" and body["recipe"]["method"] == method
+        assert body["recipe"]["lora_rank"] == 8 and body["recipe"]["max_steps"] == 24
+        assert body["recipe"]["batch_size"] == 2
+        assert body["recipe"]["gradient_accumulation_steps"] == 1
+        assert body["evaluation"]["metric"] == "json_match"
+        assert payload["inference_hold_usd"] == "0.050000"
+        assert Decimal(payload["compute_hold_usd"]) > 0
+        assert client.post(path + "/prepare", json=body).json() == payload
+        assert client.get(path + "/catalog").json() == initial
+        assert client.get(path).json()["items"] == [] and not cloud.calls
+        run = client.post(path, json=body)
+        assert run.status_code == 202 and run.json()["request"] == body
+        assert client.post(path, json=body).json() == run.json()
+        assert len(runs.list()["items"]) == 1 and not cloud.calls
+
+
+def test_prepare_rejects_ambiguous_models_expired_capacity_and_missing_funds(aws_managed):
+    from faraday_compute.managed_models import ManagedRunOptions
+
+    runs, _, cloud, request = aws_managed
+    compact = ManagedRunOptions(name="adapter", dataset=request.source.id, method="sft")
+    with pytest.raises(Conflict, match="request count"):
+        runs.prepare(compact.model_copy(update={"serving_requests": 1001}))
+    with pytest.raises(Conflict, match="base model"):
+        runs.prepare(compact.model_copy(update={"model": "missing"}))
+    with pytest.raises(Conflict, match="deadline"):
+        runs.prepare(request.model_copy(update={"max_training_usd": Decimal(0)}))
+    runs.profile.models.append(runs.profile.models[0].model_copy(update={"name": "second"}))
+    with pytest.raises(Conflict, match="compatible model"):
+        runs.prepare(compact)
+    explicit = compact.model_copy(update={"model": "second"})
+    assert runs.prepare(explicit)["request"]["model"] == "second"
+    runs.controller.accepting = lambda: False
+    with pytest.raises(Conflict, match="unavailable"):
+        runs.prepare(explicit)
+    assert not runs.list()["items"] and not cloud.calls
+
+
 def staged(fixture):
     runs, backend, cloud, request = fixture
     identifier = runs.submit(request, "test")["id"]
@@ -368,6 +522,24 @@ def test_personal_or_static_credentials_cannot_provision(aws_managed, method):
     assert not cloud.calls
 
 
+def test_catalog_exposes_profile_scoped_headroom_and_prevents_unfunded_gpu(aws_managed):
+    runs, _, cloud, request = aws_managed
+    prior = runs.catalog()
+    assert prior["compute_allowance"]["active_runs"] == 0
+    assert prior["inference_allowance"]["remaining_requests"] == 1000
+    assert "approval_ref" not in str(prior)
+    oversized = request.model_copy(update={"serving_requests": 1001})
+    with pytest.raises(Conflict, match="inference budget"):
+        runs.submit(oversized, "tester")
+    assert not runs.list()["items"] and not cloud.objects
+    run = runs.submit(request, "tester")
+    used = runs.catalog()["compute_allowance"]
+    assert used["held_usd"] == "4.000000" and used["active_runs"] == 1
+    assert Decimal(used["available_usd"]) == Decimal(used["limit_usd"]) - 4
+    assert runs.submit(request, "tester") == run
+    assert runs.catalog()["compute_allowance"] == used
+
+
 def test_cleanup_reserve_is_required_before_admission(aws_managed):
     runs, _, cloud, request = aws_managed
     with pytest.raises(Conflict, match="compute allowance"):
@@ -443,6 +615,8 @@ def exported(fixture):
         if isinstance(key, tuple) and key[0] == "training_job"
     )
     job["TrainingJobStatus"] = "Completed"
+    job["ResourceConfig"].update(SelectedInstanceType="ml.g5.xlarge", SelectedInstanceCount=1)
+    job["BillableTimeInSeconds"] = 360
     job["ModelArtifacts"] = {
         "S3ModelArtifacts": backend.storage.uri(
             f"{backend.storage.prefix(run)}/outputs/{job['TrainingJobName']}/output/model.tar.gz"
@@ -472,6 +646,12 @@ def evaluating(aws_managed, monkeypatch, pass_gate=True):
     runs.controller.tick(run["id"])
     endpoint_key = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
     cloud.objects[endpoint_key]["EndpointStatus"] = "InService"
+    cloud.objects[endpoint_key]["ProductionVariants"] = [
+        {"InstancePools": [{"InstanceType": "ml.g6.xlarge", "CurrentInstanceCount": 1}]}
+    ]
+    cloud.objects[endpoint_key]["LastModifiedTime"] = cloud.objects[endpoint_key][
+        "CreationTime"
+    ] + timedelta(milliseconds=217518)
 
     # The deployment digest is already exercised against real AWS response
     # structures in test_sagemaker_inference. This test never sends model requests.
@@ -488,6 +668,7 @@ def evaluating(aws_managed, monkeypatch, pass_gate=True):
     monkeypatch.setattr(aws_inference, "AwsConnection", Connection)
     runs.controller.tick(run["id"])
     assert runs.get(run["id"])["phase"] == "evaluating"
+    assert runs.get(run["id"])["progress"]["endpoint_startup_ms"] == 217518
     path, _ = runs.files.held_out(runs.journal.get(run["id"]))
     cases = {v["input"]: v["expected"] for v in map(json.loads, path.read_text().splitlines())}
 
@@ -531,7 +712,18 @@ def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(
 
     def batch(client, endpoint, bodies):
         sizes.append(len(bodies))
-        return [mock(body) for body in bodies]
+        return [
+            {
+                **mock(body),
+                "worker_metrics": {
+                    "runtime_load_ms": 5000,
+                    "weights_load_ms": True,
+                    "peak_allocated_bytes": 1024 + index,
+                    "private": "discard this",
+                },
+            }
+            for index, body in enumerate(bodies)
+        ]
 
     def single(client, endpoint, messages):
         from faraday_compute.portability import Completion
@@ -554,6 +746,10 @@ def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(
     n = result["total"]
     assert 1 < max(sizes) <= width and sum(sizes) == n
     assert result["batch_size"] == width and result["passed"] == n
+    assert result["worker_metrics"] == {
+        "runtime_load_ms": 5000,
+        "peak_allocated_bytes": 1024 + max(sizes) - 1,
+    }
     assert result["tokens"] == {"prompt": n * 10, "completion": n * 3}
     assert not runs.inference.requests()
 
@@ -961,7 +1157,11 @@ def test_serving_only_session_rechecks_gate_without_a_training_job(stopped_model
     assert [item["id"] for item in inventory.list()["items"]] == [parent]
     assert inventory.get(parent)["serving_session"] == identifier
     assert inventory.get(parent)["serving"] == inventory.get(identifier)["serving"]
-    assert inventory.get(parent)["serving"]["available"]
+    serving = inventory.get(parent)["serving"]
+    assert serving["available"]
+    assert serving["session_id"] == identifier and serving["session_phase"] == "serving"
+    assert serving["in_flight"] == 0 and serving["requests_remaining"] == 3
+    assert serving["max_concurrency"] == 1
     names = [op for op, _ in cloud.calls]
     assert names.count("create_endpoint") == 1 and names.index("create_schedule") < names.index(
         "create_endpoint"
@@ -1036,3 +1236,413 @@ def test_serving_quote_pins_cost_model_and_budget(stopped_model):
     with pytest.raises(Conflict, match="Compute budget"):
         service.submit(parent, body, "operator")
     assert not cloud.calls
+
+
+def test_concurrent_iam_calls_keep_separate_holds_and_drain_before_auto_stop(
+    aws_managed, monkeypatch
+):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from faraday_compute import inference
+    from faraday_compute.portability import Completion
+
+    runs, backend, cloud, request = aws_managed
+    aws = backend.aws
+    assert "inference_batch_size" not in runs.profile.model_dump(mode="json")["compute"]["aws"]
+    aws.inference_batch_size = 8
+    bounded = request.model_copy(update={"serving_requests": 3})
+    run, key = evaluating((runs, backend, cloud, bounded), monkeypatch)
+    identifier = run["id"]
+    runs.controller.tick(identifier)
+    model = runs.get(identifier)["progress"]["endpoint"]["model"]
+    settings = runs.inference.endpoint(model)["config"]["limits"]
+    assert settings["max_concurrency"] == 3
+    contract = next(item for name, item in cloud.calls if name == "create_model")
+    env = contract["PrimaryContainer"]["Environment"]
+    limits = json.loads(env["FARADAY_SERVING_LIMITS"])
+    assert limits["inference_batch_size"] == 3 and "evaluation_batch_size" not in limits
+    assert (
+        aws.inference_width(
+            {
+                "request": {
+                    "serving_requests": 8,
+                    "recipe": {"max_length": 8192},
+                    "evaluation": {"max_tokens": 1},
+                }
+            }
+        )
+        == 1
+    )
+    reached = threading.Barrier(4)
+    finish = threading.Event()
+
+    def invoke(target, messages):
+        reached.wait(timeout=8)
+        assert finish.wait(8)
+        text = messages[0]["content"]
+        return Completion(text, prompt_tokens=len(text), completion_tokens=1, usage_reported=True)
+
+    def send(prompt):
+        return runs.inference.complete(
+            ChatRequest(model=model, messages=[{"role": "user", "content": prompt}])
+        )
+
+    monkeypatch.setattr(inference, "AwsCompleter", lambda _: invoke)
+    prompts = ["a", "bb", "ccc"]
+    with ThreadPoolExecutor(3) as pool:
+        calls = [pool.submit(send, msg) for msg in prompts]
+        try:
+            reached.wait(timeout=8)
+            assert runs.inference.endpoint(model)["pending"] == 3
+            assert len(runs.inference.requests()) == 3
+            with pytest.raises(InferenceError) as denied:
+                send("overflow")
+            assert denied.value.status == 429 and denied.value.before_reservation
+            runs.controller.tick(identifier)
+            assert runs.get(identifier)["phase"] == "serving"
+            assert cloud.objects[key]["EndpointStatus"] == "InService"
+        finally:
+            finish.set()
+        replies = [call.result(timeout=8) for call in calls]
+    assert len({r["id"] for r in replies}) == 3
+    assert [r["choices"][0]["message"]["content"] for r in replies] == prompts
+    assert [r["usage"]["prompt_tokens"] for r in replies] == [1, 2, 3]
+    assert runs.inference.budgets.get("managed-inference")["held_usd"] == "0.030000"
+    assert all(r["status"] == "completed" for r in runs.inference.requests())
+    runs.controller.tick(identifier)
+    assert runs.get(identifier)["phase"] == "stopping"
+    assert not runs.inference.endpoint(model)["enabled"]
+
+
+def test_reward_then_grpo_uses_only_the_same_reviewed_source(aws_managed):
+    from faraday_compute.managed_models import ManagedRunCreate, ManagedRunOptions
+    from faraday_compute.reward_artifact import write_manifest
+
+    runs, _, cloud, request = aws_managed
+    preferences = dict(
+        name="preferences",
+        dataset=request.source.id,
+        method="reward",
+        feedback_origin="synthetic",
+        feedback_ref="synthetic-fixture",
+    )
+    assert {m["method"] for m in runs.catalog()["training_options"]} == {
+        "sft",
+        "dpo",
+        "reward",
+        "grpo",
+    }
+    with pytest.raises(ValueError, match="feedback origin"):
+        ManagedRunOptions.model_validate(preferences | {"feedback_ref": " "})
+    with pytest.raises(Conflict, match="human feedback"):
+        runs.prepare(ManagedRunOptions.model_validate(preferences | {"feedback_origin": "human"}))
+    preview = runs.prepare(ManagedRunOptions.model_validate(preferences))
+    assert preview["training_file"] == "train.dpo.jsonl"
+    assert (
+        Decimal(preview["inference_hold_usd"])
+        == Decimal(preview["request"]["max_serving_usd"])
+        == 0
+    )
+    assert Decimal(preview["compute_hold_usd"]) == Decimal(preview["request"]["max_training_usd"])
+    assert not cloud.calls and not runs.list()["items"]
+    rid = runs.submit(ManagedRunCreate.model_validate(preview["request"]), "test")["id"]
+    policy = dict(
+        name="policy", method="grpo", dataset=request.source.id, reward_model="reward-" + rid
+    )
+    with pytest.raises(Conflict, match="completed reward model"):
+        runs.prepare(ManagedRunOptions.model_validate(policy))
+    with pytest.raises(ValueError, match="verified reward model"):
+        ManagedRunOptions.model_validate(policy | {"reward_model": None})
+    with pytest.raises(ValueError, match="provenance"):
+        ManagedRunOptions.model_validate(policy | {"feedback_origin": "human"})
+    assert not runs.catalog()["reward_models"]
+    for _ in range(2):
+        runs.controller.tick(rid)
+    parent = runs.journal.get(rid)
+    assert parent["phase"] == "training"
+    root = runs.files.folder(rid)
+    merged = root / "output" / "merged"
+    merged.mkdir()
+    for name in ("config.json", "tokenizer_config.json", "tokenizer.json", "model.safetensors"):
+        (merged / name).write_text("synthetic reward model")
+    data = parent["source"]["sha256"]
+    digest = write_manifest(merged, data, "synthetic", "synthetic-fixture")
+    model = inspect_model(merged)["sha256"]
+    with runs.store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        current = runs.journal.save(db, parent, phase="verifying")
+        runs.journal.save(
+            db,
+            current,
+            phase="artifact_ready",
+            result={
+                "cleanup_complete": True,
+                "artifact": {"kind": "reward-model", "model_sha256": model},
+                "training": {
+                    "feedback_origin": "synthetic",
+                    "feedback_ref": "synthetic-fixture",
+                    "reward_model_sha256": digest,
+                },
+            },
+        )
+    (choice,) = runs.catalog()["reward_models"]
+    assert choice["name"] == policy["reward_model"] and choice["feedback_origin"] == "synthetic"
+    assert choice["models"] == ["tiny"] and choice["dataset"] == request.source.id
+    check = runs.prepare(ManagedRunOptions.model_validate(policy))
+    assert check["training_file"] == "train.rl.jsonl" and not cloud.calls
+    cfg = ManagedRunCreate.model_validate(check["request"])
+    current = runs.submit(cfg, "test")
+    assert runs.submit(cfg, "test") == current
+    for _ in range(3):
+        runs.controller.tick(current["id"])
+    job = next(body for name, body in cloud.calls if name == "create_training_job")
+    reward = next(c for c in job["InputDataConfig"] if c["ChannelName"] == "reward")
+    assert reward["DataSource"]["S3DataSource"]["S3Uri"].endswith("/models/" + model + "/")
+    assert any(k.endswith("/reward-manifest.json") for k in cloud.data)
+    assert not any("test.eval" in key for key in cloud.data)
+    config = json.loads((runs.files.folder(current["id"]) / "control/training.json").read_text())
+    assert config["reward_model_sha256"] == digest
+    assert config["reward_model_path"] == "/opt/ml/input/data/reward"
+    (merged / "config.json").write_text("changed")
+    with pytest.raises(ValueError, match="mismatch"):
+        runs.files.stage(runs.journal.get(current["id"]))
+
+
+def test_price_first_contracts_keep_capacity_fallback_and_reserve(
+    aws_managed, monkeypatch, tmp_path
+):
+    from faraday_compute.managed_sagemaker_contracts import instance_order
+    from faraday_compute.managed_sagemaker_models import reviewed_rates
+
+    runs, _, cloud, request = aws_managed
+    original = runs.prepare(request)
+    path = tmp_path / "rates.json"
+    monkeypatch.setenv("FARADAY_SAGEMAKER_RATES", str(path))
+    rates = {
+        "region": "us-east-1",
+        "reviewed_on": "2026-12-12",
+        "training": {"ml.g5.xlarge": "1.1", "ml.g6.xlarge": "1.4"},
+        "serving": {"ml.g5.xlarge": "1.2", "ml.g6.xlarge": "1.3"},
+    }
+    path.write_text(json.dumps(rates))
+    runs.rates = reviewed_rates(runs.profile.compute)
+    assert runs.catalog()["compute_rate"]["gpu_rates"] == rates
+    assert runs.prepare(request) == {**original, "gpu_rates": rates}
+
+    run = staged(aws_managed)
+    # Simulate a later reload before AWS reads the journal.
+    runs.rates = None
+    assert runs.get(run["id"])["gpu_rates"] == rates
+    runs.controller.tick(run["id"])
+    job = next(body for name, body in cloud.calls if name == "create_training_job")
+    order = ["ml.g5.xlarge", "ml.g6.xlarge"]
+    assert job["ResourceConfig"]["InstancePreferences"] == [{"InstanceType": x} for x in order]
+    aws = runs.profile.compute.aws
+    assert instance_order(aws, run, "serving") == order
+    assert instance_order(aws, {}, "serving") == aws.instance_types
+    rates["serving"]["ml.g5.xlarge"] = "1.3"
+    assert instance_order(aws, {"gpu_rates": rates}, "serving") == aws.instance_types
+    assert instance_order(aws, {"gpu_rates": rates}, "training") == order
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"region": "us-west-2"},
+        {"serving": {}},
+        {"training": {"ml.g5.xlarge": "1", "other": "1"}},
+        {"training": {"ml.g5.xlarge": "1", "ml.g6.xlarge": "1.516"}},
+        {"serving": {"ml.g5.xlarge": "1", "ml.g6.xlarge": "0"}},
+    ],
+)
+def test_price_table_rejected_outside_profile(aws_managed, monkeypatch, tmp_path, change):
+    from faraday_compute.managed_sagemaker_models import reviewed_rates
+
+    runs, _, cloud, _ = aws_managed
+    path = tmp_path / "prices.json"
+    monkeypatch.setenv("FARADAY_SAGEMAKER_RATES", str(path))
+    table = {"ml.g5.xlarge": "1.408", "ml.g6.xlarge": "1.127"}
+    path.write_text(
+        json.dumps(
+            {
+                "region": "us-east-1",
+                "reviewed_on": "2026-12-12",
+                "training": table,
+                "serving": table,
+            }
+            | change
+        )
+    )
+    with pytest.raises(ValueError):
+        reviewed_rates(runs.profile.compute)
+    assert not cloud.calls
+
+
+def test_costs_follow_selected_instances_and_do_not_release_holds(aws_managed, monkeypatch):
+    runs, _, cloud, _ = aws_managed
+    runs.rates = {
+        "training": {"ml.g5.xlarge": "1.408", "ml.g6.xlarge": "1.127"},
+        "serving": {"ml.g5.xlarge": "1.408", "ml.g6.xlarge": "1.1267"},
+    }
+    run, key = evaluating(aws_managed, monkeypatch, True)
+    config = next(b for name, b in cloud.calls if name == "create_endpoint_config")
+    assert config["ProductionVariants"][0]["InstancePools"] == [
+        {"InstanceType": "ml.g6.xlarge", "Priority": 1},
+        {"InstanceType": "ml.g5.xlarge", "Priority": 2},
+    ]
+    current = runs.get(run["id"])
+    assert current["compute_estimates"]["training"] == {
+        "instance": "ml.g5.xlarge",
+        "seconds": 360,
+        "hourly_usd": "1.408",
+        "estimated_usd": "0.140800",
+    }
+    assert current["compute_estimates"]["serving"] == {
+        "instance": "ml.g6.xlarge",
+        "hourly_usd": "1.1267",
+    }
+    runs.controller.tick(run["id"])
+    runs.stop(run["id"], "test")
+    runs.controller.tick(run["id"])
+    cloud.objects.pop(key)
+    for _ in range(5):
+        runs.controller.tick(run["id"])
+    done = runs.get(run["id"])
+    assert done["phase"] == "stopped"
+    assert "estimated_usd" in done["compute_estimates"]["serving"]
+    assert done["compute"] == current["compute"]
+    assert all(c["recorded_charge_usd"] is None for c in done["compute"])
+
+
+def test_pinned_inference_worker_keeps_the_reviewed_repository_and_freezes_at_admission(
+    stopped_model,
+    monkeypatch,
+):
+    from faraday_compute.managed_sagemaker_models import serving_digest
+
+    runs, cloud, parent = stopped_model
+    service = SavedServing(runs)
+    original = review_session(runs, parent)
+    key = "FARADAY_SAGEMAKER_SERVING_DIGEST"
+    for bad in ("", "latest", "another/repo@sha256:" + "d" * 64, "sha256:" + "A" * 64):
+        monkeypatch.setenv(key, bad)
+        with pytest.raises(ValueError, match="digest"):
+            serving_digest(runs.profile.compute)
+    digest = "sha256:" + "d" * 64
+    monkeypatch.setenv(key, digest)
+    runs.serving_digest = serving_digest(runs.profile.compute)
+    with pytest.raises(Conflict, match="Review"):
+        service.submit(parent, original, "operator")
+    q = service.quote(parent, 900, 4)
+    assert q["original_startup_ms"] == 217518 and q["max_concurrency"] == 1
+    assert q["serving_digest"] == digest and not cloud.calls
+    child = service.submit(parent, review_session(runs, parent), "operator")
+    assert child["serving_digest"] == digest
+    runs.serving_digest = None
+    for _ in range(3):
+        runs.controller.tick(child["id"])
+    model = next(req for name, req in cloud.calls if name == "create_model")
+    repo = runs.profile.compute.aws.serving_image.split("@")[0]
+    assert model["PrimaryContainer"]["Image"] == repo + "@" + digest
+    assert model["EnableNetworkIsolation"]
+    assert "serving_digest" not in runs.get(parent)
+
+
+def test_batch_reuses_reserved_session_limits_and_never_retries():
+    import httpx
+
+    batch = runpy.run_path(str(Path("examples/managed_lora.py")))["warm_batch"]
+    parent = uuid4()
+    live = uuid4().hex
+    session = {
+        "available": False,
+        "model": "managed-" + live,
+        "session_id": live,
+        "requests_remaining": 2,
+        "max_concurrency": 2,
+    }
+    sent = []
+
+    def handle(request):
+        if request.method == "GET":
+            assert request.url.path == "/v1/trained-models/" + parent.hex
+            return httpx.Response(200, json={"access": {"allowed": True}, "serving": session})
+        assert request.url.path == "/v1/chat/completions"
+        data = json.loads(request.content)
+        assert data["model"] == session["model"]
+        sent.append(request.headers["Idempotency-Key"])
+        if data["messages"][0]["content"] == "second":
+            raise httpx.ReadTimeout("interrupted", request=request)
+        return httpx.Response(200, json={"ok": True})
+
+    with httpx.Client(
+        base_url="https://workspace.test", transport=httpx.MockTransport(handle)
+    ) as c:
+        with pytest.raises(ValueError, match="No ready"):
+            batch(c, parent, ["one"], 4, 96)
+        session["available"] = True
+        with pytest.raises(ValueError, match="Too few"):
+            batch(c, parent, ["a", "b", "c"], 4, 96)
+        assert not sent
+        result = batch(c, parent, ["first", "second"], 4, 96)
+    assert result["parallel"] == 2 and result["session"] == live
+    assert result["items"][0]["response"] == {"ok": True}
+    assert "error" in result["items"][1]
+    assert len(sent) == len(set(sent)) == 2
+
+
+@pytest.mark.parametrize(
+    "outcome", ["success", "replacement", "timeout", "denied", "failed", "limited"]
+)
+def test_batch_waits_only_for_the_existing_session(outcome):
+    import httpx
+
+    batch = runpy.run_path("examples/managed_lora.py")["warm_batch"]
+    parent = uuid4()
+    current = uuid4().hex
+    clock = [0]
+    batch.__globals__["time"] = SimpleNamespace(
+        monotonic=lambda: clock[0],
+        perf_counter=lambda: clock[0],
+        sleep=lambda delay: clock.__setitem__(0, clock[0] + delay),
+    )
+    sent = []
+
+    def handle(req):
+        if req.method == "GET":
+            assert req.url.path == "/v1/trained-models/" + parent.hex
+            now = clock[0]
+            active = uuid4().hex if now and outcome == "replacement" else current
+            ready = now >= 6
+            session = {
+                "available": ready,
+                "session_id": active,
+                "session_phase": "serving" if ready else "evaluating" if now else "candidate",
+                "requests_remaining": 0 if outcome == "limited" else 1,
+                "max_concurrency": 4,
+                "model": "managed-" + active,
+            }
+            if now and outcome == "failed":
+                session = {"available": False}
+            return httpx.Response(
+                200,
+                json={"access": {"allowed": not (now and outcome == "denied")}, "serving": session},
+            )
+        assert req.url.path == "/v1/chat/completions" and clock[0] == 6
+        sent.append(json.loads(req.content)["model"])
+        return httpx.Response(200, json={"ok": True})
+
+    with httpx.Client(
+        base_url="https://workspace.test", transport=httpx.MockTransport(handle)
+    ) as client:
+        if outcome == "success":
+            result = batch(client, parent, ["one"], 4, 96, wait_seconds=10)
+            assert sent == ["managed-" + current]
+            assert result["lookup_ms"] == 6000
+        else:
+            with pytest.raises(ValueError, match="No prompts sent"):
+                batch(
+                    client, parent, ["one"], 4, 96, wait_seconds=2 if outcome == "timeout" else 10
+                )
+            assert not sent

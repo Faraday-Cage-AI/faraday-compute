@@ -15,6 +15,8 @@ from starlette.types import Scope
 STUDIO_DIRECTORY = Path(__file__).parent / "studio"
 NOT_BUILT = "Studio is not built. Run `make studio`."
 IMMUTABLE = "public, max-age=31536000, immutable"
+# Pre-SvelteKit page files, redirected to their routes so old links and bookmarks keep working.
+LEGACY_PAGES = {"index.html": "", "chat.html": "chat"}
 POLICY = (
     "default-src 'self'; script-src {scripts}; style-src 'self'; "
     "connect-src 'self'; img-src 'self' data:; object-src 'none'; "
@@ -90,9 +92,10 @@ class StudioFiles(StaticFiles):
         first = path.split(os.sep)[0]
         if first == ".." or os.path.isabs(path):
             raise HTTPException(status_code=404)
-        if path == "index.html":
+        if path in LEGACY_PAGES:
             url = URL(scope=scope)
-            return RedirectResponse(url.replace(path=url.path.removesuffix("index.html")))
+            target = url.path.removesuffix(path) + LEGACY_PAGES[path]
+            return RedirectResponse(url.replace(path=target))
         if path not in (".", "200.html"):
             try:
                 return await super().get_response(path, scope)

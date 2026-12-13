@@ -39,6 +39,8 @@ class ComparisonRuns:
         self.store = service.store
         self.owner = uuid.uuid4().hex
         self._guard = Lock()
+        # Per-run secrets never enter the persisted plan, journal or task payload.
+        self._pending_keys = {}
         self._stop, self._wake = Event(), Event()
         self._thread = None
         self._fd = None
@@ -123,9 +125,19 @@ class ComparisonRuns:
             "automatic_restart": False,
         }
 
-    def submit(self, identifier, spec, approved_plan, run_id, actor):
+    def submit(self, identifier, spec, approved_plan, run_id, actor, *, provider_keys=None):
         run_id = str(uuid.UUID(run_id))
-        with self._guard, self.store.connection() as db:
+        with self._guard:
+            if set(provider_keys or {}) != set(spec.personal_providers):
+                raise ComparisonAdmission(run_id, issues=[issue("personal_provider")])
+            self._admit(identifier, spec, approved_plan, run_id, actor)
+            if provider_keys:
+                self._pending_keys[run_id] = dict(provider_keys)
+        self._wake.set()
+        return self.service.report(run_id)
+
+    def _admit(self, identifier, spec, approved_plan, run_id, actor):
+        with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             # Check identity before other admission gates. A repeated ID must point
             # to its saved report even when worker or budget state has changed.
@@ -176,11 +188,9 @@ class ComparisonRuns:
                 "INSERT INTO environment_runs VALUES (?,?,?,?)",
                 (run_id, "queued", self.owner, json.dumps(body)),
             )
-        self._wake.set()
-        return self.service.report(run_id)
 
     def stop(self, run_id, actor="local-operator"):
-        with self.store.connection() as db:
+        with self._guard, self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
                 "SELECT state,body FROM environment_runs WHERE id=?", (run_id,)
@@ -197,6 +207,7 @@ class ComparisonRuns:
                 )
                 if row["state"] == "queued":
                     self._terminal(db, run_id, "cancelled", "stopped_before_start")
+                    self._pending_keys.pop(run_id, None)
         self._wake.set()
         return self.service.report(run_id)
 
@@ -255,6 +266,8 @@ class ComparisonRuns:
         self.service._save(report, db)
 
     def _execute(self, report):
+        with self._guard:
+            keys = self._pending_keys.pop(report["id"], {})
         state, reason, issues = "failed", "runner_error", []
         try:
             result = self.service.run(
@@ -262,6 +275,7 @@ class ComparisonRuns:
                 EnvironmentBenchmark.model_validate(report["plan"]["spec"]),
                 prepared=report,
                 authorize=self.authorize,
+                provider_keys=keys,
             )
             # The report's execution overlay is still running until this transaction.
             state = (
@@ -279,6 +293,8 @@ class ComparisonRuns:
         except Exception:
             # Never retain exception text, prompts, tool results or provider bodies.
             logger.warning("Workflow comparison stopped after a runner error")
+        finally:
+            keys.clear()
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             self._terminal(db, report["id"], state, reason, issues)
@@ -297,6 +313,8 @@ class ComparisonRuns:
             self._stop.set()
             logger.warning("Comparison worker stopped; inspect saved reports before restarting")
         finally:
+            with self._guard:
+                self._pending_keys.clear()
             fd, self._fd = self._fd, None
             if fd is not None:
                 os.close(fd)
@@ -306,6 +324,7 @@ class ComparisonRuns:
             if not self._thread or not self._thread.is_alive():
                 return True
             self._stop.set()
+            self._pending_keys.clear()
             with self.store.connection() as db:
                 db.execute("BEGIN IMMEDIATE")
                 rows = db.execute(

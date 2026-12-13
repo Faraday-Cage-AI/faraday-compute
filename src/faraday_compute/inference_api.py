@@ -1,86 +1,43 @@
-"""Authenticated operator inference. Registration and credentials stay on the host."""
+"""Authenticated inference with operator or single-request provider credentials."""
 
 import sqlite3
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
-from fastapi.responses import JSONResponse
+from pydantic import SecretStr
+from starlette.concurrency import run_in_threadpool
 
 from .aws_inference import access_plan as aws_access_plan
 from .inference import InferenceService
 from .inference_aliases import AliasCreate, AliasPromote, AliasRollback, AliasState
 from .inference_budget import BudgetBinding, BudgetState, InferenceBudget, ReconcileCharge
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceSetup
+from .inference_queue import InferenceQueue
 from .inference_recovery import UnknownOutcomeReview
 from .inference_setups import SetupCreate, SetupReview, SetupUpdate
 from .inference_stream import InferenceStreamResponse
 from .trace_context import TraceContext
 
-
-class InferenceBodyLimit:
-    def __init__(self, app):
-        self.app = app
-
-    async def __call__(self, scope, receive, send):
-        if (
-            scope["type"] != "http"
-            or scope.get("method") not in {"POST", "PATCH"}
-            or not (
-                scope.get("path") in {"/v1/chat/completions", "/invocations"}
-                or scope.get("path", "").startswith("/v1/inference/")
-                or scope.get("path", "").startswith("/v1/environments/")
-                or scope.get("path", "").startswith("/v1/traces")
-                or scope.get("path", "").startswith("/v1/trace-credentials")
-                or scope.get("path") == "/v1/trace-outcomes"
-                or scope.get("path", "").startswith("/v1/training-drafts")
-            )
-        ):
-            return await self.app(scope, receive, send)
-        body = bytearray()
-        limit = (
-            65_536
-            if scope.get("path", "").startswith(
-                (
-                    "/v1/trace",
-                    "/v1/training-drafts",
-                    "/v1/inference/credentials",
-                    "/v1/inference/setups",
-                    "/v1/inference/aliases",
-                )
-            )
-            else 2_097_152
-        )
-        if scope.get("path") == "/v1/trace-outcomes":
-            limit = 16_384
-        while True:
-            message = await receive()
-            if message["type"] == "http.disconnect":
-                return
-            body.extend(message.get("body", b""))
-            if len(body) > limit:
-                response = JSONResponse(
-                    status_code=413,
-                    content={"detail": f"Shorten the request; maximum body size is {limit} bytes."},
-                    headers={"Cache-Control": "no-store"},
-                )
-                return await response(scope, receive, send)
-            if not message.get("more_body", False):
-                break
-        delivered = False
-
-        async def limited_receive():
-            nonlocal delivered
-            if delivered:
-                return await receive()
-            delivered = True
-            return {"type": "http.request", "body": bytes(body), "more_body": False}
-
-        return await self.app(scope, limited_receive, send)
+RUN_KEY_HEADERS = {"openai": "X-Faraday-OpenAI-Key", "anthropic": "X-Faraday-Anthropic-Key"}
 
 
-def inference_router(service: InferenceService) -> APIRouter:
+def read_personal_key(provider: str, values: list[str]) -> SecretStr:
+    if (
+        len(values) != 1
+        or provider not in RUN_KEY_HEADERS
+        or not 1 <= len(values[0]) <= 1024
+        or (values[0].startswith("sk-ant-") and provider != "anthropic")
+        or (values[0].startswith("sk-proj-") and provider != "openai")
+        or any(not 33 <= ord(c) <= 126 or c == "," for c in values[0])
+    ):
+        raise HTTPException(422, "Provide one matching provider and key.")
+    return SecretStr(values[0])
+
+
+def inference_router(service: InferenceService, draining) -> APIRouter:
     router = APIRouter(prefix="/v1", tags=["Inference"])
+    queue = InferenceQueue(draining)
 
     def setup_call(fn, *args, **kwargs):
         try:
@@ -281,6 +238,23 @@ def inference_router(service: InferenceService) -> APIRouter:
         openapi_extra={
             "parameters": [
                 {
+                    "name": "X-Faraday-Provider",
+                    "in": "header",
+                    "required": False,
+                    "schema": {"type": "string", "enum": ["openai", "anthropic"]},
+                    "description": "Direct provider for the optional one-request key.",
+                },
+                {
+                    "name": "X-Faraday-Provider-Key",
+                    "in": "header",
+                    "required": False,
+                    "schema": {"type": "string", "format": "password", "writeOnly": True},
+                    "description": (
+                        "Only for a matching direct provider with stream=false. "
+                        "The provider bills this credential. Never log it."
+                    ),
+                },
+                {
                     "name": "traceparent",
                     "in": "header",
                     "required": False,
@@ -290,25 +264,51 @@ def inference_router(service: InferenceService) -> APIRouter:
                         "policy. Invalid context is ignored. It does not enable capture, grant "
                         "access, change budget checks or forward context to the model provider."
                     ),
-                }
+                },
             ],
         },
     )
-    def complete(
+    async def complete(
         body: ChatRequest,
         request: Request,
         response: Response,
         idempotency_key: Annotated[UUID | None, Header()] = None,
         x_faraday_alias_digest: Annotated[str | None, Header(pattern=r"^[a-f0-9]{64}$")] = None,
+        x_faraday_queue_seconds: Annotated[
+            int,
+            Header(
+                ge=0,
+                le=15,
+                description="Maximum wait for a free slot before non-streaming inference.",
+            ),
+        ] = 0,
     ):
         application = (
             request.state.principal.get("credential_id")
             if request.state.principal["method"] == "inference_credential"
             else None
         )
+        # Read directly to keep provider credentials out of validation records and chat payloads.
+        providers = request.headers.getlist("x-faraday-provider")
+        keys = request.headers.getlist("x-faraday-provider-key")
+        options = {}
+        if any(header in request.headers for header in RUN_KEY_HEADERS.values()):
+            raise HTTPException(422, "Use the single-reply provider headers.")
+        if providers or keys:
+            if len(providers) != 1:
+                raise HTTPException(422, "Provide one matching provider and key.")
+            secret = read_personal_key(providers[0], keys)
+            if body.stream or x_faraday_alias_digest:
+                raise HTTPException(
+                    422, "Use a direct endpoint with stream=false for your own key."
+                )
+            options["provider_key"] = (providers[0], secret)
         if body.stream:
+            if x_faraday_queue_seconds:
+                raise HTTPException(422, "Waiting for a slot requires stream=false.")
             return InferenceStreamResponse(
-                service.streams.start(
+                await run_in_threadpool(
+                    service.streams.start,
                     body,
                     str(idempotency_key) if idempotency_key else None,
                     parent=TraceContext.from_headers(request.headers),
@@ -316,12 +316,16 @@ def inference_router(service: InferenceService) -> APIRouter:
                     expected_alias_digest=x_faraday_alias_digest,
                 )
             )
-        result = service.complete(
+        result = await queue.complete(
+            service,
+            request,
             body,
             str(idempotency_key) if idempotency_key else None,
+            x_faraday_queue_seconds,
             parent=TraceContext.from_headers(request.headers),
             application=application,
             expected_alias_digest=x_faraday_alias_digest,
+            **options,
         )
         if application:
             result["faraday"] = service.credentials.receipt(result["faraday"])

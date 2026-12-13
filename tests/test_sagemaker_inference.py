@@ -205,7 +205,7 @@ def test_custom_data_path_uses_session_loader(hosted):
     assert not hosted.loaders
 
 
-def test_sdk_model_cache_is_bounded_and_worker_local():
+def test_sdk_model_cache_is_bounded_and_process_local():
     from faraday_compute.aws_inference import _sdk_models
 
     first = _sdk_models(1, 1)
@@ -214,6 +214,32 @@ def test_sdk_model_cache_is_bounded_and_worker_local():
     for i in range(8):
         _sdk_models(2, i)
     assert _sdk_models.cache_info().currsize <= 4
+
+
+def test_loader_leases_are_exclusive_across_threads_and_return_after_failure():
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import ExitStack
+
+    from faraday_compute.aws_inference import _loader_slot
+
+    config = endpoint().aws
+
+    def attempt():
+        with _loader_slot(config) as other:
+            return other
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with ExitStack() as stack:
+            slots = [stack.enter_context(_loader_slot(config)) for _ in range(4)]
+            assert len(set(slots)) == 4 and None not in slots
+            assert pool.submit(attempt).result(timeout=2) is None
+        with pytest.raises(RuntimeError, match="unavailable"), _loader_slot(config) as first:
+            assert first in slots
+            assert pool.submit(attempt).result(timeout=2) != first
+            raise RuntimeError("unavailable")
+        assert pool.submit(attempt).result(timeout=2) is first
+        with _loader_slot(config.model_copy(update={"profile": "other"})) as separate:
+            assert separate is None
 
 
 def test_review_without_prompt_then_authenticated_api_dispatch(hosted, settings):

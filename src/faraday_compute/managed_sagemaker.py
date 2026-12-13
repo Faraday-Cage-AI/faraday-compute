@@ -340,6 +340,19 @@ class SageMakerBackend:
             status = current["TrainingJobStatus"]
             if status == "Completed":
                 self.storage.collect(self.runs.journal.get(identifier), current)
+                resource = current.get("ResourceConfig", {})
+                seconds = current.get("BillableTimeInSeconds")
+                instance = resource.get("SelectedInstanceType")
+                if (
+                    instance in self.aws.instance_types
+                    and resource.get("SelectedInstanceCount") == 1
+                    and type(seconds) is int
+                    and seconds >= 0
+                ):
+                    return {
+                        "phase": "succeeded",
+                        "training_usage": {"instance": instance, "seconds": seconds},
+                    }
                 return {"phase": "succeeded"}
             stage = {
                 "Starting": "allocating",
@@ -440,7 +453,7 @@ class SageMakerBackend:
             },
             limits={
                 "max_requests": run["request"]["serving_requests"],
-                "max_concurrency": 1,
+                "max_concurrency": self.aws.inference_width(run),
                 "max_output_tokens": run["request"]["evaluation"]["max_tokens"],
                 "timeout_seconds": run["request"]["evaluation"]["request_timeout_seconds"],
             },
@@ -449,6 +462,7 @@ class SageMakerBackend:
     def candidate_ready(self, run):
         from .aws_inference import AwsConnection, AwsFailure
 
+        startup = {}
         for contract in run["result"]["candidate_operations"]:
             if contract["kind"] not in {"Model", "EndpointConfig", "Job"}:
                 continue
@@ -458,6 +472,31 @@ class SageMakerBackend:
             ):
                 return False
             self.owned(contract, current)
+            if contract["kind"] == "Job":
+                created, ready = current.get("CreationTime"), current.get("LastModifiedTime")
+                pools = [
+                    pool
+                    for variant in current.get("ProductionVariants", [])
+                    for pool in variant.get("InstancePools", [])
+                    if pool.get("CurrentInstanceCount")
+                ]
+                if (
+                    isinstance(created, datetime)
+                    and created.tzinfo
+                    and len(pools) == 1
+                    and pools[0]["CurrentInstanceCount"] == 1
+                    and pools[0].get("InstanceType") in self.aws.instance_types
+                ):
+                    startup["serving_usage"] = {
+                        "instance": pools[0]["InstanceType"],
+                        "created_at": created.isoformat(),
+                    }
+                if (
+                    isinstance(created, datetime)
+                    and isinstance(ready, datetime)
+                    and ready >= created
+                ):
+                    startup["endpoint_startup_ms"] = round((ready - created).total_seconds() * 1000)
         connection = AwsConnection(self.endpoint(run, "0" * 64))
         try:
             connection.identity()
@@ -467,7 +506,7 @@ class SageMakerBackend:
                 raise ProviderWait() from None
             raise
         self.runs.controller.save(
-            run["id"], result={"deployment_sha256": checked["deployment_sha256"]}
+            run["id"], result={"deployment_sha256": checked["deployment_sha256"], **startup}
         )
         return True
 
@@ -489,6 +528,7 @@ class SageMakerBackend:
                 return complete.evaluate_batch(endpoint, body)
             result = complete(endpoint, body["messages"])
             return {
+                "worker_metrics": getattr(result, "worker_metrics", None),
                 "choices": [
                     {
                         "finish_reason": result.finish_reason,

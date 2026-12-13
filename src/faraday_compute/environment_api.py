@@ -21,8 +21,24 @@ from .environment_models import (
 )
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
+from .inference_api import RUN_KEY_HEADERS, read_personal_key
 from .learning_models import Name
 from .workflow_comparisons import WorkflowComparisons
+
+
+def comparison_keys(request, providers=()):
+    headers = request.headers
+    supplied = {provider for provider, name in RUN_KEY_HEADERS.items() if name in headers}
+    if (
+        supplied != set(providers)
+        or "X-Faraday-Provider-Key" in headers
+        or "X-Faraday-Provider" in headers
+    ):
+        raise HTTPException(422, "Supply the selected provider keys only when submitting a run.")
+    return {
+        provider: read_personal_key(provider, headers.getlist(RUN_KEY_HEADERS[provider]))
+        for provider in supplied
+    }
 
 
 def environment_router(service: EnvironmentService, comparisons: ComparisonRuns, activity):
@@ -115,13 +131,26 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
         return service.verify(identifier)
 
     @router.post("/{identifier}/benchmark-plan")
-    def plan(identifier: str, body: EnvironmentBenchmark):
+    def plan(identifier: str, body: EnvironmentBenchmark, request: Request):
+        comparison_keys(request)
         return {**service.plan(identifier, body), "worker": comparisons.status()}
 
     @router.post(
         "/{identifier}/runs",
         status_code=202,
         summary="Submit an approved background comparison",
+        openapi_extra={
+            "parameters": [
+                {
+                    "name": name,
+                    "in": "header",
+                    "required": False,
+                    "schema": {"type": "string", "format": "password", "writeOnly": True},
+                    "description": f"Required for personal {provider} runs only.",
+                }
+                for provider, name in RUN_KEY_HEADERS.items()
+            ]
+        },
         description="Requires the preview's approval_digest and a unique Idempotency-Key UUID. "
         "One active worker, up to four active or queued runs. Reloading the page keeps the run "
         "going. A process restart interrupts saved runs without replaying them. "
@@ -139,7 +168,12 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
         actor = request.state.principal.get("email") or "operator-token"
         try:
             return comparisons.submit(
-                identifier, spec, body.approved_plan, str(idempotency_key), actor
+                identifier,
+                spec,
+                body.approved_plan,
+                str(idempotency_key),
+                actor,
+                provider_keys=comparison_keys(request, spec.personal_providers),
             )
         except ComparisonAdmission as error:
             return JSONResponse(
@@ -158,8 +192,12 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
     def run(
         identifier: str,
         body: EnvironmentRun,
+        request: Request,
         idempotency_key: Annotated[UUID | None, Header()] = None,
     ):
+        comparison_keys(request)
+        if body.personal_providers:
+            raise HTTPException(422, "Submit personal keys with the approved plan at /runs.")
         spec = EnvironmentBenchmark.model_validate(body.model_dump(exclude={"approved"}))
         return service.run(identifier, spec, str(idempotency_key) if idempotency_key else None)
 

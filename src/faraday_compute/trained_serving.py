@@ -9,6 +9,7 @@ import hmac
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -18,8 +19,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import Field, model_validator
 
+from .body_limit import InferenceBodyLimit
 from .chat_contract import ChatRequest
-from .inference_api import InferenceBodyLimit
+from .inference_batch import InferenceBatcher
 from .learning_models import Name
 from .model_snapshot import plain_path
 from .models import StrictModel
@@ -35,6 +37,7 @@ class ServingLimits(StrictModel):
     generation_timeout_seconds: int = Field(default=30, strict=True, ge=1, le=120)
     enable_thinking: bool | None = None
     evaluation_batch_size: int = Field(default=1, strict=True, ge=1, le=32)
+    inference_batch_size: int = Field(default=1, strict=True, ge=1, le=8)
 
 
 class ServingRequest(ChatRequest):
@@ -59,12 +62,15 @@ class TrainedModel:
     ):
         self.limits = limits
         self.lock = threading.Lock()
+        self.tokenizer_lock = threading.Lock()
+        width = min(
+            limits.inference_batch_size,
+            8192 // (limits.max_input_tokens + limits.max_output_tokens),
+        )
+        self.batcher = InferenceBatcher(width) if width > 1 else None
         self.used = 0
         self.lease_deadline = time.monotonic() + max(0, limits.expires_at - time.time())
         self._available()
-        self.artifact = verify(directory, binding, digest)
-        if self.artifact["kind"] != "causal-lm":
-            raise ValueError("A reward model cannot serve chat completions")
         for key, value in {
             "HF_HUB_OFFLINE": "1",
             "HF_DATASETS_OFFLINE": "1",
@@ -72,11 +78,23 @@ class TrainedModel:
             "DO_NOT_TRACK": "1",
         }.items():
             os.environ[key] = value
-        import torch
-        from transformers import AutoModelForCausalLM, AutoTokenizer
+        # Import the installed runtime while the disk reader verifies the archive.
+        # No tokenizer, config or weights may be loaded until verification succeeds.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            checked = pool.submit(verify, directory, binding, digest)
+            import torch
+            from transformers import AutoModelForCausalLM, AutoTokenizer
+
+            if torch.cuda.is_available():
+                torch.cuda.init()
+            self.artifact = checked.result()
+        if self.artifact["kind"] != "causal-lm":
+            raise ValueError("A reward model cannot serve chat completions")
+        self._available()
 
         self.torch = torch
         weights = plain_path(directory) / "merged"
+        load_started = time.monotonic()
         self.tokenizer = AutoTokenizer.from_pretrained(
             weights, local_files_only=True, trust_remote_code=False
         )
@@ -94,6 +112,7 @@ class TrainedModel:
         if torch.cuda.is_available():
             self.model = self.model.to("cuda")
         self.model.eval()
+        self.weights_load_ms = round((time.monotonic() - load_started) * 1000)
         # Detect an ordinary file change during loading. The controller must mount
         # this verified snapshot read-only; the worker never modifies its files.
         verify(directory, binding, digest)
@@ -138,6 +157,14 @@ class TrainedModel:
         return self.tokenizer(messages[0]["content"], return_tensors="pt")
 
     def complete(self, request: ServingRequest):
+        if self.batcher:
+            self._available()
+            if request.model != self.limits.model:
+                raise HTTPException(404, "Model not found")
+            maximum = request.max_tokens or self.limits.max_output_tokens
+            if maximum > self.limits.max_output_tokens:
+                raise HTTPException(422, "Output exceeds the candidate token limit")
+            return self.batcher.complete(self, request, maximum)
         return self._generate([request])[0]
 
     def evaluate_batch(self, requests: list[ServingRequest]):
@@ -171,7 +198,11 @@ class TrainedModel:
             for key in keys
         }
 
-    def _generate(self, requests):
+    def check_size(self, length, maximum):
+        if not 1 <= length <= self.limits.max_input_tokens or length + maximum > self.context_limit:
+            raise HTTPException(422, "Prompt and output do not fit; shorten the request")
+
+    def _generate(self, requests, *, prepared=None, deadline=None):
         self._available()
         if any(r.model != self.limits.model for r in requests):
             raise HTTPException(404, "Model not found")
@@ -185,15 +216,15 @@ class TrainedModel:
             self._available()
             if self.used + len(requests) > self.limits.max_requests:
                 raise HTTPException(429, "Candidate request allowance exhausted")
-            rows = [self._inputs(request) for request in requests]
+            if prepared is None:
+                with self.tokenizer_lock:
+                    prepared = [self._inputs(request) for request in requests]
+            rows = prepared
             lengths = [row["input_ids"].shape[-1] for row in rows]
+            for length in lengths:
+                self.check_size(length, maximum)
             width = max(lengths)
-            if (
-                min(lengths) < 1
-                or width > self.limits.max_input_tokens
-                or width + maximum > self.context_limit
-                or (len(rows) > 1 and len(rows) * (width + maximum) > 8192)
-            ):
+            if len(rows) > 1 and len(rows) * (width + maximum) > 8192:
                 raise HTTPException(422, "Prompt and output do not fit; shorten the request")
             pad = self.tokenizer.pad_token_id
             if pad is None:
@@ -201,10 +232,14 @@ class TrainedModel:
             inputs = self._combine(rows, lengths, pad)
             inputs = {key: value.to(self.model.device) for key, value in inputs.items()}
             self._available()
+            if deadline is not None and time.monotonic() >= deadline:
+                raise HTTPException(504, "Request expired before generation")
             # A failed or disconnected generation consumes one allowance per prompt.
             self.used += len(rows)
             deadline = min(
-                self.lease_deadline, time.monotonic() + self.limits.generation_timeout_seconds
+                deadline if deadline is not None else self.lease_deadline,
+                self.lease_deadline,
+                time.monotonic() + self.limits.generation_timeout_seconds,
             )
             with self.torch.inference_mode():
                 generated = self.model.generate(
@@ -231,9 +266,21 @@ class TrainedModel:
         # including when the tokenizer uses the EOS id for padding.
         end = next((i + 1 for i, token in enumerate(generated) if token in eos), None)
         tokens = generated[:end]
-        answer = self.tokenizer.decode(tokens, skip_special_tokens=True)
+        with self.tokenizer_lock:
+            answer = self.tokenizer.decode(tokens, skip_special_tokens=True)
         return {
             "id": "chatcmpl-" + uuid4().hex,
+            **(
+                {
+                    "worker_metrics": {
+                        "weights_load_ms": self.weights_load_ms,
+                        "runtime_load_ms": self.runtime_load_ms,
+                        "peak_allocated_bytes": self.torch.cuda.max_memory_allocated(),
+                    }
+                }
+                if hasattr(self, "runtime_load_ms") and self.model.device.type == "cuda"
+                else {}
+            ),
             "object": "chat.completion",
             "created": int(time.time()),
             "model": self.limits.model,

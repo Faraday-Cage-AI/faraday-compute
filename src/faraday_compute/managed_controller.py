@@ -225,7 +225,12 @@ class ManagedController:
                 ):
                     self.save(identifier, result={"provider_status": state["provider_status"]})
                 if state["phase"] == "succeeded":
-                    self.save(identifier, phase="verifying")
+                    usage = state.get("training_usage")
+                    self.save(
+                        identifier,
+                        phase="verifying",
+                        result={"training_usage": usage} if usage else {},
+                    )
                 elif state["phase"] in {"failed", "absent", "unknown"}:
                     self.stopping(identifier, "Training ended without a successful job receipt")
             elif phase == "verifying":
@@ -451,10 +456,14 @@ class ManagedController:
             generation_timeout_seconds=request["evaluation"]["request_timeout_seconds"],
         )
         folder = self.runs.files.folder(run["id"])
-        # Only the reviewed SageMaker deployment may opt in to evaluation batches.
+        # Only the reviewed SageMaker deployment may opt in to batching.
         write_once(
             folder / "control/limits.json",
-            encode(limits.model_dump(mode="json", exclude={"evaluation_batch_size"})),
+            encode(
+                limits.model_dump(
+                    mode="json", exclude={"evaluation_batch_size", "inference_batch_size"}
+                )
+            ),
         )
         write_once(
             folder / "control/candidate.json",
@@ -571,7 +580,15 @@ class ManagedController:
                 phase="serving",
                 result={
                     "evaluation": report,
-                    "endpoint": {"model": endpoint.name, "path": "/v1/chat/completions"},
+                    "endpoint": {
+                        "model": endpoint.name,
+                        "path": "/v1/chat/completions",
+                        **(
+                            {"max_concurrency": endpoint.limits.max_concurrency}
+                            if endpoint.limits.max_concurrency > 1
+                            else {}
+                        ),
+                    },
                 },
             )
 
