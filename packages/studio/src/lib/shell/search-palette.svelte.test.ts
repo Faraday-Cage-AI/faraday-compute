@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import {
+    preview,
+    snapshotManifest,
+} from "#lib/features/data/testing/fixtures.ts";
+import {
     desktop,
     renderLayout,
     resetShell,
@@ -186,6 +190,18 @@ it("opens a plan in the detail view once the palette has closed", async () => {
 
 it("opens data, corrections and lesson sets in their views", async () => {
     const { h, screen } = await connected();
+    const route = h.route;
+    const snapshot = snapshotManifest({ id: "snap-1" });
+    h.route = async (path, ...args) => {
+        if (path === "/v1/data/artifacts/snapshots/snap-1")
+            return h.response(200, {
+                ...snapshot,
+                source: { ...snapshot.source, name: "Inventory export" },
+            });
+        if (path === "/v1/data/snapshots/snap-1/preview")
+            return h.response(200, preview({ id: snapshot.id }));
+        return route(path, ...args);
+    };
     // The opened view retitles itself once its record loads, so keep what the
     // palette asked for rather than the detail as it is later.
     const openDetail = h.studio.openDetail.bind(h.studio);
@@ -201,6 +217,15 @@ it("opens data, corrections and lesson sets in their views", async () => {
         await userEvent.keyboard("{Enter}");
         await expect.poll(() => opened).not.toBeNull();
         const detail = opened;
+        if (query === snapshot.id) {
+            // Exercise the loaded detail before closing the dialog.
+            await expect
+                .element(page.getByText("manifest.json", { exact: true }))
+                .toBeVisible();
+            await expect
+                .element(page.getByText("records.jsonl", { exact: true }))
+                .toBeVisible();
+        }
         h.studio.closeDetail();
         await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
         return detail;
