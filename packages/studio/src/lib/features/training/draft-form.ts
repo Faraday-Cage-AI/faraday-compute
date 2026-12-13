@@ -1,5 +1,38 @@
+import {
+    FormState,
+    type FieldSpec,
+    type FormValues,
+} from "#lib/forms/index.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
-import type { TrainingMethod } from "./methods.ts";
+import type { FormRequest } from "#lib/state/types.ts";
+import {
+    draftModels,
+    learningDraftModelChoices,
+    learningDraftModelHint,
+    learningDraftModelValue,
+    loadLearningDraftModels,
+    manualDraftModel,
+    type DraftModels,
+} from "./draft-models.ts";
+import {
+    preparedFits,
+    preparedLabel,
+    preparedSources,
+    sourceValue,
+    startingSpec,
+    type DraftRecord,
+    type PreparedSource,
+} from "./drafts.ts";
+import {
+    trainingMethod,
+    trainingMethodOptions,
+    type TrainingMethod,
+} from "./methods.ts";
+import { openLearningDraft } from "./open.ts";
+
+/** The note the form shows after a failed save, as the draft may have saved anyway. */
+export const saveCheckNote =
+    "If a response was interrupted, close this form and reopen the saved draft from Drafts before retrying. Your choices remain in this form until you close it.";
 import type { LearningDraft } from "./types.ts";
 
 export interface LearningDraftFormOptions {
@@ -11,12 +44,228 @@ export interface LearningDraftFormOptions {
     previous?: LearningDraft | null;
 }
 
-/* eslint-disable @typescript-eslint/no-unused-vars -- placeholder until the Training page */
-/** Opens the form that saves a new learning draft or a draft's new revision. */
+// Loaded on use: open.ts re-exports this module, and its unit tests run without SvelteKit.
+async function goToTraining(): Promise<void> {
+    const [{ goto }, { resolve }] = await Promise.all([
+        import("$app/navigation"),
+        import("$app/paths"),
+    ]);
+    await goto(resolve("/(app)/training"));
+}
+
+/** The live value the form sets after a failed save, which shows `saveCheckNote`. */
+export const saveCheckKey = "save_check";
+
+/** The fields of the learning draft form, before `learningDraftFieldUpdate` patches them. */
+export function learningDraftFields(
+    spec: DraftRecord["spec"],
+    sources: readonly PreparedSource[],
+    models: Pick<DraftModels, "catalog">,
+): FieldSpec[] {
+    return [
+        {
+            name: "name",
+            label: "Draft name",
+            value: spec.name ?? "",
+            required: true,
+            maxLength: 20,
+            pattern: "[a-z][a-z0-9]*(?:-[a-z0-9]+)*",
+        },
+        {
+            name: "method",
+            label: "How the model learns",
+            value: spec.method,
+            required: true,
+            options: trainingMethodOptions.map((o) => ({
+                value: o.method,
+                label: o.title,
+            })),
+        },
+        {
+            name: "source",
+            label: "Reviewed data",
+            value: spec.source ? sourceValue(spec.source) : "",
+            options: [
+                { value: "", label: "Choose later" },
+                ...sources.map((s) => ({
+                    value: sourceValue(s),
+                    label: preparedLabel(s),
+                })),
+            ],
+            hint: "Only the training partition is used. Development and test examples stay separate.",
+        },
+        {
+            name: "model_choice",
+            label: "Base model",
+            value: spec.model_choice || "",
+            options: learningDraftModelChoices(
+                models.catalog,
+                spec.method,
+                spec.model_choice || "",
+            ),
+            hint: "Loading models…",
+            live: true,
+        },
+        {
+            name: "custom_model_choice",
+            label: "Model and revision",
+            value: spec.model_choice || "",
+            required: true,
+            maxLength: 300,
+            placeholder: "Model name and exact revision",
+        },
+        {
+            name: "max_steps",
+            label: "Maximum training steps",
+            type: "number",
+            value: spec.max_steps ?? 100,
+            min: 1,
+            max: 10000,
+            step: 1,
+            required: true,
+            advanced: true,
+        },
+        {
+            name: "save_check_note",
+            label: saveCheckNote,
+            type: "note",
+            hidden: true,
+            live: true,
+        },
+    ];
+}
+
+/**
+ * Follows the method: its explanation, the data that has its training file, and the base
+ * models that support it. The manual model field shows only for a manual choice.
+ */
+export function learningDraftFieldUpdate(
+    sources: readonly PreparedSource[],
+    models: Pick<DraftModels, "catalog" | "loading" | "failed">,
+) {
+    return (values: FormValues) => {
+        const method = String(values.method ?? "sft");
+        const selected = String(values.model_choice ?? "");
+        const manual = selected === manualDraftModel;
+        return {
+            method: { hint: trainingMethod(method).text },
+            source: {
+                options: [
+                    { value: "", label: "Choose later" },
+                    ...sources
+                        .filter((s) => preparedFits(s, method))
+                        .map((s) => ({
+                            value: sourceValue(s),
+                            label: preparedLabel(s),
+                        })),
+                ],
+            },
+            model_choice: {
+                options: learningDraftModelChoices(
+                    models.catalog,
+                    method,
+                    selected,
+                ),
+                hint: learningDraftModelHint(models, method, selected),
+            },
+            custom_model_choice: {
+                hidden: !manual,
+                disabled: !manual,
+                required: manual,
+            },
+            save_check_note: { hidden: !values[saveCheckKey] },
+        };
+    };
+}
+
+/** The spec the form saves. Throws when a manual model choice is empty. */
+export function learningDraftSpec(values: Record<string, unknown>) {
+    const source = values.source ? String(values.source).split(":") : null;
+    return {
+        name: values.name,
+        method: values.method,
+        max_steps: values.max_steps,
+        source: source ? { kind: source[0], id: source[1] } : null,
+        model_choice: learningDraftModelValue(values),
+    };
+}
+
+/**
+ * Opens the form that saves a new learning draft or a draft's new revision. Saving goes
+ * to Training's Drafts tab and opens the saved draft. An edit sends the revision it
+ * started from, so it cannot overwrite a newer one. Returns false when nothing opened.
+ */
 export function openNewLearningDraft(
     studio: Studio,
-    options?: LearningDraftFormOptions,
+    options: LearningDraftFormOptions = {},
 ): boolean {
-    throw new Error("The learning draft form lands with the Training page.");
+    if (!studio.requireConnection()) return false;
+    const { method = "sft", datasetId = "", previous = null } = options;
+    const epoch = studio.epoch;
+    const id = previous?.id || crypto.randomUUID();
+    const sources = preparedSources(studio, datasetId);
+    const spec = startingSpec(
+        previous as DraftRecord | null,
+        sources,
+        datasetId,
+        method,
+    );
+    const models = draftModels(studio);
+    const state = new FormState();
+
+    async function save(values: Record<string, unknown>): Promise<void> {
+        if (epoch !== studio.epoch)
+            throw new Error("Reconnect before saving this draft.");
+        const body = learningDraftSpec(values);
+        try {
+            const saved = previous
+                ? await studio.api<DraftRecord>(
+                      `/v1/training-drafts/${encodeURIComponent(id)}`,
+                      {
+                          method: "PATCH",
+                          body: JSON.stringify({
+                              expected_digest: previous.digest,
+                              spec: body,
+                          }),
+                      },
+                  )
+                : await studio.post<DraftRecord>("/v1/training-drafts", {
+                      id,
+                      spec: body,
+                  });
+            if (epoch !== studio.epoch) return;
+            await studio.refresh();
+            if (epoch !== studio.epoch) return;
+            studio.managed.tab = "drafts";
+            if (studio.page !== "training") await goToTraining();
+            if (epoch !== studio.epoch) return;
+            openLearningDraft(studio, { id: saved.id, name: saved.spec?.name });
+            studio.notify("Learning draft saved.");
+        } catch (error) {
+            if (epoch === studio.epoch) state.values[saveCheckKey] = true;
+            throw error;
+        }
+    }
+
+    const request: FormRequest = {
+        title: previous ? "Edit learning draft" : "New learning draft",
+        description: previous?.plan_id
+            ? "Save a new revision. The existing job plan and its approval stay unchanged."
+            : "Choose a method and data. Add a model and compute when ready.",
+        fields: learningDraftFields(spec, sources, models),
+        state,
+        update: learningDraftFieldUpdate(sources, models),
+        submitLabel: "Save learning draft",
+        onSubmit: (values) => save(values),
+    };
+    if (!studio.openForm(request)) return false;
+    void loadLearningDraftModels(
+        studio,
+        models,
+        () =>
+            studio.epoch === epoch &&
+            studio.connected &&
+            studio.form === request,
+    );
+    return true;
 }
-/* eslint-enable @typescript-eslint/no-unused-vars */

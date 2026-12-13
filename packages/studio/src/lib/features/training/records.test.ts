@@ -1,7 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHarness, response } from "#lib/test/studio-harness.ts";
+import {
+    connectHarness,
+    createHarness,
+    deferred,
+    response,
+} from "#lib/test/studio-harness.ts";
 import { readManagedState } from "./managed.ts";
-import { readTrainingRecords } from "./records.ts";
+import {
+    belowBaseModel,
+    hostingOutcome,
+    newTrainingRecords,
+    readTrainingRecords,
+    recordSeconds,
+    refreshTrainingRecords,
+    trainingRecordFilterText,
+} from "./records.ts";
+import { recordedRun } from "./testing/draft-fixtures.ts";
 
 afterEach(() => {
     vi.unstubAllGlobals();
@@ -59,5 +73,62 @@ describe("training reads", () => {
         await expect(readManagedState(studio)).rejects.toThrow(
             "Training runs could not be loaded.",
         );
+    });
+
+    it("test_history_failure_keeps_last_record_and_late_read_cannot_cross_session", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        studio.trainingRecords.items = [{ id: "saved" }];
+        h.route = async () => {
+            throw new Error("private service error");
+        };
+        const failed = await readTrainingRecords(studio);
+        expect(failed.items).toEqual([{ id: "saved" }]);
+        expect(failed.error).toMatch(/could not be refreshed/);
+        expect(failed.error).not.toContain("private");
+
+        const gate = deferred<Response>();
+        h.route = () => gate.wait();
+        const read = refreshTrainingRecords(studio);
+        studio.epoch++;
+        studio.trainingRecords = newTrainingRecords();
+        gate.resolve(
+            response(200, {
+                items: [{ id: "obsolete" }],
+                errors: [],
+                next_cursor: null,
+            }),
+        );
+        expect(await read).toBe(false);
+        expect(studio.trainingRecords.items).toEqual([]);
+
+        h.route = async () =>
+            response(200, {
+                items: [{ id: "new" }],
+                errors: [],
+                next_cursor: null,
+            });
+        expect(await refreshTrainingRecords(studio)).toBe(true);
+        expect(studio.trainingRecords.items).toEqual([{ id: "new" }]);
+        expect(h.calls.every((c) => c.options.method === undefined)).toBe(true);
+    });
+
+    it("describes a receipt's search text, quality, hosting and durations", () => {
+        const r = recordedRun();
+        expect(trainingRecordFilterText(r)).toBe(
+            "synthetic-pilot synthetic/model synthetic-job",
+        );
+        expect(belowBaseModel(r.spec)).toBe(true);
+        expect(
+            belowBaseModel({
+                ...r.spec,
+                evaluation: { ...r.spec.evaluation, trained_passed: 11 },
+            }),
+        ).toBe(false);
+        expect(hostingOutcome("capacity_unavailable")).toBe(
+            "Cloud capacity unavailable",
+        );
+        expect(hostingOutcome("toString")).toBe("Not verified");
+        expect(recordSeconds(1101.54)).toMatch(/^1.?101\.5 s$/);
     });
 });
