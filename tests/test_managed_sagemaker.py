@@ -383,6 +383,78 @@ def staged(fixture):
     return run
 
 
+def test_staging_hashes_each_pinned_model_shard_once_and_rechecks_uploads(aws_managed, monkeypatch):
+    from faraday_compute import managed_sagemaker_storage as storage
+    from faraday_compute import model_snapshot
+
+    _, backend, cloud, _ = aws_managed
+    run = staged(aws_managed)
+    seen = []
+    original = model_snapshot.regular_digest
+
+    def count(path):
+        seen.append(path)
+        return original(path)
+
+    monkeypatch.setattr(model_snapshot, "regular_digest", count)
+    monkeypatch.setattr(storage, "regular_digest", count)
+    contract = backend.storage.inputs(run)
+    weights = next(f for f in contract["files"] if f["key"].endswith("/model.safetensors"))
+    path = Path(weights["path"])
+    assert seen.count(path) == 1
+    path.write_bytes(b"changed after staging")
+    cloud.data.pop(weights["key"], None)
+    with pytest.raises(Conflict, match="upload input changed"):
+        backend.storage.ensure_inputs(contract)
+    assert weights["key"] not in cloud.data
+
+
+def test_warm_input_requires_the_account_and_server_checksum(aws_managed):
+    _, backend, cloud, _ = aws_managed
+    run = staged(aws_managed)
+    contract = backend.storage.inputs(run)
+    backend.storage.ensure_inputs(contract)
+    cloud.calls.clear()
+    backend.storage.ensure_inputs(contract)
+    assert len(cloud.calls) == len(contract["files"])
+    for operation, args in cloud.calls:
+        assert operation == "head_object"
+        assert args["ExpectedBucketOwner"] == ACCOUNT and args["ChecksumMode"] == "ENABLED"
+    cloud.data[contract["files"][-1]["key"]]["ChecksumSHA256"] = "wrong"
+    with pytest.raises(Conflict, match="SHA-256"):
+        backend.storage.ensure_inputs(contract)
+
+
+@pytest.mark.parametrize("alter", ["none", "changed", "short", "long", "missing_etag"])
+def test_legacy_crc_only_model_is_read_by_etag_and_verified(aws_managed, monkeypatch, alter):
+    _, backend, cloud, _ = aws_managed
+    run = staged(aws_managed)
+    contract = backend.storage.inputs(run)
+    backend.storage.ensure_inputs(contract)
+    item = contract["files"][-1]
+    old = cloud.data[item["key"]]
+    del old["ChecksumSHA256"]
+    old["ChecksumCRC32"] = "legacy"
+    if alter != "missing_etag":
+        old["ETag"] = '"version"'
+    data = Path(item["path"]).read_bytes()
+    contents = {"changed": b"!" * len(data), "short": data[:-1], "long": data + b"!"}
+    body = io.BytesIO(contents.get(alter, data))
+
+    def get_object(**kwargs):
+        assert kwargs["IfMatch"] == '"version"' and kwargs["Key"] == item["key"]
+        assert kwargs["ExpectedBucketOwner"] == ACCOUNT
+        return {"Body": body, "ContentLength": item["bytes"]}
+
+    monkeypatch.setattr(cloud, "get_object", get_object)
+    if alter == "none":
+        backend.storage.ensure_inputs(contract)
+    else:
+        with pytest.raises(Conflict, match="Existing AWS object"):
+            backend.storage.ensure_inputs(contract)
+    assert body.closed == (alter != "missing_etag")
+
+
 def test_schema_bound_isolated_training_arms_guard_first_and_excludes_heldout(aws_managed):
     runs, backend, cloud, _ = aws_managed
     backend.preflight()
@@ -623,6 +695,22 @@ def exported(fixture):
         )
     }
     return run, job
+
+
+def test_serving_gzip_is_readable_by_standard_tar_and_keeps_permissions(aws_managed):
+    runs, backend, _, _ = aws_managed
+    run, _ = exported(aws_managed)
+    folder = runs.files.folder(run["id"])
+    receipt = json.loads((folder / "output/training-artifact.json").read_text())
+    run["result"]["artifact"] = {"sha256": receipt["sha256"]}
+    contract = backend.storage.serving_archive(run)
+    with tarfile.open(contract["path"], "r:gz") as archive:
+        assert "run/merged/model.safetensors" in archive.getnames()
+        for entry in archive:
+            assert entry.isfile() and entry.mode == 0o444
+            assert entry.uid == entry.gid == 10000
+            source = folder / "output" / Path(entry.name).relative_to("run")
+            assert archive.extractfile(entry).read() == source.read_bytes()
 
 
 def test_foreign_artifact_is_rejected_even_with_existing_verified_local_export(aws_managed):

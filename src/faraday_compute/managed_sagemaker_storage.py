@@ -1,6 +1,7 @@
 """Private AWS channels and bounded artifact import for one admitted run."""
 
 import base64
+import hashlib
 import os
 import shutil
 import tarfile
@@ -13,6 +14,11 @@ from .managed_files import read_file
 from .model_snapshot import inspect_model, plain_path, regular_digest
 from .source_data import encode, sha
 from .store import Conflict
+
+try:
+    from isal import igzip as archive_gzip
+except ImportError:  # Local installs without the AWS extra.
+    import gzip as archive_gzip
 
 
 def extract_artifact(archive, destination, maximum):
@@ -83,15 +89,18 @@ class SageMakerStorage:
         channels = self.channels(run)
         entries = []
 
-        def add(path, key, digest=None):
-            observed, size = regular_digest(plain_path(path))
-            if digest is not None and observed != digest:
-                raise Conflict("Input changed before AWS staging")
+        def record(path, key, digest, size):
             # Use one conditional PutObject; larger model shards need a separately
             # qualified multipart path, not an implicit unbounded upload.
             if size > 5 * 1024**3:
                 raise Conflict("AWS input shards must not exceed 5 GiB")
-            entries.append({"path": str(path), "key": key, "sha256": observed, "bytes": size})
+            entries.append({"path": str(path), "key": key, "sha256": digest, "bytes": size})
+
+        def add(path, key, digest):
+            observed, size = regular_digest(plain_path(path))
+            if observed != digest:
+                raise Conflict("Input changed before AWS staging")
+            record(path, key, digest, size)
 
         add(
             folder / "control/training.json",
@@ -105,17 +114,21 @@ class SageMakerStorage:
         if "reward" in channels:
             models.append((*self.runs.files.reward_input(run), "reward"))
         for root, model, channel in models:
+            # inspect_model already streams every shard and checks the pinned snapshot.
+            # A cache miss still revalidates the local file immediately before upload.
             snapshot = inspect_model(root, model["sha256"])
             for name, item in snapshot["files"].items():
-                add(root / name, channels[channel] + name, item["sha256"])
+                record(root / name, channels[channel] + name, item["sha256"], item["bytes"])
         return {"kind": "Inputs", "run_id": run["id"], "role": "training", "files": entries}
 
     def upload(self, path, key, digest, size):
         client = self.backend.client("s3")
+        target = {"Bucket": self.aws.bucket, "Key": key, "ExpectedBucketOwner": self.aws.account_id}
+        checksum = base64.b64encode(bytes.fromhex(digest)).decode()
 
         def existing():
             try:
-                result = client.head_object(Bucket=self.aws.bucket, Key=key)
+                result = client.head_object(**target, ChecksumMode="ENABLED")
             except ClientError as error:
                 if error.response["Error"]["Code"] in {"404", "NoSuchKey", "NotFound"}:
                     return False
@@ -126,6 +139,12 @@ class SageMakerStorage:
                 or result.get("ServerSideEncryption") not in {"AES256", "aws:kms"}
             ):
                 raise Conflict("Existing AWS object does not match its immutable input contract")
+            if result.get("ChecksumSHA256") is None or result.get("ChecksumType") == "COMPOSITE":
+                # Older imports may only have CRC32 or a multipart checksum.
+                # Verify that specific object, never rely on uploader-provided metadata.
+                self._verify_legacy_object(client, target, result.get("ETag"), digest, size)
+            elif result["ChecksumSHA256"] != checksum:
+                raise Conflict("Existing AWS object failed SHA-256 verification")
             return True
 
         if existing():
@@ -135,13 +154,12 @@ class SageMakerStorage:
         with path.open("rb") as data:
             try:
                 client.put_object(
-                    Bucket=self.aws.bucket,
-                    Key=key,
+                    **target,
                     Body=data,
                     ContentLength=size,
                     IfNoneMatch="*",
                     ServerSideEncryption="AES256",
-                    ChecksumSHA256=base64.b64encode(bytes.fromhex(digest)).decode(),
+                    ChecksumSHA256=checksum,
                     Metadata={"sha256": digest},
                 )
             except ClientError as error:
@@ -149,6 +167,28 @@ class SageMakerStorage:
                     raise
         if not existing():
             raise Conflict("AWS upload was not confirmed")
+
+    @staticmethod
+    def _verify_legacy_object(client, target, etag, digest, size):
+        if not etag:
+            raise Conflict("Existing AWS object has no verifiable identity")
+        obj = client.get_object(**target, IfMatch=etag)
+        body = obj["Body"]
+        try:
+            if obj.get("ContentLength") != size:
+                raise Conflict("Existing AWS object changed during verification")
+            remaining = size
+            observed = hashlib.sha256()
+            while remaining:
+                block = body.read(min(1024 * 1024, remaining))
+                if not block or len(block) > remaining:
+                    raise Conflict("Existing AWS object length changed during verification")
+                observed.update(block)
+                remaining -= len(block)
+            if body.read(1) or observed.hexdigest() != digest:
+                raise Conflict("Existing AWS object failed SHA-256 verification")
+        finally:
+            body.close()
 
     def ensure_inputs(self, contract):
         for item in contract["files"]:
@@ -254,9 +294,12 @@ class SageMakerStorage:
             pending = folder / "serving.pending.tar.gz"
             pending.unlink(missing_ok=True)
             try:
-                # Reduce CPU packaging time before GPU startup. The
-                # artifact digest still binds the uncompressed model bytes.
-                with tarfile.open(pending, "w:gz", compresslevel=1) as bundle:
+                # The operator uses accelerated gzip. Keep standard tar.gz framing
+                # so SageMaker and local installs can read the same archive.
+                with (
+                    archive_gzip.open(pending, "wb", compresslevel=1) as stream,
+                    tarfile.open(fileobj=stream, mode="w", copybufsize=1024 * 1024) as bundle,
+                ):
                     for path in sorted((folder / "output").rglob("*")):
                         plain_path(path)
                         if not path.is_file():

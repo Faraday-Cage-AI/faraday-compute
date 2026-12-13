@@ -15,7 +15,7 @@ RUN pip install --no-cache-dir uv==0.9.18
 COPY pyproject.toml uv.lock README.md LICENSE hatch_build.py ./
 COPY src ./src
 COPY --from=studio /build/src/faraday_compute/studio ./src/faraday_compute/studio
-RUN uv sync --locked --extra harbor --no-dev --no-editable && uv cache clean && \
+RUN uv sync --locked --extra harbor --extra aws --no-dev --no-editable && uv cache clean && \
     mkdir /data /backups && chown 10000:10000 /data /backups && chmod 700 /data /backups
 ENV PATH="/app/.venv/bin:$PATH" \
     FARADAY_DATA_DIR=/data FARADAY_APPLY_ENABLED=false \
