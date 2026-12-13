@@ -25,8 +25,14 @@ function canStartModel(m) {
 }
 function sessionRank(m) {
   if (!m.access.allowed) return 3;
-  if (m.serving.available && (!m.serving.expires_at || m.serving.expires_at * 1000 > Date.now())) return 0;
+  const s = m.serving;
+  if (s.available && (!s.expires_at || s.expires_at * 1000 > Date.now()) &&
+      (!s.idle_expires_at || s.idle_expires_at * 1000 > Date.now())) return 0;
   return m.serving_session || m.serving.session_id ? 1 : 2;
+}
+function warmCost(s) {
+  const rate = Number(s.hourly_usd);
+  return Number.isFinite(rate) && rate > 0 ? "$" + (rate / 60).toFixed(3) + "/min" : "";
 }
 function modelSessionStatus(m) {
   const s = m.serving, rank = sessionRank(m);
@@ -34,7 +40,10 @@ function modelSessionStatus(m) {
   if (rank === 0) {
     const detail = [];
     if (Number.isInteger(s.requests_remaining)) detail.push(`${s.requests_remaining} left`);
-    if (s.expires_at) detail.push("ends " + new Date(s.expires_at * 1000).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}));
+    if (warmCost(s)) detail.push(warmCost(s));
+    if (s.idle_expires_at && s.idle_expires_at < s.expires_at) {
+      detail.push("idle stop in " + Math.max(0, Math.ceil(s.idle_expires_at - Date.now()/1000)) + "s");
+    } else if (s.expires_at) detail.push("ends " + new Date(s.expires_at * 1000).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}));
     return badge("Ready", "good") + (detail.length ? `<small class="model-base">${esc(detail.join(" · "))}</small>` : "");
   }
   const phase = {queued: "Queued", staging: "Checking weights", candidate: "Starting GPU", evaluating: "Evaluating"}[s.session_phase];
@@ -72,9 +81,10 @@ async function openModelBatch(id) {
   const s = m.serving, max = modelBatchSize(m);
   if (!max || m.id !== id) throw Error("This session is busy or no longer available. Refresh Models.");
   let sent = false;
-  openForm("Run batch", m.name + " · One request per line. Uses the running GPU.", [
+  const rate = warmCost(s);
+  openForm("Run batch", m.name + " · Reuse running GPU" + (rate ? " · " + rate : ""), [
     {name:"prompts", label:"Prompts", type:"textarea", rows:6, required:true, maxLength:128000,
-      placeholder:"Enter one prompt per line", hint:"Use 2 to " + max + " prompts. Each reply has its own receipt."},
+      placeholder:"Enter one prompt per line", hint:"2 to " + max + " prompts, one per line. Each reply has its own receipt."},
     {name:"max_tokens", label:"Output tokens per reply", type:"number", min:1, max:s.max_output_tokens,
       value:Math.min(96, s.max_output_tokens), required:true, step:1, advanced:true},
   ], "Run batch", async values => {

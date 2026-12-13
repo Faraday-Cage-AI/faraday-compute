@@ -550,7 +550,8 @@ function notify(){}
  parent.progress={artifact:{kind:'causal-lm'},evaluation:{gate_passed:true,score:1,min_score:1}};
  assert.match(managedProgressHTML(parent),/Serve again/);
  const path='/v1/managed-runs/'+id+'/serve';
- const quote={run_id:id,original_startup_ms:309000,max_concurrency:3,
+ const quote={run_id:id,action:'start',idle_seconds:120,
+   original_startup_ms:309000,max_concurrency:3,
   serving_seconds:900,serving_requests:5,max_serving_usd:'1.236250',
   inference_reserve_per_request_usd:'0.01',quote_sha256:'b'.repeat(64)};
  responder=()=>new Promise(resolve=>{waiting=resolve});
@@ -567,10 +568,13 @@ function notify(){}
  assert.match($('#serving-facts').innerHTML,/Up to 3/);
  assert.ok($('#serving-cost').textContent.includes("$0.03 request hold"));
  assert.equal(writes.length,0);
- assert.equal(reads[1].path,path+'?serving_seconds=900&serving_requests=3');
+ assert.equal(reads[1].path,path+'?serving_seconds=900&serving_requests=3&idle_seconds=120&prefer_warm=true');
  responder=async()=>{throw Error('interrupted')};
- await send({serving_seconds:900,serving_requests:3});
+ await assert.rejects(send({serving_seconds:900,serving_requests:3,idle_seconds:30}),
+   /current cost/);
+ await send({serving_seconds:900,serving_requests:3,idle_seconds:120});
  const body=JSON.parse(writes[0].options.body);
+ assert.equal(body.idle_seconds,120);
  assert.equal(body.quote_sha256,'c'.repeat(64));
  assert.equal(body.serving_requests,3);
  assert.equal(writes[0].path,path);

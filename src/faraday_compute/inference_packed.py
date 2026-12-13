@@ -123,11 +123,15 @@ def dispatch_batch(service, body: PromptBatch, parent=None):
                 ids[0],
                 code=code,
             ) from None
-        return {
-            "id": ids[0],
-            "model": body.model,
-            "items": [
-                service._finish(endpoint, identifier, reply, trace, started)
-                for identifier, reply, trace in zip(ids, replies, traces, strict=True)
-            ],
-        }
+        # Publish the whole group and its budget receipts in one transaction.
+        # Do not hold a database lock during the network call or GPU generation.
+        with service.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            return {
+                "id": ids[0],
+                "model": body.model,
+                "items": [
+                    service._finish(endpoint, identifier, reply, trace, started, transaction=db)
+                    for identifier, reply, trace in zip(ids, replies, traces, strict=True)
+                ],
+            }

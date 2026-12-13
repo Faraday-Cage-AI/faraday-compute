@@ -341,6 +341,40 @@ The wait does not extend the lease. The default is zero. The reported
 `lookup_ms` includes any wait. Studio also refreshes active rows while
 the Models page is visible.
 
+### Reuse a GPU or start one within a limit
+
+Use the original training ID for every batch. To allow a cold start, set a
+combined dollar limit for the compute hold and the maximum request holds.
+
+```sh
+uv run examples/managed_lora.py batch "$TRAINING_RUN_ID" prompts.jsonl \
+  --start-within-usd 3.25 --seconds 600 --requests 192 --idle-seconds 30
+uv run examples/managed_lora.py batch "$TRAINING_RUN_ID" more.jsonl
+```
+
+The first command asks for up to 192 slots across batches. It can start
+one SageMaker session if the quote fits. The second command can only use a
+ready session. A cap covers this invocation. It does not change existing
+limits, reconcile cloud billing or extend a running GPU. A hold reserves
+allowance. Measure the actual hosting interval, including startup, evaluation,
+idle time and cleanup, when comparing costs.
+
+For the same flow over HTTP, request
+`GET /v1/managed-runs/{training_id}/serve?prefer_warm=true&serving_seconds=600&serving_requests=192&idle_seconds=30`.
+For `reuse` or `wait`, pin `serving.session_id` and check the trained model
+again before sending prompts. For `start`, review the quote and submit its
+limits, including `idle_seconds`, with a new ID. If another caller starts
+first, resolve once more. Never repeat a start or a prompt after an uncertain
+response. The CLI reports the session ID, action, new compute hold, time to
+ready and batch duration.
+
+An optional idle timer starts after the model passes evaluation. Pending
+requests prevent idle shutdown and settled requests reset the timer. Set
+it to zero to disable or use at least 10 seconds below the session lifetime.
+The absolute AWS cutoff stays in force. Studio defaults to 120 idle seconds
+on new saved-model sessions. API calls that omit the field keep the previous
+behavior.
+
 ### Run multiple prompts on one GPU
 
 On **Models**, choose **Run batch** on a ready model, enter one prompt per

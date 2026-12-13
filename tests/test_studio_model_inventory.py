@@ -121,12 +121,15 @@ a.phase="stopped";a.original_startup_ms=263991;
 b.phase="stopped";b.serving_session='d'.repeat(32);b.serving.session_phase='candidate';
 c.phase="stopped";c.serving_session='e'.repeat(32);
 Object.assign(c.serving,{available:true,state:"serving",requests_remaining:21,
+  hourly_usd:"1.515",idle_expires_at:Math.floor(Date.now()/1000)+30,
   expires_at:Math.floor(Date.now()/1000)+90});
 state.modelInventory.items=[a,b,c];
 const html=modelInventoryTable();
 assert.ok(html.indexOf("owned-c")<html.indexOf("owned-b") &&
           html.indexOf("owned-b")<html.indexOf("owned-a"));
 assert.match(html,/21 left/);assert.match(html,/Starting GPU/);
+assert.ok(html.includes('$0.025/min'));assert.match(html,/idle stop in/);
+assert.equal(sessionRank({...c,serving:{...c.serving,idle_expires_at:1}}),1);
 assert.match(html,/First startup · 264s/);
 assert.equal((html.match(/Start inference/g)||[]).length,1);
 assert.equal((html.match(/Try model/g)||[]).length,1);

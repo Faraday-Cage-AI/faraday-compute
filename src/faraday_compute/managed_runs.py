@@ -14,6 +14,7 @@ from .managed_models import (
     ManagedRunOptions,
 )
 from .managed_sagemaker_models import reviewed_rates, serving_digest
+from .managed_serving import idle_deadline
 from .managed_store import TERMINAL, ManagedStore
 from .source_data import encode, sha
 from .store import Conflict, Store
@@ -78,6 +79,9 @@ class ManagedRuns:
             run = self.controller.check(identifier, db)
             if run["phase"] != "serving" or time.time() >= run["result"]["lease_expires_at"]:
                 raise Conflict("Managed model is not serving")
+            deadline = idle_deadline(db, run)
+            if deadline is not None and time.time() >= deadline:
+                raise Conflict("The idle limit was reached")
         except (Conflict, KeyError, OSError, ValueError):
             raise InferenceError(403, "This managed model is no longer available") from None
         backend = self.controller.backend
@@ -217,6 +221,11 @@ class ManagedRuns:
                 else {}
             )
             | ({"serving_from": run["serving_from"]["run_id"]} if "serving_from" in run else {})
+            | (
+                {"idle_seconds": run["serving_from"]["idle_seconds"]}
+                if run.get("serving_from", {}).get("idle_seconds")
+                else {}
+            )
             | {
                 "progress": {
                     k: result[k]

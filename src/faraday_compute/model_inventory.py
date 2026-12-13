@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import TypeAdapter
 
 from .managed_models import Digest
-from .managed_serving import active_session
+from .managed_serving import active_session, idle_deadline
 from .source_data import encode, sha
 from .store import Conflict, now
 
@@ -45,6 +45,17 @@ class ModelInventory:
             return result
         if not result["expires_at"] or time.time() >= result["expires_at"]:
             return {**result, "state": "expired"}
+        deadline = idle_deadline(db, run)
+        if deadline is not None and time.time() >= deadline:
+            return {**result, "state": "expired"}
+        if limit := run.get("serving_from", {}).get("idle_seconds"):
+            result.update(idle_seconds=limit, idle_expires_at=deadline)
+        usage = run["result"].get("serving_usage", {})
+        price = run.get("gpu_rates", {}).get("serving", {}).get(usage.get("instance"))
+        if price:
+            result.update(instance=usage["instance"], hourly_usd=str(price))
+        if startup := run["result"].get("endpoint_startup_ms"):
+            result["startup_ms"] = startup
         controller = self.runs.controller
         if not controller or not controller.accepting():
             return {**result, "state": "controller_unavailable"}
