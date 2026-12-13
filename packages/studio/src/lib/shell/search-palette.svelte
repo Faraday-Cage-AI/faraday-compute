@@ -58,7 +58,7 @@
     function select(item: SearchResult) {
         pending = () => {
             if (item.action === "page") {
-                if (item.path) void goto(resolve(item.path));
+                if (item.route) void goto(resolve(item.route));
                 return;
             }
             const key = `${item.action}:${item.kind ? `${item.kind}:` : ""}${item.id}`;

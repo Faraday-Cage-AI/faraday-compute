@@ -35,7 +35,7 @@ describe("searchWorkspace", () => {
                 id: page.id,
                 name: page.label,
                 type: "Page",
-                path: page.path,
+                route: page.route,
             })),
         );
         expect(results.slice(pages.length)).toEqual([

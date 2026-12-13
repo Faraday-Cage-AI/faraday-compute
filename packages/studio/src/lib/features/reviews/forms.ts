@@ -32,7 +32,7 @@ export interface ContextResult {
 }
 
 async function showReviews(studio: Studio): Promise<void> {
-    if (studio.page !== "reviews") await goto(resolve("/reviews"));
+    if (studio.page !== "reviews") await goto(resolve("/(app)/reviews"));
 }
 
 const answerFields: FieldSpec[] = [

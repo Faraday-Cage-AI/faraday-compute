@@ -106,5 +106,5 @@ export async function tryOwnedModel(studio: Studio, id: string): Promise<void> {
     if (!current()) return;
     studio.inference.stream = false;
     resetInferenceConversation(studio, String(model.serving.model ?? ""));
-    await goto(resolve("/inference"));
+    await goto(resolve("/(app)/inference"));
 }

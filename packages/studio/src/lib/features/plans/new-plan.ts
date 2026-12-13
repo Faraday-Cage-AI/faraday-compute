@@ -41,9 +41,9 @@ interface ArtifactManifest {
 }
 
 const pagePaths = {
-    model: "/models",
-    evaluation: "/evals",
-    training: "/training",
+    model: "/(app)/models",
+    evaluation: "/(app)/evals",
+    training: "/(app)/training",
 } as const;
 
 const titles: Record<PlanKind, string> = {

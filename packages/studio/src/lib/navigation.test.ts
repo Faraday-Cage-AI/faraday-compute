@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { legacyPagePath, pageForRoute, pages } from "./navigation.ts";
+import { legacyPageRoute, pageForRoute, pages } from "./navigation.ts";
 
 describe("Studio pages", () => {
     it("keep the original sidebar order", () => {
@@ -24,18 +24,24 @@ describe("Studio pages", () => {
         expect(pageForRoute("/nope")).toBeUndefined();
         expect(pageForRoute(null)).toBeUndefined();
     });
+
+    it("ignore route groups in route ids", () => {
+        expect(pageForRoute("/(app)")?.label).toBe("Overview");
+        expect(pageForRoute("/(app)/training")?.label).toBe("Training");
+        expect(pageForRoute("/chat")).toBeUndefined();
+    });
 });
 
 describe("old #page links", () => {
     it("open the matching page", () => {
         for (const page of pages)
-            expect(legacyPagePath(`#${page.id}`)).toBe(page.path);
-        expect(legacyPagePath("#traces")).toBe("/traces");
+            expect(legacyPageRoute(`#${page.id}`)).toBe(page.route);
+        expect(legacyPageRoute("#traces")).toBe("/(app)/traces");
     });
 
     it("open Overview for unknown names and are ignored without a name", () => {
-        expect(legacyPagePath("#unknown")).toBe("/");
-        expect(legacyPagePath("#")).toBeNull();
-        expect(legacyPagePath("")).toBeNull();
+        expect(legacyPageRoute("#unknown")).toBe("/(app)");
+        expect(legacyPageRoute("#")).toBeNull();
+        expect(legacyPageRoute("")).toBeNull();
     });
 });

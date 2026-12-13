@@ -70,6 +70,7 @@ function browserEnvironment(): StudioEnvironment {
         fetch: defaultFetch,
         reload: () => location.reload(),
         assign: (url) => location.assign(url),
+        replace: (url) => location.replace(url),
         online: () =>
             typeof navigator === "undefined" || navigator.onLine !== false,
         save: saveFile,

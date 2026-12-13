@@ -1,7 +1,6 @@
-import type { TrainingMethod } from "#lib/features/training/methods.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import { managedRunDetail } from "./managed.ts";
-import type { LearningDraft, ManagedRun } from "./types.ts";
+import type { ManagedRun } from "./types.ts";
 
 /**
  * Opens a managed run or inference session. Without the run's name the title and label
@@ -47,36 +46,8 @@ export function openTrainingRecord(
     });
 }
 
-export interface ManagedRunFormOptions {
-    /** Starts the run from this reviewed draft, which fixes its data, model and method. */
-    draft?: LearningDraft | null;
-}
-
-/* eslint-disable @typescript-eslint/no-unused-vars -- placeholders until the Training page */
-
-/** Opens the training run form. Returns false when nothing opened. */
-export function openManagedRunForm(
-    studio: Studio,
-    options?: ManagedRunFormOptions,
-): boolean {
-    throw new Error("The training run form lands with the Training page.");
-}
-
-export interface LearningDraftFormOptions {
-    /** The method to start with. Defaults to "sft". */
-    method?: TrainingMethod;
-    /** The prepared dataset or environment to fill in. */
-    datasetId?: string;
-    /** Edits this draft, saving a new revision of it. */
-    previous?: LearningDraft | null;
-}
-
-/** Opens the form that saves a new learning draft or a draft's new revision. */
-export function openNewLearningDraft(
-    studio: Studio,
-    options?: LearningDraftFormOptions,
-): boolean {
-    throw new Error("The learning draft form lands with the Training page.");
-}
-
-/* eslint-enable @typescript-eslint/no-unused-vars */
+export {
+    openNewLearningDraft,
+    type LearningDraftFormOptions,
+} from "./draft-form.ts";
+export { openManagedRunForm, type ManagedRunFormOptions } from "./run-form.ts";

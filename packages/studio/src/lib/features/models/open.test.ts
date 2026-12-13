@@ -21,7 +21,9 @@ import {
 import { trainedModel } from "./testing/fixtures.ts";
 
 vi.mock("$app/navigation", () => ({ goto: vi.fn(async () => {}) }));
-vi.mock("$app/paths", () => ({ resolve: (path: string) => `/studio${path}` }));
+vi.mock("$app/paths", () => ({
+    resolve: (route: string) => `/studio${route.replace(/\/\([^/]+\)/g, "")}`,
+}));
 
 beforeEach(() => {
     vi.mocked(goto).mockClear();

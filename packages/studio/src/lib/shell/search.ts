@@ -1,4 +1,4 @@
-import { pages, type PagePath } from "#lib/navigation.ts";
+import { pages, type PageRoute } from "#lib/navigation.ts";
 
 /** What a search result opens. */
 export type SearchAction =
@@ -13,7 +13,7 @@ export interface SearchResult {
     /** The artifact kind, for artifacts. */
     kind?: string;
     /** The page path, for pages. */
-    path?: PagePath;
+    route?: PageRoute;
 }
 
 /** The loaded records the palette searches. Records come from the API, so fields may be missing. */
@@ -63,7 +63,7 @@ export function searchWorkspace(
         id: page.id,
         name: page.label,
         type: "Page",
-        path: page.path,
+        route: page.route,
     }));
     for (const value of source.plans) {
         const plan = record(value);

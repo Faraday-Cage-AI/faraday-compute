@@ -18,6 +18,8 @@ export interface StudioEnvironment {
     fetch: FetchFunction;
     reload(): void;
     assign(url: string): void;
+    /** Opens `url` in place of the current page, leaving no history entry. */
+    replace(url: string): void;
     online(): boolean;
     /** Offers `blob` to the person as a download named `filename`. */
     save(blob: Blob, filename: string): void;

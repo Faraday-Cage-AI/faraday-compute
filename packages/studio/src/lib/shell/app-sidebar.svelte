@@ -80,7 +80,7 @@
                         {#snippet child({ props })}
                             <a
                                 {...props}
-                                href={resolve(item.path)}
+                                href={resolve(item.route)}
                                 aria-label={item.label}
                                 aria-current={item.id === current?.id
                                     ? "page"
@@ -110,7 +110,7 @@
         class="flex-row items-center gap-1 pt-3 group-data-[collapsible=icon]:flex-col"
     >
         <a
-            href={resolve("/")}
+            href={resolve("/(app)")}
             aria-label="Faraday Compute"
             class="flex min-w-0 flex-1 items-center gap-2 rounded-md p-1 text-[17px] font-semibold tracking-tight outline-hidden group-data-[collapsible=icon]:flex-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
         >

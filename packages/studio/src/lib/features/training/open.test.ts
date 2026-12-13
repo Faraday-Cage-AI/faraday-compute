@@ -3,8 +3,6 @@ import { createHarness } from "#lib/test/studio-harness.ts";
 import {
     openLearningDraft,
     openManagedRun,
-    openManagedRunForm,
-    openNewLearningDraft,
     openTrainingRecord,
 } from "./open.ts";
 import { managedRun, runId } from "./testing/fixtures.ts";
@@ -79,16 +77,5 @@ describe("training openers", () => {
             title: "Recorded cloud run",
             label: "Recorded cloud run",
         });
-    });
-
-    it("leaves the run and draft forms to the Training page", () => {
-        const { studio } = createHarness();
-        expect(() => openManagedRunForm(studio)).toThrow(
-            "The training run form lands with the Training page.",
-        );
-        expect(() => openNewLearningDraft(studio, { method: "dpo" })).toThrow(
-            "The learning draft form lands with the Training page.",
-        );
-        expect(studio.form).toBeNull();
     });
 });

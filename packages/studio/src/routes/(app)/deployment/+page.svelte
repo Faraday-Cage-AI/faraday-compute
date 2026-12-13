@@ -155,7 +155,7 @@
                     production traffic.
                 </p>
                 <a
-                    href={resolve("/developer")}
+                    href={resolve("/(app)/developer")}
                     class={buttonVariants({ variant: "link", size: "sm" })}
                 >
                     Setup commands

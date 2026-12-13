@@ -6,7 +6,7 @@ import { studioContext } from "#lib/state/context.ts";
 import { gotoCalls } from "#lib/test/app-navigation.ts";
 import { setRoute } from "#lib/test/app-state.ts";
 import type { Harness } from "#lib/test/studio-harness.ts";
-import Layout from "../../../routes/+layout.svelte";
+import Layout from "../../../routes/(app)/+layout.svelte";
 
 export const pageContent = createRawSnippet(() => ({
     render: () => "<p>Page content</p>",

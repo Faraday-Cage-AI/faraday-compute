@@ -110,6 +110,7 @@ export function createHarness() {
         route: (async (path) => normal(path)) as Route,
         reloads: 0,
         assigned: [] as string[],
+        replaced: [] as string[],
         /** Files the Studio offered for download, in order. */
         downloads: [] as { blob: Blob; filename: string }[],
         online: true,
@@ -147,6 +148,9 @@ export function createHarness() {
         },
         assign: (url) => {
             harness.assigned.push(url);
+        },
+        replace: (url) => {
+            harness.replaced.push(url);
         },
         online: () => harness.online,
         save: (blob, filename) => {

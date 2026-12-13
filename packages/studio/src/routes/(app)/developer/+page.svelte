@@ -22,7 +22,7 @@
 </script>
 
 {#snippet actions()}
-    <Button variant="outline" href={resolve("/inference")}>
+    <Button variant="outline" href={resolve("/(app)/inference")}>
         Try inference
     </Button>
     <Button variant="outline" onclick={() => newTraceCredential(studio)}>
