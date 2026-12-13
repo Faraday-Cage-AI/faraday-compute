@@ -16,12 +16,15 @@ export function traceSearchText(record: TraceRecord): string {
     return `${text(body.workflow)} ${text(body.operation)} ${record.project} ${text(body.source_kind)} ${text(body.source_ref)} ${text(context?.trace_id)} ${record.status} ${comparison ? `comparison evaluation ${text(comparison.split)}` : ""}`;
 }
 
+/** Only review ordinary pending captures. Test comparisons must stay separate. */
+export function needsReview(record: TraceRecord) {
+    return record.status === "pending" && !record.comparison;
+}
+
 /** Counts for the inbox summary. Comparison captures are not reviewable examples. */
 export function traceCounts(items: readonly TraceRecord[]) {
     return {
-        review: items.filter(
-            (record) => record.status === "pending" && !record.comparison,
-        ).length,
+        review: items.filter(needsReview).length,
         approved: items.filter(
             (record) => record.status === "approved" && !record.comparison,
         ).length,

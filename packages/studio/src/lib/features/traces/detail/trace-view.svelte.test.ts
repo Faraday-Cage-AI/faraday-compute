@@ -80,7 +80,7 @@ async function show(record: TraceDetail = trace()) {
     });
     render(FormHost, { context });
     await expect
-        .element(page.getByText("Project", { exact: true }))
+        .element(page.getByText("Capture details", { exact: true }))
         .toBeVisible();
     return h;
 }
@@ -117,6 +117,10 @@ it("shows the trace and its content as text and retitles the detail", async () =
         )
         .toBeVisible();
     expect(document.querySelector("img, b")).toBeNull();
+    await expect
+        .element(page.getByText("Project", { exact: true }))
+        .not.toBeVisible();
+    await page.getByText("Capture details", { exact: true }).click();
     await expect
         .element(page.getByText("shipment-review", { exact: true }))
         .toBeVisible();
@@ -250,11 +254,16 @@ it("a metadata-only trace has no content to review", async () => {
     await expect
         .element(page.getByText(/Only metadata was recorded/))
         .toBeVisible();
+    await expect.element(page.getByText(/Activity log/)).toBeVisible();
     await expect
-        .element(
-            page.getByText(/captured without permission for later outcomes/),
-        )
+        .element(page.getByRole("button", { name: "Try an example" }))
         .toBeVisible();
+    await expect
+        .element(page.getByRole("button", { name: "Write reviewed answer" }))
+        .not.toBeInTheDocument();
+    await expect
+        .element(page.getByText(/Later outcomes/))
+        .not.toBeInTheDocument();
     await expect
         .element(page.getByRole("button", { name: "Add outcome" }))
         .not.toBeInTheDocument();
@@ -455,7 +464,7 @@ it("a late trace read after the detail closed is dropped", async () => {
 
     expect(h.studio.selected).toBeNull();
     await expect
-        .element(page.getByText("Project", { exact: true }))
+        .element(page.getByText("Capture details", { exact: true }))
         .not.toBeInTheDocument();
 });
 

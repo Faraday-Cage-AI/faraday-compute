@@ -53,7 +53,11 @@
 {/snippet}
 
 <div class="flex flex-col gap-4">
-    <PageHeading title="Trace inbox" {actions} />
+    <PageHeading
+        title="Trace inbox"
+        description="Open a pending request, check the answer against the tool results and write the correction."
+        {actions}
+    />
     <LivePanel />
 
     {#if retentionAttention.includes(studio.traceRetention?.state ?? "")}
@@ -79,13 +83,13 @@
         <StatCard
             label="Needs review"
             value={counts.review}
-            note="Captured, not approved"
+            note="Open a row marked Review trace"
             icon={InboxIcon}
         />
         <StatCard
             label="Approved"
             value={counts.approved}
-            note="Reviewed answers"
+            note="Ready for export checks"
             icon={ClipboardCheckIcon}
         />
         <StatCard

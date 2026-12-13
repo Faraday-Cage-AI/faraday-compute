@@ -8,6 +8,7 @@
     import { openManagedRun } from "#lib/features/training/open.ts";
     import type { ManagedSubmission } from "#lib/features/training/types.ts";
     import type { WorkflowEnvironment } from "./types.ts";
+    import { workflowChoice } from "./workflow-choice.ts";
 
     interface Quote {
         request: ManagedSubmission & {
@@ -47,6 +48,11 @@
     let busy = $state(false);
     let issue = $state("");
     const choice = $derived(choices[selected]);
+    const comparison = $derived(
+        blocked || studio.managed?.error
+            ? undefined
+            : workflowChoice(environment, studio.managed?.items ?? []),
+    );
     const disabled = $derived(
         blocked || busy || !!studio.managed?.pending || !studio.connected,
     );
@@ -114,6 +120,59 @@
 </script>
 
 {#if catalog?.available && choices.length && environment.policy.project === catalog.project && (!catalog.synthetic_only || environment.evidence_kind === "synthetic")}
+    {#if comparison && !quote}
+        <section
+            aria-label="Compare saved runs"
+            class="flex flex-col gap-3 rounded-xl border bg-card p-4 text-sm"
+        >
+            <div>
+                <h3 class="font-medium">
+                    {comparison.pick
+                        ? "Use " + comparison.pick.name
+                        : "Saved results"}
+                </h3>
+                <p class="text-muted-foreground">{comparison.reason}</p>
+            </div>
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {#each comparison.rows as row (row.run.id)}
+                    <button
+                        type="button"
+                        class="rounded-lg border p-3 text-left hover:bg-muted focus-visible:ring-2"
+                        onclick={() => openManagedRun(studio, row.run)}
+                    >
+                        <span
+                            class="flex items-center justify-between gap-2 font-medium"
+                        >
+                            {row.name}
+                            <span class="tabular-nums">
+                                {row.passed}/{row.total}
+                            </span>
+                        </span>
+                        <span
+                            class="block text-xs text-muted-foreground tabular-nums"
+                        >
+                            {row.cost === null
+                                ? "Cost unavailable"
+                                : managedMoney(row.cost) +
+                                  " / pass"}{row.p95 === null
+                                ? ""
+                                : " · p95 " + row.p95 + " ms"}
+                        </span>
+                        <span
+                            class="mt-2 block text-xs font-medium text-primary"
+                        >
+                            View run →
+                        </span>
+                    </button>
+                {/each}
+            </div>
+            <p class="text-xs text-muted-foreground">
+                Latest matching Harbor results. Cost divides estimated training
+                GPU spend by passed tests. Hosting is separate. p95 measures
+                each model call.
+            </p>
+        </section>
+    {/if}
     <section
         aria-label="Harbor training"
         class="flex flex-col gap-3 rounded-xl border bg-card p-4 text-sm"
