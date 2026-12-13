@@ -1,6 +1,7 @@
 """Run with uv run examples/managed_lora.py --help. Use a trusted operator shell."""
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -182,8 +183,10 @@ def warm_batch(
     """Reuse a ready session. Only an explicit cap can authorize one cold start."""
     if not prompts or any(not isinstance(x, str) or not x.strip() for x in prompts):
         raise ValueError("Provide at least one nonempty text prompt")
-    if parallel not in range(1, 5) or not 1 <= max_tokens <= 4096:
+    if type(parallel) is not int or parallel not in range(1, 9) or not 1 <= max_tokens <= 4096:
         raise ValueError("Invalid parallelism or output limit")
+    if separate and parallel > 4:
+        raise SessionError("Use at most four individual chat requests at once.")
     start = time.perf_counter()
     if type(wait_seconds) is not int or not 0 <= wait_seconds <= 3600:
         raise SessionError("Choose a wait from 0 to 3600 seconds.")
@@ -255,6 +258,8 @@ def warm_batch(
             if any("error" in row for row in rows):
                 break
     else:
+        # Increasing packed width must never fan out more independent chat requests.
+        width = min(width, 4)
         with ThreadPoolExecutor(max_workers=width) as pool:
             results = list(pool.map(ask, prompts))
     return {
@@ -270,7 +275,131 @@ def warm_batch(
     }
 
 
+def benchmark(client, args):
+    """Compare two explicit widths against the same answers on one existing GPU."""
+    from faraday_compute.evaluator import (
+        MAX_DATASET_BYTES,
+        completed_answer,
+        load_cases,
+        score_answer,
+    )
+
+    a, b = args.baseline, args.candidate
+    if not 2 <= a < b <= 8 or not 1 <= args.max_tokens <= 4096:
+        raise SessionError("Choose increasing batch sizes from 2 to 8 and a valid token limit.")
+    if args.cases.stat().st_size > MAX_DATASET_BYTES:
+        raise SessionError("Use an evaluation file up to 64 MiB.")
+    with args.cases.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    # Refuse a partial sample. The maximum session allowance is 9,999 prompts.
+    try:
+        rows = load_cases(args.cases, digest, 5000, args.metric)
+    except ValueError:
+        raise SessionError(
+            "Check the evaluation JSONL. Use unique ids, inputs and expected answers."
+        ) from None
+    count = len(rows)
+    if count >= 5000 or count % a or count % b:
+        raise SessionError("Use fewer than 5000 cases in complete groups for both batch sizes.")
+    identity = dict(
+        training_run=args.run.hex,
+        cases_sha256=digest,
+        metric=args.metric,
+        max_tokens=args.max_tokens,
+    )
+    case_ids = {row["id"] for row in rows}
+    reference = set()
+    if args.reference:
+        previous = json.loads(args.reference.read_bytes())
+        if (
+            any(previous.get(k) != v for k, v in identity.items())
+            or previous.get("complete") is not True
+            or set(previous["candidate"]["cases"]) != case_ids
+            or any(type(x["passed"]) is not bool for x in previous["candidate"]["cases"].values())
+        ):
+            raise SessionError("Use a complete reference for the same model, cases and settings.")
+        reference = {k for k, v in previous["candidate"]["cases"].items() if v["passed"]}
+    session = ready_session(client, args.run, 0)
+    sid = session["session_id"]
+    model = "managed-" + UUID(sid).hex
+    hold = money(session["request_hold_usd"])
+    if 2 * count * hold > money(args.max_hold_usd):
+        raise SessionError("Both passes exceed the request hold cap. No prompts sent.")
+
+    def fits(current, needed):
+        return (
+            current["model"] == model
+            and money(current["request_hold_usd"]) == hold
+            and min(current["max_concurrency"], current.get("max_batch_size", 0)) >= b
+            and args.max_tokens <= current["max_output_tokens"]
+            and min(current["requests_remaining"], current["budget_requests_remaining"]) >= needed
+        )
+
+    if not fits(session, 2 * count):
+        raise SessionError("The ready session cannot fit this comparison. No prompts sent.")
+    rate = money(session["hourly_usd"]) if session.get("hourly_usd") else None
+    result = dict(
+        **identity,
+        session=sid,
+        instance=session.get("instance"),
+        complete=False,
+        request_hold_limit_usd=str(2 * count * hold),
+        unsent=2 * count,
+    )
+    passed = {}
+    for name, width in (("baseline", a), ("candidate", b)):
+        if name == "candidate":
+            try:
+                current = ready_session(client, args.run, 0, pinned=sid)
+                if not fits(current, count):
+                    raise SessionError("Session limits changed")
+            except (httpx.HTTPError, ValueError, TypeError, KeyError):
+                return {**result, "error": "Session or limits changed. Candidate not sent."}
+        cases = {}
+        result[name] = dict(width=width, cases=cases)
+        started = time.perf_counter()
+        for offset in range(0, count, width):
+            group = rows[offset : offset + width]
+            replies = packed_group(client, model, [r["input"] for r in group], args.max_tokens)
+            result["unsent"] -= width
+            for row, reply in zip(group, replies, strict=True):
+                case = cases[row["id"]] = {"receipt": reply["id"]}
+                if "error" in reply:
+                    case["uncertain"] = True
+                    continue
+                try:
+                    answer = completed_answer(reply["response"])
+                    case["passed"] = score_answer(answer, row["expected"], args.metric)
+                except ValueError:
+                    case["passed"] = False
+            if any("error" in r for r in replies):
+                return {**result, "error": "Uncertain batch. Check receipts before retrying."}
+        seconds = time.perf_counter() - started
+        passed[name] = {k for k, v in cases.items() if v["passed"]}
+        correct = len(passed[name])
+        estimate = float(rate) * seconds / 3600 if rate else None
+        result[name].update(
+            correct=correct,
+            seconds=seconds,
+            prompts_per_second=count / seconds,
+            active_compute_usd=estimate,
+            active_usd_per_correct=estimate / correct if estimate and correct else None,
+        )
+    regressions = sorted(passed["baseline"] - passed["candidate"])
+    lost = sorted(reference - passed["candidate"])
+    return {
+        **result,
+        "complete": True,
+        "regressions": regressions,
+        "lost_from_reference": lost,
+        "improvements": sorted(passed["candidate"] - passed["baseline"]),
+        "no_new_errors": not regressions and not lost,
+    }
+
+
 def execute(client, args):
+    if args.action == "benchmark":
+        return benchmark(client, args)
     if args.action == "batch":
         prompts = [json.loads(row) for row in args.prompts.read_text().splitlines() if row.strip()]
         return warm_batch(
@@ -336,7 +465,13 @@ def main():
     )
     batch.add_argument("run", type=UUID, help="Original training run ID")
     batch.add_argument("prompts", type=Path)
-    batch.add_argument("--parallel", type=int, choices=range(1, 5), default=4)
+    batch.add_argument(
+        "--parallel",
+        type=int,
+        choices=range(1, 9),
+        default=4,
+        help="Max prompts per group (default 4, up to 8 packed or 4 separate)",
+    )
     batch.add_argument(
         "--separate", action="store_true", help="Use individual chat calls instead of one GPU batch"
     )
@@ -365,6 +500,15 @@ def main():
         default=None,
         help="Wait up to 3600 seconds (default 600 with a start cap, otherwise 0)",
     )
+    bench = actions.add_parser("benchmark", help="Check two batch sizes on one ready model")
+    bench.add_argument("run", type=UUID, help="Original training run ID")
+    bench.add_argument("cases", type=Path, help="Evaluation JSONL with id, input and expected")
+    bench.add_argument("--max-hold-usd", required=True, help="Combined request hold cap in USD")
+    bench.add_argument("--baseline", type=int, default=4)
+    bench.add_argument("--candidate", type=int, default=8)
+    bench.add_argument("--max-tokens", type=int, default=96)
+    bench.add_argument("--metric", choices=["exact_match", "json_match"], default="json_match")
+    bench.add_argument("--reference", type=Path, help="Also check against a previous candidate")
     preview = actions.add_parser("preview", help="Check a dataset and save a new plan for review")
     preview.add_argument("plan", type=Path)
     preview.add_argument("dataset", help="Prepared dataset ID")
@@ -394,6 +538,10 @@ def main():
         with connection() as client:
             result = execute(client, args)
             print(json.dumps(result, indent=2))
+            if args.action == "benchmark" and (
+                not result.get("no_new_errors") or not result["candidate"]["correct"]
+            ):
+                raise SystemExit(1)
             if args.action == "batch" and any("error" in x for x in result["items"]):
                 raise SystemExit(1)
     except SessionError as exc:
