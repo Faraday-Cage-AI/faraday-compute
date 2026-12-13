@@ -226,7 +226,10 @@ describe("watchModelSessions", () => {
             });
         };
         await tick(h);
-        expect(modelSessionAction(s.items[1], null)).toEqual({ kind: "try" });
+        expect(modelSessionAction(s.items[1], null)).toEqual({
+            kind: "try",
+            batch: 0,
+        });
         expect(modelSessionStatus(s.items[1], null).detail).toBe("3 left");
         expect(s.next_cursor).toBe(17);
         expect(s.items).toHaveLength(2);

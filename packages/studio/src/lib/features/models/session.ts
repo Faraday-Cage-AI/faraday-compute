@@ -85,13 +85,35 @@ export function modelSessionStatus(
     return { label, tone: "", detail };
 }
 
+/** The most prompts Studio sends in one batch, whatever the session allows. */
+export const modelBatchLimit = 8;
+
 /**
- * The quick action of a model row: "Try model" while ready, "View session" while a
- * session starts, "Start inference" when the saved weights can be served (after a
- * reviewed quote), otherwise "View model".
+ * How many prompts one batch may send to the model's session now: up to
+ * `modelBatchLimit` while it is ready, idle, takes at least two and serves its own
+ * managed model name, otherwise 0.
+ */
+export function modelBatchSize(model: TrainedModel, now = Date.now()): number {
+    const s = model.serving;
+    const size = s.max_batch_size;
+    return modelSessionRank(model, now) === 0 &&
+        typeof size === "number" &&
+        Number.isInteger(size) &&
+        size >= 2 &&
+        s.in_flight === 0 &&
+        s.session_id &&
+        s.model === `managed-${s.session_id}`
+        ? Math.min(size, modelBatchLimit)
+        : 0;
+}
+
+/**
+ * The quick action of a model row: "Try model" while ready, with "Run batch" when
+ * `batch` is above 0, "View session" while a session starts, "Start inference" when the
+ * saved weights can be served (after a reviewed quote), otherwise "View model".
  */
 export type ModelSessionAction =
-    | { kind: "try" }
+    | { kind: "try"; batch: number }
     | { kind: "session"; session: string }
     | { kind: "start" }
     | { kind: "view" };
@@ -101,7 +123,8 @@ export function modelSessionAction(
     catalog: ManagedCatalog | null,
     now = Date.now(),
 ): ModelSessionAction {
-    if (modelSessionRank(model, now) === 0) return { kind: "try" };
+    if (modelSessionRank(model, now) === 0)
+        return { kind: "try", batch: modelBatchSize(model, now) };
     const session = model.serving_session || model.serving.session_id;
     if (model.access.allowed && session) return { kind: "session", session };
     if (canServeTrainedModel(model, catalog)) return { kind: "start" };

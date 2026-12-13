@@ -14,6 +14,7 @@ import {
     sagemakerCatalog,
     writesOf,
 } from "#lib/features/training/testing/fixtures.ts";
+import DetailHost from "#lib/shell/detail-host.svelte";
 import { studioContext } from "#lib/state/context.ts";
 import { gotoCalls } from "#lib/test/app-navigation.ts";
 import {
@@ -48,9 +49,11 @@ interface Options {
     items?: TrainedModel[];
     route?: (url: string, options: RequestInit) => Answer;
     setup?: (h: Harness) => void;
+    /** Also renders the detail view host. */
+    details?: boolean;
 }
 
-async function show({ items = [], route, setup }: Options = {}) {
+async function show({ items = [], route, setup, details }: Options = {}) {
     const h = connectHarness(createHarness());
     h.studio.page = "models";
     h.studio.schemas = schemas();
@@ -65,6 +68,7 @@ async function show({ items = [], route, setup }: Options = {}) {
     const context = studioContext(h.studio);
     render(ModelsPage, { context });
     render(FormHost, { context });
+    if (details) render(DetailHost, { context });
     await expect
         .element(page.getByRole("heading", { name: "Trained models" }))
         .toBeVisible();
@@ -526,4 +530,184 @@ it("lists serving plans under Advanced serving plans and opens the plan form", a
         .element(page.getByRole("dialog", { name: "New serving plan" }))
         .toBeVisible();
     expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+function batchModel(id = "a") {
+    const m = trainedModel(id);
+    const session = "f".repeat(31) + id;
+    Object.assign(m.serving, {
+        available: true,
+        state: "serving",
+        session_id: session,
+        model: `managed-${session}`,
+        max_batch_size: 4,
+        in_flight: 0,
+        requests_remaining: 8,
+        max_output_tokens: 96,
+        request_hold_usd: "0.010000",
+    });
+    return m;
+}
+
+interface BatchBody {
+    model: string;
+    max_tokens: number;
+    items: { prompt: string; id: string }[];
+}
+
+const batchBodies = (h: Harness): BatchBody[] =>
+    h.calls
+        .filter((c) => c.path === "/v1/inference/batches")
+        .map((c) => JSON.parse(String(c.options.body)) as BatchBody);
+
+it("test_batch_form_limits_and_receipts_are_bound_to_one_session", async () => {
+    const m = batchModel();
+    const busy = batchModel("b");
+    busy.serving.in_flight = 1;
+    const h = await show({
+        items: [m, busy],
+        details: true,
+        route: (url, options) => {
+            if (url === `/v1/trained-models/${m.id}`) return response(200, m);
+            if (url !== "/v1/inference/batches") return undefined;
+            const body = JSON.parse(String(options.body)) as BatchBody;
+            return response(200, {
+                model: body.model,
+                items: body.items.map((item, index) => ({
+                    id: item.id,
+                    model: body.model,
+                    choices: [
+                        {
+                            message: { content: index ? "<private>" : "first" },
+                            finish_reason: index ? "length" : "stop",
+                        },
+                    ],
+                })),
+            });
+        },
+    });
+
+    await expect
+        .element(page.getByRole("button", { name: "Run batch owned-a" }))
+        .toBeVisible();
+    expect(rowButtons(/^Run batch/)).toBe(1);
+    expect(rowButtons(/^Try model/)).toBe(2);
+
+    await page.getByRole("button", { name: "Run batch owned-a" }).click();
+    const dialog = page.getByRole("dialog", { name: "Run batch" });
+    await expect
+        .element(
+            dialog.getByText(
+                "owned-a · One request per line. Uses the running GPU.",
+            ),
+        )
+        .toBeVisible();
+    await expect
+        .element(
+            dialog.getByText(
+                "Use 2 to 4 prompts. Each reply has its own receipt.",
+            ),
+        )
+        .toBeVisible();
+    const submit = dialog.getByRole("button", { name: /^Run (batch|\d)/ });
+    await expect.element(submit).toHaveTextContent("Run batch");
+    await expect.element(submit).toBeDisabled();
+    const prompts = dialog.getByRole("textbox", { name: "Prompts" });
+    await expect.element(prompts).toHaveAttribute("maxlength", "128000");
+    await prompts.fill("one");
+    await expect.element(submit).toBeDisabled();
+    await prompts.fill("a\nb\nc\nd\ne");
+    await expect.element(submit).toBeDisabled();
+    await prompts.fill("one\n\n two \n");
+    await expect
+        .element(submit)
+        .toHaveTextContent("Run 2 prompts · $0.02 hold");
+    await expect.element(submit).toBeEnabled();
+    const listReads = () =>
+        h.calls.filter((c) => c.path.startsWith("/v1/trained-models?")).length;
+    const before = listReads();
+
+    await submit.click();
+    const results = page.getByRole("dialog", { name: "Batch results" });
+    await expect.element(results).toBeVisible();
+    await expect
+        .element(results.getByText("owned-a · 2 replies"))
+        .toBeVisible();
+    await expect
+        .element(results.getByText("Reply 1", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(results.getByText("Reply 2 · Output limit reached"))
+        .toBeVisible();
+    await expect
+        .element(results.getByText("<private>", { exact: true }))
+        .toBeVisible();
+    expect(document.querySelector("private")).toBeNull();
+    const bodies = batchBodies(h);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toMatchObject({
+        model: m.serving.model,
+        max_tokens: 96,
+        items: [{ prompt: "one" }, { prompt: " two " }],
+    });
+    const [first, second] = bodies[0].items;
+    expect(first.id).not.toBe(second.id);
+    await expect
+        .element(results.getByText(second.id, { exact: true }))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(1);
+    expect(h.studio.form).toBeNull();
+    await expect.poll(listReads).toBeGreaterThan(before);
+});
+
+it("shows the receipt ids once when a batch cannot be confirmed, and sends nothing for a changed session", async () => {
+    const m = batchModel();
+    let current: TrainedModel = m;
+    const h = await show({
+        items: [m],
+        details: true,
+        route: (url) => {
+            if (url === `/v1/trained-models/${m.id}`)
+                return response(200, current);
+            if (url === "/v1/inference/batches")
+                return response(503, { detail: "Workspace is restarting." });
+            return undefined;
+        },
+    });
+
+    await page.getByRole("button", { name: "Run batch owned-a" }).click();
+    const dialog = page.getByRole("dialog", { name: "Run batch" });
+    const submit = dialog.getByRole("button", { name: /^Run (batch|\d)/ });
+    await dialog.getByRole("textbox", { name: "Prompts" }).fill("one\ntwo");
+    current = {
+        ...m,
+        serving: { ...m.serving, in_flight: 1, max_batch_size: 0 },
+    };
+    await submit.click();
+    await expect
+        .element(dialog.getByText("Session changed or busy. No prompts sent."))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+
+    current = m;
+    await submit.click();
+    const receipts = page.getByRole("dialog", {
+        name: "Check batch receipts",
+    });
+    await expect
+        .element(
+            receipts.getByText(
+                "Results could not be confirmed. Check Inference before submitting again.",
+            ),
+        )
+        .toBeVisible();
+    const bodies = batchBodies(h);
+    expect(bodies).toHaveLength(1);
+    for (const item of bodies[0].items)
+        await expect
+            .element(receipts.getByText(item.id, { exact: true }))
+            .toBeVisible();
+    expect(document.body.textContent).not.toContain("Workspace is restarting.");
+    expect(h.studio.form).toBeNull();
+    expect(writesOf(h.calls)).toHaveLength(1);
 });

@@ -1,0 +1,101 @@
+import { expect, it } from "vitest";
+import {
+    batchDetailParams,
+    batchPrompts,
+    batchReplies,
+    batchSubmitLabel,
+    batchView,
+} from "./batch.ts";
+import { modelBatchSize, modelSessionAction } from "./session.ts";
+import { trainedModel } from "./testing/fixtures.ts";
+
+const session = "b".repeat(32);
+
+function batchModel() {
+    const m = trainedModel();
+    Object.assign(m.serving, {
+        available: true,
+        state: "serving",
+        session_id: session,
+        model: `managed-${session}`,
+        max_batch_size: 4,
+        in_flight: 0,
+        requests_remaining: 8,
+        max_output_tokens: 96,
+        request_hold_usd: "0.010000",
+    });
+    return m;
+}
+
+it("test_batch_form_limits_and_receipts_are_bound_to_one_session", () => {
+    const m = batchModel();
+    const model = `managed-${session}`;
+    expect(modelSessionAction(m, null)).toEqual({ kind: "try", batch: 4 });
+    expect(batchPrompts("  a  \r\n\nb\n")).toEqual(["  a  ", "b"]);
+
+    const items = [{ id: "one" }, { id: "two" }];
+    const result = {
+        model,
+        items: items.map(({ id }) => ({
+            id,
+            model,
+            choices: [
+                { message: { content: "<private>" }, finish_reason: "length" },
+            ],
+        })),
+    };
+    const view = batchReplies(result, model, items);
+    expect(view.replies).toEqual([
+        {
+            id: "one",
+            label: "Reply 1 · Output limit reached",
+            text: "<private>",
+        },
+        {
+            id: "two",
+            label: "Reply 2 · Output limit reached",
+            text: "<private>",
+        },
+    ]);
+    expect(batchView(batchDetailParams(view))).toEqual(view);
+    expect(() => batchReplies(result, model, [...items].reverse())).toThrow(
+        /Unmatched/,
+    );
+    expect(() =>
+        batchReplies({ ...result, model: "managed-other" }, model, items),
+    ).toThrow(/Incomplete/);
+    expect(() =>
+        batchReplies({ ...result, items: result.items.slice(1) }, model, items),
+    ).toThrow(/Incomplete/);
+    const textless = structuredClone(result);
+    textless.items[1].choices = [];
+    expect(() => batchReplies(textless, model, items)).toThrow(/Unmatched/);
+
+    expect(batchSubmitLabel(3, 4, "0.010000", false)).toBe(
+        "Run 3 prompts · $0.03 hold",
+    );
+    expect(batchSubmitLabel(1, 4, "0.010000", false)).toBe("Run batch");
+    expect(batchSubmitLabel(5, 4, "0.010000", false)).toBe("Run batch");
+    expect(batchSubmitLabel(2, 4, "0.010000", true)).toBe("Run batch");
+    const ids = { kind: "receipts" as const, ids: ["one", "two"] };
+    expect(batchView(batchDetailParams(ids))).toEqual(ids);
+    expect(batchView({ kind: "results", replies: "[{}]" })).toEqual({
+        kind: "receipts",
+        ids: [],
+    });
+
+    m.serving.max_batch_size = 20;
+    expect(modelBatchSize(m)).toBe(8);
+    m.serving.in_flight = 1;
+    expect(modelSessionAction(m, null)).toEqual({ kind: "try", batch: 0 });
+    m.serving.in_flight = 0;
+    m.serving.max_batch_size = 1;
+    expect(modelBatchSize(m)).toBe(0);
+    m.serving.max_batch_size = 4;
+    m.serving.model = "managed-" + "c".repeat(32);
+    expect(modelBatchSize(m)).toBe(0);
+    m.serving.model = model;
+    m.access.allowed = false;
+    expect(modelSessionAction(m, null).kind).not.toBe("try");
+    expect(modelBatchSize(m)).toBe(0);
+});

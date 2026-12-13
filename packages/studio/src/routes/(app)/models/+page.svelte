@@ -19,6 +19,7 @@
         searchModelInventory,
         watchModelSessions,
     } from "#lib/features/models/inventory.ts";
+    import { openModelBatch } from "#lib/features/models/batch-form.svelte.ts";
     import ModelBadge from "#lib/features/models/model-badge.svelte";
     import {
         openTrainedModel,
@@ -311,6 +312,23 @@
                                             class="text-right"
                                         >
                                             {#if quick.kind === "try"}
+                                                {#if quick.batch}
+                                                    <ActionButton
+                                                        variant="secondary"
+                                                        size="sm"
+                                                        class="mr-2"
+                                                        data-id={model.id}
+                                                        data-action="batch"
+                                                        aria-label="Run batch {model.name}"
+                                                        action={() =>
+                                                            openModelBatch(
+                                                                studio,
+                                                                model.id,
+                                                            )}
+                                                    >
+                                                        Run batch
+                                                    </ActionButton>
+                                                {/if}
                                                 <ActionButton
                                                     size="sm"
                                                     data-id={model.id}

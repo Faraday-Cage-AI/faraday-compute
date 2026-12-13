@@ -15,6 +15,14 @@ export interface TrainedModelServing {
     session_phase?: string | null;
     /** Requests the serving session still allows. */
     requests_remaining?: number | null;
+    /** Prompts one batch may hold now; 0 while a request is in flight. */
+    max_batch_size?: number | null;
+    /** Requests the session is processing now. */
+    in_flight?: number | null;
+    /** Dollars held per request while it runs, such as "0.01". */
+    request_hold_usd?: string | number | null;
+    /** The most output tokens one request may ask for. */
+    max_output_tokens?: number | null;
     [key: string]: unknown;
 }
 
