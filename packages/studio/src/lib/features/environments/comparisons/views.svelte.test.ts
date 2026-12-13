@@ -389,3 +389,70 @@ it("follows an active report and offers a new review once it finishes", async ()
     expect(h.studio.form?.title).toBe("Benchmark models");
     expect(writes(h)).toEqual([]);
 });
+
+it("test_unfinished_comparison_does_not_claim_zero_usage_or_cost", async () => {
+    const { h } = await setup();
+    const pendingCase = {
+        model: "baseline",
+        task_id: "task",
+        status: "pending",
+        tokens: 0,
+        usage_complete: true,
+        estimated_token_cost_usd: 0,
+    };
+    let saved = report("incomplete", 0, {
+        status: "incomplete",
+        cases: [pendingCase],
+        request_accounting: { pending: 1 },
+    });
+    h.route = async (path) =>
+        path === reportPath(runId) ? h.response(200, saved) : h.normal(path);
+    openEnvironmentReport(h.studio, runId);
+    const outcomes = () =>
+        dialog().getByRole("table", { name: "Task outcomes" });
+    await expect.element(outcomes()).toBeVisible();
+    const cells = () =>
+        [...outcomes().element().querySelectorAll("tbody td")].map((td) =>
+            td.textContent?.trim(),
+        );
+    expect(cells().slice(2)).toEqual(["Unknown", "Unknown"]);
+    expect(dialog().element().textContent).not.toContain("older run");
+
+    saved = report("incomplete", 0, {
+        status: "incomplete",
+        cases: [{ ...pendingCase, status: "completed" }],
+        request_accounting: { pending: 0 },
+    });
+    h.studio.openDetail(other);
+    openEnvironmentReport(h.studio, runId);
+    await vi.waitFor(() => expect(cells().slice(2)).toEqual(["0", "$0"]));
+});
+
+it("offers the request's budget review and keeps the way back to the comparison", async () => {
+    const { h } = await setup();
+    const saved = report("completed", 1, {
+        request_evidence: [
+            requestEntry({ id: "r1", review_budget: "approved" }),
+            requestEntry({ id: "r2", review_budget: undefined }),
+        ],
+    });
+    h.route = async (path) =>
+        path === reportPath(runId) ? h.response(200, saved) : h.normal(path);
+    openComparisonRequest(h.studio, runId, "r2");
+    await expect
+        .element(dialog().getByRole("button", { name: "Back to comparison" }))
+        .toBeVisible();
+    await expect.element(dialog().getByText("Attempt ID")).toBeVisible();
+    expect(
+        dialog().getByRole("button", { name: "Review budget" }).query(),
+    ).toBeNull();
+
+    openComparisonRequest(h.studio, runId, "r1");
+    await dialog().getByRole("button", { name: "Review budget" }).click();
+    expect(h.studio.detail).toMatchObject({
+        key: "inference-budget:approved",
+        view: "inference-budget",
+        params: { name: "approved", runId },
+    });
+    expect(writes(h)).toEqual([]);
+});
