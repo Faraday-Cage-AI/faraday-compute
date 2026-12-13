@@ -1,7 +1,11 @@
 """Operator-owned AWS placement. Customer requests cannot supply cloud resources."""
 
+import os
 import re
-from typing import Literal
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from typing import Annotated, Literal
 
 from pydantic import Field, model_serializer, model_validator
 
@@ -75,3 +79,35 @@ class SageMakerCompute(StrictModel):
         ):
             raise ValueError("Use a digest-pinned serving image in the configured AWS registry")
         return self
+
+
+HourlyRate = Annotated[Decimal, Field(gt=0, decimal_places=6, allow_inf_nan=False)]
+
+
+class SageMakerRates(StrictModel):
+    region: str
+    reviewed_on: date
+    training: dict[str, HourlyRate]
+    serving: dict[str, HourlyRate]
+
+
+def reviewed_rates(compute):
+    """Load operator prices once. Never expand placement or lower the admission ceiling."""
+    path = os.getenv("FARADAY_SAGEMAKER_RATES")
+    if not path or not compute.aws:
+        return None
+    from .connectors import strict_json
+
+    with Path(path).open("rb") as stream:
+        data = stream.read(16385)
+    if len(data) > 16384:
+        raise ValueError("SageMaker price table is too large")
+    rates = SageMakerRates.model_validate(strict_json(data.decode("utf-8")))
+    if rates.region != compute.aws.region:
+        raise ValueError("SageMaker price region does not match the compute profile")
+    for table in (rates.training, rates.serving):
+        if table.keys() != set(compute.aws.instance_types):
+            raise ValueError("SageMaker prices must cover exactly the approved instance types")
+        if max(table.values()) > compute.full_hourly_usd:
+            raise ValueError("SageMaker price exceeds the compute ceiling")
+    return rates.model_dump(mode="json")

@@ -63,6 +63,8 @@ class ManagedRunOptions(StrictModel):
     model: Name | None = None
     lora_rank: int = Field(default=16, strict=True, ge=1, le=128)
     max_steps: int = Field(default=64, strict=True, ge=1, le=10000)
+    batch_size: int = Field(default=1, strict=True, ge=1, le=32)
+    gradient_accumulation_steps: int = Field(default=2, strict=True, ge=1, le=128)
     metric: Literal["exact_match", "contains", "json_match"] = "exact_match"
     serving_requests: int = Field(default=5, strict=True, ge=1, le=9900)
 

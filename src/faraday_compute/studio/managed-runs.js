@@ -201,7 +201,12 @@ function managedProgressHTML(r) {
     (isServing && p.lease_expires_at ? `<p class="hint">Serving ends ${esc(timestamp(p.lease_expires_at * 1000))}. Request allowance: ${esc(r.request.serving_requests)}.</p>` : "");
 }
 function managedComputeHTML(run) {
-  return `<div class="table-wrap"><table><thead><tr><th>Compute</th><th>Allowance</th><th>Held</th><th>Recorded charge</th></tr></thead><tbody>${run.compute.map(c => `<tr><td>${esc(labelStatus(c.stage))}</td><td>${managedMoney(c.reserved_usd)}</td><td>${managedMoney(c.held_usd)}</td><td>${managedMoney(c.recorded_charge_usd)}</td></tr>`).join("")}</tbody></table></div><p class="hint">Compute only. Storage and shared infrastructure are separate. Holds remain until charges are confirmed.</p>`;
+  const estimates = Object.entries(run.compute_estimates || {}).map(([stage, usage]) => {
+    const total = usage.estimated_usd == null ? "" : ` · ${managedMoney(usage.estimated_usd)} est.`;
+    return `<p class="hint">${esc(labelStatus(stage))} · ${esc(usage.instance)} · ${managedMoney(usage.hourly_usd)}/h${total}</p>`;
+  }).join("");
+  const basis = estimates ? '<small>Training uses billable seconds. Serving includes startup through cleanup.</small>' : "";
+  return estimates + basis + `<div class="table-wrap"><table><thead><tr><th>Compute</th><th>Allowance</th><th>Held</th><th>Recorded charge</th></tr></thead><tbody>${run.compute.map(c => `<tr><td>${esc(labelStatus(c.stage))}</td><td>${managedMoney(c.reserved_usd)}</td><td>${managedMoney(c.held_usd)}</td><td>${managedMoney(c.recorded_charge_usd)}</td></tr>`).join("")}</tbody></table></div><p class="hint">Compute only. Storage and shared infrastructure are separate. Holds remain until charges are confirmed.</p>`;
 }
 async function inspectManagedRun(id) {
   const epoch = state.epoch, opening = ++managedOpening;

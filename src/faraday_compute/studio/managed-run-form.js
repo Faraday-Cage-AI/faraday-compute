@@ -70,6 +70,10 @@ async function openManagedRun(draft = null) {
   const datasets = art("datasets").filter(a => !a.project || a.project === catalog.project);
   if (!draft && !datasets.length) { navigate("data"); notify("Prepare a dataset before starting training."); return; }
   const id = crypto.randomUUID(), rate = catalog.compute_rate;
+  const rates = rate.gpu_rates;
+  const rateLabel = rates
+    ? `Training from ${managedMoney(Math.min(...Object.values(rates.training)))}/h · Serving from ${managedMoney(Math.min(...Object.values(rates.serving)))}/h · ${managedMoney(rate.hourly_usd)}/h max`
+    : `${managedMoney(rate.hourly_usd)} / compute hour`;
   const objectives = managedObjectives(catalog), method = draft?.spec.method || objectives[0];
   const compatible = compatibleModels(catalog, method);
   const maxTraining = catalog.time_limits?.training_seconds || 86400, maxServing = catalog.time_limits?.serving_seconds || 86400;
@@ -120,7 +124,7 @@ async function openManagedRun(draft = null) {
       try { await inspectManagedRun(run.id); }
       catch { notify("Run saved. Open it from Training runs to check progress.", true); }
     } else notify("Submission interrupted. Check its status before starting another run.", true);
-  }, {extra: summary + `<div class="managed-form-summary"><span>${catalog.execution === "local-qualification" ? "Local CPU · Synthetic data only" : `${managedMoney(rate.hourly_usd)} / compute hour`}</span><p id="managed-cost-summary"></p><small>Storage and shared infrastructure are separate.</small>${catalog.execution === "local-qualification" ? "" : managedAllowance(catalog)}</div>`});
+  }, {extra: summary + `<div class="managed-form-summary"><span>${catalog.execution === "local-qualification" ? "Local CPU · Synthetic data only" : rateLabel}</span><p id="managed-cost-summary"></p><small>${rates ? "Lowest rate first, subject to capacity. " : ""}Storage and shared infrastructure are separate.</small>${catalog.execution === "local-qualification" ? "" : managedAllowance(catalog)}</div>`});
   $("#action-form").dataset.managedRun = "true";
   $("#action-form").dataset.managedDraftMethod = draft?.spec.method || "";
   $("#action-form").dataset.rewardDataset = draft?.spec.source?.id || "";

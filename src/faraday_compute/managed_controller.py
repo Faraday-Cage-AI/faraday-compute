@@ -225,7 +225,12 @@ class ManagedController:
                 ):
                     self.save(identifier, result={"provider_status": state["provider_status"]})
                 if state["phase"] == "succeeded":
-                    self.save(identifier, phase="verifying")
+                    usage = state.get("training_usage")
+                    self.save(
+                        identifier,
+                        phase="verifying",
+                        result={"training_usage": usage} if usage else {},
+                    )
                 elif state["phase"] in {"failed", "absent", "unknown"}:
                     self.stopping(identifier, "Training ended without a successful job receipt")
             elif phase == "verifying":
