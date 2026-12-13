@@ -865,6 +865,31 @@ describe("managed run polling", () => {
         expect(writesOf(h.calls)).toHaveLength(0);
     });
 
+    it("a list read in flight when its poll stops cannot undo a stop", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        const runs = deferred<Response>();
+        h.route = (path) =>
+            path === "/v1/managed-runs/catalog"
+                ? Promise.resolve(response(200, sagemakerCatalog()))
+                : runs.wait();
+        startManagedListPolling(studio, () => {});
+        const read = h.tick();
+        await until(() => runs.requested);
+        // Opening the run replaces the list poll on the same connection, then Stop answers.
+        studio.openDetail(managedRunDetail(record()));
+        startManagedRunPolling(studio, runId, () => {});
+        upsertManagedRun(studio.managed, {
+            ...record("training", 2),
+            stop_requested: true,
+        });
+        runs.resolve(response(200, { items: [record("training", 1)] }));
+        await read;
+        expect(studio.managed.items).toHaveLength(1);
+        expect(studio.managed.items[0].stop_requested).toBe(true);
+        expect(studio.managed.items[0].revision).toBe(2);
+    });
+
     it("keeps another view's poll when an older caller stops", () => {
         const h = connectHarness(createHarness());
         const { studio } = h;

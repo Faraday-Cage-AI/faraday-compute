@@ -266,3 +266,35 @@ it("keeps a failed load visible without polling", async () => {
     await expect.element(view.getByRole("alert")).toBeVisible();
     expect(h.readTimers()).toHaveLength(0);
 });
+
+it("shows and stops a run older than the newest 100 loaded runs", async () => {
+    const h = connectHarness(createHarness());
+    h.studio.managed.items = Array.from({ length: 100 }, (_, i) => ({
+        ...managedRun(),
+        id: (i + 1).toString(16).padStart(32, "0"),
+        created_at: `2026-12-10T00:00:${String(i % 60).padStart(2, "0")}Z`,
+    }));
+    const old = {
+        ...managedRun("training"),
+        created_at: "2026-01-01T00:00:00Z",
+    };
+    const stopping = { ...old, revision: 2, stop_requested: true };
+    const view = await show(h, runId, { [runId]: old }, (url) =>
+        url === `/v1/managed-runs/${runId}/stop`
+            ? Promise.resolve(h.response(200, stopping))
+            : undefined,
+    );
+
+    await expect
+        .element(view.getByRole("region", { name: "Status" }))
+        .toBeVisible();
+    expect(h.studio.managed.items.some((r) => r.id === runId)).toBe(false);
+    await expect
+        .element(view.getByText("Loading run…"))
+        .not.toBeInTheDocument();
+
+    await view.getByRole("button", { name: "Stop run" }).click();
+    await expect
+        .element(view.getByRole("button", { name: "Stopping…" }))
+        .toBeDisabled();
+});

@@ -64,7 +64,21 @@
     let activity = $state<ManagedActivity[] | null>(null);
     const metrics = $state(newManagedMetricsView(id));
 
-    const run = $derived(studio.managed.items.find((r) => r.id === id) ?? null);
+    // The loaded list keeps only the newest 100 runs, so the open run keeps its own copy,
+    // and the newer revision of the two shows.
+    let own = $state<ManagedRun | null>(null);
+    const run = $derived.by(() => {
+        const listed = studio.managed.items.find((r) => r.id === id) ?? null;
+        if (!own) return listed;
+        if (!listed) return own;
+        return (listed.revision ?? -1) >= (own.revision ?? -1) ? listed : own;
+    });
+
+    /** Keeps `r` as the open run unless a newer revision is already shown. */
+    function adopt(r: ManagedRun | null) {
+        if (!r || r.id !== id || !current()) return;
+        if ((own?.revision ?? -1) <= (r.revision ?? -1)) own = r;
+    }
     const actions = $derived(
         run ? managedRunActions(run, studio.managed, now) : null,
     );
@@ -91,6 +105,7 @@
         try {
             const r = await loadManagedRun(studio, id, key);
             if (!r) return;
+            adopt(r);
             loaded = true;
             await refreshMetrics(r);
         } catch (reason) {
@@ -108,6 +123,7 @@
                 (text) => (live = text),
                 (r) => {
                     now = Date.now();
+                    adopt(r);
                     return refreshMetrics(r);
                 },
             ),
@@ -265,7 +281,8 @@
                         <ActionButton
                             variant="ghost"
                             disabled={actions.stopping}
-                            action={() => stopManagedRun(studio, run.id)}
+                            action={async () =>
+                                adopt(await stopManagedRun(studio, run.id))}
                         >
                             {actions.stopping ? "Stopping…" : "Stop run"}
                         </ActionButton>

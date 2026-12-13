@@ -873,7 +873,7 @@ const hidden = () =>
 function startManagedPoll(
     studio: Studio,
     scope: "detail" | "page",
-    step: () => Promise<void>,
+    step: (active: () => boolean) => Promise<void>,
 ): () => void {
     const owner = {};
     pollOwners.set(studio, owner);
@@ -882,7 +882,7 @@ function startManagedPoll(
         delay: managedPollDelays.first,
         run: async (tick) => {
             // A hidden page reads nothing and checks again on the next interval.
-            if (!hidden()) await step();
+            if (!hidden()) await step(() => tick.active);
             return tick.active ? managedPollDelays.next : null;
         },
     });
@@ -894,16 +894,18 @@ function startManagedPoll(
 /**
  * Polls the run list and catalog while the runs tab shows, every 3 seconds after 2.5.
  * `report` receives `managedUpdatesInterrupted` while reads fail, and "" once one
- * succeeds. A read is discarded when the connection changed. Returns a function that
- * stops this poll, unless another one replaced it.
+ * succeeds. A read is discarded when the connection changed or the poll stopped while it
+ * was in flight, so it cannot replace runs updated since, such as by Stop. Returns a
+ * function that stops this poll, unless another one replaced it.
  */
 export function startManagedListPolling(
     studio: Studio,
     report: (message: string) => void,
 ): () => void {
     const epoch = studio.epoch;
-    const current = () => epoch === studio.epoch && studio.connected;
-    return startManagedPoll(studio, "page", async () => {
+    return startManagedPoll(studio, "page", async (active) => {
+        const current = () =>
+            active() && epoch === studio.epoch && studio.connected;
         try {
             const next = await readManagedState(studio);
             if (!current()) return;
@@ -928,11 +930,12 @@ export function startManagedRunPolling(
 ): () => void {
     const epoch = studio.epoch;
     const key = `managed-run:${id}`;
-    const current = () =>
-        epoch === studio.epoch &&
-        studio.detail?.key === key &&
-        studio.connected;
-    return startManagedPoll(studio, "detail", async () => {
+    return startManagedPoll(studio, "detail", async (active) => {
+        const current = () =>
+            active() &&
+            epoch === studio.epoch &&
+            studio.detail?.key === key &&
+            studio.connected;
         try {
             const run = validateManagedRun(
                 await studio.api(`/v1/managed-runs/${encodeURIComponent(id)}`),
