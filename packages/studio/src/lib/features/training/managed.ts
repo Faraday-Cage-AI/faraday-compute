@@ -84,10 +84,13 @@ export function managedStatusLabel(run: Partial<ManagedRun>): string {
     const phase = run.phase ?? "";
     if (phase === "staging")
         return run.serving_from ? "Checking weights" : "Preparing data";
-    if (phase === "candidate")
-        return run.progress?.provider_status === "loading_model"
-            ? "Starting GPU"
-            : "Preparing model";
+    if (phase === "candidate") {
+        const state = run.progress?.provider_status;
+        if (state === "allocating") return "Waiting for GPU";
+        if (state === "loading_model") return "Loading model";
+        if (state === "ready") return "Model ready";
+        return "Preparing model";
+    }
     return Object.hasOwn(statusLabels, phase)
         ? statusLabels[phase]
         : labelStatus(run.phase);
