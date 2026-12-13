@@ -20,6 +20,7 @@
     } from "#lib/features/training/open.ts";
     import { timestamp } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
+    import HarborTraining from "./harbor-training.svelte";
     import { compareEnvironment, openEnvironmentReport } from "../open.ts";
     import SourcePermissionNote from "../source-permission-note.svelte";
     import { sourceUseDisabledReason } from "../source-permission.ts";
@@ -111,6 +112,9 @@
     {@const step = workflowNextStep(a)}
     {@const source = a.source_eligibility}
     <section class="flex flex-col gap-4" aria-label="Workflow overview">
+        {#key environment.id}
+            <HarborTraining {environment} {blocked} />
+        {/key}
         <div class="flex items-center justify-between gap-2">
             <h3 class="text-sm font-medium">Saved work</h3>
             <ActionButton variant="ghost" size="sm" action={onrefresh}>

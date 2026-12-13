@@ -18,8 +18,9 @@ hosting and online Harbor policy optimization are not complete.
 Open **Training → New run**. Choose a prepared dataset, registered base model,
 method and separate training/serving compute allowances. Recipe, evaluation and
 time limits live in Advanced settings. SFT and DPO use LoRA; reward training records
-feedback provenance, and GRPO requires a registered, verified reward model. Native
-workflow methods remain in learning drafts until the managed controller supports them.
+feedback provenance, and GRPO requires a registered, verified reward model. For recorded
+tool calls, open **Environments → your workflow → Review run**. The cost review
+shows the serving limits and the exact API request before starting.
 
 The run detail shows recorded stages, completed optimizer steps/loss, held-out
 evaluation scores, exported model files and a **Try model** action once evaluation
@@ -126,9 +127,58 @@ inference, including for a run recovered by idempotent retry.
 SFT, DPO, reward-model training and reward-based GRPO use the existing training
 adapters. `reward` requires `feedback_origin` and `feedback_ref`; `grpo` requires a
 registered `reward_model` whose receipt verifies its provenance. A reward classifier
-finishes at `artifact_ready`, without a chat endpoint. `sft_env` and `grpo_env` are
-explicitly rejected by this managed text-serving path until native-tool serving is
-qualified; the separate Harbor environment/training functionality remains available.
+finishes at `artifact_ready`, without a chat endpoint. For the AWS qualification
+workspace, see [Harbor training](#harbor-training).
+
+## Harbor training
+
+The workspace operator must enable `harbor_workflows` on a synthetic-only AWS
+profile, disable thinking, install the pinned Harbor runtime, select the Harbor
+workflow engine, and allow the method on a compatible model. Both GPU images
+must understand the workflow artifact. The managed protocol uses text JSON
+actions with recorded tool results. No calls reach a live ERP.
+
+1. Set `API` to the Studio origin and supply your operator token through `TOKEN`.
+   Use your workspace's tenant and project. The fixture makes 160 synthetic
+   orders with independent groups.
+2. Review the quote, including both holds, the model and the evaluation gate.
+   The first two commands import data and prepare the run without starting compute.
+
+```sh
+python scripts/harbor_orders.py --tenant "$TENANT" --project "$PROJECT" |
+  curl -fsS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data-binary @- "$API/v1/environments/imports" > orders.json
+jq '{name:"harbor-rl", dataset:.id, method:"grpo_env", metric:"exact_match",
+     lora_rank:16, max_steps:32, batch_size:4, gradient_accumulation_steps:1}' orders.json |
+  curl -fsS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data-binary @- "$API/v1/managed-runs/prepare" > quote.json
+jq . quote.json
+```
+
+After approval, submit the unchanged request once. Retry only with the same ID
+and body. Read the phase, training counts, gate result and measured compute
+estimates from `GET /v1/managed-runs/{id}`.
+
+```sh
+jq .request quote.json |
+  curl -fsS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data-binary @- "$API/v1/managed-runs"
+```
+
+`sft_env` uses all steps for demonstrations. `grpo_env` starts with supervised
+LoRA, then uses the remaining half of the steps for grouped policy rollouts.
+A complete path earns one point. The worker withholds weights if no group
+shows reward contrast or no policy update occurs. The isolated learner uses
+Faraday's recorded path rules. A separate Harbor job replays the full test split
+against the merged model, checking every tool call and final answer. The
+evaluation request limit must cover all calls and final answers. Harbor failure
+or a missed threshold blocks serving. These are verifiable rewards.
+
+For human feedback, choose **Training → New run → RLHF 1** or prepare
+`method: reward` using a preference dataset, `feedback_origin: human` and a
+review reference. Use the saved reward model name in **RLHF 2** or
+`method: grpo` with the same base and dataset. Synthetic-only profiles reject
+a human origin. Training on generated preferences is labeled synthetic RL.
 
 ## Operator setup and recovery
 

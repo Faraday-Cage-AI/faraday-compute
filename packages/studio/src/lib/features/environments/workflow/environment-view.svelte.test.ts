@@ -434,3 +434,60 @@ it("refreshing the workflow reads the saved state again without writing", async 
         .toBe(before + 1);
     expect(h.calls.filter((c) => c.options.method === "POST")).toHaveLength(0);
 });
+
+it("reviews Harbor LoRA without spending and submits only the reviewed ID", async () => {
+    const env = environment("orders");
+    env.policy.project = "inventory";
+    const sent: Record<string, unknown>[] = [];
+    const h = show(env, activity(), (url, init) => {
+        if (init.method !== "POST") return;
+        const body = JSON.parse(String(init.body));
+        if (url === "/v1/managed-runs/prepare") {
+            expect(body.method).toBe("grpo_env");
+            expect(body.dataset).toBe("orders");
+            return response(200, {
+                reserved: false,
+                request: {
+                    id: body.id,
+                    source: { kind: "environments", id: body.dataset },
+                    recipe: {
+                        method: body.method,
+                        lora_rank: 16,
+                        max_steps: 32,
+                    },
+                    model: body.model,
+                    serving_requests: 32,
+                    serving_seconds: 900,
+                    evaluation: { min_score: 0.9 },
+                },
+                compute_hold_usd: "2.37",
+                inference_hold_usd: "0.32",
+                idle_seconds: 300,
+            });
+        }
+        if (url === "/v1/managed-runs") {
+            sent.push(body);
+            return response(202, {
+                id: body.id.replaceAll("-", ""),
+                phase: "queued",
+                request: body,
+            });
+        }
+    });
+    h.studio.managed.catalog = {
+        available: true,
+        project: "inventory",
+        models: [],
+        synthetic_only: true,
+        training_options: [{ method: "grpo_env", models: ["tiny"] }],
+    };
+    await dialog().getByRole("button", { name: "Review run" }).click();
+    await expect.element(dialog().getByText(/Budget hold/)).toBeVisible();
+    expect(sent).toHaveLength(0);
+    await dialog().getByRole("button", { name: "Start training" }).click();
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({
+        source: { id: "orders" },
+        recipe: { lora_rank: 16, method: "grpo_env" },
+    });
+});

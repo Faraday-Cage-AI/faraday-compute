@@ -22,7 +22,13 @@ def load_config(path=Path("/opt/ml/input/data/control/training.json")):
     }
     if any(config.get(k) != v for k, v in expected.items()):
         raise ValueError("Training paths must use the fixed isolated AWS channels")
-    if config.get("method") not in {"sft", "dpo", "reward", "grpo"}:
+    if config.get("method") in {"grpo_env", "sft_env"}:
+        if (
+            config.get("workflow_protocol") != "harbor-json-v1"
+            or config.get("enable_thinking") is not False
+        ):
+            raise ValueError("Workflow training requires the reviewed Harbor JSON contract")
+    elif config.get("method") not in {"sft", "dpo", "reward", "grpo"}:
         raise ValueError("This managed AWS worker does not support the requested method")
     if config.get("method") == "grpo" and config.get("reward_model_path") != (
         "/opt/ml/input/data/reward"
@@ -60,6 +66,8 @@ def main():
         json.dumps(
             {
                 "managed_training_complete": True,
+                "gpu": torch.cuda.get_device_name(0),
+                "workflow_counts": result.get("workflow_counts"),
                 "artifact_sha256": result["artifact_sha256"],
                 "model_sha256": result["model_sha256"],
             }

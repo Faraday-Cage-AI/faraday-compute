@@ -154,7 +154,8 @@ class ManagedRuns:
                     "training_file": TRAINING_FILES[method],
                     "models": names,
                 }
-                for method in ("sft", "dpo", "reward", "grpo")
+                for method in ("sft", "dpo", "reward", "grpo", "sft_env", "grpo_env")
+                if method not in {"sft_env", "grpo_env"} or self.harbor_enabled()
                 if (names := self._models_for(method))
             ],
             "compute_rate": {
@@ -281,7 +282,16 @@ class ManagedRuns:
             k: v.quantize(Decimal("0.000001"), rounding=ROUND_CEILING) for k, v in amounts.items()
         }
 
+    def harbor_enabled(self):
+        return bool(
+            self.profile
+            and self.profile.compute.aws
+            and self.profile.compute.aws.harbor_workflows
+            and self.settings.workflow_engine == "harbor"
+        )
+
     def _expand(self, options):
+        workflow = options.method in {"sft_env", "grpo_env"}
         names = self._models_for(options.method)
         aws = self.profile.compute.aws
         defaults = aws and aws.session_defaults
@@ -298,7 +308,7 @@ class ManagedRuns:
                 and "max_steps" not in options.model_fields_set
             ):
                 steps = defaults.sft_steps
-            if "metric" not in options.model_fields_set:
+            if not workflow and "metric" not in options.model_fields_set:
                 metric = defaults.metric
             if "serving_requests" not in options.model_fields_set:
                 requests = defaults.serving_requests
@@ -309,13 +319,28 @@ class ManagedRuns:
             {
                 "id": options.id,
                 "name": options.name,
-                "source": {"kind": "datasets", "id": options.dataset},
+                "source": {
+                    "kind": "environments" if workflow else "datasets",
+                    "id": options.dataset,
+                },
                 "model": model or names[0],
                 "feedback_origin": options.feedback_origin,
                 "feedback_ref": options.feedback_ref,
                 "reward_model": options.reward_model,
                 "recipe": {
                     "method": options.method,
+                    **(
+                        {
+                            "max_length": 512,
+                            "max_completion_length": 48,
+                            "kl_beta": 0.001,
+                            "num_generations": 4
+                            if options.batch_size * options.gradient_accumulation_steps % 4 == 0
+                            else 2,
+                        }
+                        if workflow
+                        else {}
+                    ),
                     "lora_rank": options.lora_rank,
                     "max_steps": steps,
                     "learning_rate": {"dpo": 5e-5, "reward": 5e-5, "grpo": 5e-6}.get(
@@ -324,7 +349,7 @@ class ManagedRuns:
                     "batch_size": options.batch_size,
                     "gradient_accumulation_steps": options.gradient_accumulation_steps,
                 },
-                "evaluation": {"metric": metric},
+                "evaluation": {"metric": metric, **({"max_tokens": 48} if workflow else {})},
                 "training_timeout_seconds": training,
                 "serving_seconds": serving,
                 "serving_requests": requests,
@@ -531,7 +556,7 @@ class ManagedRuns:
                 for m in self.profile.models
             ):
                 blockers.append("Choose a registered base model with this method enabled")
-            if spec.method in {"sft_env", "grpo_env"}:
+            if spec.method in {"sft_env", "grpo_env"} and not self.harbor_enabled():
                 blockers.append(
                     "Managed workflow training is not available yet; use a Harbor job plan"
                 )

@@ -56,7 +56,7 @@ class ManagedRunOptions(StrictModel):
     id: UUID = Field(default_factory=uuid4)
     name: Slug
     dataset: Digest
-    method: Literal["sft", "dpo", "reward", "grpo"]
+    method: Literal["sft", "dpo", "reward", "grpo", "sft_env", "grpo_env"]
     reward_model: Name | None = None
     feedback_origin: Literal["human", "synthetic"] | None = None
     feedback_ref: str | None = Field(default=None, min_length=1, max_length=1000)
