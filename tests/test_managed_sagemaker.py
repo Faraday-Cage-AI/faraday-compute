@@ -388,7 +388,6 @@ def test_staging_hashes_each_pinned_model_shard_once_and_rechecks_uploads(aws_ma
     from faraday_compute import model_snapshot
 
     _, backend, cloud, _ = aws_managed
-    run = staged(aws_managed)
     seen = []
     original = model_snapshot.regular_digest
 
@@ -398,6 +397,7 @@ def test_staging_hashes_each_pinned_model_shard_once_and_rechecks_uploads(aws_ma
 
     monkeypatch.setattr(model_snapshot, "regular_digest", count)
     monkeypatch.setattr(storage, "regular_digest", count)
+    run = staged(aws_managed)
     contract = backend.storage.inputs(run)
     weights = next(f for f in contract["files"] if f["key"].endswith("/model.safetensors"))
     path = Path(weights["path"])
@@ -407,6 +407,20 @@ def test_staging_hashes_each_pinned_model_shard_once_and_rechecks_uploads(aws_ma
     with pytest.raises(Conflict, match="upload input changed"):
         backend.storage.ensure_inputs(contract)
     assert weights["key"] not in cloud.data
+
+
+def test_changed_base_weights_block_sagemaker_before_any_upload(aws_managed):
+    runs, _, cloud, request = aws_managed
+    run_id = runs.submit(request, "test")["id"]
+    run = runs.journal.get(run_id)
+    weights = runs.files.model_folder(run["model"]) / "model.safetensors"
+    weights.write_bytes(b"changed before staging")
+    for _ in range(3):
+        runs.controller.tick(run_id)
+    current = runs.journal.get(run_id)
+    assert current["phase"] == "attention"
+    assert "training_operations" not in current["result"]
+    assert not cloud.calls
 
 
 def test_warm_input_requires_the_account_and_server_checksum(aws_managed):

@@ -81,7 +81,11 @@ class ManagedFiles:
         if manifest["files"].get(source["file"]) != source["sha256"]:
             raise Conflict("The approved training file changed")
         base = self.model_folder(run["model"])
-        inspect_model(base, run["model"]["sha256"])
+        aws = self.profile.compute.backend == "aws-sagemaker"
+        # SageMakerStorage.inputs hashes the full snapshot against the pinned
+        # digest before the first AWS operation. Avoid reading it twice over EFS.
+        if not aws:
+            inspect_model(base, run["model"]["sha256"])
         folder = self.folder(run["id"])
         for name in ("inputs", "control", "output", "claims"):
             plain_path(folder / name).mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -93,7 +97,6 @@ class ManagedFiles:
         write_once(folder / "inputs" / "train.jsonl", data, 0o400)
         request = run["request"]
         local = self.profile.compute.backend == "local-qualification"
-        aws = self.profile.compute.backend == "aws-sagemaker"
         contract = {
             **request["recipe"],
             "tenant": run["tenant"],
