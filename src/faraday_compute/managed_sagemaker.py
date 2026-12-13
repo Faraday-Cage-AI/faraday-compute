@@ -40,6 +40,7 @@ def _endpoint_failure(reason):
         for x in (
             "insufficient capacity",
             "insufficientcapacity",
+            "insufficientinstancecapacity",
             "capacityerror",
             "not enough capacity",
         )

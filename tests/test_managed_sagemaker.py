@@ -1432,6 +1432,12 @@ def review_session(runs, parent, seconds=900, requests=3):
     "reason,code,hint",
     [
         ("CapacityError: insufficient capacity", "capacity_unavailable", "available GPUs"),
+        (
+            "Unable to provision requested ML compute capacity due to "
+            "InsufficientInstanceCapacity error.",
+            "capacity_unavailable",
+            "available GPUs",
+        ),
         ("ResourceLimitExceeded", "quota_exceeded", "quota"),
         ("Failed to download model data", "model_download_failed", "artifact access"),
         ("Container failed the ping health check", "health_check_failed", "health check"),
@@ -1457,6 +1463,8 @@ def test_endpoint_progress_and_safe_failure_survive_cleanup(stopped_model, reaso
     assert failed["phase"] == "stopping"
     assert failed["progress"]["provider_status"] == code
     assert hint in failed["progress"]["reason"]
+    with pytest.raises(Conflict, match="closing or unavailable"):
+        SavedServing(runs).quote(parent, 900, 1, prefer_warm=True, l4_only=True)
     runs.controller.tick(key)
     cloud.objects.pop(endpoint_key)
     for _ in range(5):

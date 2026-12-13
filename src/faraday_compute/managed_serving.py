@@ -176,6 +176,12 @@ class SavedServing:
                     raise Conflict("The saved model is unavailable")
                 state = info["serving"]
                 if info.get("serving_session") or state.get("session_id"):
+                    # A stopped or failed session can still own the slot while
+                    # cleanup runs. Its missing hardware is not a GPU mismatch.
+                    if not state.get("session_id"):
+                        raise Conflict(
+                            "The session is closing or unavailable. Check its run status."
+                        )
                     if (
                         l4_only
                         and not state.get("l4_only")
