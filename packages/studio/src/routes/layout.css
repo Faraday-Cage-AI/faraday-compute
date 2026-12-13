@@ -201,3 +201,45 @@
         font-synthesis: none;
     }
 }
+
+/*
+ * Phone tables: rows become two-column cards, as the original Studio did below 600 px.
+ * Each cell names its column through data-label; data-wide cells span the card. This is
+ * unlayered so it wins over the table's Tailwind utilities.
+ */
+@media (width <= 600px) {
+    table[data-stacked],
+    table[data-stacked] tbody {
+        display: block;
+    }
+    table[data-stacked] thead {
+        display: none;
+    }
+    table[data-stacked] tr {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 1rem 0.75rem;
+        padding: 1rem;
+    }
+    table[data-stacked] tr:last-child {
+        border-bottom: 0;
+    }
+    table[data-stacked] td {
+        display: block;
+        min-width: 0;
+        padding: 0;
+        text-align: left;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+    table[data-stacked] td[data-wide] {
+        grid-column: 1 / -1;
+    }
+    table[data-stacked] td[data-label]::before {
+        content: attr(data-label);
+        display: block;
+        margin-bottom: 0.375rem;
+        color: var(--muted-foreground);
+        font-size: 0.75rem;
+    }
+}

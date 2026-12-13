@@ -186,12 +186,21 @@ it("opens a plan in the detail view once the palette has closed", async () => {
 
 it("opens data, corrections and lesson sets in their views", async () => {
     const { h, screen } = await connected();
+    // The opened view retitles itself once its record loads, so keep what the
+    // palette asked for rather than the detail as it is later.
+    const openDetail = h.studio.openDetail.bind(h.studio);
+    let opened: Parameters<typeof openDetail>[0] | null = null;
+    h.studio.openDetail = (detail) => {
+        opened = { ...detail };
+        openDetail(detail);
+    };
     const open = async (query: string) => {
+        opened = null;
         await screen.getByRole("button", { name: /Search/ }).click();
         await userEvent.fill(palette().getByRole("combobox"), query);
         await userEvent.keyboard("{Enter}");
-        await expect.poll(() => h.studio.detail).not.toBeNull();
-        const detail = h.studio.detail;
+        await expect.poll(() => opened).not.toBeNull();
+        const detail = opened;
         h.studio.closeDetail();
         await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
         return detail;
