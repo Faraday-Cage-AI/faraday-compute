@@ -10,16 +10,24 @@ fonts or analytics. In a source checkout, run `make setup` once and `make studio
 Until Studio is built, `/studio/` answers 503 with "Studio is not built. Run `make studio`.", the
 API and CLI keep working, and `faraday serve` and `faraday studio` log a warning.
 
-Built file names carry content hashes. Files under `/studio/_app/immutable/` are cached for a year.
-The page, `_app/version.json` and the logo are revalidated on every load, so an upgrade takes effect
-even if a gateway or browser cached the previous version. The Content Security Policy allows
-Studio's startup script by its hash, which the operator reads from the build when it starts.
-Restart the operator after rebuilding Studio.
+`make studio` runs `npm run build` in `packages/studio` and writes the static build to
+`src/faraday_compute/studio/`. That directory is gitignored. Wheel and sdist builds stop when it is
+missing, and the operator image builds it in a separate Node.js stage.
+
+Built file names carry content hashes. Files under `/studio/_app/immutable/` are cached for a year as
+immutable. Every other Studio response, including the page, `_app/version.json` and the logo, is
+`no-cache`, so an upgrade takes effect even if a gateway or browser cached the previous version.
+`/studio/` and any path without a file extension serve the app page, `200.html`. A missing file under
+`/studio/_app/` or with a file extension returns 404. The Content Security Policy allows scripts only
+from Studio itself, plus the page's inline startup script by its SHA-256 hash. The operator reads the
+page and its hash once when it starts, so restart the operator after rebuilding Studio.
 
 Each page has its own address: `/studio/` (Overview), `/studio/training`, `/studio/models`,
 `/studio/inference`, `/studio/data`, `/studio/traces`, `/studio/environments`, `/studio/evals`,
-`/studio/reviews`, `/studio/deployment` and `/studio/developer`. Older links such as
-`/studio/#training` open the matching page; an unknown page name opens Overview.
+`/studio/reviews`, `/studio/deployment` and `/studio/developer`. `/studio/chat` is the separate
+company member chat. Older links such as `/studio/#training` open the matching page; an unknown page
+name opens Overview. `/studio/index.html` redirects to `/studio/` and `/studio/chat.html` to
+`/studio/chat`.
 
 ```bash
 export FARADAY_API_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
@@ -98,7 +106,8 @@ See [Porter networking and deployment](porter-hosting.md#add-company-sign-in-wit
 ## Interface
 
 Training, Models and Inference stay at the top of the sidebar. Collapse the sidebar for
-more working space; this layout preference is the only value it saves in local storage.
+more working space, or press Cmd/Ctrl+B. Studio saves this choice as
+`faraday.sidebar.compact`, the only value it keeps in local storage.
 On phones, navigation opens from the header and training rows become cards.
 
 **Data**, **Environments** and **Evaluations** share the compact tab and list layout.
@@ -156,7 +165,16 @@ to preserve their live source-permission link.
   Set up two to five provider targets and download a comparison config without entering provider
   keys. Inspect concurrent load-test batches, partial runs and request journals. Simulated reports
   are identified explicitly.
-- **Models:** create serving plans and inspect the intended model endpoint.
+- **Models:** list trained models with their method, evaluation result and inference status.
+  Search runs on the server, and models ready for requests sort first. While a session starts
+  or serves, its row refreshes every few seconds if the tab is visible and no form or detail is
+  open. **Try model** opens Inference without sending a prompt. **Run batch** sends 2 to 8
+  prompts, up to the session's limit, once in one request to an idle ready session and shows
+  each reply with its receipt ID. **View session** opens a session that is still starting.
+  **Start inference** serves saved weights that passed evaluation, on connected SageMaker
+  compute. A model's detail shows its serving lease, files and hashes, and offers **Serve again**.
+  Serving asks for a compute and request hold estimate first and stays disabled until it arrives.
+  **Advanced serving plans** creates serving plans and shows the intended model endpoint.
 - **Reviews:** record corrections, compare original/corrected answers, approve or reject the exact
   digest, build lesson-set versions, preview scope, export bundles, activate qualified versions and
   withdraw active guidance with a reason.

@@ -297,3 +297,14 @@ Each must be ported with its tests before merge.
 | `f61197d` (#131) | "Run batch" on a ready, idle Models session (`max_batch_size` ≥ 2, nothing in flight, capped at 8): 2 to max prompts, one per line, a live "Run n prompts · $hold hold" label, a reread that must find the same session, one `POST /v1/inference/batches` with a 130 s timeout and no retry, then "Batch results" with a receipt per reply or "Check batch receipts" when the results cannot be confirmed | `src/lib/features/models/batch.ts`, `batch-form.svelte.ts`, `batch-view.svelte` (`model-batch` detail view), `session.ts` (`modelBatchSize`); the Models page reloads its list after a batch through its existing effect. `FormRequest.submitLabel` may now be a function of the live values (`src/lib/components/studio/form-dialog.svelte.test.ts`: follows the live values when the submit label is a function) | test |
 
 Last checked against `origin/main` at `1726778` on 12 Dec 2026 (no Studio changes after `f61197d`).
+
+## H. Hardening (step 6)
+
+| Check | Result | Status |
+| --- | --- | --- |
+| Operator image | `docker compose -f deploy/compose.yaml` built and ran the image from a clean checkout of `28449f2` with a synthetic token and a fresh data volume. `/studio/` returned 200 with `no-cache` and a CSP whose `script-src` adds one `sha256-` hash. An `_app/immutable` script returned `public, max-age=31536000, immutable`. A missing `_app` file returned 404, `/studio/training` returned 200 and `/studio/index.html` redirected (307) to `/studio/` | manual |
+| Screenshots | `packages/studio/reference/capture.mjs` (not committed) connects through the UI, loads the trace example and saves every page at 1440 px and 390 px, plus the signed-out state, the connect dialog and search, to `packages/studio/reference/new/`. The run found no CSP violations, page errors or requests to other origins | manual; design sign-off pending |
+| First-load size | `/studio/` before connecting: 61 files, 699,535 bytes raw and 203,793 bytes gzipped at desktop width (60 files, 203,545 bytes gzipped at 390 px). The old Studio loaded 34 files, 669,141 bytes raw and 194,209 bytes gzipped: about 5% more on both measures | manual |
+| Trace inbox after a failed workspace refresh | Live updates now resume on their own, as `render()` did in the old Studio. `src/lib/features/traces/inbox/live-panel.svelte.test.ts` (resumes live updates on its own after a failed workspace refresh), `watch.test.ts` (a failed workspace refresh records its trace read so the watch can resume) | test |
+| Search scope | Cmd/Ctrl+K searches pages and loaded records but not traces, as before (old reference `desktop-12-search.png`) | manual |
+| Known differences | Phone layouts switch at shadcn's 768 px instead of the old 680 px and 600 px breakpoints. A streaming inference reply keeps running after leaving the page, as before. Both await design sign-off | manual |
