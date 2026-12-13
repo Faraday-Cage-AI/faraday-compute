@@ -238,6 +238,8 @@ test("reviews a trace, adds a later outcome, follows its request and checks wher
     await expect(
         detail.getByText("Is order SO-1042 ready to ship?", { exact: true }),
     ).toBeVisible();
+    await expect(detail.getByText("120 ms", { exact: true })).toBeHidden();
+    await detail.getByText("Capture details", { exact: true }).click();
     await expect(detail.getByText("120 ms", { exact: true })).toBeVisible();
 
     await detail.getByRole("button", { name: "Write reviewed answer" }).click();

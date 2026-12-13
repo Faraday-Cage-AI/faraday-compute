@@ -17,6 +17,10 @@
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { openTrace, openTraceImpact } from "../open.ts";
+    import ActionButton from "#lib/components/studio/action-button.svelte";
+    import { needsReview, traceTitle as inboxTitle } from "../inbox/logic.ts";
+    import { tryTraceExample } from "../inbox/actions.ts";
+    import { traceOutcomeSummary } from "./outcome-form.ts";
     import ComparisonSource from "./comparison-source.svelte";
     import LinkCard from "./link-card.svelte";
     import Outcomes from "./outcomes.svelte";
@@ -42,7 +46,12 @@
     let error = $state("");
     let mounted = true;
 
-    const content = $derived(record?.body.content ?? null);
+    const next = $derived(studio.traces.items.find(needsReview));
+    const content = $derived(
+        record?.status === "metadata_only"
+            ? null
+            : (record?.body.content ?? null),
+    );
     const actionable = $derived(record?.status === "pending");
     const approvable = $derived(record ? canApproveTrace(record) : false);
 
@@ -91,33 +100,16 @@
     </div>
 {:else}
     {@const body = record.body}
+    {@const results = traceOutcomeSummary(record)}
     <div class="flex flex-col gap-5">
         <div class="flex flex-wrap gap-1">
             <StatusBadge status={record.status} />
             <StatusBadge status={body.evidence_kind} />
             <StatusBadge status={body.outcome} />
         </div>
-        <KeyValues
-            entries={[
-                ["Project", record.project],
-                ["Workflow", body.workflow],
-                ["Operation", body.operation || "Not recorded"],
-                ["Source", body.source_kind],
-                ["Reference", body.source_ref],
-                ["Code revision", body.code_revision || "Not recorded"],
-                [
-                    "Duration",
-                    body.duration_ms == null
-                        ? "Not recorded"
-                        : `${body.duration_ms} ms`,
-                ],
-                ["Expires", timestamp(record.expires_at)],
-            ]}
-        />
         {#if record.comparison}
             <ComparisonSource source={record.comparison} />
         {/if}
-        <LinkCard {record} />
         {#if content}
             <div class="grid gap-4 sm:grid-cols-2">
                 <section class="flex min-w-0 flex-col gap-2">
@@ -136,11 +128,42 @@
                 </section>
             </div>
             <ToolSteps calls={content.calls} />
+        {:else if record.status === "metadata_only"}
+            <section
+                class="flex flex-col items-start gap-2 rounded-lg border bg-muted/40 p-4 text-sm"
+            >
+                <h3 class="font-medium">Activity log · No answer to review</h3>
+                <p class="text-muted-foreground">
+                    Only metadata was recorded. {body.outcome === "completed"
+                        ? "Completed means the operation finished. "
+                        : ""}This log has no saved request or answer, so it
+                    can’t train a model.
+                </p>
+                {#if next}
+                    {@const pending = next}
+                    <Button
+                        class="mt-1 h-auto max-w-full break-all whitespace-normal"
+                        onclick={() =>
+                            openTrace(studio, {
+                                id: pending.id,
+                                title: inboxTitle(pending),
+                            })}
+                    >
+                        Review {inboxTitle(pending)} →
+                    </Button>
+                {:else}
+                    <p>
+                        Try a synthetic order with a wrong answer. This adds one
+                        example to the inbox.
+                    </p>
+                    <ActionButton action={() => tryTraceExample(studio)}>
+                        Try an example
+                    </ActionButton>
+                {/if}
+            </section>
         {:else}
             <p class="rounded-md bg-muted p-3 text-sm">
-                {record.status === "metadata_only"
-                    ? "Only metadata was recorded. There is no content to review or train on."
-                    : "Content is no longer available. Future exports are blocked."}
+                Content is no longer available. Future exports are blocked.
             </p>
         {/if}
         {#if record.redactions}
@@ -171,7 +194,9 @@
                 </p>
             </section>
         {/if}
-        <Outcomes {record} {reopen} />
+        {#if record.status !== "metadata_only" || results.canAdd || results.items.length}
+            <Outcomes {record} {reopen} />
+        {/if}
         {#if actionable && !approvable && !record.comparison}
             <p class="text-sm text-muted-foreground">
                 Approval requires a complete, sanitized capture with request
@@ -199,6 +224,31 @@
                 </Button>
             {/if}
         </div>
+        <details class="rounded-lg border px-3 py-2 text-sm">
+            <summary class="cursor-pointer font-medium">
+                Capture details
+            </summary>
+            <div class="mt-3">
+                <KeyValues
+                    entries={[
+                        ["Project", record.project],
+                        ["Workflow", body.workflow],
+                        ["Operation", body.operation || "Not recorded"],
+                        ["Source", body.source_kind],
+                        ["Reference", body.source_ref],
+                        ["Code revision", body.code_revision || "Not recorded"],
+                        [
+                            "Duration",
+                            body.duration_ms == null
+                                ? "Not recorded"
+                                : `${body.duration_ms} ms`,
+                        ],
+                        ["Expires", timestamp(record.expires_at)],
+                    ]}
+                />
+            </div>
+        </details>
+        <LinkCard {record} />
         {#if body.consent}
             <RawDetails value={body.consent} title="Capture permissions" />
         {/if}

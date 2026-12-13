@@ -1,6 +1,6 @@
 <!--
     @component
-    The loaded traces that match `studio.filter`, newest first as the inbox returns them.
+    The loaded traces that match `studio.filter`, with pending reviews first.
     Rows are keyed by trace, so a live update keeps focus on the row a person is using.
 -->
 <script lang="ts">
@@ -15,12 +15,14 @@
     import { openTrace } from "../open.ts";
     import type { TraceRecord } from "../types.ts";
     import { tryTraceExample } from "./actions.ts";
-    import { traceSearchText, traceTitle } from "./logic.ts";
+    import { needsReview, traceSearchText, traceTitle } from "./logic.ts";
 
     const studio = useStudio();
 
     const items = $derived(
-        filtered(studio.traces.items, traceSearchText, studio.filter),
+        [...filtered(studio.traces.items, traceSearchText, studio.filter)].sort(
+            (a, b) => Number(needsReview(b)) - Number(needsReview(a)),
+        ),
     );
 
     const comparisonLabel = (record: TraceRecord) => {
@@ -68,6 +70,11 @@
                                     record.trace_id,
                                 )}
                             </small>
+                            {#if record.status === "metadata_only"}<small
+                                    class="text-xs text-muted-foreground"
+                                >
+                                    Activity only · No answer saved
+                                </small>{/if}
                         </div>
                     </Table.Cell>
                     <Table.Cell data-label="Source">
@@ -111,7 +118,7 @@
                             onclick={() =>
                                 openTrace(studio, { id: record.id, title })}
                         >
-                            {record.status === "pending" && !record.comparison
+                            {needsReview(record)
                                 ? "Review trace"
                                 : "Open trace"}
                         </Button>
