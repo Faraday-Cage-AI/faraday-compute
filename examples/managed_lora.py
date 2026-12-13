@@ -407,7 +407,68 @@ def benchmark(client, args):
     }
 
 
+def check_workflow(path):
+    """Validate the actual import contract offline without echoing company records."""
+    from faraday_compute.connectors import strict_json
+    from faraday_compute.environment_data import EnvironmentStore
+    from faraday_compute.environment_models import EnvironmentImport, EnvironmentSpec
+
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(2_097_153)
+        if len(raw) > 2_097_152:
+            raise SessionError("Split this import into packages of at most 2 MiB.")
+        package = EnvironmentImport.model_validate(strict_json(raw.decode()))
+    except SessionError:
+        raise
+    except (ValueError, RecursionError, OSError):
+        raise SessionError(
+            "Check the import file, data origin, policy, project and JSONL content."
+        ) from None
+    spec = EnvironmentSpec.model_validate(
+        package.model_dump(exclude={"content", "trace_export_id"})
+    )
+    try:
+        manifest, files = EnvironmentStore.prepare_environment(spec, package.content)
+    except ValueError as error:
+        # The builder replaces per-record parser errors with a line number.
+        raise SessionError(str(error)) from None
+    requests = sum(
+        1 + len(json.loads(row)["calls"]) for row in files["test.tasks.jsonl"].splitlines()
+    )
+    return raw, {
+        "data_origin": manifest["evidence_kind"],
+        "groups": manifest["group_counts"],
+        "tasks": manifest["counts"],
+        "metric": manifest["metric"],
+        "test_request_limit_needed": requests,
+        "default_request_limit_sufficient": requests <= 100,
+        "checks": manifest["checks"],
+    }
+
+
 def execute(client, args):
+    if args.action == "import-workflow":
+        raw, summary = check_workflow(args.file)
+        catalog = checked(client.get(RUNS + "/catalog"))
+        if not catalog.get("available") or type(catalog.get("synthetic_only")) is not bool:
+            raise SessionError("Managed compute is unavailable. No upload attempted.")
+        if catalog.get("synthetic_only") and summary["data_origin"] != "synthetic":
+            raise SessionError("Synthetic-only workspace. No company records were uploaded.")
+        data = json.loads(raw)
+        if data["policy"]["tenant"] != checked(client.get("/v1/data/workspace")).get("tenant"):
+            raise SessionError("Tenant mismatch. No upload attempted.")
+        if data["policy"]["project"] != catalog.get("project"):
+            raise SessionError("The project differs from this workspace. No upload attempted.")
+        source = checked(
+            client.post(
+                "/v1/environments/imports",
+                content=raw,
+                headers={"Content-Type": "application/json"},
+            )
+        )
+        return {**summary, "environment": source["id"], "training_started": False}
+
     if args.action == "prewarm":
         if not 1 <= args.in_minutes <= 1440:
             raise SessionError("Choose a first request time between 1 and 1440 minutes from now.")
@@ -573,9 +634,13 @@ def main():
     bench.add_argument("--reference", type=Path, help="Also check against a previous candidate")
     preview = actions.add_parser("preview", help="Check a dataset and save a new plan for review")
     preview.add_argument("plan", type=Path)
-    preview.add_argument("dataset", help="Prepared dataset ID")
+    preview.add_argument(
+        "dataset", help="Dataset ID or reviewed environment ID for workflow training"
+    )
     preview.add_argument("--name", default="lora-run")
-    preview.add_argument("--method", choices=["sft", "dpo", "reward", "grpo"], required=True)
+    preview.add_argument(
+        "--method", choices=["sft", "dpo", "reward", "grpo", "sft_env", "grpo_env"], required=True
+    )
     preview.add_argument("--model")
     preview.add_argument("--feedback-origin", choices=["human", "synthetic"])
     preview.add_argument("--feedback-ref", help="Review record reference for reward training")
@@ -593,7 +658,21 @@ def main():
         ("stop", "Request shutdown"),
     ):
         actions.add_parser(action, help=help_text).add_argument("plan", type=Path)
+    for action, help_text in (
+        ("check-workflow", "Validate an import locally. No connection, upload or training."),
+        (
+            "import-workflow",
+            "Upload a checked workflow to the configured workspace without training.",
+        ),
+    ):
+        actions.add_parser(action, help=help_text).add_argument("file", type=Path)
     args = parser.parse_args()
+    if args.action == "check-workflow":
+        try:
+            print(json.dumps(check_workflow(args.file)[1], indent=2))
+        except SessionError as exc:
+            raise SystemExit(str(exc)) from None
+        return
     if args.action == "batch" and args.wait_seconds is None:
         args.wait_seconds = 600 if args.start_within_usd is not None else 0
     try:
@@ -613,6 +692,8 @@ def main():
             f"Workspace returned HTTP {exc.response.status_code}. Check Studio."
         ) from None
     except httpx.RequestError:
+        if args.action == "import-workflow":
+            raise SystemExit("Upload interrupted. Check Environments for the package.") from None
         if args.action == "batch":
             raise SystemExit(
                 "Request interrupted. Check the session in Studio before retrying."

@@ -131,6 +131,7 @@ jobs:
       - name: Run real optimization, export and workflow reward checks
         run: |
           .venv/bin/python -m pytest -q --junitxml="$RUNNER_TEMP/training-results.xml" \
+            tests/test_workflow_policy.py \
             tests/test_data_training.py::test_real_trl_training_on_tiny_local_model \
             tests/test_environments.py::test_real_trl_environment_training_on_local_tiny_model \
             tests/test_native_tools.py::test_tool_schema_matches_installed_training_adapter \

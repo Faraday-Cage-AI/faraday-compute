@@ -69,3 +69,50 @@ def test_managed_gate_verifies_held_out_actions_with_real_harbor(settings):
         assert all(case.row["harbor_verified"] for case in gate.cases.values())
     finally:
         service.inference.close()
+
+
+def test_workflow_cli_offline_check_and_upload_guards(tmp_path):
+    import runpy
+    from types import SimpleNamespace
+
+    import httpx
+
+    script = runpy.run_path("examples/managed_lora.py")
+    data = runpy.run_path("scripts/harbor_orders.py")["orders"]("demo", "review")
+    raw = {**data["spec"], "content": data["content"]}
+    path = tmp_path / "orders.json"
+    path.write_text(json.dumps(raw))
+    payload, summary = script["check_workflow"](path)
+    assert payload == path.read_bytes()
+    assert summary["test_request_limit_needed"] == 2 * summary["tasks"]["test"]
+    assert "ord-0000" not in str(summary)
+    uploads = []
+
+    def route(request):
+        if request.url.path == "/v1/managed-runs/catalog":
+            return httpx.Response(
+                200, json={"available": True, "synthetic_only": True, "project": "review"}
+            )
+        if request.url.path == "/v1/data/workspace":
+            return httpx.Response(200, json={"tenant": "demo"})
+        assert request.url.path == "/v1/environments/imports"
+        uploads.append(request.content)
+        return httpx.Response(201, json={"id": "a" * 64})
+
+    args = SimpleNamespace(action="import-workflow", file=path)
+    with httpx.Client(
+        base_url="https://example.test", transport=httpx.MockTransport(route)
+    ) as client:
+        result = script["execute"](client, args)
+        assert not result["training_started"] and uploads == [payload]
+        for change, pattern in [
+            ({"evidence_kind": "customer"}, "Synthetic-only"),
+            ({"policy": {**raw["policy"], "tenant": "wrong"}}, "Tenant mismatch"),
+            ({"policy": {**raw["policy"], "project": "wrong"}}, "project differs"),
+            ({"content": "secret-invalid-order"}, "line 1"),
+        ]:
+            path.write_text(json.dumps(raw | change))
+            with pytest.raises(script["SessionError"], match=pattern) as error:
+                script["execute"](client, args)
+            assert "secret-invalid-order" not in str(error.value)
+        assert uploads == [payload]
