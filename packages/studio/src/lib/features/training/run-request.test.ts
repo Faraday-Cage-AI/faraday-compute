@@ -6,8 +6,12 @@ import {
 } from "#lib/test/studio-harness.ts";
 import { managedCost, retryManagedRun, submitManagedRun } from "./managed.ts";
 import {
+    compatibleModels,
     managedAllowedMethods,
+    managedLearningRate,
     managedModelOptions,
+    managedObjectives,
+    managedRewards,
     managedRunRequest,
 } from "./run-request.ts";
 import { managedRun as record, writesOf } from "./testing/fixtures.ts";
@@ -73,6 +77,63 @@ describe("managed run requests", () => {
         );
         expect(reward.feedback_ref).toBe("review-1");
         expect("reward_model" in reward).toBe(false);
+        // A reward model has no evaluation or serving stage.
+        expect(reward.max_serving_usd).toBe("0");
+        expect(reward.serving_seconds).toBe(1);
+        expect(reward.serving_requests).toBe(1);
+        expect(reward.evaluation).toEqual({});
+    });
+
+    it("offers methods some chat model supports, its models and default learning rates", () => {
+        const c = {
+            models: [
+                { name: "a", kind: "causal-lm", methods: ["dpo", "grpo"] },
+                { name: "b", kind: "causal-lm", methods: ["sft", "dpo"] },
+                { name: "score", kind: "reward-model", methods: ["reward"] },
+            ],
+        };
+        expect(managedObjectives(c)).toEqual(["sft", "dpo", "grpo"]);
+        expect(compatibleModels(c, "dpo")).toEqual(["a", "b"]);
+        expect(compatibleModels(c, "reward")).toEqual([]);
+        expect(managedLearningRate("sft")).toBe(0.0002);
+        expect(managedLearningRate("dpo")).toBe(0.00005);
+        expect(managedLearningRate("reward")).toBe(0.00005);
+        expect(managedLearningRate("grpo")).toBe(0.000005);
+    });
+
+    it("test_grpo_reward_choices_follow_the_dataset_and_base_model", () => {
+        const trained = {
+            models: [],
+            reward_models: [
+                {
+                    name: "rm-1",
+                    label: "support-rm",
+                    run_id: "c".repeat(32),
+                    feedback_origin: "human",
+                    dataset: "data-1",
+                    models: ["base"],
+                },
+                { name: "rm-2", dataset: "data-2" },
+                { name: "rm-any" },
+            ],
+        };
+        expect(managedRewards(trained, "data-1", "base")).toEqual([
+            { value: "rm-1", label: "support-rm · human · cccccccc" },
+            { value: "rm-any", label: "rm-any" },
+        ]);
+        expect(
+            managedRewards(trained, "data-1", "other").map((r) => r.value),
+        ).toEqual(["rm-any"]);
+        // Without trained reward models, the catalog's reward models are offered.
+        const registered = {
+            models: [
+                { name: "base", kind: "causal-lm", methods: ["grpo"] },
+                { name: "score", kind: "reward-model", methods: ["reward"] },
+            ],
+        };
+        expect(managedRewards(registered, "data-1", "base")).toEqual([
+            { value: "score", label: "score" },
+        ]);
     });
 
     it("rejects compute rates that are not exact decimals", () => {

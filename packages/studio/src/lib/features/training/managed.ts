@@ -31,8 +31,8 @@ export type ManagedMethod = "sft" | "dpo" | "reward" | "grpo";
 export const managedMethodLabels: Readonly<Record<ManagedMethod, string>> = {
     sft: "SFT · examples",
     dpo: "DPO · preferences",
-    reward: "Reward model",
-    grpo: "Reward-based RL · GRPO",
+    reward: "RLHF 1 · Train reward model",
+    grpo: "RLHF 2 · Train policy (GRPO)",
 };
 
 /** Whether `method` can be used for a managed run. */
@@ -84,6 +84,10 @@ export function managedStatusLabel(run: Partial<ManagedRun>): string {
     const phase = run.phase ?? "";
     if (phase === "staging")
         return run.serving_from ? "Checking weights" : "Preparing data";
+    if (phase === "candidate")
+        return run.progress?.provider_status === "loading_model"
+            ? "Starting GPU"
+            : "Preparing model";
     return Object.hasOwn(statusLabels, phase)
         ? statusLabels[phase]
         : labelStatus(run.phase);
@@ -168,6 +172,44 @@ export function managedAvailability(
                   "Local CPU qualification · Synthetic data only · No external compute charge",
           }
         : { kind: "ready" };
+}
+
+/** What the tenant may still spend, as the allowance strip under the tabs shows it. */
+export interface ManagedAllowanceSummary {
+    /** "$12.5 available", or "Run history full". */
+    compute: string;
+    /** "4 requests left", "Paused" or "Unavailable". */
+    inference: string;
+    /** "1 / 2", with " · At capacity" once no more runs can start. */
+    activeRuns: string;
+    atCapacity: boolean;
+    syntheticOnly: boolean;
+}
+
+/** The catalog's compute and inference allowance, or null when it reports none. */
+export function managedAllowance(
+    catalog: ManagedCatalog | null,
+): ManagedAllowanceSummary | null {
+    const cost = catalog?.compute_allowance;
+    if (!cost) return null;
+    const requests = catalog.inference_allowance;
+    const atCapacity = cost.active_runs >= cost.max_active_runs;
+    const remaining = Number(requests?.remaining_requests);
+    return {
+        compute: cost.history_full
+            ? "Run history full"
+            : `${managedMoney(cost.available_usd)} available`,
+        inference: !requests
+            ? "Unavailable"
+            : !requests.enabled
+              ? "Paused"
+              : `${remaining.toLocaleString()} ${remaining === 1 ? "request" : "requests"} left`,
+        activeRuns:
+            `${cost.active_runs} / ${cost.max_active_runs}` +
+            (atCapacity ? " · At capacity" : ""),
+        atCapacity,
+        syntheticOnly: Boolean(catalog.synthetic_only),
+    };
 }
 
 /** Runs matching the search text, the base model and the status filters together. */
@@ -321,7 +363,7 @@ const phaseMessages: Record<string, string> = {
     evaluation_failed:
         "The model missed the quality threshold. Weights are available; inference was not enabled.",
     artifact_ready:
-        "Reward-model weights are ready. An operator can register them for reward-based RL.",
+        "Reward model saved. Choose GRPO with the same dataset and base model to train a policy.",
     stopped:
         "Workers stopped. Saved weights and results remain available while source permissions allow access.",
     failed: "The run could not finish. Review its activity before starting another run.",
@@ -389,6 +431,8 @@ export function managedServingSession(
 export interface ManagedRunActions {
     /** "View session": the active session serving these weights, which replaces "Serve again". */
     session: ManagedRun | null;
+    /** "Try model" on the training run: its session serves now and its lease has not ended. */
+    warm: ManagedRun | null;
     /** "Serve again". */
     serve: boolean;
     /** "Try model", while the run is serving. */
@@ -401,13 +445,27 @@ export interface ManagedRunActions {
     stopping: boolean;
 }
 
+/** Whether the session serves requests now and its lease has not ended at `now`. */
+export function managedSessionWarm(
+    session: Partial<ManagedRun> | null,
+    now = Date.now(),
+): boolean {
+    return Boolean(
+        session &&
+        managedServing(session) &&
+        Number(session.progress?.lease_expires_at) * 1000 > now,
+    );
+}
+
 export function managedRunActions(
     run: Partial<ManagedRun>,
     managed: ManagedState,
+    now = Date.now(),
 ): ManagedRunActions {
     const session = managedServingSession(run, managed);
     return {
         session,
+        warm: managedSessionWarm(session, now) ? session : null,
         serve: !session && canServeManagedRun(run, managed.catalog),
         tryModel: managedServing(run),
         files: Boolean(run.progress?.artifact),
@@ -422,13 +480,19 @@ export interface ManagedStage {
     done: boolean;
 }
 
-/** Training, weights, evaluation and inference progress. A session reuses its weights. */
-export function managedStages(run: Partial<ManagedRun>): ManagedStage[] {
+/**
+ * Training, weights, evaluation and inference progress. A session reuses its weights.
+ * `warm` marks a training run whose inference session serves its weights now.
+ */
+export function managedStages(
+    run: Partial<ManagedRun>,
+    warm = false,
+): ManagedStage[] {
     const p: ManagedProgress = run.progress ?? {};
     const t = p.training;
     const ev = p.evaluation;
     const reported = p.training_metrics?.steps;
-    const serving = managedServing(run);
+    const serving = managedServing(run) || warm;
     return [
         {
             label: "Training",
@@ -465,6 +529,131 @@ export function managedStages(run: Partial<ManagedRun>): ManagedStage[] {
             done: serving,
         },
     ];
+}
+
+/** "45s" under a minute, else "5m 09s". Negative durations count as zero. */
+export function sessionDuration(seconds: number): string {
+    const s = Math.max(0, Math.round(seconds));
+    return s < 60
+        ? `${s}s`
+        : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+}
+
+const timedPhases = new Set([
+    "queued",
+    "staging",
+    "candidate",
+    "evaluating",
+    "serving",
+]);
+
+/**
+ * An active inference session's timing at `now`: GPU startup once serving, the time
+ * elapsed before that, the time left on its lease and its serving rate. Empty for a
+ * training run or a stopping or finished session.
+ */
+export function sessionTiming(
+    run: Partial<ManagedRun>,
+    now = Date.now(),
+): [string, string][] {
+    if (
+        run.stop_requested ||
+        !run.serving_from ||
+        !timedPhases.has(run.phase ?? "")
+    )
+        return [];
+    const p = run.progress ?? {};
+    const started = Date.parse(run.created_at ?? "");
+    const expires = Number(p.lease_expires_at) * 1000;
+    const current = run.phase === "serving";
+    const entries: [string, string][] = [];
+    if (current && p.endpoint_startup_ms)
+        entries.push([
+            "GPU startup",
+            sessionDuration(p.endpoint_startup_ms / 1000),
+        ]);
+    if (!current && Number.isFinite(started))
+        entries.push(["Elapsed", sessionDuration((now - started) / 1000)]);
+    if (expires)
+        entries.push(["Time left", sessionDuration((expires - now) / 1000)]);
+    const rate = run.compute_estimates?.serving?.hourly_usd;
+    if (rate) entries.push(["Serving rate", `${managedMoney(rate)}/h`]);
+    return entries;
+}
+
+/**
+ * "Serving performance": endpoint startup, worker initialization, model loading, peak
+ * GPU memory and the concurrent request limit, each only when reported. `note` explains
+ * that the startup includes the worker's parts when both are shown.
+ */
+export function managedPerformance(progress: ManagedProgress): {
+    entries: [string, string][];
+    note: string;
+} {
+    const worker = progress.evaluation?.worker_metrics;
+    const entries: [string, string][] = [];
+    for (const [label, value] of [
+        ["AWS endpoint startup", progress.endpoint_startup_ms],
+        ["Worker initialization", worker?.runtime_load_ms],
+        ["Loading model files", worker?.weights_load_ms],
+    ] as const) {
+        if (Number.isSafeInteger(value) && (value as number) > 0)
+            entries.push([label, `${((value as number) / 1000).toFixed(2)} s`]);
+    }
+    const peak = worker?.peak_allocated_bytes;
+    if (Number.isSafeInteger(peak) && (peak as number) > 0)
+        entries.push([
+            "Peak PyTorch GPU memory",
+            `${((peak as number) / 2 ** 30).toFixed(2)} GiB`,
+        ]);
+    const concurrency = progress.endpoint?.max_concurrency;
+    if (typeof concurrency === "number" && concurrency > 1)
+        entries.push(["Concurrent request limit", String(concurrency)]);
+    return {
+        entries,
+        note:
+            progress.endpoint_startup_ms && worker?.runtime_load_ms
+                ? "Endpoint startup includes worker initialization and model loading."
+                : "",
+    };
+}
+
+/** "Training · ml.g5.xlarge · $1.2/h · $0.4 est." for each usage-based estimate. */
+export function managedComputeEstimates(run: Partial<ManagedRun>): string[] {
+    return Object.entries(run.compute_estimates ?? {}).map(
+        ([stage, usage]) =>
+            `${labelStatus(stage)} · ${usage.instance ?? ""} · ${managedMoney(usage.hourly_usd)}/h` +
+            (usage.estimated_usd === null || usage.estimated_usd === undefined
+                ? ""
+                : ` · ${managedMoney(usage.estimated_usd)} est.`),
+    );
+}
+
+/** One recorded activity entry of a run, newest first. */
+export interface ManagedActivity {
+    label: string;
+    at: string;
+}
+
+/** The latest 30 activity entries, newest first, without metric reports. */
+export function managedActivity(events: unknown): ManagedActivity[] {
+    if (!Array.isArray(events))
+        throw new Error("Activity could not be loaded.");
+    return (
+        events as {
+            actor?: string;
+            action?: string;
+            at?: string;
+            detail?: { phase?: string } | null;
+        }[]
+    )
+        .filter((e) => e.actor !== "training-metrics")
+        .slice(-30)
+        .reverse()
+        .map((e) => ({
+            label: labelStatus(e.detail?.phase || e.action),
+            at: timestamp(e.at),
+        }));
 }
 
 /** Score, threshold, metric, cases, and evaluation batches and time when recorded. */
@@ -665,4 +854,151 @@ export async function stopManagedRun(
     if (epoch !== studio.epoch || !studio.connected) return null;
     upsertManagedRun(studio.managed, run);
     return run;
+}
+
+/** Milliseconds before the first poll of managed runs, then between polls. */
+export const managedPollDelays = { first: 2500, next: 3000 } as const;
+
+/** Shown while managed run updates fail. Polling keeps trying. */
+export const managedUpdatesInterrupted =
+    "Updates interrupted. Showing the last saved state; retrying shortly.";
+
+// Which caller started the current managed poll, so a caller that stops polling cannot
+// stop one another view started since.
+const pollOwners = new WeakMap<Studio, object>();
+
+const hidden = () =>
+    typeof document !== "undefined" && document.visibilityState === "hidden";
+
+function startManagedPoll(
+    studio: Studio,
+    scope: "detail" | "page",
+    step: () => Promise<void>,
+): () => void {
+    const owner = {};
+    pollOwners.set(studio, owner);
+    studio.polls.start(managedPoll, {
+        scope,
+        delay: managedPollDelays.first,
+        run: async (tick) => {
+            // A hidden page reads nothing and checks again on the next interval.
+            if (!hidden()) await step();
+            return tick.active ? managedPollDelays.next : null;
+        },
+    });
+    return () => {
+        if (pollOwners.get(studio) === owner) stopManagedPolling(studio);
+    };
+}
+
+/**
+ * Polls the run list and catalog while the runs tab shows, every 3 seconds after 2.5.
+ * `report` receives `managedUpdatesInterrupted` while reads fail, and "" once one
+ * succeeds. A read is discarded when the connection changed. Returns a function that
+ * stops this poll, unless another one replaced it.
+ */
+export function startManagedListPolling(
+    studio: Studio,
+    report: (message: string) => void,
+): () => void {
+    const epoch = studio.epoch;
+    const current = () => epoch === studio.epoch && studio.connected;
+    return startManagedPoll(studio, "page", async () => {
+        try {
+            const next = await readManagedState(studio);
+            if (!current()) return;
+            Object.assign(studio.managed, next);
+            report("");
+        } catch {
+            if (current()) report(managedUpdatesInterrupted);
+        }
+    });
+}
+
+/**
+ * Polls one run while its detail shows. A response older than the loaded revision is
+ * ignored. `onRun` receives each accepted run, such as to refresh its metrics; `report`
+ * works as for `startManagedListPolling`. Returns a function that stops this poll.
+ */
+export function startManagedRunPolling(
+    studio: Studio,
+    id: string,
+    report: (message: string) => void,
+    onRun: (run: CheckedManagedRun) => unknown = () => {},
+): () => void {
+    const epoch = studio.epoch;
+    const key = `managed-run:${id}`;
+    const current = () =>
+        epoch === studio.epoch &&
+        studio.detail?.key === key &&
+        studio.connected;
+    return startManagedPoll(studio, "detail", async () => {
+        try {
+            const run = validateManagedRun(
+                await studio.api(`/v1/managed-runs/${encodeURIComponent(id)}`),
+            );
+            if (!current()) return;
+            upsertManagedRun(studio.managed, run);
+            report("");
+            await onRun(run);
+        } catch {
+            if (current()) report(managedUpdatesInterrupted);
+        }
+    });
+}
+
+/**
+ * Reads one run, puts it among the loaded runs and sets the detail's title and label.
+ * Resolves to null when the connection changed or its detail closed meanwhile.
+ */
+export async function loadManagedRun(
+    studio: Studio,
+    id: string,
+    detailKey = `managed-run:${id}`,
+): Promise<CheckedManagedRun | null> {
+    const epoch = studio.epoch;
+    const run = validateManagedRun(
+        await studio.api(`/v1/managed-runs/${encodeURIComponent(id)}`),
+    );
+    if (epoch !== studio.epoch || studio.detail?.key !== detailKey) return null;
+    upsertManagedRun(studio.managed, run);
+    studio.retitleDetail(detailKey, managedRunTitle(run), managedRunLabel(run));
+    return run;
+}
+
+/** Reads the run's recorded activity. Null when the connection or open detail changed. */
+export async function loadManagedActivity(
+    studio: Studio,
+    id: string,
+): Promise<ManagedActivity[] | null> {
+    const epoch = studio.epoch;
+    const key = studio.detail?.key;
+    const events = await studio.api(
+        `/v1/managed-runs/${encodeURIComponent(id)}/events`,
+    );
+    if (epoch !== studio.epoch || studio.detail?.key !== key) return null;
+    return managedActivity(events);
+}
+
+/**
+ * Sends the pending submission again and opens its run once confirmed. Otherwise says
+ * the outcome is still unconfirmed.
+ */
+export async function retryPendingManagedRun(studio: Studio): Promise<void> {
+    const run = await retryManagedRun(studio);
+    if (!studio.connected) return;
+    if (run) studio.openDetail(managedRunDetail(run));
+    else
+        studio.notify(
+            "The outcome is still unconfirmed. Check status before starting another run.",
+            true,
+        );
+}
+
+/** Reads the run list and catalog again. Does nothing when the connection changed. */
+export async function refreshManagedRuns(studio: Studio): Promise<void> {
+    const epoch = studio.epoch;
+    const next = await readManagedState(studio);
+    if (epoch !== studio.epoch || !studio.connected) return;
+    Object.assign(studio.managed, next);
 }

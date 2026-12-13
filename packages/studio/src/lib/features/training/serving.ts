@@ -5,7 +5,7 @@ import {
 } from "#lib/forms/index.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import type { FormRequest } from "#lib/state/types.ts";
-import { managedMoney, submitManagedRun } from "./managed.ts";
+import { managedMoney, sessionDuration, submitManagedRun } from "./managed.ts";
 import { openManagedRun } from "./open.ts";
 import type { ManagedRun, ManagedServeQuote } from "./types.ts";
 
@@ -15,7 +15,45 @@ export const servingQuoteDelay = 250;
 // Form values that are not fields: the cost text the note shows, and the limits of the
 // quote that arrived, which `canSubmit` reads so the button follows the quote.
 const costText = "serving_cost";
+const factsText = "serving_facts";
 const quotedLimits = "serving_quote";
+
+/**
+ * What the quote says about the saved model, such as "Training: Weights saved ·
+ * Parallel requests: Up to 3 · First startup: 5m 09s".
+ */
+export function servingQuoteFacts(quote: ManagedServeQuote): string {
+    const observed = Number(quote.original_startup_ms);
+    const facts: [string, string][] = [
+        ["Training", "Weights saved"],
+        [
+            "Parallel requests",
+            Number.isInteger(quote.max_concurrency)
+                ? `Up to ${quote.max_concurrency}`
+                : "Unknown",
+        ],
+    ];
+    if (observed > 0)
+        facts.push(["First startup", sessionDuration(observed / 1000)]);
+    return facts.map(([label, value]) => `${label}: ${value}`).join(" · ");
+}
+
+/**
+ * The quote's holds for `requests` requests, warning first when the first startup took
+ * at least the time limit.
+ */
+export function servingQuoteCost(
+    quote: ManagedServeQuote,
+    seconds: number,
+    requests: number,
+): string {
+    const short = Number(quote.original_startup_ms) >= seconds * 1000;
+    return (
+        (short ? "This limit may expire before the model is ready. " : "") +
+        `${managedMoney(quote.max_serving_usd)} compute hold · ` +
+        `${managedMoney(requests * Number(quote.inference_reserve_per_request_usd))} request hold · No training charge`
+    );
+}
 
 const limits = (seconds: unknown, requests: unknown) =>
     `${Number(seconds)}:${Number(requests)}`;
@@ -47,7 +85,7 @@ const message = (error: unknown) =>
     error instanceof Error ? error.message : String(error);
 
 /**
- * Opens "Serve again" for a stopped run's saved weights. Each change of the time or
+ * Opens "Start inference" for a stopped run's saved weights. Each change of the time or
  * request limit asks for a new cost estimate after `servingQuoteDelay`; a reply for older
  * limits is ignored, and submitting stays disabled until the estimate for the current
  * limits arrives. Submitting sends only that estimate's limits, amount and digest. An
@@ -77,7 +115,7 @@ export function openSavedServing(
         {
             name: "serving_seconds",
             type: "number",
-            label: "Time limit including startup (seconds)",
+            label: "Time limit, including startup (seconds)",
             value: Math.min(max, 900),
             min: 1,
             max,
@@ -87,18 +125,19 @@ export function openSavedServing(
         {
             name: "serving_requests",
             type: "number",
-            label: "Request limit after evaluation",
+            label: "Requests after evaluation",
             value: 5,
             min: 1,
             max: 9999,
             step: 1,
             required: true,
         },
+        { name: factsText, type: "note", label: "", hidden: true },
         { name: costText, type: "note", label: "", live: true },
         {
             name: "serving_scope",
             type: "note",
-            label: "Includes a shutdown reserve. Storage and shared infrastructure are separate.",
+            label: "The hold covers the time limit and cleanup. Storage and shared infrastructure are separate.",
         },
     ];
     const form = new FormState();
@@ -114,6 +153,7 @@ export function openSavedServing(
         const ticket = ++revision;
         quote = null;
         values[quotedLimits] = "";
+        values[factsText] = "";
         const seconds = values.serving_seconds;
         const requests = values.serving_requests;
         if (!validLimit(seconds, max) || !validLimit(requests, 9999)) {
@@ -139,9 +179,12 @@ export function openSavedServing(
                     throw new Error(
                         "Unable to verify this estimate. Reopen the model.",
                     );
-                values[costText] =
-                    `${managedMoney(reply.max_serving_usd)} compute hold · ` +
-                    `${managedMoney(reply.inference_reserve_per_request_usd)} reserved per request · No training charge`;
+                values[factsText] = servingQuoteFacts(reply);
+                values[costText] = servingQuoteCost(
+                    reply,
+                    seconds as number,
+                    requests as number,
+                );
                 quote = reply;
                 values[quotedLimits] = limits(seconds, requests);
             } catch (error) {
@@ -155,12 +198,15 @@ export function openSavedServing(
     }
 
     const request: FormRequest = {
-        title: "Serve again",
-        description:
-            "Reuse the saved weights and rerun the evaluation. Stops at the first limit.",
+        title: "Start inference",
+        description: "Use the saved model. Serving stops at the first limit.",
         fields,
         state: form,
         update: (live: FormValues) => ({
+            [factsText]: {
+                label: String(live[factsText] ?? ""),
+                hidden: !live[factsText],
+            },
             [costText]: { label: String(live[costText] ?? "") },
         }),
         onChange: (name) => {

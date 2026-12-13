@@ -1,11 +1,18 @@
 import type { FieldValues } from "#lib/forms/index.ts";
-import { isManagedMethod, type ManagedMethod } from "./managed.ts";
+import {
+    isManagedMethod,
+    managedMethodLabels,
+    type ManagedMethod,
+} from "./managed.ts";
 import type {
     LearningDraft,
     ManagedCatalog,
     ManagedCatalogModel,
+    ManagedRewardModel,
     ManagedSubmission,
 } from "./types.ts";
+
+const managedMethodNames = Object.keys(managedMethodLabels) as ManagedMethod[];
 
 function isCatalogModel(model: unknown): model is ManagedCatalogModel {
     const m = model as Partial<ManagedCatalogModel> | null;
@@ -39,6 +46,65 @@ export function managedAllowedMethods(
     ).filter(isManagedMethod);
 }
 
+/** The managed run methods some chat base model supports, in the run form's order. */
+export function managedObjectives(
+    catalog: Pick<ManagedCatalog, "models">,
+): ManagedMethod[] {
+    const models = managedModelOptions(catalog);
+    return managedMethodNames.filter((method) =>
+        models.some((m) => m.methods.includes(method)),
+    );
+}
+
+/** Names of the chat base models that support `method`. */
+export function compatibleModels(
+    catalog: Pick<ManagedCatalog, "models">,
+    method: string,
+): string[] {
+    return managedModelOptions(catalog)
+        .filter((m) => m.methods.includes(method))
+        .map((m) => m.name);
+}
+
+/** The run form's default learning rate for `method`. */
+export function managedLearningRate(method: unknown): number {
+    return method === "dpo" || method === "reward"
+        ? 0.00005
+        : method === "grpo"
+          ? 0.000005
+          : 0.0002;
+}
+
+/**
+ * The reward models a GRPO run on `dataset` and base `model` can use, as select options.
+ * A trained one is labelled with its feedback origin and the start of its run ID.
+ */
+export function managedRewards(
+    catalog: Pick<ManagedCatalog, "models" | "reward_models">,
+    dataset: string,
+    model: string,
+): { value: string; label: string }[] {
+    const rewards: ManagedRewardModel[] =
+        catalog.reward_models ??
+        (catalog.models.filter(
+            (m) =>
+                isCatalogModel(m) &&
+                (m as ManagedCatalogModel).kind === "reward-model",
+        ) as ManagedRewardModel[]);
+    return rewards
+        .filter(
+            (r) =>
+                (!r.dataset || r.dataset === dataset) &&
+                (!r.models || r.models.includes(model)),
+        )
+        .map((r) => ({
+            value: r.name,
+            label: r.run_id
+                ? `${r.label} · ${r.feedback_origin} · ${r.run_id.slice(0, 8)}`
+                : r.name,
+        }));
+}
+
 /** The body of `POST /v1/managed-runs`, or of a draft's run without its bound fields. */
 export interface ManagedRunBody extends ManagedSubmission {
     name?: unknown;
@@ -61,7 +127,9 @@ export interface ManagedRunBody extends ManagedSubmission {
 /**
  * The run request from the run form's values, where "recipe.*" and "evaluation.*" are
  * nested. Only the chosen method's inputs are sent: the reward model for GRPO, and the
- * feedback origin and evidence for a reward model. For a draft's run, the method comes
+ * feedback origin and evidence for a reward model. A reward model has no evaluation or
+ * serving stage, so it sends no evaluation, a zero serving allowance and the minimum
+ * serving limits. For a draft's run, the method comes
  * from the draft, and the name, data, model, method and step count are left out, as the
  * server takes them from the reviewed draft that `expected_digest` names.
  */
@@ -100,6 +168,10 @@ export function managedRunRequest(
     };
     if (method === "grpo") result.reward_model = values.reward_model;
     if (method === "reward") {
+        result.max_serving_usd = "0";
+        result.serving_seconds = 1;
+        result.serving_requests = 1;
+        result.evaluation = {};
         result.feedback_origin = values.feedback_origin;
         result.feedback_ref = values.feedback_ref;
     }

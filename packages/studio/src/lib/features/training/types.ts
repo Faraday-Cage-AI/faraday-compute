@@ -14,6 +14,38 @@ export interface ManagedCatalogModel {
     license_ref?: string;
 }
 
+/** A trained reward model a GRPO run can score with. */
+export interface ManagedRewardModel {
+    name: string;
+    label?: string;
+    /** The run that trained it. */
+    run_id?: string;
+    /** Where its preferences came from, such as "human" or "synthetic". */
+    feedback_origin?: string;
+    /** The dataset it was trained on. A GRPO run must use the same one. */
+    dataset?: string;
+    /** The base models it can score. */
+    models?: string[];
+    [key: string]: unknown;
+}
+
+/** What the tenant may still spend on managed compute. */
+export interface ManagedComputeAllowance {
+    available_usd?: string;
+    active_runs: number;
+    max_active_runs: number;
+    /** No more runs can be recorded. */
+    history_full?: boolean;
+    [key: string]: unknown;
+}
+
+/** The tenant's remaining inference requests. */
+export interface ManagedInferenceAllowance {
+    enabled?: boolean;
+    remaining_requests?: number;
+    [key: string]: unknown;
+}
+
 /** Decimal strings, so allowances can be computed in exact micro units. */
 export interface ManagedComputeRate {
     hourly_usd: string;
@@ -21,6 +53,11 @@ export interface ManagedComputeRate {
     cleanup_seconds?: number;
     source_ref?: string;
     scope?: string;
+    /** Hourly rates by GPU instance. The allowance uses `hourly_usd`, the highest. */
+    gpu_rates?: {
+        training: Record<string, string>;
+        serving: Record<string, string>;
+    };
 }
 
 export interface ManagedCatalog {
@@ -34,6 +71,12 @@ export interface ManagedCatalog {
     project?: string;
     compute_rate?: ManagedComputeRate;
     time_limits?: { training_seconds?: number; serving_seconds?: number };
+    compute_allowance?: ManagedComputeAllowance;
+    inference_allowance?: ManagedInferenceAllowance | null;
+    /** Only synthetic preferences may train a reward model. */
+    synthetic_only?: boolean;
+    /** Trained reward models. Without it, reward models are listed in `models`. */
+    reward_models?: ManagedRewardModel[];
     [key: string]: unknown;
 }
 
@@ -64,6 +107,13 @@ export interface ManagedEvaluationResult {
     batches?: number;
     batch_size?: number;
     evaluation_elapsed_ms?: number;
+    /** What the inference worker measured while loading, in milliseconds and bytes. */
+    worker_metrics?: {
+        runtime_load_ms?: number;
+        weights_load_ms?: number;
+        peak_allocated_bytes?: number;
+        [key: string]: unknown;
+    };
     [key: string]: unknown;
 }
 
@@ -77,12 +127,23 @@ export interface ManagedProgress {
     };
     artifact?: { kind?: string; [key: string]: unknown };
     evaluation?: ManagedEvaluationResult;
-    endpoint?: { model?: string; [key: string]: unknown };
+    endpoint?: {
+        model?: string;
+        max_concurrency?: number;
+        [key: string]: unknown;
+    };
+    /** How long the inference endpoint took to start, in milliseconds. */
+    endpoint_startup_ms?: number;
     reason?: string;
     /** Unix seconds. */
     lease_expires_at?: number;
     provider_status?: string;
-    training_metrics?: { steps?: number; [key: string]: unknown };
+    /** The latest reported optimizer observations. `digest` changes with them. */
+    training_metrics?: {
+        steps?: number;
+        digest?: string;
+        [key: string]: unknown;
+    };
     [key: string]: unknown;
 }
 
@@ -92,6 +153,14 @@ export interface ManagedComputeCharge {
     reserved_usd?: string | null;
     held_usd?: string | null;
     recorded_charge_usd?: string | null;
+    [key: string]: unknown;
+}
+
+/** A stage's GPU instance, hourly rate and estimated total, as decimal strings. */
+export interface ManagedComputeEstimate {
+    instance?: string;
+    hourly_usd?: string;
+    estimated_usd?: string | null;
     [key: string]: unknown;
 }
 
@@ -107,6 +176,8 @@ export interface ManagedRun {
     request?: ManagedRunRequestRecord;
     stop_requested?: boolean;
     compute?: ManagedComputeCharge[];
+    /** Usage-based estimates by stage, such as "training" and "serving". */
+    compute_estimates?: Record<string, ManagedComputeEstimate>;
     learning_draft?: {
         id: string;
         digest: string;
@@ -163,6 +234,10 @@ export interface ManagedServeQuote {
     cleanup_seconds?: number;
     inference_reserve_per_request_usd: string;
     quote_sha256: string;
+    /** How long the first serving of these weights took to start, in milliseconds. */
+    original_startup_ms?: number;
+    /** How many requests the endpoint serves at once. */
+    max_concurrency?: number;
 }
 
 /** A saved learning draft, as the run form and draft form need it. */

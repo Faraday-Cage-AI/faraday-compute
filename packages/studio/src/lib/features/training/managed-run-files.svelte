@@ -1,0 +1,100 @@
+<!--
+    @component
+    A run's model files from its verified manifest: the merged model and the LoRA
+    adapter. Small files download after their size and SHA-256 are checked; large ones
+    get a download command instead.
+-->
+<script lang="ts">
+    import ActionButton from "#lib/components/studio/action-button.svelte";
+    import CodeBlock from "#lib/components/studio/code-block.svelte";
+    import * as Table from "#lib/components/ui/table/index.js";
+    import { useStudio } from "#lib/state/context.ts";
+    import {
+        downloadManagedFile,
+        downloadManagedManifest,
+        managedDownloadCommand,
+        managedDownloadLimit,
+        type ManagedFile,
+        type ManagedFiles,
+    } from "./files.ts";
+
+    interface Props {
+        files: ManagedFiles;
+    }
+
+    let { files }: Props = $props();
+
+    const studio = useStudio();
+    let command = $state("");
+
+    async function download(file: ManagedFile) {
+        if (file.bytes > managedDownloadLimit) {
+            command = managedDownloadCommand(files.runId, file);
+            return;
+        }
+        await downloadManagedFile(studio, files.runId, file);
+    }
+</script>
+
+<section aria-label="Model files" class="flex flex-col gap-3">
+    <h3 class="text-sm font-medium">Model files</h3>
+    <p class="text-sm text-muted-foreground">
+        Weights for inference or a new training run. Optimizer state is not
+        included.
+    </p>
+    {#each files.groups as group (group.group)}
+        <h4 class="text-sm font-medium">{group.label}</h4>
+        <Table.Root aria-label={group.label}>
+            <Table.Header>
+                <Table.Row>
+                    <Table.Head>File</Table.Head>
+                    <Table.Head>Size</Table.Head>
+                    <Table.Head>
+                        <span class="sr-only">Actions</span>
+                    </Table.Head>
+                </Table.Row>
+            </Table.Header>
+            <Table.Body>
+                {#each group.files as file (file.path)}
+                    {@const large = file.bytes > managedDownloadLimit}
+                    <Table.Row>
+                        <Table.Cell class="font-mono text-xs">
+                            {file.name}
+                        </Table.Cell>
+                        <Table.Cell>
+                            {(file.bytes / 1048576).toFixed(2)} MB
+                        </Table.Cell>
+                        <Table.Cell class="text-right">
+                            <ActionButton
+                                variant="ghost"
+                                size="sm"
+                                aria-label="{large
+                                    ? 'Download command'
+                                    : 'Download'} {file.path}"
+                                action={() => download(file)}
+                            >
+                                {large ? "Download command" : "Download"}
+                            </ActionButton>
+                        </Table.Cell>
+                    </Table.Row>
+                {/each}
+            </Table.Body>
+        </Table.Root>
+    {/each}
+    <div>
+        <ActionButton
+            variant="ghost"
+            size="sm"
+            action={() => downloadManagedManifest(studio, files.runId)}
+        >
+            Download manifest
+        </ActionButton>
+    </div>
+    {#if command}
+        <p class="text-sm text-muted-foreground">
+            Download large weights directly to disk using your configured API
+            access.
+        </p>
+        <CodeBlock code={command} />
+    {/if}
+</section>

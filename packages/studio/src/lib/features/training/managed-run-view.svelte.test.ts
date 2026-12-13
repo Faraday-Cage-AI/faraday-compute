@@ -1,0 +1,268 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { render } from "vitest-browser-svelte";
+import { trainedModel } from "#lib/features/models/testing/fixtures.ts";
+import { studioContext } from "#lib/state/context.ts";
+import type { Detail } from "#lib/state/types.ts";
+import { gotoCalls } from "#lib/test/app-navigation.ts";
+import {
+    connectHarness,
+    createHarness,
+    deferred,
+    type Harness,
+} from "#lib/test/studio-harness.ts";
+import ManagedRunView from "./managed-run-view.svelte";
+import { openManagedRun } from "./open.ts";
+import {
+    managedRun,
+    runId,
+    sagemakerCatalog,
+    servableRun,
+    writesOf,
+} from "./testing/fixtures.ts";
+import type { CheckedManagedRun } from "./types.ts";
+
+beforeEach(() => {
+    gotoCalls.length = 0;
+});
+
+afterEach(() => {
+    vi.unstubAllGlobals();
+});
+
+const sessionId = "b".repeat(32);
+
+/** Opens the run's detail and renders its view, which reads `runs[id]` on each request. */
+async function show(
+    h: Harness,
+    id: string,
+    runs: Record<string, CheckedManagedRun>,
+    route?: (
+        url: string,
+        options: RequestInit,
+    ) => Promise<Response> | undefined,
+) {
+    h.route = async (url, options) => {
+        const answer = route?.(url, options);
+        if (answer) return answer;
+        const run = url.match(/^\/v1\/managed-runs\/([0-9a-f]{32})$/)?.[1];
+        if (run && runs[run]) return h.response(200, runs[run]);
+        return h.normal(url);
+    };
+    openManagedRun(h.studio, { id });
+    const view = await render(ManagedRunView, {
+        props: { detail: h.studio.detail as Detail },
+        context: studioContext(h.studio),
+    });
+    return view;
+}
+
+it("renders untrusted names as text, the compute details and a stop that cannot be repeated", async () => {
+    const h = connectHarness(createHarness());
+    const run: CheckedManagedRun = {
+        ...managedRun("training"),
+        request: {
+            name: "<img src=x onerror=alert(1)>",
+            model: '"<script>',
+            recipe: { method: "sft" },
+            serving_requests: 100,
+        },
+        compute: [
+            {
+                stage: "training",
+                reserved_usd: "1.5",
+                held_usd: "1.5",
+                recorded_charge_usd: null,
+            },
+        ] as never,
+        compute_estimates: {
+            training: {
+                instance: "ml.g5.xlarge",
+                hourly_usd: "1.408",
+                estimated_usd: "0.140800",
+            },
+        } as never,
+    };
+    const stopped = { ...run, stop_requested: true };
+    const view = await show(h, runId, { [runId]: run }, (url) =>
+        url === `/v1/managed-runs/${runId}/stop`
+            ? Promise.resolve(h.response(200, stopped))
+            : undefined,
+    );
+
+    await expect
+        .element(view.getByRole("region", { name: "Status" }))
+        .toBeVisible();
+    await expect
+        .poll(() => h.studio.detail?.title)
+        .toBe("<img src=x onerror=alert(1)>");
+    expect(view.container.querySelector("img, script")).toBe(null);
+    await expect
+        .element(view.getByRole("list", { name: "Stages" }))
+        .toHaveTextContent(/Awaiting result/);
+
+    await view
+        .getByRole("button", { name: "Compute and request details" })
+        .click();
+    await expect
+        .element(
+            view.getByText("training · ml.g5.xlarge · $1.408/h · $0.1408 est."),
+        )
+        .toBeVisible();
+    await expect
+        .element(
+            view.getByText("Serving includes startup through cleanup", {
+                exact: false,
+            }),
+        )
+        .toBeVisible();
+    await expect
+        .element(view.getByRole("table", { name: "Compute charges" }))
+        .toHaveTextContent(
+            "Held Recorded charge training $1.5 $1.5 Unrecorded",
+        );
+
+    await view.getByRole("button", { name: "Stop run" }).click();
+    await expect
+        .element(view.getByRole("button", { name: "Stopping…" }))
+        .toBeDisabled();
+    expect(writesOf(h.calls).map((c) => c.path)).toEqual([
+        `/v1/managed-runs/${runId}/stop`,
+    ]);
+});
+
+it("test_serving_performance_and_warm_session_shortcut_use_real_measurements", async () => {
+    const h = connectHarness(createHarness());
+    h.studio.managed.catalog = sagemakerCatalog();
+    const session: CheckedManagedRun = {
+        ...managedRun("serving"),
+        id: sessionId,
+        serving_from: runId,
+        progress: {
+            endpoint_startup_ms: 309456,
+            endpoint: { max_concurrency: 4 },
+            lease_expires_at: Date.now() / 1000 + 600,
+            evaluation: {
+                worker_metrics: {
+                    runtime_load_ms: 15470,
+                    weights_load_ms: 3310,
+                    peak_allocated_bytes: 1610612736,
+                },
+            },
+        } as never,
+    };
+    h.studio.managed.items = [session];
+    const view = await show(h, runId, {
+        [runId]: servableRun(),
+        [sessionId]: session,
+    });
+
+    const actions = view.getByRole("group", { name: "Run actions" });
+    await expect
+        .element(actions.getByRole("button", { name: "Try model" }))
+        .toBeVisible();
+    await expect
+        .element(actions.getByRole("button", { name: "View session" }))
+        .toBeVisible();
+    await expect
+        .element(actions.getByRole("button", { name: "Serve again" }))
+        .not.toBeInTheDocument();
+    await expect
+        .element(view.getByRole("list", { name: "Stages" }))
+        .toHaveTextContent(/Inference/);
+
+    const listed = () => {
+        const item = h.studio.managed.items.find((r) => r.id === sessionId);
+        if (!item) throw new Error("The session is not listed");
+        return item;
+    };
+    listed().stop_requested = true;
+    await expect
+        .element(actions.getByRole("button", { name: "Try model" }))
+        .not.toBeInTheDocument();
+
+    // The session's own view shows its measured startup and limits, never raw fields.
+    h.studio.closeDetail();
+    view.unmount();
+    listed().stop_requested = false;
+    const live = await show(h, sessionId, {
+        [runId]: servableRun(),
+        [sessionId]: session,
+    });
+    const performance = live.getByRole("region", {
+        name: "Serving performance",
+    });
+    for (const value of ["309.46 s", "15.47 s", "3.31 s", "1.50 GiB"])
+        await expect.element(performance).toHaveTextContent(value);
+    await expect
+        .element(performance)
+        .toHaveTextContent(/Concurrent request limit\s*4/);
+    await expect
+        .element(
+            performance.getByText(
+                "Endpoint startup includes worker initialization and model loading.",
+            ),
+        )
+        .toBeVisible();
+    await expect
+        .element(live.getByRole("list", { name: "Session timing" }))
+        .not.toBeInTheDocument();
+    await expect
+        .element(live.getByText("GPU startup", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(live.getByRole("button", { name: "View training run" }))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("test_try_model_from_training_rechecks_current_serving_eligibility", async () => {
+    const h = connectHarness(createHarness());
+    const model = trainedModel();
+    const serving = { ...managedRun("serving"), progress: {} };
+    let reply = () => Promise.resolve(h.response(200, model) as Response);
+    const view = await show(h, runId, { [runId]: serving }, (url) =>
+        url === `/v1/trained-models/${runId}` ? reply() : undefined,
+    );
+    const tryModel = view
+        .getByRole("group", { name: "Run actions" })
+        .getByRole("button", { name: "Try model" });
+
+    await tryModel.click();
+    await expect
+        .poll(() => h.studio.notice.message)
+        .toBe("This model is not available for inference. Refresh its status.");
+    expect(gotoCalls).toEqual([]);
+
+    const ready = {
+        ...model,
+        serving: { ...model.serving, available: true, state: "serving" },
+    };
+    reply = () => Promise.resolve(h.response(200, ready));
+    h.studio.inference.stream = true;
+    await tryModel.click();
+    await expect.poll(() => gotoCalls).toEqual(["/studio/inference"]);
+    expect(h.studio.inference.model).toBe(model.serving.model);
+    expect(h.studio.inference.stream).toBe(false);
+
+    // A reply after the person moved on does not navigate.
+    const late = deferred<Response>();
+    reply = () => late.wait();
+    await tryModel.click();
+    await expect.poll(() => late.requested).toBe(true);
+    h.studio.closeDetail();
+    late.resolve(h.response(200, ready));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(gotoCalls).toHaveLength(1);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("keeps a failed load visible without polling", async () => {
+    const h = connectHarness(createHarness());
+    const view = await show(h, runId, {}, (url) =>
+        url === `/v1/managed-runs/${runId}`
+            ? Promise.resolve(h.response(404, { detail: "Run not found." }))
+            : undefined,
+    );
+    await expect.element(view.getByRole("alert")).toBeVisible();
+    expect(h.readTimers()).toHaveLength(0);
+});

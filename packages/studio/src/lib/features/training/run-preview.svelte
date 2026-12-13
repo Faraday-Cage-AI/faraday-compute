@@ -1,0 +1,145 @@
+<!--
+    @component
+    "Check run & view API request": prepares the run on the server, which reserves
+    nothing and uses no GPU time, and shows the exact request Studio would send, with the
+    same run ID. Any change to the form clears the result, and a reply for older values is
+    dropped. "Copy JSON" copies only a preview that still matches the form.
+-->
+<script lang="ts">
+    import { untrack } from "svelte";
+    import CodeBlock from "#lib/components/studio/code-block.svelte";
+    import { Button } from "#lib/components/ui/button/index.js";
+    import { copyText } from "#lib/features/developer/clipboard.ts";
+    import {
+        parseFields,
+        resolveFields,
+        type FormValues,
+    } from "#lib/forms/index.ts";
+    import { useStudio } from "#lib/state/context.ts";
+    import { managedMoney } from "./managed.ts";
+    import type { RunFormContext } from "./run-form.ts";
+    import { managedRunRequest } from "./run-request.ts";
+
+    interface Props {
+        values: FormValues;
+        context: RunFormContext;
+    }
+
+    let { values, context }: Props = $props();
+
+    const studio = useStudio();
+    const idle = "Checking a run uses no GPU time.";
+    const request = studio.form;
+
+    let section = $state<HTMLElement>();
+    let preview = $state("");
+    let status = $state(idle);
+    let checking = $state(false);
+    let revision = 0;
+
+    function clear() {
+        revision++;
+        preview = "";
+        status = idle;
+        checking = false;
+    }
+
+    // Any change to the values invalidates a shown or pending preview.
+    $effect(() => {
+        JSON.stringify(values);
+        untrack(clear);
+    });
+
+    function body(form: HTMLFormElement) {
+        const fields = resolveFields(context.fields, values, context.update);
+        const disabled = (name: string) => {
+            const item = form.elements.namedItem(name);
+            return Boolean(
+                item &&
+                "disabled" in item &&
+                (item as HTMLInputElement).disabled,
+            );
+        };
+        return managedRunRequest(
+            parseFields(new FormData(form), fields, disabled),
+            context.id,
+        );
+    }
+
+    async function check() {
+        clear();
+        const form = section?.closest("form");
+        if (!form || !form.reportValidity()) return;
+        const ticket = revision;
+        const active = () =>
+            ticket === revision &&
+            studio.epoch === context.epoch &&
+            studio.connected &&
+            studio.form === request;
+        checking = true;
+        status = "Checking data and allowances…";
+        try {
+            const sent = body(form);
+            const result = await studio.post<{
+                reserved?: boolean;
+                request?: { id?: string };
+                training_file?: string;
+                compute_hold_usd?: string;
+                inference_hold_usd?: string;
+            } | null>("/v1/managed-runs/prepare", sent);
+            if (!active()) return;
+            if (result?.reserved !== false || result.request?.id !== context.id)
+                throw new Error("Check the run again.");
+            preview = JSON.stringify(sent, null, 2);
+            status =
+                `${result.training_file} · ${managedMoney(result.compute_hold_usd)} compute · ` +
+                `up to ${managedMoney(result.inference_hold_usd)} in requests. Nothing reserved.`;
+        } catch (error) {
+            if (active())
+                status = error instanceof Error ? error.message : String(error);
+        } finally {
+            if (active()) checking = false;
+        }
+    }
+
+    async function copy() {
+        const form = section?.closest("form");
+        if (
+            !preview ||
+            !form ||
+            studio.epoch !== context.epoch ||
+            !studio.connected ||
+            preview !== JSON.stringify(body(form), null, 2)
+        ) {
+            clear();
+            return;
+        }
+        try {
+            await copyText(studio, preview, "Run JSON copied");
+        } catch {
+            studio.notify("Select the JSON to copy it manually.", true);
+        }
+    }
+</script>
+
+<section
+    bind:this={section}
+    aria-label="API request"
+    class="flex flex-col gap-2 text-sm"
+>
+    <div class="flex flex-wrap gap-2">
+        <Button variant="outline" size="sm" disabled={checking} onclick={check}>
+            Check run &amp; view API request
+        </Button>
+        {#if preview}
+            <Button variant="ghost" size="sm" onclick={copy}>Copy JSON</Button>
+        {/if}
+    </div>
+    <small role="status" class="text-xs text-muted-foreground">{status}</small>
+    {#if preview}
+        <div class="flex flex-col gap-1">
+            <code class="text-xs">POST /v1/managed-runs</code>
+            <CodeBlock code={preview} />
+        </div>
+    {/if}
+</section>

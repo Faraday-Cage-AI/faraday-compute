@@ -9,7 +9,12 @@ import {
     type Harness,
 } from "#lib/test/studio-harness.ts";
 import { managedRunActions, retryManagedRun } from "./managed.ts";
-import { openSavedServing, servingQuoteDelay } from "./serving.ts";
+import {
+    openSavedServing,
+    servingQuoteCost,
+    servingQuoteDelay,
+    servingQuoteFacts,
+} from "./serving.ts";
 import {
     managedRun as record,
     runTimer,
@@ -75,7 +80,9 @@ describe("openSavedServing", () => {
         first.resolve(response(200, quote()));
         await settle();
         expect(request.canSubmit?.(values)).toBe(true);
-        expect(costText(request, values)).toMatch(/1.23625/);
+        expect(costText(request, values)).toBe(
+            "$1.23625 compute hold · $0.03 request hold · No training charge",
+        );
         expect(writesOf(h.calls)).toHaveLength(0);
         const reads = h.calls.filter((call) => call.path.startsWith(path));
         expect(reads.map((call) => call.path)).toEqual([
@@ -139,6 +146,40 @@ describe("openSavedServing", () => {
         expect(studio.detail?.label).toBe("tiny · Inference session");
         expect(studio.detail?.view).toBe("managed-run");
         expect(studio.managed.items[0].serving_from).toBe(parentId);
+    });
+
+    it("test_start_inference_shows_saved_model_facts_and_warns_about_a_short_limit", async () => {
+        const h = connectHarness(createHarness());
+        h.route = async () =>
+            response(
+                200,
+                quote({ original_startup_ms: 309000, max_concurrency: 3 }),
+            );
+        const { request, values } = open(h);
+        expect(request.title).toBe("Start inference");
+        expect(request.description).toBe(
+            "Use the saved model. Serving stops at the first limit.",
+        );
+        expect(request.fields.map((f) => f.label).slice(0, 2)).toEqual([
+            "Time limit, including startup (seconds)",
+            "Requests after evaluation",
+        ]);
+        expect(request.update?.(values).serving_facts?.hidden).toBe(true);
+        await settle();
+        const facts = request.update?.(values).serving_facts;
+        expect(facts?.hidden).toBe(false);
+        expect(facts?.label).toBe(
+            "Training: Weights saved · Parallel requests: Up to 3 · First startup: 5m 09s",
+        );
+        expect(costText(request, values)).toBe(
+            "$1.23625 compute hold · $0.05 request hold · No training charge",
+        );
+        expect(
+            servingQuoteCost(quote({ original_startup_ms: 900000 }), 900, 5),
+        ).toMatch(/^This limit may expire before the model is ready\. /);
+        expect(servingQuoteFacts(quote())).toBe(
+            "Training: Weights saved · Parallel requests: Unknown",
+        );
     });
 
     it("asks for valid limits and ignores an estimate it cannot verify", async () => {
