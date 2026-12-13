@@ -361,6 +361,12 @@ limits, reconcile cloud billing or extend a running GPU. A hold reserves
 allowance. Measure the actual hosting interval, including startup, evaluation,
 idle time and cleanup, when comparing costs.
 
+With a start cap, omit `--requests` and `--idle-seconds` to use the workspace
+defaults. The CLI checks the cap against every requested slot, including those
+for later batches. Set `--requests` to the number of prompts for a single batch.
+Without workspace defaults, the CLI requests only enough slots for this file.
+Omit the start cap to use a warm GPU without authorizing a new one.
+
 For the same flow over HTTP, request
 `GET /v1/managed-runs/{training_id}/serve?prefer_warm=true&serving_seconds=600&serving_requests=192&idle_seconds=30`.
 For `reuse` or `wait`, pin `serving.session_id` and check the trained model
@@ -399,8 +405,10 @@ Register the chosen causal model with SFT enabled. Set the compute ceiling
 from the remaining allowance after previous holds and charges. Keep the same
 inference budget. Switch profiles only when no run is active.
 
-Studio and the compact prepare API use the configured SFT model and step count
-when omitted. Explicit choices take precedence. Each training run retains its
+Studio, the compact prepare API and `managed_lora.py preview` use the configured
+SFT model and step count when omitted. Explicit choices take precedence.
+Check the resolved settings and limits in the saved plan before submitting.
+Each training run retains its
 adapter and exports merged weights for inference. After a passing evaluation,
 the same endpoint stays available until it reaches the idle, request or absolute
 time limit. Reopening that model with `prefer_warm=true` returns the session
