@@ -279,9 +279,12 @@ class InferenceService:
                 (request_id, endpoint.name, json.dumps(body)),
             )
 
-    def _settle(self, request_id: str, estimated_cost: Decimal | None = None, **detail):
-        with self.store.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
+    def _settle(
+        self, request_id: str, estimated_cost: Decimal | None = None, *, transaction=None, **detail
+    ):
+        with self.store.connection() if transaction is None else nullcontext(transaction) as db:
+            if transaction is None:
+                db.execute("BEGIN IMMEDIATE")
             row = db.execute(
                 "SELECT body FROM inference_requests WHERE id=? AND status='pending'", (request_id,)
             ).fetchone()
@@ -502,7 +505,7 @@ class InferenceService:
             ) from None
         return self._finish(endpoint, request_id, response, trace, started)
 
-    def _finish(self, endpoint, request_id, response, trace, started, **extra):
+    def _finish(self, endpoint, request_id, response, trace, started, *, transaction=None, **extra):
         self.traces.response(trace, response)
         usage = (
             {
@@ -541,6 +544,7 @@ class InferenceService:
                 )
         self._settle(
             request_id,
+            transaction=transaction,
             status="completed",
             usage=usage,
             estimated_cost=cost,
@@ -552,7 +556,7 @@ class InferenceService:
             response_model=response.response_model,
             **extra,
         )
-        record = self.request(request_id)
+        record = self.request(request_id, transaction)
         return {
             "id": request_id,
             "object": "chat.completion",

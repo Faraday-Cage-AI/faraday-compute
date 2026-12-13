@@ -1205,6 +1205,106 @@ def test_serve_route_is_a_read_then_idempotent_admission(stopped_model):
     assert not cloud.calls
 
 
+def test_warm_lookup_wait_and_idle_shutdown(stopped_model, monkeypatch):
+    runs, cloud, parent = stopped_model
+    service = SavedServing(runs)
+    app = FastAPI()
+    app.include_router(managed_router(runs))
+    url = f"/v1/managed-runs/{parent}/serve?prefer_warm=true&serving_requests=3&idle_seconds=60"
+    with TestClient(app) as client:
+        cold = client.get(url).json()
+        assert cold["action"] == "start" and cold["idle_seconds"] == 60
+        body = review_session(runs, parent)
+        with pytest.raises(Conflict, match="Review"):
+            service.submit(parent, body.model_copy(update={"idle_seconds": 60}), "operator")
+        body = body.model_copy(update={"idle_seconds": 60, "quote_sha256": cold["quote_sha256"]})
+        child = service.submit(parent, body, "operator")
+        assert service.submit(parent, body, "operator") == child
+        identifier = child["id"]
+        join = client.get(url).json()
+        assert join["action"] == "wait" and "quote_sha256" not in join
+        assert join["serving"]["session_id"] == identifier
+        for _ in range(3):
+            runs.controller.tick(identifier)
+        key = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
+        cloud.objects[key]["EndpointStatus"] = "InService"
+        runs.controller.tick(identifier)
+        runs.controller.tick(identifier)
+        before = runs.get(identifier)
+        offer = client.get(url).json()
+        assert offer["action"] == "reuse" and "quote_sha256" not in offer
+        assert offer["additional_compute_hold_usd"] == "0"
+        session = offer["serving"]
+        assert session["session_id"] == identifier and session["idle_seconds"] == 60
+        assert session["idle_expires_at"] < session["expires_at"]
+        assert runs.get(identifier) == before
+        assert sum(op == "create_endpoint" for op, _ in cloud.calls) == 1
+        assert not any(op == "create_training_job" for op, _ in cloud.calls)
+        monkeypatch.setattr(time, "time", lambda: session["idle_expires_at"] + 1)
+        assert not ModelInventory(runs).get(parent)["serving"]["available"]
+        with runs.store.connection() as db, pytest.raises(InferenceError):
+            runs.inference_guard(db, identifier)
+        runs.controller.tick(identifier)
+        assert runs.get(identifier)["phase"] == "stopping"
+        assert runs.get(identifier)["progress"]["reason"] == "Idle limit reached"
+        for _ in range(2):
+            runs.controller.tick(identifier)
+        assert cloud.objects[key]["EndpointStatus"] == "Deleting"
+        cloud.objects.pop(key)
+        for _ in range(5):
+            runs.controller.tick(identifier)
+        assert runs.get(identifier)["phase"] == "stopped"
+        assert runs.get(identifier)["compute"] == before["compute"]
+
+
+def test_idle_waits_for_settlement_and_resets_from_last_reply(stopped_model, monkeypatch):
+    runs, cloud, parent = stopped_model
+    service = SavedServing(runs)
+    quote = service.quote(parent, 900, 3, 30)
+    body = review_session(runs, parent).model_copy(
+        update={"idle_seconds": 30, "quote_sha256": quote["quote_sha256"]}
+    )
+    identifier = service.submit(parent, body, "user")["id"]
+    for _ in range(3):
+        runs.controller.tick(identifier)
+    key = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
+    cloud.objects[key]["EndpointStatus"] = "InService"
+    runs.controller.tick(identifier)
+    runs.controller.tick(identifier)
+    session = ModelInventory(runs).get(parent)["serving"]
+    model = session["model"]
+    stamp = session["idle_expires_at"] + 1
+    ref = str(uuid4())
+    with runs.store.connection() as db:
+        db.execute("INSERT INTO inference_requests VALUES (?, ?, 'pending', '{}')", (ref, model))
+    monkeypatch.setattr(time, "time", lambda: stamp)
+    runs.controller.stopping(identifier, "Idle limit reached", "stopped", if_idle=True)
+    runs.controller.tick(identifier)
+    assert runs.get(identifier)["phase"] == "serving"
+    with runs.store.connection() as db:
+        db.execute(
+            "UPDATE inference_requests SET status='completed', body=? WHERE id=?",
+            (json.dumps({"finished_at": datetime.fromtimestamp(stamp, UTC).isoformat()}), ref),
+        )
+    runs.controller.tick(identifier)
+    state = ModelInventory(runs).get(parent)["serving"]
+    assert state["available"] and state["idle_expires_at"] == pytest.approx(stamp + 30, abs=0.01)
+    assert state["expires_at"] == session["expires_at"]
+    with pytest.raises(Conflict, match="original"):
+        service.quote(identifier, 900, 3, prefer_warm=True)
+    runs.stop(identifier, "user")
+    with pytest.raises(Conflict, match="session"):
+        service.quote(parent, 900, 3, prefer_warm=True)
+
+
+@pytest.mark.parametrize("idle", [1, 9, 900, 901])
+def test_bad_idle_limits_cannot_start_compute(stopped_model, idle):
+    runs, cloud, parent = stopped_model
+    with pytest.raises(Conflict, match="idle"):
+        SavedServing(runs).quote(parent, 900, 3, idle)
+    assert not cloud.calls
+
+
 def test_serving_only_session_rechecks_gate_without_a_training_job(stopped_model):
     runs, cloud, parent = stopped_model
     previous = runs.get(parent)
@@ -1631,6 +1731,90 @@ def test_pinned_inference_worker_keeps_the_reviewed_repository_and_freezes_at_ad
     assert "serving_digest" not in runs.get(parent)
 
 
+@pytest.mark.parametrize("race", [False, True])
+def test_batch_caps_one_start_and_pins_later_prompts(race):
+    import httpx
+
+    batch = runpy.run_path("examples/managed_lora.py")["warm_batch"]
+    parent = uuid4().hex
+    live, starts, sent = {}, [], []
+    offer = {
+        "action": "start",
+        "run_id": parent,
+        "serving_requests": 8,
+        "serving_seconds": 600,
+        "max_output_tokens": 96,
+        "idle_seconds": 30,
+        "max_serving_usd": "1.11",
+        "quote_sha256": "a" * 64,
+        "inference_reserve_per_request_usd": "0.01",
+    }
+
+    def handle(req):
+        if req.url.path == f"/v1/managed-runs/{parent}/serve":
+            if req.method == "GET":
+                assert req.url.params["prefer_warm"] == "true"
+                if not live:
+                    return httpx.Response(200, json=offer)
+                return httpx.Response(
+                    200, json={"run_id": parent, "action": "reuse", "serving": live}
+                )
+            body = json.loads(req.content)
+            assert all(body[k] == v for k, v in offer.items() if k in body)
+            assert body["quote_sha256"] and body["idle_seconds"] == 30
+            starts.append(body)
+            sid = uuid4().hex if race else body["id"].replace("-", "")
+            live.update(
+                session_id=sid,
+                model="managed-" + sid,
+                available=True,
+                requests_remaining=8,
+                request_hold_usd="0.01",
+                max_concurrency=4,
+            )
+            if race:
+                return httpx.Response(409)
+            return httpx.Response(202, json={"id": sid, "serving_from": parent})
+        if req.method == "GET":
+            assert req.url.path == "/v1/trained-models/" + parent
+            return httpx.Response(200, json={"serving": live, "access": {"allowed": True}})
+        assert req.url.path == "/v1/chat/completions"
+        sent.append(json.loads(req.content)["model"])
+        return httpx.Response(200, json={"ok": True})
+
+    with httpx.Client(base_url="https://test", transport=httpx.MockTransport(handle)) as client:
+
+        def run(limit, **kwargs):
+            return batch(
+                client,
+                parent,
+                ["one"],
+                1,
+                96,
+                600,
+                start_within_usd=limit,
+                requests=8,
+                seconds=600,
+                idle_seconds=kwargs.get("idle", 30),
+            )
+
+        for cap in ("1.189999", "NaN", "Infinity", "0"):
+            with pytest.raises(ValueError):
+                run(cap)
+        with pytest.raises(ValueError, match="idle"):
+            run("2", idle=600)
+        assert not starts and not sent
+        first = run("1.19")
+        assert first["session_action"] == ("reuse" if race else "started")
+        assert first["new_compute_hold_usd"] == ("0" if race else "1.11")
+        second = run("0.01")
+        assert second["session_action"] == "reuse" and second["new_compute_hold_usd"] == "0"
+        assert first["session"] == second["session"] == live["session_id"]
+        with pytest.raises(ValueError, match="holds"):
+            run("0.009")
+        assert len(starts) == 1 and sent == [live["model"]] * 2
+
+
 def test_batch_reuses_reserved_session_limits_and_never_retries():
     import httpx
 
@@ -1851,6 +2035,24 @@ def test_packed_session_never_retries_or_returns_partial_results(
     with pytest.raises(InferenceError, match="already used"):
         dispatch_batch(service, batch)
     assert len(calls) == 1
+
+
+def test_packed_receipt_failure_cannot_publish_half_a_batch(packed_model, monkeypatch):
+    from faraday_compute.inference_packed import dispatch_batch
+
+    service, batch, calls = packed_model
+    settle = service._settle
+
+    def fail_second(identifier, **detail):
+        if identifier == str(batch.items[1].id):
+            raise Conflict("Cannot settle")
+        settle(identifier, **detail)
+
+    monkeypatch.setattr(service, "_settle", fail_second)
+    with pytest.raises(Conflict, match="Cannot settle"):
+        dispatch_batch(service, batch)
+    assert len(calls) == 1 and len(service.requests()) == 4
+    assert all(r["status"] == "pending" for r in service.requests())
 
 
 def test_packed_session_reservation_failure_rolls_back_every_item(packed_model, monkeypatch):

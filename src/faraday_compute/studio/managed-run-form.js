@@ -249,14 +249,23 @@ async function openSavedServing(parent) {
   const max = state.managed.catalog?.time_limits?.serving_seconds || 86400;
   const id = crypto.randomUUID();
   let quote, revision = 0, timer;
-  openForm("Start inference", "Use the saved model. Serving stops at the first limit.", [
+  openForm("Start inference", "Use one GPU across batches. It stops at the first limit.", [
     {name: "serving_seconds", type: "number", label: "Time limit, including startup (seconds)", value: Math.min(max, 900), min: 1, max, step: 1, required: true},
     {name: "serving_requests", type: "number", label: "Requests after evaluation", value: 5, min: 1, max: 9999, step: 1, required: true},
+    {name: "idle_seconds", type: "number", label: "Stop after idle seconds", value: max > 120 ? 120 : 0, min: 0, max, step: 1, required: true,
+      hint: "Starts when ready. Each reply resets the timer. Set 0 to disable."},
   ], "Start serving", async values => {
+    if (current() && quote?.serving?.session_id && ["reuse", "wait"].includes(quote.action)) {
+      const existing = quote.serving.session_id;
+      $("#action-dialog").close();
+      await inspectManagedRun(existing);
+      return;
+    }
     if (!current() || !quote || quote.serving_seconds !== Number(values.serving_seconds) ||
+        (quote.idle_seconds || 0) !== Number(values.idle_seconds ?? 0) ||
         quote.serving_requests !== Number(values.serving_requests)) throw Error("Wait for a current cost estimate.");
     const {serving_seconds, serving_requests, max_serving_usd, quote_sha256} = quote;
-    const run = await submitManagedRun({id, serving_seconds, serving_requests, max_serving_usd, quote_sha256}, false, path);
+    const run = await submitManagedRun({id, serving_seconds, serving_requests, idle_seconds: quote.idle_seconds || 0, max_serving_usd, quote_sha256}, false, path);
     if (epoch !== state.epoch || !connected()) return;
     $("#action-dialog").close();
     if (state.modelInventory) state.modelInventory.loaded = false;
@@ -272,25 +281,39 @@ async function openSavedServing(parent) {
   const box = $("#serving-cost"), submit = $("#action-submit");
   const current = () => epoch === state.epoch && connected() && $("#action-dialog").open && box.isConnected;
   const form = $("#action-form").elements;
-  const time = form.namedItem("serving_seconds"), count = form.namedItem("serving_requests");
+  const time = form.namedItem("serving_seconds"), count = form.namedItem("serving_requests"), idle = form.namedItem("idle_seconds");
   async function refresh(delay) {
     clearTimeout(timer);
     const ticket = ++revision;
     quote = null;
     submit.disabled = true;
+    submit.textContent = "Start serving";
     $("#serving-facts").replaceChildren?.();
-    if (!time.checkValidity() || !count.checkValidity()) {
-      box.textContent = "Enter both limits to see the cost.";
+    if (!time.checkValidity() || !count.checkValidity() || !idle.checkValidity()) {
+      box.textContent = "Enter the limits to see the cost.";
       return;
     }
     box.textContent = "Checking limits and budget…";
-    const seconds = Number(time.value), requests = Number(count.value);
+    const seconds = Number(time.value), requests = Number(count.value), idleSeconds = Number(idle.value);
+    if (idleSeconds && (idleSeconds < 10 || idleSeconds >= seconds)) {
+      box.textContent = "Use 0 or at least 10 idle seconds, below the time limit.";
+      return;
+    }
     const update = async () => {
       if (!current() || ticket !== revision) return;
       try {
-        const q = await api(path + "?serving_seconds=" + seconds + "&serving_requests=" + requests);
+        const q = await api(path + "?serving_seconds=" + seconds + "&serving_requests=" + requests +
+          "&idle_seconds=" + idleSeconds + "&prefer_warm=true");
         if (!current() || ticket !== revision) return;
-        if (q?.run_id !== parent || q.serving_seconds !== seconds || q.serving_requests !== requests ||
+        if (q?.run_id === parent && ["reuse","wait"].includes(q.action) && /^[a-f0-9]{32}$/.test(q.serving?.session_id)) {
+          quote = q;
+          box.textContent = (q.action === "reuse" ? "GPU already running." : "GPU already starting.") + " Existing limits apply. No new compute hold.";
+          submit.textContent = "View session";
+          submit.disabled = false;
+          return;
+        }
+        if (q?.run_id !== parent || q.action !== "start" || (q.idle_seconds || 0) !== idleSeconds ||
+            q.serving_seconds !== seconds || q.serving_requests !== requests ||
             !/^[a-f0-9]{64}$/.test(q.quote_sha256) || !Number.isFinite(Number(q.max_serving_usd)) ||
             !Number.isFinite(Number(q.inference_reserve_per_request_usd))) throw Error("Unable to verify this estimate. Reopen the model.");
         const observed = Number(q.original_startup_ms);
@@ -312,6 +335,6 @@ async function openSavedServing(parent) {
     if (delay) timer = setTimeout(update, 250);
     else await update();
   }
-  for (const field of [time, count]) field.addEventListener("input", () => refresh(true));
+  for (const field of [time, count, idle]) field.addEventListener("input", () => refresh(true));
   await refresh(false);
 }

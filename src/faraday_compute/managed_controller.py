@@ -14,7 +14,7 @@ from .evaluator import NoRedirect, evaluate
 from .inference_models import InferenceEndpoint
 from .managed_backend import KubernetesBackend, LocalQualification
 from .managed_files import read_file, write_once
-from .managed_serving import SavedServing
+from .managed_serving import SavedServing, idle_deadline
 from .managed_store import TERMINAL
 from .managed_wait import ProviderWait, ShutdownGuardLost
 from .source_data import encode, sha
@@ -124,12 +124,17 @@ class ManagedController:
             db.execute("BEGIN IMMEDIATE")
             return self.journal.save(db, self.journal.get(identifier, db), **changes)
 
-    def stopping(self, identifier, reason, final="failed"):
+    def stopping(self, identifier, reason, final="failed", *, if_idle=False):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             run = self.journal.get(identifier, db)
             if run["phase"] in TERMINAL:
                 return
+            if if_idle:
+                # Serialize the last check with request admission and settlement.
+                deadline = idle_deadline(db, run)
+                if deadline is None or time.time() < deadline:
+                    return
             endpoint = run["result"].get("endpoint", {}).get("model")
             if endpoint:
                 db.execute("UPDATE inference_endpoints SET enabled=0 WHERE name=?", (endpoint,))
@@ -196,6 +201,8 @@ class ManagedController:
             phase = run["phase"]
             if phase == "queued":
                 self.save(identifier, phase="staging")
+                if "serving_from" in run:
+                    self.wake()
             elif phase == "staging" and "serving_from" in run:
                 try:
                     staged = SavedServing(self.runs).stage(run)
@@ -203,6 +210,7 @@ class ManagedController:
                     self.stopping(identifier, "Could not verify the saved model or its source")
                     return
                 self.save(identifier, phase="candidate", result=staged)
+                self.wake()
             elif phase == "staging":
                 staged = self.runs.files.stage(run)
                 self.save(
@@ -283,12 +291,19 @@ class ManagedController:
                         self.stopping(identifier, "Candidate worker is unavailable")
                     elif self.candidate_ready(run):
                         self.save(identifier, phase="evaluating")
+                        self.wake()
                 elif phase == "evaluating":
                     self.evaluate_and_publish(run)
                 else:
                     if self.serving_exhausted(run):
                         self.stopping(identifier, "Serving request limit reached", "stopped")
                         return
+                    if run.get("serving_from", {}).get("idle_seconds"):
+                        with self.store.connection() as db:
+                            deadline = idle_deadline(db, run)
+                        if deadline is not None and time.time() >= deadline:
+                            self.stopping(identifier, "Idle limit reached", "stopped", if_idle=True)
+                            return
                     if not getattr(self.backend, "uses_iam", False):
                         os.environ[self.credential_name(identifier)] = self.token(identifier)
                     operation = self.job_operation(run, "candidate")

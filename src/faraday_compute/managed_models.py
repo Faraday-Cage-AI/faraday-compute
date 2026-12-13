@@ -93,6 +93,7 @@ class ServeSavedModel(StrictModel):
     serving_seconds: int = Field(strict=True, ge=1, le=86400)
     serving_requests: int = Field(strict=True, ge=1, le=9999)
     max_serving_usd: USD
+    idle_seconds: int = Field(default=0, strict=True, ge=0, le=86400)
 
 
 class ManagedRunCreate(StrictModel):

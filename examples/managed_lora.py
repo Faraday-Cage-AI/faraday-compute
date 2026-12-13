@@ -3,8 +3,10 @@
 import argparse
 import json
 import os
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -47,12 +49,11 @@ class SessionError(ValueError):
     """Safe, actionable CLI feedback before sending any prompts."""
 
 
-def ready_session(client, run, wait_seconds):
+def ready_session(client, run, wait_seconds, pinned=None):
     if type(wait_seconds) is not int or not 0 <= wait_seconds <= 3600:
         raise SessionError("Choose a wait from 0 to 3600 seconds.")
     deadline = time.monotonic() + wait_seconds
     url = "/v1/trained-models/" + UUID(str(run)).hex
-    pinned = None
     while True:
         item = checked(client.get(url))
         session = item["serving"]
@@ -67,7 +68,7 @@ def ready_session(client, run, wait_seconds):
             return session
         starting = session.get("session_phase") in ("queued", "staging", "candidate", "evaluating")
         if not wait_seconds or not session.get("session_id") or not starting:
-            raise SessionError("No ready session. Check the model in Studio. No GPU started.")
+            raise SessionError("No ready session. Check the model in Studio. No prompts sent.")
         pinned = session["session_id"]
         time.sleep(min(3, left))
         if time.monotonic() >= deadline:
@@ -99,14 +100,116 @@ def packed_group(client, model, prompts, max_tokens):
         return [{"id": row["id"], "error": "Check each receipt before retrying"} for row in items]
 
 
-def warm_batch(client, run, prompts, parallel, max_tokens, wait_seconds=0, separate=False):
-    """Resolve an already running model. Never provision or retry charged calls."""
+def money(value):
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation:
+        raise SessionError("Use a positive dollar amount.") from None
+    if not number.is_finite() or number <= 0 or number > 1_000_000:
+        raise SessionError("Use a positive dollar amount.")
+    return number
+
+
+def acquire(client, run, count, tokens, cap, requests, seconds, idle):
+    """Prefer an existing lease. The server serializes competing cold starts."""
+    cap = money(cap)
+    parent = UUID(str(run)).hex
+    path = RUNS + "/" + parent + "/serve"
+    if not count <= requests <= 9999 or not 1 <= seconds <= 86400:
+        raise SessionError("Choose enough request slots and a valid session length.")
+    if idle and not 10 <= idle < seconds:
+        raise SessionError("Use 0 or at least 10 idle seconds, below the session limit.")
+    params = dict(
+        prefer_warm=True, serving_seconds=seconds, serving_requests=requests, idle_seconds=idle
+    )
+
+    def resolve():
+        result = checked(client.get(path, params=params))
+        if result["run_id"] != parent or result.get("action") not in {"reuse", "wait", "start"}:
+            raise SessionError("Could not verify the session offer.")
+        return result
+
+    offer = resolve()
+    if offer["action"] == "start":
+        hold = money(offer["max_serving_usd"])
+        exposure = hold + requests * money(offer["inference_reserve_per_request_usd"])
+        if exposure > cap:
+            raise SessionError(f"Combined hold ${exposure} exceeds your cap. No GPU started.")
+        if (
+            offer["serving_seconds"] != seconds
+            or offer["serving_requests"] != requests
+            or offer.get("idle_seconds", 0) != idle
+            or tokens > offer["max_output_tokens"]
+        ):
+            raise SessionError("Check session limits and output tokens. No GPU started.")
+        identifier = uuid4()
+        body = dict(
+            id=str(identifier),
+            serving_seconds=seconds,
+            serving_requests=requests,
+            idle_seconds=idle,
+            max_serving_usd=str(hold),
+            quote_sha256=offer["quote_sha256"],
+        )
+        print(f"Requesting session {identifier.hex} with up to ${exposure} held.", file=sys.stderr)
+        response = client.post(path, json=body)
+        if response.status_code != 409:
+            new = checked(response)
+            if new["id"] != identifier.hex or new["serving_from"] != parent:
+                raise SessionError("Check the requested session in Studio. No prompts sent.")
+            return identifier.hex, "started", hold
+        # Another operator may have won the race. Read once, never POST twice.
+        offer = resolve()
+        if offer["action"] == "start":
+            raise SessionError("Session conflict. No prompts sent.")
+    return UUID(offer["serving"]["session_id"]).hex, offer["action"], Decimal(0)
+
+
+def warm_batch(
+    client,
+    run,
+    prompts,
+    parallel,
+    max_tokens,
+    wait_seconds=0,
+    separate=False,
+    *,
+    start_within_usd=None,
+    requests=None,
+    seconds=900,
+    idle_seconds=0,
+):
+    """Reuse a ready session. Only an explicit cap can authorize one cold start."""
     if not prompts or any(not isinstance(x, str) or not x.strip() for x in prompts):
         raise ValueError("Provide at least one nonempty text prompt")
     if parallel not in range(1, 5) or not 1 <= max_tokens <= 4096:
         raise ValueError("Invalid parallelism or output limit")
     start = time.perf_counter()
-    session = ready_session(client, run, wait_seconds)
+    if type(wait_seconds) is not int or not 0 <= wait_seconds <= 3600:
+        raise SessionError("Choose a wait from 0 to 3600 seconds.")
+    pin, action, hold = None, "reuse", Decimal(0)
+    if start_within_usd is not None:
+        if not wait_seconds:
+            raise SessionError("Allow time for startup and evaluation.")
+        pin, action, hold = acquire(
+            client,
+            run,
+            len(prompts),
+            max_tokens,
+            start_within_usd,
+            len(prompts) if requests is None else requests,
+            seconds,
+            idle_seconds,
+        )
+    elif requests is not None or idle_seconds or seconds != 900:
+        raise SessionError(
+            "New limits require --start-within-usd. Existing sessions stay unchanged."
+        )
+    session = ready_session(client, run, wait_seconds, pinned=pin)
+    if start_within_usd is not None and (
+        hold + len(prompts) * money(session["request_hold_usd"]) > money(start_within_usd)
+    ):
+        raise SessionError("Request holds exceed the cap. No prompts sent.")
     if max_tokens > session.get("max_output_tokens", 4096):
         raise SessionError("Output limit exceeds this model's allowance. No prompts sent.")
     if len(prompts) > min(
@@ -156,6 +259,8 @@ def warm_batch(client, run, prompts, parallel, max_tokens, wait_seconds=0, separ
             results = list(pool.map(ask, prompts))
     return {
         "session": session["session_id"],
+        "session_action": action,
+        "new_compute_hold_usd": str(hold),
         "mode": "packed" if packed >= 2 else "individual",
         "unsent": len(prompts) - len(results),
         "parallel": width,
@@ -176,6 +281,10 @@ def execute(client, args):
             args.max_tokens,
             args.wait_seconds,
             args.separate,
+            start_within_usd=args.start_within_usd,
+            requests=args.requests,
+            seconds=args.seconds,
+            idle_seconds=args.idle_seconds,
         )
     if args.action == "catalog":
         return checked(client.get(RUNS + "/catalog"))
@@ -223,7 +332,7 @@ def main():
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("catalog", help="List permitted models, methods and allowances")
     batch = actions.add_parser(
-        "batch", help="Use a running session for a JSONL file of prompt strings"
+        "batch", help="Reuse a session for JSONL prompts or allow one capped GPU start"
     )
     batch.add_argument("run", type=UUID, help="Original training run ID")
     batch.add_argument("prompts", type=Path)
@@ -233,10 +342,28 @@ def main():
     )
     batch.add_argument("--max-tokens", type=int, default=96)
     batch.add_argument(
-        "--wait-seconds",
+        "--start-within-usd",
+        help="Allow one GPU start under a combined compute and request hold in USD",
+    )
+    batch.add_argument(
+        "--requests",
+        type=int,
+        help="Slots on a new GPU, including later batches (default: this file only)",
+    )
+    batch.add_argument(
+        "--seconds", type=int, default=900, help="New GPU lifetime including startup"
+    )
+    batch.add_argument(
+        "--idle-seconds",
         type=int,
         default=0,
-        help="Wait for the current GPU startup and evaluation, up to 3600 seconds",
+        help="Release a new GPU after inactivity (0 disables)",
+    )
+    batch.add_argument(
+        "--wait-seconds",
+        type=int,
+        default=None,
+        help="Wait up to 3600 seconds (default 600 with a start cap, otherwise 0)",
     )
     preview = actions.add_parser("preview", help="Check a dataset and save a new plan for review")
     preview.add_argument("plan", type=Path)
@@ -261,6 +388,8 @@ def main():
     ):
         actions.add_parser(action, help=help_text).add_argument("plan", type=Path)
     args = parser.parse_args()
+    if args.action == "batch" and args.wait_seconds is None:
+        args.wait_seconds = 600 if args.start_within_usd is not None else 0
     try:
         with connection() as client:
             result = execute(client, args)
@@ -274,6 +403,10 @@ def main():
             f"Workspace returned HTTP {exc.response.status_code}. Check Studio."
         ) from None
     except httpx.RequestError:
+        if args.action == "batch":
+            raise SystemExit(
+                "Request interrupted. Check the session in Studio before retrying."
+            ) from None
         raise SystemExit(
             "Request interrupted. Use status with the same plan before retrying."
         ) from None

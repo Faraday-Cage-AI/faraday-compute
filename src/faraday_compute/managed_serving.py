@@ -1,6 +1,7 @@
 """Start a fresh serving lease for an already evaluated SageMaker artifact."""
 
 import time
+from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 
 from .managed_models import ManagedRunCreate, ServeSavedModel
@@ -14,7 +15,7 @@ class SavedServing:
     def __init__(self, runs):
         self.runs = runs
 
-    def _review(self, db, identifier, seconds, requests):
+    def _review(self, db, identifier, seconds, requests, idle=0):
         runs, parent = self.runs, self.runs.journal.get(identifier, db)
         profile = runs.profile
         if (
@@ -52,6 +53,8 @@ class SavedServing:
             or requests + request["evaluation"]["max_samples"] > 10000
         ):
             raise Conflict("Choose a shorter session or fewer requests")
+        if idle and not 10 <= idle < seconds:
+            raise Conflict("Choose at least 10 idle seconds and less than the session limit")
         if active_session(db, parent):
             raise Conflict(
                 "This model already has a serving session. Open its run to check progress"
@@ -100,26 +103,67 @@ class SavedServing:
             "cleanup_seconds": aws.cleanup_seconds,
             "inference_reserve_per_request_usd": str(per_request),
         }
+        if idle:
+            review["idle_seconds"] = idle
         digest = sha(
             encode([profile.model_dump(mode="json"), parent["digest"], budget["digest"], review])
         )
         return parent, archive, {**review, "quote_sha256": digest}
 
-    def quote(self, identifier, seconds, requests):
+    def quote(self, identifier, seconds, requests, idle=0, prefer_warm=False):
         with self.runs.store.connection() as db:
             db.execute("BEGIN")
-            return self._review(db, identifier, seconds, requests)[2]
+            if prefer_warm:
+                from .model_inventory import ModelInventory
+
+                parent = self.runs.journal.get(identifier, db)
+                if "serving_from" in parent:
+                    raise Conflict("Use the original training run ID")
+                info = ModelInventory(self.runs).describe(parent, db)
+                if not info["access"]["allowed"]:
+                    raise Conflict("The saved model is unavailable")
+                state = info["serving"]
+                if info.get("serving_session") or state.get("session_id"):
+                    if state["available"]:
+                        action = "reuse"
+                    elif state.get("session_phase") in {
+                        "queued",
+                        "staging",
+                        "candidate",
+                        "evaluating",
+                    }:
+                        action = "wait"
+                    else:
+                        raise Conflict("A session exists but cannot accept requests")
+                    # Existing limits always win. Never return a start token here.
+                    return {
+                        "action": action,
+                        "run_id": identifier,
+                        "artifact_sha256": info["artifact_sha256"],
+                        "serving": state,
+                        "additional_compute_hold_usd": "0",
+                    }
+            quote = self._review(db, identifier, seconds, requests, idle)[2]
+            if prefer_warm:
+                return {
+                    "action": "start",
+                    "max_output_tokens": parent["request"]["evaluation"]["max_tokens"],
+                    **quote,
+                }
+            return quote
 
     def submit(self, identifier, body: ServeSavedModel, actor):
         runs = self.runs
-        digest = sha(encode({"serve": identifier, "request": body.model_dump(mode="json")}))
+        # Preserve idempotency for pre-idle-timeout requests.
+        request_body = body.model_dump(mode="json", exclude_defaults=True)
+        digest = sha(encode({"serve": identifier, "request": request_body}))
         with runs.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             existing = runs.journal.existing(db, body.id.hex, digest)
             if existing:
                 return runs.public(existing)
             parent, archive, quote = self._review(
-                db, identifier, body.serving_seconds, body.serving_requests
+                db, identifier, body.serving_seconds, body.serving_requests, body.idle_seconds
             )
             if body.quote_sha256 != quote["quote_sha256"] or body.max_serving_usd != Decimal(
                 quote["max_serving_usd"]
@@ -142,6 +186,8 @@ class SavedServing:
                 "archive_sha256": archive["sha256"],
                 "archive_bytes": archive["bytes"],
             }
+            if body.idle_seconds:
+                link["idle_seconds"] = body.idle_seconds
             run = runs._admit(db, request, actor, serving_from=link)
             if run["source"] != parent["source"]:
                 raise Conflict("The saved model's source changed")
@@ -169,6 +215,23 @@ class SavedServing:
             "candidate_url": backend.candidate_url(run),
             "lease_expires_at": int(time.time()) + run["request"]["serving_seconds"],
         }
+
+
+def idle_deadline(db, run):
+    """Start the idle clock at publication and reset only after a request settles."""
+    limit = run.get("serving_from", {}).get("idle_seconds")
+    if not limit or run["phase"] != "serving":
+        return None
+    activity = db.execute(
+        """SELECT COUNT(*) FILTER (WHERE status='pending') AS pending,
+                  MAX(json_extract(body,'$.finished_at')) AS latest
+           FROM inference_requests WHERE endpoint=?""",
+        (run["result"]["endpoint"]["model"],),
+    ).fetchone()
+    if activity["pending"]:
+        return None
+    start = activity["latest"] or run["updated_at"]
+    return datetime.fromisoformat(start).timestamp() + limit
 
 
 def active_session(db, parent):

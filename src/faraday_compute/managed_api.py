@@ -74,8 +74,17 @@ def managed_router(runs):
         identifier: UUID,
         serving_seconds: int = Query(900, ge=1, le=86400),
         serving_requests: int = Query(1, ge=1, le=9999),
+        idle_seconds: int = Query(0, ge=0, le=86400),
+        prefer_warm: bool = False,
     ):
-        return call(saved.quote, identifier.hex, serving_seconds, serving_requests)
+        return call(
+            saved.quote,
+            identifier.hex,
+            serving_seconds,
+            serving_requests,
+            idle_seconds,
+            prefer_warm,
+        )
 
     @router.post("/{identifier}/serve", status_code=202)
     def serve(identifier: UUID, body: ServeSavedModel, request: Request):
