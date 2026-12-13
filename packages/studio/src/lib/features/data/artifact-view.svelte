@@ -1,7 +1,345 @@
+<!--
+    @component
+    A source snapshot or dataset: its counts, overlap checks and lineage, the verified
+    files to download, its data permissions and the next steps that use it. A source
+    whose permission blocks new use keeps its counts but disables downloads and the
+    actions that use it.
+-->
 <script lang="ts">
+    import { onMount } from "svelte";
+    import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
+    import DownloadIcon from "@lucide/svelte/icons/download";
+    import TriangleAlertIcon from "@lucide/svelte/icons/triangle-exclamation-point";
+    import ActionButton from "#lib/components/studio/action-button.svelte";
+    import KeyValue from "#lib/components/studio/key-value.svelte";
+    import KeyValues from "#lib/components/studio/key-values.svelte";
+    import RawDetails from "#lib/components/studio/raw-details.svelte";
+    import StatusBadge from "#lib/components/studio/status-badge.svelte";
+    import * as Alert from "#lib/components/ui/alert/index.js";
+    import { Button, buttonVariants } from "#lib/components/ui/button/index.js";
+    import * as Collapsible from "#lib/components/ui/collapsible/index.js";
+    import { Skeleton } from "#lib/components/ui/skeleton/index.js";
+    import SourcePermissionNote from "#lib/features/environments/source-permission-note.svelte";
+    import {
+        sourceBlockedReason,
+        sourceUseBlocked,
+    } from "#lib/features/environments/source-permission.ts";
+    import { openNewPlan } from "#lib/features/plans/new-plan.ts";
+    import { openNewLearningDraft } from "#lib/features/training/open.ts";
+    import { short } from "#lib/format/index.ts";
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
+    import { useStudio } from "#lib/state/context.ts";
+    import { cn } from "#lib/utils.js";
+    import {
+        artifactFiles,
+        downloadArtifactFile,
+        loadArtifact,
+    } from "./artifact.ts";
+    import { openBuild } from "./forms.svelte.ts";
+    import { metricLabel, splitCounts } from "./logic.ts";
+    import { artifactLabel, artifactTitle, openArtifact } from "./open.ts";
+    import PreviewTable from "./preview-table.svelte";
+    import type { ArtifactManifest, SnapshotPreview } from "./types.ts";
 
     let { detail }: DetailViewProps = $props();
+
+    const studio = useStudio();
+    const epoch = studio.epoch;
+    const ref = $derived({
+        kind: detail.params?.kind ?? "",
+        id: detail.params?.id ?? "",
+    });
+    const isDataset = $derived(ref.kind === "datasets");
+
+    let record = $state<ArtifactManifest | null>(null);
+    let error = $state("");
+    let preview = $state<SnapshotPreview | null>(null);
+    let previewError = $state("");
+
+    const blocked = $derived(sourceUseBlocked(record?.source_eligibility));
+    const blockedTitle = $derived(blocked ? sourceBlockedReason : undefined);
+    const policy = $derived(record?.policy ?? record?.source?.policy);
+    const sources = $derived(
+        record?.sources ?? (record?.source ? [record.source] : []),
+    );
+    const current = () =>
+        studio.epoch === epoch && studio.detail?.key === detail.key;
+
+    const message = (reason: unknown) =>
+        reason instanceof Error ? reason.message : String(reason);
+
+    async function load() {
+        const manifest = await loadArtifact(studio, ref);
+        if (!current()) return;
+        record = manifest;
+        studio.selected = {
+            type: "artifact",
+            kind: ref.kind,
+            id: ref.id,
+            record: manifest,
+        };
+        studio.retitleDetail(
+            detail.key,
+            artifactTitle(manifest),
+            artifactLabel(ref.kind),
+        );
+        if (ref.kind === "snapshots") loadPreview();
+    }
+
+    async function loadPreview() {
+        try {
+            const result = await studio.api<SnapshotPreview>(
+                `/v1/data/snapshots/${encodeURIComponent(ref.id)}/preview`,
+            );
+            if (current()) preview = result;
+        } catch (reason) {
+            if (current()) previewError = message(reason);
+        }
+    }
+
+    async function verify() {
+        const manifest = await loadArtifact(studio, ref);
+        if (!current()) return;
+        record = manifest;
+        studio.notify("Manifest and file hashes verified.");
+    }
+
+    async function download(filename: string) {
+        if (!record) return;
+        await downloadArtifactFile(studio, ref, record, filename, current);
+    }
+
+    onMount(() => {
+        load().catch((reason: unknown) => {
+            if (current()) error = message(reason);
+        });
+    });
 </script>
 
-<p class="text-sm text-muted-foreground">{detail.title} cannot be shown yet.</p>
+{#if error}
+    <Alert.Root variant="destructive">
+        <TriangleAlertIcon />
+        <Alert.Title>This artifact could not be verified.</Alert.Title>
+        <Alert.Description>{error}</Alert.Description>
+    </Alert.Root>
+{:else if !record}
+    <div class="flex flex-col gap-2" aria-busy="true">
+        <Skeleton class="h-4 w-1/3" />
+        <Skeleton class="h-4 w-2/3" />
+        <Skeleton class="h-24 w-full" />
+    </div>
+{:else}
+    {@const manifest = record}
+    <div class="flex flex-col gap-5">
+        <div>
+            <StatusBadge
+                status={manifest.evidence_kind ??
+                    manifest.source?.evidence_kind}
+            />
+        </div>
+        <SourcePermissionNote status={manifest.source_eligibility} />
+        <KeyValues>
+            <KeyValue label="ID">
+                <span class="font-mono text-xs break-all">{manifest.id}</span>
+            </KeyValue>
+            <KeyValue label="Project" value={policy?.project} />
+            {#if isDataset}
+                <KeyValue
+                    label="Train / dev / test"
+                    value={splitCounts(manifest.counts)}
+                />
+                <KeyValue
+                    label="Group overlap"
+                    value={manifest.checks?.group_overlap}
+                />
+                <KeyValue
+                    label="Prompt overlap"
+                    value={manifest.checks?.normalized_prompt_overlap}
+                />
+                <KeyValue
+                    label="Metric"
+                    value={metricLabel(manifest.spec?.metric)}
+                />
+                <KeyValue label="Split method" value={manifest.split_method} />
+            {:else}
+                <KeyValue label="Records" value={manifest.record_count} />
+                <KeyValue label="Source type" value={manifest.source?.kind} />
+            {/if}
+        </KeyValues>
+        {#if isDataset}
+            <div class="flex flex-col gap-2">
+                <div class="flex flex-wrap gap-2">
+                    <ActionButton
+                        disabled={blocked}
+                        title={blockedTitle}
+                        action={() =>
+                            openNewPlan(studio, {
+                                kind: "evaluation",
+                                datasetId: ref.id,
+                            })}
+                    >
+                        Evaluate this dataset
+                    </ActionButton>
+                    <ActionButton
+                        variant="outline"
+                        disabled={blocked}
+                        title={blockedTitle}
+                        action={() =>
+                            openNewLearningDraft(studio, { datasetId: ref.id })}
+                    >
+                        Train with these examples
+                    </ActionButton>
+                </div>
+                <p class="text-xs text-muted-foreground">
+                    Compare the base model first. Training can wait if it
+                    already passes.
+                </p>
+            </div>
+            <section class="flex flex-col gap-2">
+                <h3 class="text-sm font-medium">Lineage</h3>
+                <ul class="flex flex-col gap-1 text-sm">
+                    {#each sources as source, index (source.id ?? index)}
+                        <li class="flex flex-wrap items-center gap-2">
+                            {#if source.id}
+                                {@const id = source.id}
+                                <Button
+                                    variant="link"
+                                    class="h-auto p-0"
+                                    onclick={() =>
+                                        openArtifact(studio, {
+                                            kind: "snapshots",
+                                            id,
+                                            name: source.name,
+                                        })}
+                                >
+                                    {source.name ?? id}
+                                </Button>
+                                <span
+                                    class="font-mono text-xs text-muted-foreground"
+                                >
+                                    {short(id)}
+                                </span>
+                            {:else}
+                                {source.name ?? ""}
+                            {/if}
+                        </li>
+                    {/each}
+                </ul>
+                <p class="text-xs text-muted-foreground">
+                    lineage.jsonl maps every example to its source record and
+                    split.
+                </p>
+            </section>
+        {:else}
+            <div>
+                <Button
+                    disabled={blocked}
+                    title={blockedTitle}
+                    onclick={() => openBuild(studio, ref.id)}
+                >
+                    Prepare these examples
+                </Button>
+            </div>
+            <section class="flex flex-col gap-2" aria-live="polite">
+                <h3 class="text-sm font-medium">Preview</h3>
+                {#if preview}
+                    <PreviewTable {preview} />
+                {:else if previewError}
+                    <p class="text-sm text-destructive">
+                        The preview could not be loaded: {previewError}
+                    </p>
+                {:else}
+                    <Skeleton class="h-16 w-full" />
+                {/if}
+            </section>
+        {/if}
+        <section class="flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-2">
+                <h3 class="text-sm font-medium">Files</h3>
+                <ActionButton variant="ghost" size="sm" action={verify}>
+                    Verify integrity
+                </ActionButton>
+            </div>
+            <ul class="flex flex-col divide-y rounded-md border">
+                {#each artifactFiles(manifest) as name (name)}
+                    <li
+                        class="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                    >
+                        <div class="flex min-w-0 flex-col">
+                            <span class="font-mono text-xs break-all">
+                                {name}
+                            </span>
+                            {#if manifest.files[name]}
+                                <span
+                                    class="font-mono text-xs break-all text-muted-foreground"
+                                >
+                                    SHA-256 {manifest.files[name]}
+                                </span>
+                            {/if}
+                        </div>
+                        <ActionButton
+                            variant="outline"
+                            size="sm"
+                            disabled={blocked}
+                            title={blockedTitle}
+                            aria-label="Download {name}"
+                            action={() => download(name)}
+                        >
+                            <DownloadIcon data-icon="inline-start" />
+                            Download
+                        </ActionButton>
+                    </li>
+                {/each}
+            </ul>
+        </section>
+        <Collapsible.Root>
+            <Collapsible.Trigger
+                class={cn(
+                    buttonVariants({ variant: "ghost", size: "sm" }),
+                    "group/permissions -ml-2.5",
+                )}
+            >
+                <ChevronRightIcon
+                    data-icon="inline-start"
+                    class="transition-transform group-data-[state=open]/permissions:rotate-90"
+                />
+                Data permissions & sources
+            </Collapsible.Trigger>
+            <Collapsible.Content>
+                <div class="flex flex-col gap-3 pt-2">
+                    <KeyValues>
+                        <KeyValue label="Tenant" value={policy?.tenant} />
+                        <KeyValue
+                            label="Permitted principals"
+                            value={policy?.principals?.join(", ")}
+                        />
+                    </KeyValues>
+                    <ul class="flex flex-col gap-2 text-sm">
+                        {#each sources as source, index (source.id ?? index)}
+                            <li class="flex flex-col">
+                                <strong class="font-medium">
+                                    {source.name ?? ""}
+                                </strong>
+                                <small class="text-xs text-muted-foreground">
+                                    Approved by {source.policy?.approved_by ??
+                                        "—"} · {source.policy?.allowed_uses?.join(
+                                        ", ",
+                                    ) ?? ""}
+                                </small>
+                                <small class="text-xs text-muted-foreground">
+                                    {source.policy?.rights_ref ?? ""}
+                                </small>
+                            </li>
+                        {/each}
+                    </ul>
+                    <p class="text-xs text-muted-foreground">
+                        These are recorded data-use approvals. This is a
+                        trusted-operator workspace; fine-grained enterprise
+                        roles are not enabled.
+                    </p>
+                </div>
+            </Collapsible.Content>
+        </Collapsible.Root>
+        <RawDetails value={manifest} title="Manifest" />
+    </div>
+{/if}

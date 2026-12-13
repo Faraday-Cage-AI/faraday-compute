@@ -1,0 +1,267 @@
+<script lang="ts">
+    import { resolve } from "$app/paths";
+    import DatabaseIcon from "@lucide/svelte/icons/database";
+    import PlusIcon from "@lucide/svelte/icons/plus";
+    import ActionButton from "#lib/components/studio/action-button.svelte";
+    import EmptyState from "#lib/components/studio/empty-state.svelte";
+    import FilterInput from "#lib/components/studio/filter-input.svelte";
+    import PageHeading from "#lib/components/studio/page-heading.svelte";
+    import StatusBadge from "#lib/components/studio/status-badge.svelte";
+    import { Badge } from "#lib/components/ui/badge/index.js";
+    import { Button } from "#lib/components/ui/button/index.js";
+    import * as Card from "#lib/components/ui/card/index.js";
+    import * as NativeSelect from "#lib/components/ui/native-select/index.js";
+    import * as Table from "#lib/components/ui/table/index.js";
+    import * as Tabs from "#lib/components/ui/tabs/index.js";
+    import {
+        loadSampleData,
+        openBuild,
+        openImport,
+    } from "#lib/features/data/forms.svelte.ts";
+    import {
+        artifactsOf,
+        clearDataFilters,
+        dataProjects,
+        matchingData,
+        metricLabel,
+        recordTotal,
+        selectDataTab,
+        sourceTypeLabel,
+        splitCounts,
+    } from "#lib/features/data/logic.ts";
+    import { openArtifact } from "#lib/features/data/open.ts";
+    import type { DataArtifact } from "#lib/features/data/types.ts";
+    import { short } from "#lib/format/index.ts";
+    import { useStudio } from "#lib/state/context.ts";
+
+    const studio = useStudio();
+    const projectId = $props.id();
+
+    const tab = $derived(
+        studio.dataTab === "datasets" ? "datasets" : "snapshots",
+    );
+    const datasets = $derived(tab === "datasets");
+    const snapshotCount = $derived(
+        artifactsOf(studio.workspace, "snapshots").length,
+    );
+    const datasetCount = $derived(
+        artifactsOf(studio.workspace, "datasets").length,
+    );
+    const total = $derived(datasets ? datasetCount : snapshotCount);
+    const project = $derived(studio.consoleLists.data.project);
+    const projects = $derived(dataProjects(studio.workspace, project));
+    const items = $derived(
+        matchingData(studio.workspace, tab, studio.filter, project),
+    );
+    const filtering = $derived(Boolean(studio.filter || project));
+    const noun = $derived(datasets ? "dataset" : "source");
+    const emptyWorkspace = $derived(!snapshotCount && !datasetCount);
+
+    function open(artifact: DataArtifact) {
+        openArtifact(studio, {
+            kind: artifact.kind,
+            id: artifact.id,
+            name: artifact.name,
+        });
+    }
+
+    function create() {
+        if (datasets) openBuild(studio);
+        else openImport(studio);
+    }
+</script>
+
+{#snippet actions()}
+    <ActionButton variant="outline" action={() => loadSampleData(studio)}>
+        Load sample
+    </ActionButton>
+    <Button variant="ghost" href={resolve("/(app)/developer")}>
+        Connector commands
+    </Button>
+    <Button onclick={create}>
+        <PlusIcon data-icon="inline-start" />
+        {datasets ? "Build dataset" : "Import source"}
+    </Button>
+{/snippet}
+
+{#snippet list()}
+    <Card.Root size="sm">
+        <Card.Content>
+            {#if items.length}
+                <Table.Root>
+                    <Table.Header>
+                        <Table.Row>
+                            <Table.Head>Name</Table.Head>
+                            <Table.Head>
+                                {datasets ? "Train / dev / test" : "Type"}
+                            </Table.Head>
+                            <Table.Head>
+                                {datasets ? "Metric" : "Records"}
+                            </Table.Head>
+                            <Table.Head>Origin</Table.Head>
+                            <Table.Head>
+                                <span class="sr-only">Actions</span>
+                            </Table.Head>
+                        </Table.Row>
+                    </Table.Header>
+                    <Table.Body>
+                        {#each items as artifact (artifact.id)}
+                            <Table.Row>
+                                <Table.Cell>
+                                    <div class="flex flex-col items-start">
+                                        <Button
+                                            variant="link"
+                                            class="h-auto p-0"
+                                            onclick={() => open(artifact)}
+                                        >
+                                            {artifact.name ?? ""}
+                                        </Button>
+                                        <small
+                                            class="text-xs text-muted-foreground"
+                                        >
+                                            {artifact.project ?? ""} ·
+                                            <span class="font-mono">
+                                                {short(artifact.id)}
+                                            </span>
+                                        </small>
+                                    </div>
+                                </Table.Cell>
+                                <Table.Cell>
+                                    {datasets
+                                        ? splitCounts(artifact.counts)
+                                        : sourceTypeLabel(artifact.source_kind)}
+                                </Table.Cell>
+                                <Table.Cell>
+                                    {datasets
+                                        ? metricLabel(artifact.metric)
+                                        : recordTotal(artifact.counts)}
+                                </Table.Cell>
+                                <Table.Cell>
+                                    <StatusBadge
+                                        status={artifact.evidence_kind}
+                                    />
+                                </Table.Cell>
+                                <Table.Cell class="text-right">
+                                    <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        aria-label="Open {artifact.name ?? ''}"
+                                        onclick={() => open(artifact)}
+                                    >
+                                        Open
+                                    </Button>
+                                </Table.Cell>
+                            </Table.Row>
+                        {/each}
+                    </Table.Body>
+                </Table.Root>
+            {:else if total}
+                <EmptyState
+                    icon={DatabaseIcon}
+                    title="No matching records"
+                    description="Try a different filter."
+                />
+            {:else}
+                <EmptyState
+                    icon={DatabaseIcon}
+                    title={datasets ? "No datasets yet" : "No sources yet"}
+                    description={datasets
+                        ? "Select source snapshots and map the fields to create a dataset."
+                        : "Import a CSV or JSONL export, or load the sample dataset."}
+                >
+                    {#snippet action()}
+                        <div class="flex flex-wrap justify-center gap-2">
+                            <Button variant="outline" onclick={create}>
+                                {datasets ? "Build dataset" : "Import source"}
+                            </Button>
+                            {#if emptyWorkspace}
+                                <ActionButton
+                                    variant="outline"
+                                    action={() => loadSampleData(studio)}
+                                >
+                                    Load sample
+                                </ActionButton>
+                            {/if}
+                        </div>
+                    {/snippet}
+                </EmptyState>
+            {/if}
+        </Card.Content>
+    </Card.Root>
+{/snippet}
+
+<div class="flex flex-col gap-4">
+    <PageHeading
+        title="Data"
+        description="Import approved sources and build versioned datasets."
+        {actions}
+    />
+    <Tabs.Root
+        bind:value={() => tab, (value) => selectDataTab(studio, value)}
+        class="gap-3"
+    >
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <Tabs.List aria-label="Data views">
+                <Tabs.Trigger value="snapshots">
+                    Sources
+                    <Badge variant="secondary">{snapshotCount}</Badge>
+                </Tabs.Trigger>
+                <Tabs.Trigger value="datasets">
+                    Datasets
+                    <Badge variant="secondary">{datasetCount}</Badge>
+                </Tabs.Trigger>
+            </Tabs.List>
+            <div class="flex w-full flex-wrap gap-2 sm:w-auto">
+                <div class="min-w-0 flex-1 sm:w-64 sm:flex-none">
+                    <FilterInput
+                        placeholder={datasets
+                            ? "Search datasets"
+                            : "Search sources"}
+                    />
+                </div>
+                <label class="sr-only" for={projectId}>Filter by project</label>
+                <NativeSelect.Root
+                    id={projectId}
+                    class="w-full sm:w-48"
+                    bind:value={studio.consoleLists.data.project}
+                >
+                    <NativeSelect.Option value="">
+                        All projects
+                    </NativeSelect.Option>
+                    {#each projects as name (name)}
+                        <NativeSelect.Option value={name}>
+                            {name}
+                        </NativeSelect.Option>
+                    {/each}
+                </NativeSelect.Root>
+            </div>
+        </div>
+        <Tabs.Content value="snapshots">
+            {#if tab === "snapshots"}{@render list()}{/if}
+        </Tabs.Content>
+        <Tabs.Content value="datasets">
+            {#if tab === "datasets"}{@render list()}{/if}
+        </Tabs.Content>
+    </Tabs.Root>
+    <div
+        role="status"
+        class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
+    >
+        <span>
+            {items.length}
+            {noun}{items.length === 1 ? "" : "s"}{filtering
+                ? ` of ${total}`
+                : ""}
+        </span>
+        {#if filtering}
+            <Button
+                variant="link"
+                size="sm"
+                class="h-auto p-0"
+                onclick={() => clearDataFilters(studio)}
+            >
+                Clear filters
+            </Button>
+        {/if}
+    </div>
+</div>
