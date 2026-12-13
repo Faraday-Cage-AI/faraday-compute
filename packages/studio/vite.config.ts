@@ -3,7 +3,7 @@ import { sveltekit } from "@sveltejs/kit/vite";
 import tailwindcss from "@tailwindcss/vite";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 
 const root = import.meta.dirname;
@@ -20,6 +20,8 @@ function sourceHash() {
             recursive: true,
             encoding: "utf8",
         })) {
+            // Vitest puts failure images next to tests. They must not change the CSP hash.
+            if (name.split(sep).includes("__screenshots__")) continue;
             const file = join(directory, name);
             if (statSync(join(root, file)).isFile())
                 files.push(file.replaceAll("\\", "/"));

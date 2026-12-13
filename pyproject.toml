@@ -60,5 +60,16 @@ artifacts = ["src/faraday_compute/studio/**"]
 
 [tool.hatch.build.hooks.custom]
 
+[tool.hatch.build.targets.sdist]
+# Hatch does not apply the nested Studio .gitignore when building the source archive.
+exclude = [
+    "/packages/studio/.svelte-kit/",
+    "/packages/studio/.vitest-attachments/",
+    "/packages/studio/**/__screenshots__/",
+    "/packages/studio/test-results/",
+    "/packages/studio/playwright-report/",
+    "/packages/studio/blob-report/",
+]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/faraday_compute"]
