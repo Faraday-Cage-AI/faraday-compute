@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHarness } from "#lib/test/studio-harness.ts";
+import {
+    createHarness,
+    deferred,
+    failure,
+    response,
+} from "#lib/test/studio-harness.ts";
+import { refreshTraceData } from "./data.ts";
 import {
     applyTraceRead,
     beginTraceRead,
@@ -90,5 +96,50 @@ describe("trace reads", () => {
                 traceCredentials: {},
             }),
         ).toThrow("Could not reach this instance");
+    });
+});
+
+describe("trace inbox refresh", () => {
+    const trace = (id: string) => ({
+        ...page,
+        items: [{ ...row, id }],
+    });
+
+    it("a slow older refresh cannot replace the newer inbox", async () => {
+        const h = createHarness();
+        h.studio.token = "t";
+        const old = deferred<Response>();
+        let reads = 0;
+        h.route = (path) =>
+            path === "/v1/traces" && ++reads === 1
+                ? old.wait()
+                : path === "/v1/traces"
+                  ? response(200, trace("current"))
+                  : h.normal(path);
+        const slow = refreshTraceData(h.studio);
+        await refreshTraceData(h.studio);
+        expect(h.studio.traces.items[0].id).toBe("current");
+
+        old.resolve(response(200, trace("stale")));
+        expect(await slow).toBe(false);
+        expect(h.studio.traces.items[0].id).toBe("current");
+    });
+
+    it("a malformed success response does not replace valid records", async () => {
+        const h = createHarness();
+        h.studio.token = "t";
+        for (const invalid of [
+            {},
+            { items: "private" },
+            { ...trace("bad"), items: [{}] },
+            { ...trace("bad"), next_cursor: -1 },
+        ]) {
+            h.studio.traces = trace("retained");
+            h.route = async (path) =>
+                path === "/v1/traces" ? response(200, invalid) : h.normal(path);
+            const error = await failure(refreshTraceData(h.studio));
+            expect(error.retryableRead).toBe(true);
+            expect(h.studio.traces.items[0].id).toBe("retained");
+        }
     });
 });
