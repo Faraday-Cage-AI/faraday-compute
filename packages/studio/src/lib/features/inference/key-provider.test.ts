@@ -6,7 +6,7 @@ afterEach(() => {
 });
 
 const endpoint = (config: Record<string, unknown>, extra = {}) => ({
-    config,
+    config: { name: "endpoint", ...config },
     ...extra,
 });
 

@@ -290,7 +290,7 @@ describe("Studio", () => {
         startPolls(h);
         studio.selected = { type: "x" };
         studio.managed.items = [{ id: "run" }];
-        studio.inference.messages = [{ role: "user" }];
+        studio.inference.messages = [{ role: "user", content: "hi" }];
         studio.connectDialogOpen = true;
         studio.openDetail({ key: "k", title: "t", label: "l", view: "v" });
         const epoch = studio.epoch;

@@ -11,6 +11,7 @@
     import * as Alert from "#lib/components/ui/alert/index.js";
     import { Button } from "#lib/components/ui/button/index.js";
     import { Skeleton } from "#lib/components/ui/skeleton/index.js";
+    import { openInferenceBudget } from "#lib/features/inference/open.ts";
     import { openTrace } from "#lib/features/traces/open.ts";
     import { budgetMoney, labelStatus, timestamp } from "#lib/format/index.ts";
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
@@ -63,13 +64,22 @@
 </script>
 
 <div class="flex flex-col gap-4 text-sm">
-    <div>
+    <div class="flex flex-wrap gap-2">
         <Button
             variant="outline"
             onclick={() => openEnvironmentReport(studio, runId)}
         >
             Back to comparison
         </Button>
+        {#if entry?.review_budget}
+            {@const budget = entry.review_budget}
+            <Button
+                variant="outline"
+                onclick={() => openInferenceBudget(studio, budget, runId)}
+            >
+                Review budget
+            </Button>
+        {/if}
     </div>
     {#if failure}
         <Alert.Root variant="destructive">

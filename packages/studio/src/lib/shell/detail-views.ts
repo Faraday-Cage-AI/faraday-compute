@@ -59,6 +59,10 @@ export function mergeDetailViews(
  * - traces: `trace`, `trace-impact` and `trace-related` { id }; `trace-credential` { id };
  *   `trace-linked-guide`, `trace-otel-guide`, `trace-sdk-guide` and
  *   `trace-environment-preview` without params
+ * - inference: `inference-request` { id, runId? }; `inference-budget` { name, runId? };
+ *   `inference-alias` { name }; `inference-aws-plan` { name }; `inference-quickstart`,
+ *   `inference-setup`, `inference-setups`, `inference-budgets`, `inference-aliases` and
+ *   `inference-applications` without params (openers in `#lib/features/inference/open.ts`)
  * Other keys are "<view>:<id>", or the view name alone for views without a record.
  *
  * The opener sets the first title and label from what it has, such as the name in a list
