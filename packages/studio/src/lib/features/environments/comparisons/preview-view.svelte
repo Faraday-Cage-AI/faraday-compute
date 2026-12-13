@@ -1,0 +1,314 @@
+<!--
+    @component
+    "Review comparison": the plan the server prepared, its destinations, recording
+    settings and conservative holds. Nothing has run or been charged. Approving starts
+    the run once, with its own run ID; personal provider keys stay in this view only and
+    are cleared together as soon as the run is submitted.
+-->
+<script lang="ts">
+    import { untrack } from "svelte";
+    import ActionButton from "#lib/components/studio/action-button.svelte";
+    import KeyValues from "#lib/components/studio/key-values.svelte";
+    import * as Alert from "#lib/components/ui/alert/index.js";
+    import { Button } from "#lib/components/ui/button/index.js";
+    import { Checkbox } from "#lib/components/ui/checkbox/index.js";
+    import { Input } from "#lib/components/ui/input/index.js";
+    import { Label } from "#lib/components/ui/label/index.js";
+    import { budgetMoney } from "#lib/format/index.ts";
+    import type { DetailViewProps } from "#lib/shell/detail-views.ts";
+    import { useStudio } from "#lib/state/context.ts";
+    import { openEnvironmentReport } from "../open.ts";
+    import RulesPreview from "../workflow/rules-preview.svelte";
+    import CaptureSettings from "./capture-settings.svelte";
+    import Contracts from "./contracts.svelte";
+    import Issues from "./issues.svelte";
+    import {
+        comparisonProviders,
+        environmentLoadTest,
+        environmentProtocol,
+    } from "./messages.ts";
+    import { comparisonHeaders, PersonalKeyError } from "./personal-keys.ts";
+    import ReadinessCard from "./readiness-card.svelte";
+    import {
+        editPreview,
+        recheckPreview,
+        submitComparison,
+        type SubmissionStatus,
+    } from "./run.ts";
+    import { endpointConfig, type ComparisonPlan } from "./types.ts";
+
+    let { detail }: DetailViewProps = $props();
+
+    const studio = useStudio();
+    const runId = untrack(() => detail.params?.run ?? "");
+
+    const preview = $derived(
+        studio.environmentPreview?.runId === runId
+            ? studio.environmentPreview
+            : null,
+    );
+    const plan = $derived((preview?.plan ?? {}) as ComparisonPlan);
+    const spec = $derived(plan.spec ?? {});
+    const providers = $derived(spec.personal_providers ?? []);
+    const blockers = $derived(plan.blockers ?? []);
+    const issues = $derived(Array.isArray(plan.issues) ? plan.issues : []);
+    const destinations = $derived(
+        (spec.models ?? []).flatMap((name) => {
+            const endpoint = studio.endpoints.find(
+                (e) => endpointConfig(e).name === name,
+            );
+            return endpoint ? [endpointConfig(endpoint)] : [];
+        }),
+    );
+    const facts = $derived<[string, string | number | undefined][]>([
+        [
+            "Tasks per model",
+            plan.unique_tasks_per_model ?? plan.cases_per_model,
+        ],
+        ...(environmentLoadTest(spec)
+            ? ([
+                  ["Measured trials per model", plan.measured_cases_per_model],
+                  [
+                      "Warm-up trials per model",
+                      (plan.cases_per_model ?? 0) -
+                          (plan.measured_cases_per_model ?? 0),
+                  ],
+                  ["Concurrent tasks", spec.concurrency],
+                  ["Order seed", spec.seed],
+              ] as [string, number | undefined][])
+            : []),
+        ["Request deadline", `${spec.deadline_seconds || 600} seconds`],
+        ["Partition", spec.split],
+        ["Tool protocol", environmentProtocol(spec.protocol)],
+        ["Maximum model requests", plan.maximum_model_requests],
+        ["Data origin", plan.evidence_kind],
+    ]);
+
+    let approved = $state(false);
+    // Personal keys live only in this component and are never put in the preview.
+    let keys = $state<Record<string, string>>({});
+    let keysUsed = $state(false);
+    let submission = $state<SubmissionStatus>({ kind: "idle" });
+    const keyInputs: Record<string, HTMLInputElement | null> = {};
+
+    async function run() {
+        const current = preview;
+        if (!current || current.started || current.needsReview)
+            throw new Error(
+                "Refresh the preview or inspect the saved report before starting another run.",
+            );
+        if (!approved)
+            throw new Error(
+                "Review and approve destinations and the request allowance first.",
+            );
+        let headers: Record<string, string>;
+        try {
+            headers = comparisonHeaders(current.runId, providers, keys);
+        } catch (error) {
+            if (error instanceof PersonalKeyError)
+                keyInputs[error.provider]?.focus();
+            throw error;
+        }
+        keys = {};
+        keysUsed = true;
+        await submitComparison(studio, current, headers, (status) => {
+            submission = status;
+            if (status.kind === "rejected") approved = false;
+        });
+    }
+</script>
+
+{#if !preview}
+    <p class="text-sm text-muted-foreground">
+        This comparison preview is no longer open. Start a new comparison to
+        review it again.
+    </p>
+{:else}
+    {@const p = preview}
+    <div class="flex flex-col gap-4 text-sm">
+        <div aria-live="polite" class="flex flex-col gap-2 empty:hidden">
+            {#if submission.kind === "submitting"}
+                <p>
+                    Saving the approved run. You can close this panel and find
+                    it in Recent comparisons.
+                </p>
+                <p class="font-mono text-xs">{p.runId}</p>
+            {:else if submission.kind === "rejected"}
+                <p class="text-muted-foreground">
+                    This attempt did not submit a run. Refresh the preview after
+                    resolving the checks below.
+                </p>
+                <Issues issues={submission.issues} />
+            {:else if submission.kind === "saved" || submission.kind === "unknown"}
+                <Alert.Root variant="destructive">
+                    <Alert.Title>
+                        {submission.kind === "saved"
+                            ? "This run was saved. Open its report; do not submit it again."
+                            : "Submission outcome is unknown. Check the saved report before starting another run."}
+                    </Alert.Title>
+                    <Alert.Description>{submission.message}</Alert.Description>
+                </Alert.Root>
+                <div>
+                    <Button
+                        variant="outline"
+                        onclick={() => openEnvironmentReport(studio, p.runId)}
+                    >
+                        Check saved report
+                    </Button>
+                </div>
+            {/if}
+        </div>
+
+        {#if blockers.length}
+            {#if issues.length}
+                <Issues {issues} />
+            {:else}
+                <Alert.Root variant="destructive">
+                    <Alert.Description>
+                        {#each blockers as blocker, index (index)}
+                            <p>{blocker}</p>
+                        {/each}
+                    </Alert.Description>
+                </Alert.Root>
+            {/if}
+        {/if}
+
+        <ReadinessCard worker={plan.worker} />
+        <KeyValues entries={facts} />
+        <RulesPreview {plan} />
+        <Contracts {plan} />
+        <CaptureSettings {plan} />
+
+        <section aria-label="Data goes to" class="flex flex-col gap-2">
+            <h3 class="font-medium">Data goes to</h3>
+            {#each destinations as destination, index (index)}
+                <div class="flex flex-col gap-0.5 rounded-lg border p-2">
+                    <strong class="font-medium">
+                        {destination.name} · {destination.model}
+                    </strong>
+                    <small class="text-xs text-muted-foreground">
+                        {destination.base_url}
+                    </small>
+                    {#if destination.aws?.inference_profile}
+                        <small class="text-xs text-muted-foreground">
+                            Processing regions: {(
+                                destination.aws.inference_profile
+                                    .destination_regions ?? []
+                            ).join(", ")}
+                        </small>
+                    {/if}
+                    <p class="text-xs text-muted-foreground">
+                        {destination.data_policy_ref}
+                    </p>
+                </div>
+            {/each}
+        </section>
+
+        <section aria-label="Budget allowance" class="flex flex-col gap-1">
+            <h3 class="font-medium">Budget allowance</h3>
+            {#each Object.entries(plan.budgets ?? {}) as [name, budget] (name)}
+                <p>
+                    <strong>{name}</strong>: up to {budgetMoney(
+                        budget.reserved_usd,
+                    )} held · {budgetMoney(budget.available_usd)} currently available
+                </p>
+            {/each}
+            <p class="text-xs text-muted-foreground">
+                Holds are conservative allowances, not quoted prices. Usage
+                estimates do not release funds. Review provider charges in
+                Inference.
+            </p>
+        </section>
+        <p class="text-muted-foreground">
+            These are local configuration checks, not a network or model test.
+            The selected endpoints receive task inputs, tool definitions and
+            revealed recorded results. Reference answers stay on this instance.
+            Confirm that each destination is permitted for this data.
+        </p>
+
+        {#if !blockers.length && !plan.test_used}
+            {#if !plan.worker?.accepting}
+                <p class="text-muted-foreground">
+                    Refresh the preview when the worker has a free slot. Nothing
+                    has been submitted.
+                </p>
+            {:else}
+                {#if providers.length}
+                    <section
+                        aria-label="Keys for this run"
+                        class="flex flex-col gap-2"
+                    >
+                        <h3 class="font-medium">Keys for this run</h3>
+                        <p class="text-xs text-muted-foreground">
+                            Your provider bills all calls to its models in this
+                            comparison. Keys stay in workspace memory until the
+                            run ends.
+                        </p>
+                        {#each providers as provider (provider)}
+                            {@const label = comparisonProviders.get(provider)}
+                            <div class="flex flex-col gap-1">
+                                <Label for="comparison-{provider}-key">
+                                    {label} API key
+                                </Label>
+                                <Input
+                                    id="comparison-{provider}-key"
+                                    type="password"
+                                    required
+                                    maxlength={1024}
+                                    autocomplete="off"
+                                    spellcheck={false}
+                                    autocapitalize="none"
+                                    disabled={keysUsed || p.started}
+                                    bind:ref={
+                                        () => keyInputs[provider] ?? null,
+                                        (input) => (keyInputs[provider] = input)
+                                    }
+                                    bind:value={
+                                        () => keys[provider] ?? "",
+                                        (value) => (keys[provider] = value)
+                                    }
+                                />
+                            </div>
+                        {/each}
+                    </section>
+                {/if}
+                <div class="flex items-start gap-2">
+                    <Checkbox
+                        id="environment-approval"
+                        bind:checked={approved}
+                        disabled={p.started || submission.kind !== "idle"}
+                    />
+                    <Label for="environment-approval" class="leading-snug">
+                        I approve these destinations, recording settings and
+                        request allowance.
+                    </Label>
+                </div>
+                <div>
+                    <ActionButton
+                        disabled={p.started || p.needsReview}
+                        action={run}
+                    >
+                        Run comparison
+                    </ActionButton>
+                </div>
+            {/if}
+        {/if}
+
+        <div class="flex flex-wrap gap-2">
+            <ActionButton
+                variant="outline"
+                disabled={p.started}
+                action={() => recheckPreview(studio, p)}
+            >
+                Refresh preview
+            </ActionButton>
+            <Button
+                variant="outline"
+                disabled={p.started}
+                onclick={() => editPreview(studio, p)}
+            >
+                Edit comparison
+            </Button>
+        </div>
+    </div>
+{/if}

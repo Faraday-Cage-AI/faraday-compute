@@ -266,3 +266,46 @@ it("downloads the saved choices and reviews an existing job plan", async () => {
     await page.getByRole("button", { name: "Review job plan" }).click();
     expect(h.studio.detail).toMatchObject({ key: "plan:p1a2b3c4d5" });
 });
+
+it("compares models on the draft's workflow before training", async () => {
+    const workflow = savedDraft({
+        source: {
+            ...savedDraft().source,
+            id: "env-a",
+            kind: "environments",
+            name: "Refunds",
+        } as DraftRecord["source"],
+    });
+    const { h, screen } = await show({ draft: workflow });
+    await page.getByRole("button", { name: "Compare models first" }).click();
+    expect(h.studio.detail).toMatchObject({
+        key: "comparison-choice",
+        params: { kind: "endpoints" },
+    });
+    await screen.unmount();
+
+    const { h: ready, screen: shown } = await show({ draft: workflow });
+    ready.studio.endpoints = [
+        {
+            config: {
+                name: "baseline",
+                model: "local",
+                base_url: "http://localhost",
+                data_policy_ref: "synthetic",
+            },
+        },
+    ];
+    await page.getByRole("button", { name: "Compare models first" }).click();
+    expect(ready.studio.form?.title).toBe("Benchmark models");
+    expect(ready.calls.some((c) => c.options.method)).toBe(false);
+    await expect
+        .element(page.getByRole("button", { name: "Back to workflow" }))
+        .toBeVisible();
+    await shown.unmount();
+
+    await show();
+    await expect.element(page.getByText("Saved draft")).toBeVisible();
+    expect(
+        page.getByRole("button", { name: "Compare models first" }).query(),
+    ).toBeNull();
+});

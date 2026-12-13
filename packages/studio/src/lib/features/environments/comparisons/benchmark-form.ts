@@ -1,0 +1,193 @@
+import type { FieldSpec, FieldValues } from "#lib/forms/index.ts";
+import { inferenceKeyProvider } from "#lib/features/inference/key-provider.ts";
+import type { InferenceEndpoint } from "#lib/features/inference/types.ts";
+import { endpointConfig, type ComparisonSpec } from "./types.ts";
+
+const jsonActionProviders = ["openai", "anthropic", "gemini", "river"];
+
+/** The tool protocol a form starts with: native only when every chosen model supports it. */
+export function comparisonProtocol(
+    endpoints: readonly InferenceEndpoint[],
+    previous: ComparisonSpec,
+): string {
+    if (previous.protocol) return previous.protocol;
+    const selected = endpoints.filter((e) =>
+        (previous.models ?? []).includes(endpointConfig(e).name ?? ""),
+    );
+    return selected.length &&
+        selected.every((e) => endpointConfig(e).tool_calling === "native")
+        ? "native_tools"
+        : "json_actions";
+}
+
+/** Whether choosing `names` requires JSON actions, as one of them lacks native tool calls. */
+export function needsJsonActions(
+    endpoints: readonly InferenceEndpoint[],
+    names: readonly string[],
+): boolean {
+    return endpoints.some(
+        (e) =>
+            names.includes(endpointConfig(e).name ?? "") &&
+            endpointConfig(e).tool_calling !== "native",
+    );
+}
+
+/** The "Benchmark models" fields, restoring `previous` choices. */
+export function comparisonFields(
+    endpoints: readonly InferenceEndpoint[],
+    previous: ComparisonSpec = {},
+): FieldSpec[] {
+    const names = endpoints.map((e) => endpointConfig(e).name ?? "");
+    return [
+        {
+            name: "models",
+            label: "Your model and baselines (up to four)",
+            type: "choices",
+            value: (previous.models ?? []).filter((name) =>
+                names.includes(name),
+            ),
+            options: endpoints.map((e) => {
+                const config = endpointConfig(e);
+                return {
+                    value: config.name ?? "",
+                    label: `${config.name} · ${config.model}${jsonActionProviders.includes(config.provider ?? "") ? " · JSON actions" : ""}`,
+                };
+            }),
+        },
+        {
+            name: "protocol",
+            label: "How the model uses tools",
+            value: comparisonProtocol(endpoints, previous),
+            required: true,
+            advanced: true,
+            options: [
+                {
+                    value: "native_tools",
+                    label: "Native tool calls · matches workflow RL",
+                },
+                {
+                    value: "json_actions",
+                    label: "JSON actions · text-only endpoints",
+                },
+            ],
+            hint: "Use JSON actions for the OpenAI, Anthropic and Gemini presets. Every model gets the same protocol and recorded tool results. Native calls need registered tool support.",
+        },
+        {
+            name: "split",
+            label: "Evaluation partition",
+            value: previous.split || "dev",
+            required: true,
+            options: [
+                { value: "dev", label: "Development · use while iterating" },
+                {
+                    value: "test",
+                    label: "Test · reserve for the final comparison",
+                },
+            ],
+        },
+        {
+            name: "max_cases",
+            label: "Tasks per model",
+            type: "number",
+            value: previous.max_cases || 3,
+            min: 1,
+            max: 20,
+            required: true,
+        },
+        {
+            name: "max_requests",
+            label: "Maximum requests across models",
+            type: "number",
+            value: previous.max_requests || 24,
+            min: 1,
+            max: 256,
+            required: true,
+        },
+        {
+            name: "repetitions",
+            label: "Repeats per task",
+            type: "number",
+            value: previous.repetitions || 1,
+            min: 1,
+            max: 10,
+            required: true,
+            advanced: true,
+            hint: "Repeats measure variation; they do not add independent test examples.",
+        },
+        {
+            name: "concurrency",
+            label: "Concurrent tasks",
+            type: "number",
+            value: previous.concurrency || 1,
+            min: 1,
+            max: 4,
+            required: true,
+            advanced: true,
+        },
+        {
+            name: "warmup_cases",
+            label: "Warm-up tasks per model",
+            type: "number",
+            value: previous.warmup_cases || 0,
+            min: 0,
+            max: 5,
+            required: true,
+            advanced: true,
+            hint: "Warm-up is excluded from quality and timing results. Its requests and charges still count.",
+        },
+        {
+            name: "seed",
+            label: "Order seed",
+            type: "number",
+            value: previous.seed || 0,
+            min: 0,
+            max: 4294967295,
+            required: true,
+            advanced: true,
+        },
+        {
+            name: "deadline_seconds",
+            label: "Request deadline (seconds)",
+            type: "number",
+            value: previous.deadline_seconds || 600,
+            min: 1,
+            max: 600,
+            required: true,
+            advanced: true,
+            hint: "Stops new requests. Calls already sent may finish and incur charges.",
+        },
+    ];
+}
+
+/**
+ * Providers whose personal keys the chosen models need: public OpenAI or Anthropic
+ * endpoints without a configured credential.
+ */
+export function personalProviders(
+    endpoints: readonly InferenceEndpoint[],
+    models: readonly string[],
+): string[] {
+    const providers = endpoints
+        .filter(
+            (e) =>
+                models.includes(endpointConfig(e).name ?? "") &&
+                e.credential_configured === false &&
+                inferenceKeyProvider(e),
+        )
+        .map((e) => endpointConfig(e).provider ?? "");
+    return [...new Set(providers)];
+}
+
+/** The benchmark-plan request for the submitted values. Rejects zero or over four models. */
+export function benchmarkRequest(
+    values: FieldValues,
+    endpoints: readonly InferenceEndpoint[],
+): ComparisonSpec {
+    const models = (values.models as string[] | undefined) ?? [];
+    if (!models.length || models.length > 4)
+        throw new Error("Select one to four endpoints.");
+    const spec: ComparisonSpec = { ...values, models };
+    const providers = personalProviders(endpoints, models);
+    if (providers.length) spec.personal_providers = providers;
+    return spec;
+}

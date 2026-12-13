@@ -21,6 +21,7 @@
     import { Button } from "#lib/components/ui/button/index.js";
     import { Skeleton } from "#lib/components/ui/skeleton/index.js";
     import * as Table from "#lib/components/ui/table/index.js";
+    import { compareEnvironment } from "#lib/features/environments/open.ts";
     import { openNewPlan } from "#lib/features/plans/new-plan.ts";
     import { openPlan } from "#lib/features/plans/open.ts";
     import type { LearningDraftForPlan } from "#lib/features/plans/plan-fields.ts";
@@ -195,6 +196,14 @@
                     onclick={() => openEnvironment(data.id, data.name)}
                 >
                     Back to workflow
+                </Button>
+                <Button
+                    variant="link"
+                    size="sm"
+                    class="px-0"
+                    onclick={() => compareEnvironment(studio, data.id)}
+                >
+                    Compare models first
                 </Button>
             {/if}
             <Badge variant="success">Saved draft</Badge>
