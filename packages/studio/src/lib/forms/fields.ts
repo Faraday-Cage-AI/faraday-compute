@@ -41,6 +41,8 @@ export interface FieldSpec {
      * hint element is rendered even while empty, so that later text is announced.
      */
     live?: boolean;
+    /** Notify onChange as a number is edited so a debounced estimate can refresh before blur. */
+    notifyOnInput?: boolean;
     /**
      * Puts the field in a collapsed section. `true` is the form's main advanced section;
      * a string is a separate section with that label. A grouped field's section is nested

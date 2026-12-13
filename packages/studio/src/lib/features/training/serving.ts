@@ -125,6 +125,7 @@ export function openSavedServing(
         {
             name: "serving_seconds",
             type: "number",
+            notifyOnInput: true,
             label: "Time limit, including startup (seconds)",
             value: Math.min(max, 900),
             min: 1,
@@ -135,6 +136,7 @@ export function openSavedServing(
         {
             name: "serving_requests",
             type: "number",
+            notifyOnInput: true,
             label: "Requests after evaluation",
             value: 5,
             min: 1,
@@ -145,6 +147,7 @@ export function openSavedServing(
         {
             name: "idle_seconds",
             type: "number",
+            notifyOnInput: true,
             label: "Stop after inactivity (seconds)",
             value: max > 120 ? 120 : 0,
             min: 0,
@@ -259,6 +262,9 @@ export function openSavedServing(
                 hidden: !live[factsText],
             },
             [costText]: { label: String(live[costText] ?? "") },
+            serving_seconds: { hidden: !!live[existingSession] },
+            serving_requests: { hidden: !!live[existingSession] },
+            idle_seconds: { hidden: !!live[existingSession] },
             serving_scope: { hidden: !!live[existingSession] },
         }),
         onChange: (name) => {
@@ -282,14 +288,16 @@ export function openSavedServing(
         submitLabel: (live) =>
             live[existingSession] ? "View session" : "Start serving",
         onSubmit: async (submitted) => {
+            // An existing session keeps its limits. Only a new start submits editable fields.
+            const requested = quote?.action === "start" ? submitted : values;
             if (
                 !current() ||
                 !quote ||
                 values[quotedLimits] !==
                     limits(
-                        submitted.serving_seconds,
-                        submitted.serving_requests,
-                        submitted.idle_seconds,
+                        requested.serving_seconds,
+                        requested.serving_requests,
+                        requested.idle_seconds,
                     )
             )
                 throw new Error("Wait for a current cost estimate.");

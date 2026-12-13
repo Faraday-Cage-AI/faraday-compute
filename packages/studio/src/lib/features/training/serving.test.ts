@@ -240,14 +240,11 @@ describe("openSavedServing", () => {
                     request.submitLabel(values),
             ).toBe("View session");
             expect(costText(request, values)).toContain("No new compute hold");
-            await request.onSubmit(
-                {
-                    serving_seconds: 900,
-                    serving_requests: 5,
-                    idle_seconds: 120,
-                },
-                form,
-            );
+            const fields = request.update?.(values);
+            expect(fields?.serving_seconds?.hidden).toBe(true);
+            expect(fields?.serving_requests?.hidden).toBe(true);
+            expect(fields?.idle_seconds?.hidden).toBe(true);
+            await request.onSubmit({}, form);
             expect(h.studio.detail?.key).toBe(`managed-run:${id}`);
             expect(h.studio.form).toBeNull();
             expect(writesOf(h.calls)).toHaveLength(0);

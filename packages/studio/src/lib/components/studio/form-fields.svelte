@@ -225,9 +225,12 @@
     }
 
     function setInput(field: FieldSpec, value: unknown) {
-        if (field.type === "number")
-            set(field, typeof value === "number" ? value : null);
-        else
+        if (field.type === "number") {
+            const next = typeof value === "number" ? value : null;
+            const notify = field.notifyOnInput && valueOf(field) !== next;
+            set(field, next);
+            if (notify) changed(field);
+        } else
             set(
                 field,
                 value === null || value === undefined ? "" : String(value),
@@ -452,7 +455,9 @@
                     bind:value={
                         () => inputValue(field), (v) => setInput(field, v)
                     }
-                    onchange={() => changed(field)}
+                    onchange={field.type === "number" && field.notifyOnInput
+                        ? undefined
+                        : () => changed(field)}
                     min={field.min}
                     max={field.max}
                     step={field.step}

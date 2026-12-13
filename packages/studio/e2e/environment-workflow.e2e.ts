@@ -108,7 +108,7 @@ test("an environment shows its saved work, next step and evaluation rules", asyn
 
     await environment.getByRole("button", { name: "Evaluation rules" }).click();
     const rules = page.getByRole("dialog", { name: "Evaluation rules" });
-    await expect(rules.getByText("Final test")).toBeVisible();
+    await expect(rules.getByText("Final test", { exact: true })).toBeVisible();
     await expect(rules.getByText("No rules saved yet.")).toBeVisible();
     await expect(
         rules.getByRole("button", { name: "Prepare final test" }),
