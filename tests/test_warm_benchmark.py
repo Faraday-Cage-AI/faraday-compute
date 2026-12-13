@@ -196,6 +196,108 @@ def test_cli_rejects_truncated_answers(workspace, monkeypatch, capsys):
     assert report["candidate"]["correct"] == 0
 
 
+def test_cli_preview_preserves_omissions_and_explicit_limits(workspace, monkeypatch, tmp_path):
+    main = workspace.cli["main"]
+    sent = []
+
+    def handle(req):
+        assert req.method == "POST" and req.url.path == "/v1/managed-runs/prepare"
+        sent.append(json.loads(req.content))
+        return httpx.Response(200, json={"reserved": False, "adapter": "lora"})
+
+    monkeypatch.setitem(
+        main.__globals__,
+        "connection",
+        lambda: httpx.Client(
+            base_url="https://example.test", transport=httpx.MockTransport(handle)
+        ),
+    )
+    explicit = ["--steps", "64", "--requests", "5", "--metric", "exact_match"]
+    for index, options in enumerate([[], explicit]):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "managed_lora.py",
+                "preview",
+                str(tmp_path / f"p{index}.json"),
+                "dataset",
+                "--method",
+                "sft",
+                *options,
+            ],
+        )
+        main()
+    assert not {"max_steps", "serving_requests", "metric", "model"}.intersection(sent[0])
+    assert sent[1] == {**sent[0], "max_steps": 64, "serving_requests": 5, "metric": "exact_match"}
+
+
+@pytest.mark.parametrize(
+    ("extra", "catalog", "expected"),
+    [
+        ([], True, (17, 300)),
+        (["--seconds", "120"], True, (17, 0)),
+        (["--requests", "2"], True, (2, 300)),
+        (["--requests", "2", "--idle-seconds", "0"], False, (2, 0)),
+        ([], False, (1, 0)),
+    ],
+)
+def test_capped_batch_honors_workspace_defaults_and_budget(
+    workspace, monkeypatch, tmp_path, extra, catalog, expected
+):
+    main = workspace.cli["main"]
+    prompts = tmp_path / "one.jsonl"
+    prompts.write_text('"one"\n')
+    paths = []
+
+    def handle(req):
+        assert req.method == "GET"
+        paths.append(req.url.path)
+        if req.url.path.endswith("/catalog"):
+            settings = {
+                "session_defaults": {"serving_requests": 32, "idle_seconds": 300},
+                "inference_allowance": {"remaining_requests": 17},
+            }
+            return httpx.Response(200, json=settings if catalog else {})
+        assert req.url.path == f"/v1/managed-runs/{workspace.args.run.hex}/serve"
+        params = req.url.params
+        assert params["prefer_warm"] == "true"
+        assert (int(params["serving_requests"]), int(params["idle_seconds"])) == expected
+        return httpx.Response(
+            200,
+            json=dict(
+                run_id=workspace.args.run.hex,
+                action="start",
+                max_serving_usd="1.00",
+                inference_reserve_per_request_usd="0.01",
+            ),
+        )
+
+    monkeypatch.setitem(
+        main.__globals__,
+        "connection",
+        lambda: httpx.Client(
+            base_url="https://example.test", transport=httpx.MockTransport(handle)
+        ),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "managed_lora.py",
+            "batch",
+            str(workspace.args.run),
+            str(prompts),
+            "--start-within-usd",
+            "1.00",
+            *extra,
+        ],
+    )
+    with pytest.raises(SystemExit, match="exceeds your cap"):
+        main()
+    assert len(paths) == (1 if "--idle-seconds" in extra else 2)
+
+
 def test_extra_width_only_opted_in_for_packed_calls(workspace):
     w = workspace
     batch = w.cli["warm_batch"]

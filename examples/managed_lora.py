@@ -402,6 +402,18 @@ def execute(client, args):
         return benchmark(client, args)
     if args.action == "batch":
         prompts = [json.loads(row) for row in args.prompts.read_text().splitlines() if row.strip()]
+        requests, idle = args.requests, args.idle_seconds
+        if args.start_within_usd is not None and (requests is None or idle is None):
+            catalog = checked(client.get(RUNS + "/catalog"))
+            settings = catalog.get("session_defaults")
+            if settings:
+                if requests is None:
+                    remaining = (catalog.get("inference_allowance") or {}).get(
+                        "remaining_requests", 0
+                    )
+                    requests = max(len(prompts), min(settings["serving_requests"], remaining))
+                if idle is None and settings["idle_seconds"] < args.seconds:
+                    idle = settings["idle_seconds"]
         return warm_batch(
             client,
             args.run,
@@ -411,9 +423,9 @@ def execute(client, args):
             args.wait_seconds,
             args.separate,
             start_within_usd=args.start_within_usd,
-            requests=args.requests,
+            requests=requests,
             seconds=args.seconds,
-            idle_seconds=args.idle_seconds,
+            idle_seconds=0 if idle is None else idle,
         )
     if args.action == "catalog":
         return checked(client.get(RUNS + "/catalog"))
@@ -423,12 +435,17 @@ def execute(client, args):
             "dataset": args.dataset,
             "method": args.method,
             "lora_rank": args.rank,
-            "max_steps": args.steps,
             "batch_size": args.batch_size,
             "gradient_accumulation_steps": args.gradient_accumulation_steps,
-            "metric": args.metric,
-            "serving_requests": args.requests,
         }
+        # Leave omissions for the operator to resolve. Submit the exact reviewed response.
+        for key, value in (
+            ("max_steps", args.steps),
+            ("metric", args.metric),
+            ("serving_requests", args.requests),
+        ):
+            if value is not None:
+                options[key] = value
         for key in ("feedback_origin", "feedback_ref", "reward_model"):
             if value := getattr(args, key, None):
                 options[key] = value
@@ -483,7 +500,7 @@ def main():
     batch.add_argument(
         "--requests",
         type=int,
-        help="Slots on a new GPU, including later batches (default: this file only)",
+        help="Slots including later batches. Uses workspace defaults or just this file.",
     )
     batch.add_argument(
         "--seconds", type=int, default=900, help="New GPU lifetime including startup"
@@ -491,8 +508,7 @@ def main():
     batch.add_argument(
         "--idle-seconds",
         type=int,
-        default=0,
-        help="Release a new GPU after inactivity (0 disables)",
+        help="Idle limit for a new GPU. Uses workspace defaults. Set 0 to disable.",
     )
     batch.add_argument(
         "--wait-seconds",
@@ -519,11 +535,11 @@ def main():
     preview.add_argument("--feedback-ref", help="Review record reference for reward training")
     preview.add_argument("--reward-model", help="Reward name from catalog for GRPO")
     preview.add_argument("--rank", type=int, default=16)
-    preview.add_argument("--steps", type=int, default=64)
+    preview.add_argument("--steps", type=int)
     preview.add_argument("--batch-size", type=int, default=1)
     preview.add_argument("--gradient-accumulation-steps", type=int, default=2)
-    preview.add_argument("--requests", type=int, default=5, help="Maximum serving requests")
-    preview.add_argument("--metric", choices=["exact_match", "json_match"], default="exact_match")
+    preview.add_argument("--requests", type=int, help="Maximum serving requests")
+    preview.add_argument("--metric", choices=["exact_match", "json_match"])
     for action, help_text in (
         ("submit", "Start billable work using the reviewed plan"),
         ("status", "Read the run and evaluation"),
