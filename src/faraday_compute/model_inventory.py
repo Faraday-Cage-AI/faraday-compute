@@ -6,6 +6,7 @@ using inference straightforward. Listing models never starts or probes a provide
 
 import sqlite3
 import time
+from decimal import Decimal
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import TypeAdapter
@@ -71,9 +72,22 @@ class ModelInventory:
                 return {**result, "state": "budget_unavailable"}
             if target["requests_remaining"] < 1:
                 return {**result, "state": "request_limit"}
+            hold = budget["config"]["reserve_per_request_usd"]
+            remaining = int(Decimal(budget["available_usd"]) // Decimal(hold))
             result.update(
                 requests_remaining=target["requests_remaining"],
+                budget_requests_remaining=remaining,
+                request_hold_usd=hold,
+                max_output_tokens=target["config"]["limits"]["max_output_tokens"],
                 max_concurrency=target["config"]["limits"]["max_concurrency"],
+                max_batch_size=0
+                if target["pending"]
+                else min(
+                    self.runs.batch_limit(run),
+                    target["requests_remaining"],
+                    remaining,
+                    budget["config"]["max_concurrency"] - budget["pending"],
+                ),
                 in_flight=target["pending"],
             )
             if target["pending"] >= result["max_concurrency"]:

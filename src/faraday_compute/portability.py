@@ -138,7 +138,12 @@ class HTTPCompleter:
             request_id = _request_id(headers, target)
         if len(raw) > MAX_RESPONSE_BYTES:
             raise ValueError("Response exceeds limit")
-        response = json.loads(raw)
+        return self.parse_reply(
+            target, messages, json.loads(raw), tools=tools, request_id=request_id
+        )
+
+    @staticmethod
+    def parse_reply(target, messages, response, *, tools=None, request_id=None) -> Completion:
         if not isinstance(response, dict):
             raise ValueError("Expected a completion object")
         raw_message = response["choices"][0]["message"]

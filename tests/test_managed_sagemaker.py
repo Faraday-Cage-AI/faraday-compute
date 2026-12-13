@@ -1646,3 +1646,224 @@ def test_batch_waits_only_for_the_existing_session(outcome):
                     client, parent, ["one"], 4, 96, wait_seconds=2 if outcome == "timeout" else 10
                 )
             assert not sent
+
+
+@pytest.fixture
+def packed_model(aws_managed, monkeypatch):
+    from faraday_compute.aws_inference import AwsCompleter
+    from faraday_compute.inference_packed import PromptBatch
+
+    runs, backend, cloud, request = aws_managed
+    backend.aws.evaluation_batch_size = 4
+    backend.aws.inference_batch_size = 4
+    bounded = request.model_copy(
+        update={
+            "serving_requests": 5,
+            "recipe": request.recipe.model_copy(update={"max_length": 512}),
+        }
+    )
+    run, _ = evaluating((runs, backend, cloud, bounded), monkeypatch)
+    mock = backend.completion(run)
+    monkeypatch.setattr(
+        backend,
+        "completion",
+        lambda _: (
+            lambda body: [mock(row) for row in body] if isinstance(body, list) else mock(body)
+        ),
+    )
+    runs.controller.tick(run["id"])
+    model = runs.get(run["id"])["progress"]["endpoint"]["model"]
+    batch = PromptBatch(
+        model=model,
+        max_tokens=8,
+        items=[
+            {"id": str(uuid4()), "prompt": s}
+            for s in ("  prompt A  ", "prompt B", "prompt C", "prompt D")
+        ],
+    )
+    calls = []
+
+    def stub(self, endpoint, bodies):
+        calls.append(bodies)
+        return [
+            {
+                "model": model,
+                "id": "chatcmpl-" + str(i),
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": body["messages"][0]["content"]},
+                    }
+                ],
+                "usage": {"prompt_tokens": i + 2, "completion_tokens": 2, "total_tokens": i + 4},
+            }
+            for i, body in enumerate(bodies)
+        ]
+
+    monkeypatch.setattr(AwsCompleter, "evaluate_batch", stub)
+    return runs.inference, batch, calls
+
+
+def test_packed_session_commits_individual_receipts_and_rejects_overlap(packed_model, monkeypatch):
+    from faraday_compute.aws_inference import AwsCompleter
+    from faraday_compute.inference_packed import dispatch_batch
+
+    service, batch, calls = packed_model
+    stub = AwsCompleter.evaluate_batch
+
+    def inspect(self, endpoint, bodies):
+        assert len(service.requests()) == 2
+        assert all(item["status"] == "pending" for item in service.requests())
+        with pytest.raises(InferenceError, match="active requests"):
+            service.complete(
+                ChatRequest(model=batch.model, messages=[{"role": "user", "content": "overlap"}])
+            )
+        with pytest.raises(InferenceError, match="active requests"):
+            dispatch_batch(service, batch.model_copy(update={"items": batch.items[2:]}))
+        return stub(self, endpoint, bodies)
+
+    monkeypatch.setattr(AwsCompleter, "evaluate_batch", inspect)
+    small = batch.model_copy(update={"items": batch.items[:2]})
+    out = dispatch_batch(service, small)
+    assert len(calls) == 1
+    for i, reply in enumerate(out["items"]):
+        assert reply["id"] == str(small.items[i].id)
+        assert reply["choices"][0]["message"]["content"] == small.items[i].prompt
+        receipt = service.request(reply["id"])
+        assert receipt["status"] == "completed" and receipt["usage"]["total_tokens"] == i + 4
+        assert receipt["batch_id"] == str(small.items[0].id) and receipt["batch_size"] == 2
+        assert receipt["budget"] and "prompt A" not in json.dumps(receipt)
+    mixed = batch.model_copy(update={"items": [batch.items[2], batch.items[0]]})
+    with pytest.raises(InferenceError, match="already used"):
+        dispatch_batch(service, mixed)
+    assert len(service.requests()) == 2 and len(calls) == 1
+    assert service.endpoint(batch.model)["requests_remaining"] == 3
+
+
+@pytest.mark.parametrize("failure", ["timeout", "missing", "malformed"])
+def test_packed_session_never_retries_or_returns_partial_results(
+    packed_model, monkeypatch, failure
+):
+    from faraday_compute.aws_inference import AwsCompleter
+    from faraday_compute.inference_packed import dispatch_batch
+
+    service, batch, calls = packed_model
+    original = AwsCompleter.evaluate_batch
+
+    def broken(self, endpoint, bodies):
+        rows = original(self, endpoint, bodies)
+        if failure == "timeout":
+            raise TimeoutError("hidden model input")
+        if failure == "missing":
+            return rows[:-1]
+        rows[-1]["choices"][0]["message"]["role"] = "user"
+        return rows
+
+    monkeypatch.setattr(AwsCompleter, "evaluate_batch", broken)
+    with pytest.raises(InferenceError, match="receipts") as err:
+        dispatch_batch(service, batch)
+    assert err.value.status == 502 and len(calls) == 1
+    assert len(service.requests()) == 4
+    assert all(row["status"] == "failed" and row["budget"] for row in service.requests())
+    assert "hidden model input" not in json.dumps(service.requests())
+    with pytest.raises(InferenceError, match="already used"):
+        dispatch_batch(service, batch)
+    assert len(calls) == 1
+
+
+def test_packed_session_reservation_failure_rolls_back_every_item(packed_model, monkeypatch):
+    from faraday_compute.inference_packed import dispatch_batch
+
+    service, batch, calls = packed_model
+    reserve = service.budgets.reserve
+
+    def deny(db, name, rid):
+        if rid == str(batch.items[-1].id):
+            raise InferenceError(429, "no remaining budget")
+        return reserve(db, name, rid)
+
+    monkeypatch.setattr(service.budgets, "reserve", deny)
+    before = service.endpoint(batch.model)
+    with pytest.raises(InferenceError, match="remaining budget"):
+        dispatch_batch(service, batch)
+    assert service.endpoint(batch.model) == before and not service.requests() and not calls
+    with pytest.raises(ValueError, match="distinct"):
+        type(batch)(model=batch.model, max_tokens=8, items=batch.items * 2)
+
+
+def test_packed_api_uses_only_direct_model_and_item_ids(packed_model):
+    import threading
+
+    from faraday_compute.inference_api import inference_router
+
+    service, batch, calls = packed_model
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def operator(request, call_next):
+        request.state.principal = {"method": "operator"}
+        return await call_next(request)
+
+    app.include_router(inference_router(service, threading.Event()))
+    with TestClient(app) as client:
+        data = batch.model_dump(mode="json")
+        for header in ("X-Faraday-Provider-Key", "Idempotency-Key", "X-Faraday-Alias-Digest"):
+            assert (
+                client.post("/v1/inference/batches", json=data, headers={header: "bad"}).status_code
+                == 422
+            )
+        assert not calls and not service.requests()
+        reply = client.post("/v1/inference/batches", json=data)
+        assert reply.status_code == 200 and len(calls) == 1
+        assert [v["id"] for v in reply.json()["items"]] == [str(v.id) for v in batch.items]
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_cli_packs_only_advertised_capacity_and_stops_after_uncertain_result(failure):
+    import httpx
+
+    batch = runpy.run_path("examples/managed_lora.py")["warm_batch"]
+    sid = uuid4().hex
+    name = "managed-" + sid
+    calls = []
+
+    def respond(request):
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "access": {"allowed": True},
+                    "serving": {
+                        "model": name,
+                        "available": True,
+                        "session_id": sid,
+                        "requests_remaining": 10,
+                        "max_concurrency": 4,
+                        "max_batch_size": 3,
+                        "budget_requests_remaining": 7,
+                    },
+                },
+            )
+        body = json.loads(request.content)
+        calls.append(body)
+        if "items" not in body:
+            assert request.url.path == "/v1/chat/completions"
+            return httpx.Response(
+                200, json={"model": name, "id": request.headers["Idempotency-Key"]}
+            )
+        assert len(body["items"]) == 3 and request.url.path == "/v1/inference/batches"
+        replies = [{"id": item["id"], "model": name} for item in body["items"]]
+        if failure:
+            replies.reverse()
+        return httpx.Response(200, json={"items": replies, "model": name})
+
+    with httpx.Client(
+        base_url="https://workspace.test", transport=httpx.MockTransport(respond)
+    ) as cli:
+        with pytest.raises(ValueError, match="Too few"):
+            batch(cli, uuid4(), ["x"] * 8, 4, 96)
+        result = batch(cli, uuid4(), ["x"] * 7, 4, 96)
+    assert result["mode"] == "packed" and result["parallel"] == 3
+    assert len(calls) == (1 if failure else 3) and result["unsent"] == (4 if failure else 0)
+    assert all(("error" in item) == failure for item in result["items"])
+    assert len({item["id"] for item in result["items"]}) == (3 if failure else 7)
