@@ -28,6 +28,17 @@ TRANSIENT = {
 REJECTED = {"Throttling", "ThrottlingException", "TooManyRequestsException", "RequestLimitExceeded"}
 
 
+def _missing_resource(exc):
+    # SageMaker uses ValidationException for missing named resources as well
+    # as invalid input. An arbitrary validation error is not proof of absence.
+    error = exc.response["Error"]
+    message = error.get("Message", "").lower()
+    return error["Code"] == "ResourceNotFoundException" or (
+        error["Code"] == "ValidationException"
+        and any(x in message for x in ("could not find", "does not exist", "not found"))
+    )
+
+
 def contains(actual, expected):
     if isinstance(expected, dict):
         return isinstance(actual, dict) and all(
@@ -168,23 +179,9 @@ class SageMakerBackend:
                 **arguments
             )
         except ClientError as exc:
-            code = exc.response["Error"]["Code"]
-            # SageMaker uses ValidationException for missing named resources. Do
-            # not classify arbitrary validation failures as evidence of absence.
-            message = exc.response["Error"].get("Message", "").lower()
-            if code == "ResourceNotFoundException" or (
-                code == "ValidationException"
-                and any(
-                    x in message
-                    for x in (
-                        "could not find",
-                        "does not exist",
-                        "not found",
-                    )
-                )
-            ):
+            if _missing_resource(exc):
                 return None
-            if code in TRANSIENT:
+            if exc.response["Error"]["Code"] in TRANSIENT:
                 raise ProviderWait() from None
             raise
         except BotoCoreError:
@@ -397,7 +394,26 @@ class SageMakerBackend:
                 not receipt.get("uncertain")
                 or time.time() > receipt["deadline"] + self.aws.cleanup_seconds
             )
-        self.owned(receipt, current, receipt.get("uid"))
+        try:
+            self.owned(receipt, current, receipt.get("uid"))
+        except ClientError as exc:
+            # A serving resource can disappear between Describe and ListTags.
+            # Never infer deletion from a tag error or issue a write against a
+            # stale snapshot. Only a fresh Describe may release this dependency.
+            if (
+                role != "candidate"
+                or not receipt.get("uid")
+                or receipt.get("uncertain")
+                or exc.operation_name != "ListTags"
+                or not _missing_resource(exc)
+            ):
+                raise
+            confirmed = self.read(receipt)
+            if confirmed is None:
+                return True
+            if receipt["kind"] == "Job" and confirmed.get("EndpointStatus") == "Deleting":
+                return False
+            raise
         client, resource, arguments, _ = self.resource(receipt)
         if resource == "training_job":
             if current["TrainingJobStatus"] in {"Completed", "Failed", "Stopped"}:
