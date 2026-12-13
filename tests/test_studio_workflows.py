@@ -168,8 +168,9 @@ def test_download_rejects_corrupt_bundle(settings):
 def test_studio_bundles_brand_asset_without_external_dependencies(settings):
     with TestClient(create_app(replace(settings, context=""))) as client:
         page = client.get("/studio/")
-        assert "./faraday-logo.svg" in page.text
-        assert 'src="https://' not in page.text
+        assert page.status_code == 200, page.text
+        assert "/studio/faraday-logo.svg" in page.text
+        assert 'src="https://' not in page.text and 'href="https://' not in page.text
         logo = client.get("/studio/faraday-logo.svg")
         assert logo.status_code == 200 and 'aria-label="Faraday"' in logo.text
         assert "frame-ancestors 'none'" in page.headers["content-security-policy"]

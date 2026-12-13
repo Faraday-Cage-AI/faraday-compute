@@ -1,0 +1,96 @@
+import type { SourceEligibility } from "#lib/features/plans/types.ts";
+
+export interface Workspace {
+    tenant: string;
+    errors: unknown[];
+    truncated?: boolean;
+    artifacts?: Record<string, unknown>[];
+    [key: string]: unknown;
+}
+
+export interface ConsoleLists {
+    data: { project: string };
+    environments: { tab: string; origin: string; status: string };
+    evals: { tab: string };
+}
+
+/** The Data page tabs, by `studio.dataTab` value. */
+export type DataTab = "snapshots" | "datasets";
+
+/** A source snapshot or dataset as `GET /v1/data/workspace` lists it. */
+export interface DataArtifact {
+    id: string;
+    kind: string;
+    name?: string;
+    project?: string;
+    /** "erp_jsonl" or "erp_csv" for imported sources. */
+    source_kind?: string | null;
+    metric?: string | null;
+    /** Train/dev/test counts for datasets, `{ records }` for snapshots. */
+    counts?: Record<string, number>;
+    evidence_kind?: string;
+    /** SHA-256 by file name. */
+    files?: Record<string, string>;
+    [key: string]: unknown;
+}
+
+export interface DataPolicy {
+    tenant?: string;
+    project?: string;
+    principals?: string[];
+    allowed_uses?: string[];
+    rights_ref?: string;
+    approved_by?: string;
+}
+
+export interface ManifestSource {
+    id?: string;
+    name?: string;
+    kind?: string;
+    evidence_kind?: string;
+    policy?: DataPolicy;
+    [key: string]: unknown;
+}
+
+/** What `GET /v1/data/artifacts/{kind}/{id}` returns once the server verified it. */
+export interface ArtifactManifest {
+    id: string;
+    kind: string;
+    /** SHA-256 by file name, besides manifest.json. */
+    files: Record<string, string>;
+    evidence_kind?: string;
+    record_count?: number;
+    counts?: Record<string, number>;
+    checks?: { group_overlap?: number; normalized_prompt_overlap?: number };
+    split_method?: string;
+    /** A snapshot's source. */
+    source?: ManifestSource;
+    /** A dataset's source snapshots. */
+    sources?: ManifestSource[];
+    policy?: DataPolicy;
+    spec?: { name?: string; metric?: string; [key: string]: unknown };
+    metric?: string;
+    source_eligibility?: SourceEligibility | null;
+    [key: string]: unknown;
+}
+
+export interface PreviewField {
+    path: string;
+    types: string[];
+}
+
+/** The mapping roles a snapshot preview can suggest a field for. */
+export type MappingRole =
+    "input_field" | "target_field" | "group_field" | "rejected_field";
+
+/** What `GET /v1/data/snapshots/{id}/preview` returns. */
+export interface SnapshotPreview {
+    id: string;
+    record_count?: number;
+    sampled_records?: number;
+    fields: PreviewField[];
+    /** Up to 5 records, by field path. */
+    sample: Record<string, string>[];
+    suggestions: Partial<Record<MappingRole | "metric", string>>;
+    note?: string;
+}

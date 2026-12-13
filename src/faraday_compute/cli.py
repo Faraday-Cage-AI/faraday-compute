@@ -20,6 +20,7 @@ from .provider_cli import providers
 from .service import Service
 from .source_cli import data_app
 from .store import Conflict
+from .studio_assets import NOT_BUILT, STUDIO_DIRECTORY, studio_built
 from .trace_cli import traces
 from .training_draft_cli import train
 
@@ -131,6 +132,8 @@ def serve(host: str = "127.0.0.1", port: int = 8080):
     typer.echo(
         f"Studio: http://{host}:{port}/studio/ (connect with this instance's operator token)"
     )
+    if not studio_built(STUDIO_DIRECTORY):
+        typer.echo(f"Warning: {NOT_BUILT} The API still starts.", err=True)
     uvicorn.run("faraday_compute.api:create_app", factory=True, host=host, port=port)
 
 

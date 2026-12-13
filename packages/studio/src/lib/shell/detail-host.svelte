@@ -1,0 +1,53 @@
+<script lang="ts">
+    import * as Dialog from "#lib/components/ui/dialog/index.js";
+    import { useStudio } from "#lib/state/context.ts";
+    import type { PageId } from "#lib/state/types.ts";
+    import DetailBody from "./detail-body.svelte";
+    import { focusMain } from "./focus.ts";
+    import { detailViews, type DetailViewLoader } from "./detail-views.ts";
+
+    let { views = detailViews }: { views?: Record<string, DetailViewLoader> } =
+        $props();
+
+    const studio = useStudio();
+    let openedOn: PageId | undefined;
+
+    function closed(event: Event) {
+        // Navigating closes the view; focus then stays on the new page's main content.
+        if (studio.page === openedOn) return;
+        event.preventDefault();
+        focusMain();
+    }
+</script>
+
+<Dialog.Root
+    bind:open={
+        () => studio.detail !== null,
+        (open) => {
+            if (!open) studio.closeDetail();
+        }
+    }
+>
+    <Dialog.Content
+        onOpenAutoFocus={() => (openedOn = studio.page)}
+        onCloseAutoFocus={closed}
+        class="max-h-[calc(100svh_-_2rem)] grid-rows-[auto_minmax(0,1fr)] gap-4 overflow-hidden sm:max-w-3xl"
+    >
+        {#if studio.detail}
+            {@const detail = studio.detail}
+            <Dialog.Header class="pr-8">
+                {#if detail.label}
+                    <p class="text-xs font-medium text-muted-foreground">
+                        {detail.label}
+                    </p>
+                {/if}
+                <Dialog.Title class="text-lg">{detail.title}</Dialog.Title>
+            </Dialog.Header>
+            <div class="min-h-0 overflow-y-auto">
+                {#key detail.key}
+                    <DetailBody {detail} loader={views[detail.view]} />
+                {/key}
+            </div>
+        {/if}
+    </Dialog.Content>
+</Dialog.Root>

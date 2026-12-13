@@ -1,5 +1,21 @@
 # Validation boundaries
 
+## December 12, 2026: Studio SvelteKit cutover (local)
+
+Studio moved from plain JavaScript to SvelteKit in `packages/studio`. Validation used synthetic
+data on a laptop; nothing was deployed.
+
+- svelte-check reported 0 errors and 0 warnings; ESLint and Prettier were clean. Vitest ran 511
+  unit tests and 504 browser component tests, all passing. Playwright ran 84 end-to-end tests
+  against `faraday serve` at 1440 px and 390 px; 2 viewport-specific tests were skipped. Every
+  end-to-end test fails on a CSP violation, a request to another origin or a serious axe finding.
+- The operator image built from a clean checkout with `deploy/compose.yaml`. It served Studio with
+  the strict CSP plus one startup-script hash, immutable caching for hashed assets, `no-cache`
+  HTML, 404 for missing assets and a redirect from `/studio/index.html`.
+- A scripted pass over every page at both widths found no CSP violations, page errors or requests
+  to other origins. The first load is 203,793 bytes gzipped, against 194,209 for the old Studio.
+- Every row in `packages/studio/PARITY.md` has a test or a recorded manual check. Design
+  sign-off on the screenshots is still pending.
 ## December 10, 2026: AWS GPU qualification (Pacific)
 
 The bounded synthetic pilot used SageMaker in `us-east-1` with native network

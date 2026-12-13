@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from test_inference import config
 from test_inference import wire as _wire
 from test_inference_credentials import policy
+from test_studio_trace_sdk import codegen
 
 from faraday_compute.api import create_app
 from faraday_compute.inference import InferenceService
@@ -29,16 +30,10 @@ wire = _wire
 
 
 def examples(origin, model="orders", access=False):
-    source = Path("src/faraday_compute/studio/inference-code.js").read_text()
-    script = (
-        f"const location={{origin:{json.dumps(origin)}}};\n"
-        + source
-        + f"\nconsole.log(JSON.stringify(inferenceClientExamples({json.dumps(model)},"
-        + str(access).lower()
-        + ",64)));"
-    )
-    result = subprocess.run(
-        ["node", "-e", script], capture_output=True, text=True, timeout=10, check=True
+    result = codegen(
+        ["inference-client.js"],
+        "inferenceClientExamples(origin, model, access, 64)",
+        dict(origin=origin, model=model, access=access),
     )
     return json.loads(result.stdout)
 

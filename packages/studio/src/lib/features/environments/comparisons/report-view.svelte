@@ -1,0 +1,363 @@
+<!--
+    @component
+    "Workflow comparison": a comparison run's progress, results, request costs and
+    request log. While the run is queued, running or stopping it is read again every
+    second; interrupted reads are retried a few times and keep the last saved result.
+    "Refresh report" opens it again with a fresh retry count.
+-->
+<script lang="ts">
+    import { untrack } from "svelte";
+    import ActionButton from "#lib/components/studio/action-button.svelte";
+    import KeyValues from "#lib/components/studio/key-values.svelte";
+    import RawDetails from "#lib/components/studio/raw-details.svelte";
+    import StatusBadge from "#lib/components/studio/status-badge.svelte";
+    import * as Alert from "#lib/components/ui/alert/index.js";
+    import { Button } from "#lib/components/ui/button/index.js";
+    import { Progress } from "#lib/components/ui/progress/index.js";
+    import { Skeleton } from "#lib/components/ui/skeleton/index.js";
+    import * as Table from "#lib/components/ui/table/index.js";
+    import { labelStatus, short, timestamp } from "#lib/format/index.ts";
+    import type { DetailViewProps } from "#lib/shell/detail-views.ts";
+    import { useStudio } from "#lib/state/context.ts";
+    import { cn } from "#lib/utils.js";
+    import {
+        openEnvironment,
+        openEnvironmentReport,
+        openWorkflowCosts,
+    } from "../open.ts";
+    import EvaluationResults from "../workflow/evaluation-results.svelte";
+    import { compareEnvironment } from "./actions.ts";
+    import Contracts from "./contracts.svelte";
+    import Issues from "./issues.svelte";
+    import Measurements from "./measurements.svelte";
+    import {
+        environmentLoadTest,
+        environmentProtocol,
+        environmentRunActive,
+        environmentRunMessage,
+        environmentRunState,
+        stopLabel,
+    } from "./messages.ts";
+    import { reportPath, ReportView } from "./report-poll.svelte.ts";
+    import RequestLog from "./request-log.svelte";
+    import type { ComparisonPlan, ComparisonReport } from "./types.ts";
+
+    let { detail }: DetailViewProps = $props();
+
+    const studio = useStudio();
+    let view = $state.raw<ReportView | null>(null);
+    let results = $state<HTMLElement>();
+
+    // Opening the same report again, as "Refresh report" does, starts a fresh view.
+    $effect(() => {
+        const opened = detail;
+        const next = untrack(
+            () => new ReportView(studio, opened.params?.id ?? "", opened.key),
+        );
+        view = next;
+        void next.open();
+        return () => next.dispose();
+    });
+
+    const report = $derived(view?.report ?? null);
+    const plan = $derived((report?.plan ?? {}) as ComparisonPlan);
+    const spec = $derived(plan.spec ?? {});
+
+    function reviewRequests() {
+        const heading =
+            results?.querySelector<HTMLElement>("[data-request-log]");
+        heading?.scrollIntoView({ block: "start" });
+        heading?.focus({ preventScroll: true });
+    }
+
+    async function download(id: string) {
+        const saved = await studio.api(reportPath(id));
+        studio.saveJson(saved, `workflow-report-${id}.json`);
+    }
+
+    function reviewAgain(r: ComparisonReport) {
+        if (
+            !view?.current() ||
+            environmentRunActive(r) ||
+            r.status === "incomplete"
+        )
+            return;
+        compareEnvironment(
+            studio,
+            r.plan?.environment_id ?? "",
+            r.plan?.spec ?? {},
+        );
+    }
+
+    const casePending = (status: unknown) =>
+        status === "pending" || status === "running";
+</script>
+
+{#if !view || (!report && !view.error)}
+    <div class="flex flex-col gap-2" aria-busy="true">
+        <span class="sr-only">Loading report…</span>
+        <Skeleton class="h-6 w-40" />
+        <Skeleton class="h-24 w-full" />
+    </div>
+{:else if !report}
+    {@const id = view.id}
+    <div class="flex flex-col gap-3">
+        <Alert.Root variant="destructive">
+            <Alert.Title>{view.error}</Alert.Title>
+        </Alert.Root>
+        <div>
+            <Button
+                variant="outline"
+                onclick={() => openEnvironmentReport(studio, id)}
+            >
+                Refresh report
+            </Button>
+        </div>
+    </div>
+{:else}
+    {@const v = view}
+    {@const r = report}
+    {@const id = v.id}
+    {@const state = environmentRunState(r)}
+    {@const active = environmentRunActive(r)}
+    {@const load = environmentLoadTest(spec)}
+    {@const finished = (r.summary ?? []).reduce(
+        (n, s) => n + (s.completed_cases ?? 0),
+        0,
+    )}
+    {@const planned = (plan.cases_per_model ?? 0) * (spec.models ?? []).length}
+    {@const current = (r.cases ?? []).find((c) => casePending(c.status))}
+    {@const accounting = r.request_accounting ?? {}}
+    <div class="flex flex-col gap-4 text-sm">
+        {#if plan.environment_id}
+            {@const environmentId = plan.environment_id}
+            <div>
+                <Button
+                    variant="link"
+                    size="sm"
+                    class="h-auto px-0"
+                    onclick={() =>
+                        openEnvironment(studio, { id: environmentId })}
+                >
+                    Back to workflow
+                </Button>
+            </div>
+        {/if}
+        <p
+            role="status"
+            aria-live="polite"
+            class={cn(
+                "text-xs text-muted-foreground",
+                v.warning && "text-destructive",
+            )}
+            data-warning={v.warning ? "" : undefined}
+        >
+            {v.status}
+        </p>
+        <div
+            role="group"
+            aria-label="Comparison actions"
+            class="flex flex-wrap gap-2"
+        >
+            {#if active}
+                <ActionButton
+                    variant="outline"
+                    disabled={v.stopping || r.execution?.state === "stopping"}
+                    action={() => v.stop()}
+                >
+                    {stopLabel(r)}
+                </ActionButton>
+            {/if}
+            <Button
+                variant="outline"
+                onclick={() => openEnvironmentReport(studio, id)}
+            >
+                Refresh report
+            </Button>
+            <ActionButton variant="outline" action={() => download(id)}>
+                Download report
+            </ActionButton>
+            <Button variant="outline" onclick={reviewRequests}>
+                Review requests
+            </Button>
+            <Button
+                variant="outline"
+                onclick={() => openWorkflowCosts(studio, id)}
+            >
+                Cost plan
+            </Button>
+            {#if !active && r.status !== "incomplete"}
+                <Button variant="outline" onclick={() => reviewAgain(r)}>
+                    Review a new comparison
+                </Button>
+            {/if}
+        </div>
+
+        <div bind:this={results} class="flex flex-col gap-4">
+            <section
+                aria-label="Progress"
+                data-run-state={state}
+                class="flex flex-col gap-3 rounded-lg border p-3"
+            >
+                <div class="flex flex-wrap gap-2">
+                    <StatusBadge status={state} />
+                    {#if plan.evidence_kind}
+                        <StatusBadge status={plan.evidence_kind} />
+                    {/if}
+                </div>
+                <h3 class="font-medium">{environmentRunMessage(r)}</h3>
+                <dl class="grid gap-2 sm:grid-cols-3">
+                    <div class="flex flex-col">
+                        <dd class="text-base font-medium">
+                            {finished}
+                            <span class="text-muted-foreground">
+                                / {planned}
+                            </span>
+                        </dd>
+                        <dt class="text-xs text-muted-foreground">
+                            {load ? "Trials finished" : "Tasks finished"}
+                        </dt>
+                    </div>
+                    <div class="flex flex-col">
+                        <dd class="text-base font-medium">
+                            {r.responses_received ?? 0}
+                            <span class="text-muted-foreground">
+                                / up to {plan.maximum_model_requests}
+                            </span>
+                        </dd>
+                        <dt class="text-xs text-muted-foreground">
+                            Responses received
+                        </dt>
+                    </div>
+                    <div class="flex flex-col">
+                        <dd class="text-base font-medium">
+                            {accounting.pending ?? 0}
+                        </dd>
+                        <dt class="text-xs text-muted-foreground">
+                            Requests pending
+                        </dt>
+                    </div>
+                </dl>
+                <Progress
+                    aria-label="Tasks finished"
+                    max={Math.max(planned, 1)}
+                    value={finished}
+                />
+                {#if current && active}
+                    <p class="text-xs text-muted-foreground">
+                        Current task: <strong>{current.model}</strong> ·
+                        <span class="font-mono">{short(current.task_id)}</span>
+                    </p>
+                {/if}
+                {#if r.execution?.started_at || r.execution?.finished_at}
+                    <p class="text-xs text-muted-foreground">
+                        {r.execution?.started_at
+                            ? `Started ${timestamp(r.execution.started_at)}. `
+                            : ""}{r.execution?.finished_at
+                            ? `Finished ${timestamp(r.execution.finished_at)}.`
+                            : ""}
+                    </p>
+                {/if}
+            </section>
+
+            <Issues
+                issues={[
+                    ...(r.execution?.issues ?? []),
+                    ...(r.request_issues ?? []),
+                ]}
+                title="Recorded stop reason"
+            />
+            <Measurements report={r} />
+            <EvaluationResults report={r} />
+            <p class="text-xs text-muted-foreground">
+                Coverage gaps mean an action was outside the recorded path. They
+                do not show whether it would succeed in the live system.
+            </p>
+
+            <section aria-label="Requests and cost" class="flex flex-col gap-2">
+                <h3 class="font-medium">Requests and cost</h3>
+                <KeyValues
+                    entries={[
+                        ["Reserved requests", accounting.reserved_attempts],
+                        ["Unknown outcomes", accounting.unknown],
+                        ["Failed requests", accounting.failed],
+                        ["No reservation record", accounting.not_reserved],
+                    ]}
+                />
+                <p class="text-xs text-muted-foreground">
+                    Stopping does not release budget holds. Usage estimates are
+                    not final provider charges. Review holds in Inference.
+                </p>
+            </section>
+            <RequestLog report={r} />
+
+            {#if r.cases?.length}
+                <Table.Root aria-label="Task outcomes" data-stacked>
+                    <Table.Header>
+                        <Table.Row>
+                            <Table.Head>Endpoint / task</Table.Head>
+                            <Table.Head>Outcome</Table.Head>
+                            <Table.Head>Tokens</Table.Head>
+                            <Table.Head>Token estimate</Table.Head>
+                        </Table.Row>
+                    </Table.Header>
+                    <Table.Body>
+                        {#each r.cases as c, index (index)}
+                            <Table.Row>
+                                <Table.Cell data-wide>
+                                    <span class="block">{c.model}</span>
+                                    <small
+                                        class="text-xs text-muted-foreground"
+                                    >
+                                        {short(c.task_id)}{load
+                                            ? ` · ${c.phase === "warmup" ? "Warm-up" : `Round ${c.repetition}`}`
+                                            : ""}
+                                    </small>
+                                </Table.Cell>
+                                <Table.Cell data-label="Outcome">
+                                    {labelStatus(c.status)}
+                                </Table.Cell>
+                                <Table.Cell data-label="Tokens">
+                                    {c.usage_complete && !casePending(c.status)
+                                        ? c.tokens
+                                        : "Unknown"}
+                                </Table.Cell>
+                                <Table.Cell data-label="Token estimate">
+                                    {c.estimated_token_cost_usd === null ||
+                                    c.estimated_token_cost_usd === undefined ||
+                                    casePending(c.status)
+                                        ? "Unknown"
+                                        : `$${c.estimated_token_cost_usd}`}
+                                </Table.Cell>
+                            </Table.Row>
+                        {/each}
+                    </Table.Body>
+                </Table.Root>
+            {:else}
+                <p class="text-muted-foreground">
+                    {active
+                        ? "No model response yet. Results appear here as the run progresses."
+                        : "No model responses were recorded for this run."}
+                </p>
+            {/if}
+            {#if !active}
+                <RawDetails
+                    value={r}
+                    title="Results, approval and request IDs"
+                />
+            {/if}
+        </div>
+
+        <KeyValues
+            entries={[
+                ["Run ID", r.id],
+                ["Partition", spec.split],
+                ["Tool protocol", environmentProtocol(spec.protocol)],
+            ]}
+        />
+        <Contracts {plan} />
+        {#if r.meaning}
+            <p class="text-xs text-muted-foreground">{r.meaning}</p>
+        {/if}
+    </div>
+{/if}

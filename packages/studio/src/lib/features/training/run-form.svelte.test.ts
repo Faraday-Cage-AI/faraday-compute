@@ -1,0 +1,221 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { render } from "vitest-browser-svelte";
+import FormHost from "#lib/components/studio/form-host.svelte";
+import { studioContext } from "#lib/state/context.ts";
+import { gotoCalls } from "#lib/test/app-navigation.ts";
+import {
+    connectHarness,
+    createHarness,
+    deferred,
+    type Harness,
+} from "#lib/test/studio-harness.ts";
+import { openManagedRunForm, runFormContext } from "./run-form.ts";
+import { readyFor, savedDraft } from "./testing/draft-fixtures.ts";
+import { managedRun, sagemakerCatalog, writesOf } from "./testing/fixtures.ts";
+import type { LearningDraft } from "./types.ts";
+
+beforeEach(() => {
+    gotoCalls.length = 0;
+});
+
+afterEach(() => {
+    vi.unstubAllGlobals();
+});
+
+const catalog = sagemakerCatalog({
+    models: [{ name: "tiny", kind: "causal-lm", methods: ["sft"] }],
+    compute_rate: {
+        hourly_usd: "1.515",
+        run_overhead_usd: "0.1",
+        cleanup_seconds: 1800,
+    },
+    compute_allowance: {
+        limit_usd: "20",
+        reserved_usd: "2",
+        remaining_usd: "18",
+    } as never,
+});
+
+async function host(artifacts: unknown[] = [datasetRecord]) {
+    const h = connectHarness(createHarness(), {
+        artifacts: artifacts as never,
+    });
+    h.studio.managed.catalog = catalog;
+    await render(FormHost, { context: studioContext(h.studio) });
+    return h;
+}
+
+const datasetRecord = {
+    kind: "datasets",
+    id: "b".repeat(64),
+    name: "support",
+};
+
+const form = (name = "New training run") => page.getByRole("dialog", { name });
+
+const bodies = (h: Harness, path: string) =>
+    writesOf(h.calls)
+        .filter((c) => c.path === path)
+        .map((c) => JSON.parse(String(c.options.body)));
+
+it("test_preview_copies_the_same_request_and_invalidates_on_change", async () => {
+    const copied: string[] = [];
+    Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: async (text: string) => void copied.push(text) },
+    });
+    let prepare: (body: { id: string }) => Response | Promise<Response> = (
+        body,
+    ) =>
+        h.response(200, {
+            request: body,
+            training_file: "train.sft.jsonl",
+            compute_hold_usd: "3",
+            inference_hold_usd: "0.05",
+            reserved: false,
+        });
+    const h = await host();
+    h.route = async (url, options) => {
+        if (url === "/v1/managed-runs/prepare")
+            return prepare(JSON.parse(String(options.body)));
+        if (url === "/v1/managed-runs" && options.method === "POST")
+            return h.response(201, {
+                ...managedRun("queued"),
+                id: JSON.parse(String(options.body)).id.replaceAll("-", ""),
+            });
+        return h.normal(url);
+    };
+    expect(openManagedRunForm(h.studio)).toBe(true);
+    const id = runFormContext(h.studio.form)?.id;
+    await form().getByRole("textbox", { name: "Run name" }).fill("adapter");
+    await form()
+        .getByRole("combobox", { name: "Dataset" })
+        .selectOptions(datasetRecord.id);
+    await expect
+        .element(form().getByText("$1.515 / compute hour"))
+        .toBeVisible();
+    await expect
+        .element(form().getByText(/^Required allowance: \$1\.23625 training/))
+        .toBeVisible();
+
+    const check = form().getByRole("button", {
+        name: "Check run & view API request",
+    });
+    await check.click();
+    await expect
+        .element(
+            form().getByText(
+                "train.sft.jsonl · $3 compute · up to $0.05 in requests. Nothing reserved.",
+            ),
+        )
+        .toBeVisible();
+    const [prepared] = bodies(h, "/v1/managed-runs/prepare");
+    expect(prepared).toMatchObject({
+        id,
+        name: "adapter",
+        source: { kind: "datasets", id: datasetRecord.id },
+        model: "tiny",
+        recipe: { method: "sft", lora_rank: 16 },
+    });
+    await form().getByRole("button", { name: "Copy JSON" }).click();
+    await expect.poll(() => copied.length).toBe(1);
+    expect(JSON.parse(copied[0])).toEqual(prepared);
+    await expect
+        .element(form().getByText("POST /v1/managed-runs"))
+        .toBeVisible();
+
+    // Any change clears the preview; a late reply for older values is dropped.
+    await form().getByRole("spinbutton", { name: "LoRA rank" }).fill("8");
+    await expect
+        .element(form().getByRole("button", { name: "Copy JSON" }))
+        .not.toBeInTheDocument();
+    const late = deferred<Response>();
+    prepare = () => late.wait();
+    await check.click();
+    await expect.poll(() => late.requested).toBe(true);
+    await form().getByRole("spinbutton", { name: "LoRA rank" }).fill("4");
+    late.resolve(h.response(200, { request: { id }, reserved: false }));
+    await new Promise((r) => setTimeout(r, 0));
+    await expect
+        .element(form().getByText("Checking a run uses no GPU time."))
+        .toBeVisible();
+    await expect
+        .element(form().getByRole("button", { name: "Copy JSON" }))
+        .not.toBeInTheDocument();
+    expect(copied).toHaveLength(1);
+    expect(writesOf(h.calls).every((c) => c.path.endsWith("/prepare"))).toBe(
+        true,
+    );
+
+    // Starting the run sends the same run ID the checks used.
+    await form().getByRole("button", { name: "Start run" }).click();
+    await expect.element(form()).not.toBeInTheDocument();
+    const [started] = bodies(h, "/v1/managed-runs");
+    expect(started).toMatchObject({ id, recipe: { lora_rank: 4 } });
+    expect(h.studio.detail).toMatchObject({
+        key: `managed-run:${id?.replaceAll("-", "")}`,
+        view: "managed-run",
+    });
+});
+
+it("shows the reviewed draft and starts its run only once the draft is confirmed ready", async () => {
+    const draft = savedDraft({ revision: 3 }) as unknown as LearningDraft;
+    const readiness = deferred<Response>();
+    const h = await host([]);
+    h.route = async (url, options) => {
+        if (url === `/v1/managed-runs/drafts/${draft.id}` && !options.method)
+            return readiness.wait();
+        if (url === `/v1/managed-runs/drafts/${draft.id}`)
+            return h.response(201, managedRun("queued"));
+        return h.normal(url);
+    };
+    expect(openManagedRunForm(h.studio, { draft })).toBe(true);
+    const dialog = form("Review training run");
+    const summary = dialog.getByRole("region", { name: "Reviewed draft" });
+    await expect.element(summary).toHaveTextContent(/support-learning/);
+    await expect.element(summary).toHaveTextContent(/Revision 3/);
+    await expect.element(summary).toHaveTextContent(/support/);
+    await expect.element(summary).toHaveTextContent(/tiny/);
+    await expect.element(summary).toHaveTextContent(/42/);
+    await expect
+        .element(dialog.getByRole("textbox", { name: "Run name" }))
+        .not.toBeInTheDocument();
+    await expect
+        .element(
+            dialog.getByRole("button", {
+                name: "Check run & view API request",
+            }),
+        )
+        .not.toBeInTheDocument();
+    await expect
+        .element(dialog.getByText("Checking this draft…"))
+        .toBeVisible();
+    await expect
+        .element(dialog.getByRole("button", { name: "Start run" }))
+        .toBeDisabled();
+
+    readiness.resolve(h.response(200, readyFor(draft)));
+    await expect
+        .element(dialog.getByRole("button", { name: "Start run" }))
+        .toBeEnabled();
+    await dialog.getByRole("button", { name: "Start run" }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    const posts = writesOf(h.calls);
+    expect(posts.map((c) => c.path)).toEqual([
+        `/v1/managed-runs/drafts/${draft.id}`,
+    ]);
+    const body = JSON.parse(String(posts[0].options.body));
+    for (const name of ["name", "source", "model"])
+        expect(body).not.toHaveProperty(name);
+});
+
+it("sends a person without prepared data to Data instead of opening the form", async () => {
+    const h = await host([]);
+    expect(openManagedRunForm(h.studio)).toBe(false);
+    expect(h.studio.form).toBe(null);
+    expect(h.studio.notice.message).toBe(
+        "Prepare a dataset before starting training.",
+    );
+    await expect.poll(() => gotoCalls).toEqual(["/studio/data"]);
+});

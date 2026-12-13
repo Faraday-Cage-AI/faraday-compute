@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from test_studio_trace_sdk import codegen
 from test_studio_trace_sdk import receiver as _receiver
 from test_trace_credentials import auth, capture, content_policy, specification
 
@@ -114,18 +115,11 @@ def test_revocation_between_authentication_and_receipt_is_rechecked(settings, mo
 
 
 def generated(record, language, access=False):
-    script = """
-const fs=require('fs'),vm=require('vm');
-const params=JSON.parse(fs.readFileSync(0,'utf8'));
-const source=fs.readFileSync('src/faraday_compute/studio/trace-credentials.js','utf8');
-process.stdout.write(vm.runInNewContext(source+';traceConnectionExample(record,fields)',params));
-"""
-    return subprocess.check_output(
-        ["node", "-e", script],
-        cwd=ROOT,
-        text=True,
-        input=json.dumps({"record": record, "fields": {"language": language, "access": access}}),
-    )
+    return codegen(
+        ["trace-credentials.js"],
+        "traceConnectionExample(record, fields)",
+        {"record": record, "fields": {"language": language, "access": access}},
+    ).stdout
 
 
 @pytest.mark.parametrize("language", ["python", "node"])

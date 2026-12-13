@@ -1,0 +1,4 @@
+package-lock.json
+/static/
+# Wide checklist tables are easier to review unaligned.
+PARITY.md

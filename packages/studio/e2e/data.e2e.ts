@@ -1,0 +1,114 @@
+import { notice, openConnected, uniqueName } from "./helpers.ts";
+import { expect, test } from "./fixtures.ts";
+
+/** JSONL records with distinct prompts and entities, so that every split gets examples. */
+function records(tag: string): string {
+    return Array.from({ length: 40 }, (_, index) =>
+        JSON.stringify({
+            id: `${tag}-${index}`,
+            input: `Where is order ${tag}-${index}?`,
+            expected: `Order ${tag}-${index} has shipped.`,
+            entity: `${tag}-customer-${index}`,
+        }),
+    ).join("\n");
+}
+
+test("import, build and download data", async ({ page }) => {
+    const source = uniqueName("orders");
+    const project = uniqueName("ops");
+    const name = uniqueName("order-evals");
+    await openConnected(page, "/data");
+    const actions = page.getByRole("group", { name: "Data actions" });
+
+    await actions.getByRole("button", { name: "Load sample" }).click();
+    await expect(
+        notice(
+            page,
+            "Sample source and dataset created. Both are labeled synthetic.",
+        ),
+    ).toBeVisible();
+    await expect(page.getByRole("tab", { name: /^Datasets/ })).toHaveAttribute(
+        "aria-selected",
+        "true",
+    );
+    await expect(
+        page.getByRole("tabpanel").getByText("synthetic").first(),
+    ).toBeVisible();
+
+    await page.getByRole("tab", { name: /^Sources/ }).click();
+    await actions.getByRole("button", { name: "Import source" }).click();
+    const importForm = page.getByRole("dialog", { name: "Import source" });
+    await importForm.getByLabel("Source file").setInputFiles({
+        name: "orders.jsonl",
+        mimeType: "application/jsonl",
+        buffer: Buffer.from(records(source)),
+    });
+    await expect(importForm.getByText("orders.jsonl")).toBeVisible();
+    const fill = (name: string, value: string) =>
+        importForm.getByRole("textbox", { name, exact: true }).fill(value);
+    await fill("Source name", source);
+    await fill("Project", project);
+    await fill("Included columns", "id, input, expected, entity");
+    await fill("Approved by", "Ada");
+    await fill("Permission reference", "synthetic-test-records");
+    await fill("Permitted users or groups", "ops-reviewers");
+    await importForm.getByRole("checkbox", { name: /I have approval/ }).click();
+    await importForm.getByRole("button", { name: "Import source" }).click();
+    await expect(importForm).toBeHidden();
+    await expect(notice(page, "Source imported.")).toBeVisible();
+
+    const snapshot = page.getByRole("dialog", { name: source });
+    await expect(snapshot.getByText("40", { exact: true })).toBeVisible();
+    await expect(
+        snapshot.getByRole("cell", { name: `Where is order ${source}-0?` }),
+    ).toBeVisible();
+    await snapshot
+        .getByRole("button", { name: "Prepare these examples" })
+        .click();
+
+    const build = page.getByRole("dialog", { name: "Build dataset" });
+    await expect(
+        build.getByRole("checkbox", { name: new RegExp(`^${source} · `) }),
+    ).toBeChecked();
+    await expect(
+        build.getByText(/^Suggested from up to 50 records per source/),
+    ).toBeVisible();
+    await expect(
+        build.getByRole("textbox", { name: "Expected answer field" }),
+    ).toHaveValue("expected");
+    await build.getByRole("textbox", { name: "Dataset name" }).fill(name);
+    await build.getByRole("button", { name: "Build dataset" }).click();
+    await expect(build).toBeHidden();
+    await expect(notice(page, "Dataset built and validated.")).toBeVisible();
+
+    const detail = page.getByRole("dialog", { name });
+    await expect(detail.getByText(/^\d+ \/ \d+ \/ \d+$/)).toBeVisible();
+    await expect(
+        detail.getByRole("button", { name: source, exact: true }),
+    ).toBeVisible();
+    const [download] = await Promise.all([
+        page.waitForEvent("download"),
+        detail
+            .getByRole("button", { name: "Download test.eval.jsonl" })
+            .click(),
+    ]);
+    expect(download.suggestedFilename()).toBe("test.eval.jsonl");
+    await expect(
+        notice(page, "Export prepared: test.eval.jsonl"),
+    ).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(detail).toBeHidden();
+    await expect(page.getByRole("tab", { name: /^Datasets/ })).toHaveAttribute(
+        "aria-selected",
+        "true",
+    );
+    await page
+        .getByRole("combobox", { name: "Filter by project" })
+        .selectOption(project);
+    await expect(
+        page
+            .getByRole("tabpanel")
+            .getByRole("button", { name: `Open ${name}` }),
+    ).toBeVisible();
+});

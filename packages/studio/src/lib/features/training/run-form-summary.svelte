@@ -1,0 +1,57 @@
+<!--
+    @component
+    Under the run form's fields: the compute rate, the allowance the current time limits
+    need, the tenant's remaining allowance and, for a new run, the request check.
+-->
+<script lang="ts">
+    import type { FormValues } from "#lib/forms/index.ts";
+    import { useStudio } from "#lib/state/context.ts";
+    import ManagedAllowance from "./managed-allowance.svelte";
+    import RunPreview from "./run-preview.svelte";
+    import {
+        runFormContext,
+        runFormCost,
+        runFormMethod,
+        runFormRateLabel,
+    } from "./run-form.ts";
+
+    interface Props {
+        values: FormValues;
+    }
+
+    let { values }: Props = $props();
+
+    const studio = useStudio();
+    const context = runFormContext(studio.form);
+    const cost = $derived(
+        context
+            ? runFormCost(
+                  context.catalog,
+                  values,
+                  runFormMethod(values, context.draft),
+              )
+            : "",
+    );
+    const local = context?.catalog.execution === "local-qualification";
+</script>
+
+{#if context}
+    <section
+        aria-label="Run cost"
+        class="flex flex-col gap-2 rounded-lg bg-muted/50 p-3 text-sm"
+    >
+        <span class="font-medium">{runFormRateLabel(context.catalog)}</span>
+        <p role="status">{cost}</p>
+        <small class="text-xs text-muted-foreground">
+            {context.catalog.compute_rate?.gpu_rates
+                ? "Lowest rate first, subject to capacity. "
+                : ""}Storage and shared infrastructure are separate.
+        </small>
+        {#if !local}
+            <ManagedAllowance catalog={context.catalog} />
+        {/if}
+    </section>
+    {#if !context.draft}
+        <RunPreview {values} {context} />
+    {/if}
+{/if}
