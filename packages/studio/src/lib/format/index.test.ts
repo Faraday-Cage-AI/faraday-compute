@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+    budgetMoney,
     date,
     filtered,
     json,
@@ -147,4 +148,12 @@ describe("filtered", () => {
         expect(filtered(items, name, "")).toEqual(items);
         expect(filtered(items, name, "zeta")).toEqual([]);
     });
+});
+
+it("formats budget amounts in dollars with up to six decimals", () => {
+    expect(budgetMoney(null)).toBe("Unknown");
+    expect(budgetMoney(undefined)).toBe("Unknown");
+    expect(budgetMoney(12)).toBe("$12.00");
+    expect(budgetMoney("0.0000125")).toBe("$0.000013");
+    expect(budgetMoney(1234.5)).toBe("$1,234.50");
 });

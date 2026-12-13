@@ -27,7 +27,12 @@ export interface TraceCredentials {
     errors: unknown[];
 }
 
-export type TraceEnvironmentPreview = Record<string, unknown>;
+/** An environment plan built from reviewed traces; `epoch` drops it after a workspace change. */
+export interface TraceEnvironmentPreview {
+    plan: Record<string, unknown>;
+    epoch: number;
+    started: boolean;
+}
 
 export type TraceLivePhase =
     "idle" | "checking" | "current" | "retrying" | "stopped";

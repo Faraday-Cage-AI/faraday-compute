@@ -68,3 +68,14 @@ export function filtered<T>(
     const needle = filter.toLowerCase();
     return items.filter((item) => text(item).toLowerCase().includes(needle));
 }
+
+/** A US dollar amount with 2 to 6 decimals, or "Unknown" when there is none. */
+export function budgetMoney(value: unknown): string {
+    if (value == null) return "Unknown";
+    return new Intl.NumberFormat("en-US", {
+        style: "currency",
+        currency: "USD",
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 6,
+    }).format(Number(value));
+}

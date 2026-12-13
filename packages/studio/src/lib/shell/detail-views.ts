@@ -48,12 +48,17 @@ export function mergeDetailViews(
  * - plans: `plan` and `plan-training-inputs` { id }, keys "plan:<id>" and "plan-training-inputs:<id>"
  * - data: `artifact` { kind, id }, key "artifact:<kind>:<id>"
  * - reviews: `correction` and `capability` { id }; `compare-help` { capability? }
- * - evaluations: `report` and `load-test` { id }
- * - environments: `environment` and `environment-report` { id }
+ * - evaluations: `report`, `load-test`, `scorecard` and `policy` { id }; `load-help`,
+ *   `release-check` (opened from the Evaluations page)
+ * - environments: `environment`, `environment-report` and `workflow-rules` { id };
+ *   `workflow-costs` { id: run }; `comparison-request` { id: run, request };
+ *   `paired-results` { id: run, baseline? }; `environment-preview`, `comparison-choice`
+ *   and `environment-cli` (views opened by the environments feature itself)
  * - training: `learning-draft`, `managed-run` and `training-record` { id }
  * - models: `trained-model` { id }
- * - traces: `trace` and `trace-impact` { id }; `trace-credential` { id }; `trace-linked-guide`
- *   and `trace-otel-guide` without params
+ * - traces: `trace`, `trace-impact` and `trace-related` { id }; `trace-credential` { id };
+ *   `trace-linked-guide`, `trace-otel-guide`, `trace-sdk-guide` and
+ *   `trace-environment-preview` without params
  * Other keys are "<view>:<id>", or the view name alone for views without a record.
  *
  * The opener sets the first title and label from what it has, such as the name in a list
@@ -62,6 +67,8 @@ export function mergeDetailViews(
  * - `report`: "Comparison <first ten characters of the id>", label "Evaluation report"
  * - `environment`: "Workflow environment", label "Workflow environment"
  * - `learning-draft`: "Learning draft", label "Learning draft"
+ * - `trace`: "Trace", label "Trace review"
+ * - `scorecard`: "Scorecard"; `policy`: "Cost assumptions"
  * - `trace-impact`: "Where this trace is used", label "Source permissions"
  * - `managed-run`: "Training run", or "Inference session" for a served run, label
  *   "Training run"
