@@ -49,6 +49,7 @@ class TrainingEvidence(StrictModel):
     environment_spec_sha256: str | None = Field(default=None, pattern=DIGEST)
     chat_template_sha256: str | None = Field(default=None, pattern=DIGEST)
     evidence_kind: Literal["synthetic", "customer"] | None = None
+    workflow_counts: dict[str, int] | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def provenance(self):

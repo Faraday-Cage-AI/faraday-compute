@@ -131,7 +131,10 @@ def train(config: dict) -> dict:
             raise ValueError(
                 "GRPO prompt and completion exceed sequence limit; shorten prompts explicitly"
             )
-    if environment_tasks:
+    managed_workflow = bool(
+        environment_tasks and config.get("workflow_protocol") == "harbor-json-v1"
+    )
+    if environment_tasks and not managed_workflow:
         from transformers.utils import get_json_schema
         from trl.chat_template_utils import (
             add_response_schema,
@@ -231,7 +234,16 @@ def train(config: dict) -> dict:
         target_modules="all-linear",
         task_type="SEQ_CLS" if method == "reward" else "CAUSAL_LM",
     )
-    if method in ("sft", "sft_env"):
+    if managed_workflow:
+        from types import SimpleNamespace
+
+        from .workflow_policy import optimize
+
+        policy, result, counts = optimize(
+            model, tokenizer, adapter, environment_tasks, config, binding, output
+        )
+        trainer = SimpleNamespace(model=policy)
+    elif method in ("sft", "sft_env"):
         if method == "sft":
             from .text_training import supervised_rows
 
@@ -330,11 +342,12 @@ def train(config: dict) -> dict:
             reward_processing_classes=reward_tokenizer,
             peft_config=adapter,
         )
-    trainer.add_callback(trainer_callback(MetricsWriter(output, config, binding)))
-    result = trainer.train()
+    if not managed_workflow:
+        trainer.add_callback(trainer_callback(MetricsWriter(output, config, binding)))
+        result = trainer.train()
     if result.global_step < 1 or not math.isfinite(result.training_loss):
         raise ValueError("Training produced no valid optimization result; no model exported")
-    if method == "grpo_env" and trainer.chat_template is not None:
+    if method == "grpo_env" and not managed_workflow and trainer.chat_template is not None:
         tokenizer.chat_template = trainer.chat_template
     report = {
         "method": config["method"],
@@ -362,10 +375,14 @@ def train(config: dict) -> dict:
             environment_spec_sha256=environment_rows[0]["environment_spec_sha256"],
             evidence_kind=environment_rows[0]["evidence_kind"],
             environment_runtime="recorded-path-v1",
-            protocol_contract=protocol_metadata(),
+            protocol_contract=protocol_metadata(
+                "json_actions" if managed_workflow else "native_tools"
+            ),
             chat_template_sha256=hashlib.sha256(tokenizer.get_chat_template().encode()).hexdigest(),
         )
-    if method == "grpo_env":
+    if managed_workflow:
+        report["workflow_counts"] = {key: n for key, n in counts.items() if type(n) is int}
+    elif method == "grpo_env":
         report.update(
             reward_signal=signal.report(),
             generation={

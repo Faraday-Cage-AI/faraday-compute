@@ -372,7 +372,7 @@ describe("managed run labels", () => {
                 ...record(),
                 request: { ...record().request, recipe: { method: "sft_env" } },
             }),
-        ).toBe("sft_env");
+        ).toBe("Workflow SFT · LoRA");
         expect(managedRunMessage(session)).toBe(
             "Checking saved weights and data permissions.",
         );

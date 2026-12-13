@@ -1,0 +1,209 @@
+<script lang="ts">
+    import { Button } from "#lib/components/ui/button/index.js";
+    import { useStudio } from "#lib/state/context.ts";
+    import {
+        managedMoney,
+        submitManagedRun,
+    } from "#lib/features/training/managed.ts";
+    import { openManagedRun } from "#lib/features/training/open.ts";
+    import type { ManagedSubmission } from "#lib/features/training/types.ts";
+    import type { WorkflowEnvironment } from "./types.ts";
+
+    interface Quote {
+        request: ManagedSubmission & {
+            source: { id: string };
+            model: string;
+            recipe: { method: string; max_steps: number; lora_rank: number };
+            serving_requests: number;
+            serving_seconds: number;
+            evaluation: { min_score: number };
+        };
+        compute_hold_usd: string;
+        inference_hold_usd: string;
+        idle_seconds?: number;
+        reserved: boolean;
+    }
+    let {
+        environment,
+        blocked,
+    }: { environment: WorkflowEnvironment; blocked: boolean } = $props();
+    const studio = useStudio();
+    const catalog = $derived(studio.managed?.catalog);
+    const options = $derived(
+        catalog?.training_options?.filter(
+            ({ method }) => method === "grpo_env" || method === "sft_env",
+        ) ?? [],
+    );
+    const choices = $derived(
+        options
+            .flatMap(({ method, models }) =>
+                models.map((model) => ({ method, model })),
+            )
+            .reverse(),
+    );
+    let selected = $state(0);
+    let quote = $state<Quote | null>(null);
+    let epoch = $state(-1);
+    let busy = $state(false);
+    let issue = $state("");
+    const choice = $derived(choices[selected]);
+    const disabled = $derived(
+        blocked || busy || !!studio.managed?.pending || !studio.connected,
+    );
+    async function review() {
+        if (disabled || !choice) return;
+        busy = true;
+        issue = "";
+        epoch = studio.epoch;
+        const id = crypto.randomUUID();
+        try {
+            const proposal = await studio.post<Quote>(
+                "/v1/managed-runs/prepare",
+                {
+                    id,
+                    name:
+                        choice.method === "grpo_env"
+                            ? "harbor-rl"
+                            : "harbor-sft",
+                    dataset: environment.id,
+                    method: choice.method,
+                    model: choice.model,
+                    metric: environment.metric ?? "exact_match",
+                    max_steps: 32,
+                    lora_rank: 16,
+                    batch_size: 4,
+                    gradient_accumulation_steps: 1,
+                },
+            );
+            if (
+                proposal?.reserved !== false ||
+                proposal.request.id !== id ||
+                proposal.request.source.id !== environment.id ||
+                proposal.request.model !== choice.model ||
+                proposal.request.recipe.method !== choice.method
+            )
+                throw new Error("The run changed. Review it again.");
+            if (epoch === studio.epoch) quote = proposal;
+        } catch (error) {
+            issue =
+                error instanceof Error
+                    ? error.message
+                    : "Could not check the training allowance.";
+        } finally {
+            busy = false;
+        }
+    }
+    async function start() {
+        if (disabled || !quote || epoch !== studio.epoch) return;
+        busy = true;
+        issue = "";
+        try {
+            const run = await submitManagedRun(studio, quote.request);
+            quote = null;
+            if (run && epoch === studio.epoch) openManagedRun(studio, run);
+            else issue = "Check Training for this run before trying again.";
+        } catch (error) {
+            issue =
+                error instanceof Error
+                    ? error.message
+                    : "Check Training for the run status.";
+        } finally {
+            busy = false;
+        }
+    }
+</script>
+
+{#if catalog?.available && choices.length && environment.policy.project === catalog.project && (!catalog.synthetic_only || environment.evidence_kind === "synthetic")}
+    <section
+        aria-label="Harbor training"
+        class="flex flex-col gap-3 rounded-xl border bg-card p-4 text-sm"
+    >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-medium">Train on this workflow</h3>
+            <span class="text-xs text-muted-foreground">
+                AWS · LoRA · {environment.evidence_kind}
+            </span>
+        </div>
+        {#if quote && epoch === studio.epoch}
+            {@const r = quote.request}
+            <div class="font-medium">
+                {r.model} · {r.recipe.method === "grpo_env"
+                    ? "Workflow RL"
+                    : "Supervised"} · rank {r.recipe.lora_rank}
+            </div>
+            <p>
+                {r.recipe.max_steps} steps · Harbor checks {environment.counts
+                    .test} held-out tasks. Serving requires {Math.round(
+                    r.evaluation.min_score * 100,
+                )}% to pass.
+            </p>
+            <p class="text-muted-foreground">
+                {r.serving_requests} requests · {r.serving_seconds / 60} min max{quote.idle_seconds
+                    ? " · stops after " + quote.idle_seconds / 60 + " min idle"
+                    : ""}
+            </p>
+            <div class="border-t pt-3">
+                Budget hold · {managedMoney(quote.compute_hold_usd)} compute + {managedMoney(
+                    quote.inference_hold_usd,
+                )} inference
+            </div>
+            <details>
+                <summary class="cursor-pointer text-xs text-muted-foreground">
+                    POST /v1/managed-runs
+                </summary>
+                <pre
+                    class="mt-2 max-h-52 overflow-auto text-xs">{JSON.stringify(
+                        r,
+                        null,
+                        2,
+                    )}</pre>
+            </details>
+            <div class="flex gap-2">
+                <Button size="sm" onclick={start} {disabled}>
+                    {busy ? "Starting…" : "Start training"}
+                </Button>
+                <Button
+                    size="sm"
+                    variant="outline"
+                    onclick={() => {
+                        quote = null;
+                        issue = "";
+                    }}
+                    disabled={busy}
+                >
+                    Back
+                </Button>
+            </div>
+        {:else}
+            <div class="flex flex-wrap gap-2">
+                <select
+                    class="min-w-0 flex-1 rounded-md border bg-background px-2 py-1"
+                    aria-label="Training method and model"
+                    bind:value={selected}
+                    {disabled}
+                >
+                    {#each choices as c, i (c.method + c.model)}
+                        <option value={i}>
+                            {c.method === "grpo_env"
+                                ? "Workflow RL"
+                                : "Supervised"} · {c.model}
+                        </option>
+                    {/each}
+                </select>
+                <Button onclick={review} {disabled} size="sm">
+                    {busy ? "Checking…" : "Review run"}
+                </Button>
+            </div>
+            <p class="text-xs text-muted-foreground">
+                {choice?.method === "grpo_env"
+                    ? "16 demonstration steps, then 16 RL steps using recorded tool results."
+                    : "32 supervised steps using reviewed actions."} Harbor verifies
+                the test split before serving.
+            </p>
+        {/if}
+        {#if issue}<p role="alert" class="text-destructive">{issue}</p>{/if}
+        {#if studio.managed.pending}<p role="status">
+                Check your pending run in Training.
+            </p>{/if}
+    </section>
+{/if}

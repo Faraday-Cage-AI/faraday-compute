@@ -222,8 +222,8 @@ is blocked while the first is active. Once serving, use the model from
 3. Create and verify an independent Scheduler stop rule before allocating one GPU.
    Train offline with network isolation and the same unprivileged socket restriction
    as the serving worker. SFT, DPO, reward training and reward-based GRPO use the
-   existing training implementations. Native-tool environment methods remain on
-   the separately qualified Harbor workflow path.
+   existing training implementations. Opted-in synthetic profiles support
+   [recorded Harbor workflows](managed-runs.md#harbor-training) via JSON actions.
 4. Import the bounded output archive, reject unsafe entries and verify the complete
    artifact against the admitted run, dataset, base model and training contract.
 5. Arm an endpoint-deletion schedule, then create the immutable model, endpoint

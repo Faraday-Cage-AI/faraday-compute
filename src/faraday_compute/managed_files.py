@@ -117,6 +117,8 @@ class ManagedFiles:
             # Train with the same assistant prefix that the serving worker uses.
             # This choice is part of the hashed training and artifact contracts.
             contract["enable_thinking"] = self.profile.compute.aws.enable_thinking
+        if aws and request["recipe"]["method"] in {"sft_env", "grpo_env"}:
+            contract.update(workflow_protocol="harbor-json-v1", enable_thinking=False)
         if request["recipe"]["method"] == "reward":
             contract.update(
                 feedback_origin=request["feedback_origin"], feedback_ref=request["feedback_ref"]
@@ -162,9 +164,13 @@ class ManagedFiles:
     def held_out(self, run):
         source = run["source"]
         manifest = self.sources.load(source["kind"], source["id"])
-        name = "test.eval.jsonl"
+        name = (
+            "test.tasks.jsonl"
+            if run["request"]["recipe"]["method"] in {"sft_env", "grpo_env"}
+            else "test.eval.jsonl"
+        )
         if name not in manifest["files"]:
-            raise Conflict("The selected data has no independent text evaluation file")
+            raise Conflict("The selected data has no independent evaluation file")
         path = self.sources._folder(source["kind"], source["id"]) / name
         # This path is never put in a training configuration or pod volume mount.
         return path, manifest["files"][name]

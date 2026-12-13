@@ -96,9 +96,13 @@ class ManagedController:
     def accepting(self):
         return bool(self.ready and self.thread and self.thread.is_alive())
 
-    @staticmethod
-    def require_capabilities(request):
+    def require_capabilities(self, request):
         if request.recipe.method in {"sft_env", "grpo_env"}:
+            if self.runs.harbor_enabled():
+                from .managed_harbor import validate_workflow
+
+                validate_workflow(self.runs.settings, request)
+                return
             raise Conflict(
                 "Managed native-tool hosting is not qualified yet; use the Harbor workflow path"
             )
@@ -615,10 +619,16 @@ class ManagedController:
             if time.time() >= run["result"]["lease_expires_at"]:
                 raise Conflict("Candidate lease expired during evaluation")
 
-        report = (
-            previous["receipt"]
-            if previous
-            else evaluate(
+        if previous:
+            report = previous["receipt"]
+        elif run["request"]["recipe"]["method"] in {"sft_env", "grpo_env"}:
+            from .managed_harbor import evaluate_workflow
+
+            report = evaluate_workflow(
+                self.runs, run, digest, self.backend.completion(run), authorized
+            )
+        else:
+            report = evaluate(
                 dataset,
                 digest,
                 run["result"]["candidate_url"],
@@ -635,7 +645,6 @@ class ManagedController:
                     else {}
                 ),
             )
-        )
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             self.journal.receipt(db, identifier, name, report)

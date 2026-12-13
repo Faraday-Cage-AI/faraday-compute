@@ -85,6 +85,10 @@ class Dispatch:
 
     @synchronized
     def verify(self, result):
+        self.verify_trials(result)
+        self.execution.service._save(self.execution.report)
+
+    def verify_trials(self, result):
         batch_id = self.batch["id"] if self.batch else None
         expected = {(name, task_id, batch_id) for name in self.models for task_id in self.tasks}
         if (
@@ -122,7 +126,6 @@ class Dispatch:
                 passed=case.session.status == "passed",
                 harbor_verified=True,
             )
-        self.execution.service._save(self.execution.report)
 
 
 def run(execution):

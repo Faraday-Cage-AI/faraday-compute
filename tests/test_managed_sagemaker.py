@@ -2629,3 +2629,54 @@ def test_cli_packs_only_advertised_capacity_and_stops_after_uncertain_result(fai
     assert len(calls) == (1 if failure else 3) and result["unsent"] == (4 if failure else 0)
     assert all(("error" in item) == failure for item in result["items"])
     assert len({item["id"] for item in result["items"]}) == (3 if failure else 7)
+
+
+@pytest.mark.parametrize("method", ["grpo_env", "sft_env"])
+def test_harbor_prepare_and_stage_are_bound_to_the_approved_split(aws_managed, method, monkeypatch):
+    from dataclasses import replace
+
+    from faraday_compute import harbor_bridge
+    from faraday_compute.environment_demo import example
+    from faraday_compute.environment_service import EnvironmentService
+    from faraday_compute.managed_models import ManagedRunCreate, ManagedRunOptions
+    from faraday_compute.sagemaker_training import load_config
+
+    runs, _, cloud, _ = aws_managed
+    runs.settings = replace(runs.settings, workflow_engine="harbor")
+    source = EnvironmentService(runs.settings, runs.inference)
+    spec, content = example(runs.settings.tenant)
+    spec = spec.model_copy(
+        update={"policy": spec.policy.model_copy(update={"project": runs.profile.project})}
+    )
+    manifest = source.create(spec, content)
+    options = ManagedRunOptions(
+        name="workflow",
+        dataset=manifest["id"],
+        method=method,
+        model="tiny",
+        batch_size=4,
+        gradient_accumulation_steps=1,
+        max_steps=32,
+    )
+    runs.profile.models[0].methods.append(method)
+    with pytest.raises(Conflict, match="not qualified"):
+        runs.prepare(options)
+    monkeypatch.setattr(harbor_bridge, "runtime_available", lambda: True)
+    aws = runs.profile.compute.aws
+    aws.harbor_workflows = True
+    aws.enable_thinking = False
+    aws.synthetic_only = True
+    quote = runs.prepare(options)
+    assert not quote["reserved"] and quote["training_file"] == "train.grpo.jsonl"
+    assert quote["request"]["source"] == {"kind": "environments", "id": manifest["id"]}
+    assert quote["request"]["evaluation"]["max_tokens"] == 48
+    assert quote["request"]["recipe"]["num_generations"] == 4
+    record = runs.submit(ManagedRunCreate.model_validate(quote["request"]), "tester")
+    run = runs.journal.get(record["id"])
+    staged = runs.files.stage(run)
+    monkeypatch.setenv("FARADAY_TRAINING_CONFIG_SHA256", staged["config_sha256"])
+    config = load_config(runs.files.folder(run["id"]) / "control/training.json")
+    assert config["workflow_protocol"] == "harbor-json-v1" and config["enable_thinking"] is False
+    assert config["dataset_sha256"] == manifest["files"]["train.grpo.jsonl"]
+    assert runs.files.held_out(run)[1] == manifest["files"]["test.tasks.jsonl"]
+    assert not cloud.calls

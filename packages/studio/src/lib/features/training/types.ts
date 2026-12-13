@@ -62,6 +62,7 @@ export interface ManagedComputeRate {
 
 export interface ManagedCatalog {
     models: unknown[];
+    training_options?: { method: string; models: string[] }[];
     session_defaults?: {
         sft_model: string;
         sft_steps: number;
@@ -104,6 +105,9 @@ export interface ManagedRunRequestRecord {
 
 /** A held-out evaluation result of a run or trained model. */
 export interface ManagedEvaluationResult {
+    execution_contract?: { engine: string; version: string };
+    model_requests?: number;
+    latency_ms?: { p50: number; p95: number };
     passed: number;
     total: number;
     gate_passed?: boolean;
@@ -130,6 +134,11 @@ export interface ManagedProgress {
         steps: number;
         training_loss?: number;
         learning_kind?: string;
+        workflow_counts?: {
+            supervised_steps: number;
+            policy_updates: number;
+            rollouts: number;
+        };
         [key: string]: unknown;
     };
     artifact?: { kind?: string; [key: string]: unknown };

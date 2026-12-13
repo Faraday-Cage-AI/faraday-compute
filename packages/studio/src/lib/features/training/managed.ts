@@ -46,6 +46,8 @@ export function isManagedMethod(method: unknown): method is ManagedMethod {
 export function managedMethodLabel(run: Partial<ManagedRun>): string {
     if (run.serving_from) return "Inference session";
     const method = run.request?.recipe?.method;
+    if (method === "grpo_env") return "Harbor RL · LoRA";
+    if (method === "sft_env") return "Workflow SFT · LoRA";
     return isManagedMethod(method)
         ? managedMethodLabels[method]
         : String(method ?? "");
@@ -676,6 +678,23 @@ export function managedEvaluationRows(
         ["Required", percent(ev.min_score)],
         ["Metric", labelStatus(ev.metric)],
         ["Cases / errors", `${ev.total} / ${ev.errors}`],
+        ...(ev.execution_contract?.engine === "harbor"
+            ? ([
+                  [
+                      "Harbor " + ev.execution_contract.version,
+                      `${ev.passed} / ${ev.total} tasks passed`,
+                  ],
+                  ["Model calls", String(ev.model_requests)],
+                  [
+                      "Latency · p50 / p95",
+                      `${ev.latency_ms?.p50} / ${ev.latency_ms?.p95} ms`,
+                  ],
+                  [
+                      "Evaluation time",
+                      `${(Number(ev.evaluation_elapsed_ms) / 1000).toFixed(2)} s`,
+                  ],
+              ] as [string, string][])
+            : []),
         ...(ev.batch_size
             ? ([
                   [
@@ -695,6 +714,9 @@ export function managedEvaluationRows(
 export function managedTrainingSummary(run: Partial<ManagedRun>): string {
     const t = run.progress?.training;
     if (!t) return "";
+    const w = t.workflow_counts;
+    if (w)
+        return `${w.supervised_steps} supervised steps · ${w.rollouts} rollouts · ${w.policy_updates} policy updates`;
     return (
         `${t.steps} optimizer steps · Loss ${Number(t.training_loss).toPrecision(4)}` +
         (t.learning_kind ? ` · ${labelStatus(t.learning_kind)}` : "")
