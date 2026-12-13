@@ -342,4 +342,27 @@ describe("trace inbox watch", () => {
             "Checking for traces…",
         );
     });
+    it("a failed workspace refresh records its trace read so the watch can resume", async () => {
+        const h = watching();
+        const { studio } = h;
+        syncTraceWatch(studio);
+        expect(await h.tick()).toBe(0);
+        const retention = studio.traceRetention;
+        const working = h.route;
+        h.route = (path, options) =>
+            path === "/v1/plans" ? offline() : working(path, options);
+
+        await expect(studio.refresh()).rejects.toBeDefined();
+        expect(studio.polls.has(traceWatchPoll)).toBe(false);
+        // The live panel re-syncs the watch when this changes.
+        expect(studio.traceRetention).not.toBe(retention);
+        expect(ids(h)).toEqual(["new"]);
+        expect(studio.traceLive.phase).toBe("current");
+
+        syncTraceWatch(studio);
+        expect(h.readTimers().map(([, timer]) => timer.delay)).toEqual([10000]);
+        h.route = working;
+        expect(await h.tick()).toBe(10000);
+        expect(studio.traceLive.phase).toBe("current");
+    });
 });

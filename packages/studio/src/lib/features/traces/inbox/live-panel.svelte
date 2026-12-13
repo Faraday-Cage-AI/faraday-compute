@@ -46,8 +46,10 @@
             live.history,
             live.phase,
             live.needsCheck,
-            // A workspace refresh stops the watch and then records its read here.
+            // A workspace refresh stops the watch, then records its trace read in
+            // checkedAt when it succeeds or in traceRetention when it fails.
             live.checkedAt,
+            studio.traceRetention,
             hidden,
             online,
         ];
