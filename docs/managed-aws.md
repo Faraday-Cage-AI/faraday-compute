@@ -384,8 +384,11 @@ line and review the total request hold. The batch uses the current session.
 Each reply includes its own request ID.
 
 The CLI groups prompts automatically on an idle worker that advertises
-`serving.max_batch_size` of at least two. Use `--parallel 4` to cap the
-group at four, or `--separate` to compare individual chat requests.
+`serving.max_batch_size` of at least two. The default group size is four.
+Use `--parallel 8` to allow up to eight prompts on a qualified session.
+The CLI respects the advertised group size. Individual chat calls always
+use at most four workers, including when packing is unavailable.
+Use `--separate` to compare individual chat requests.
 Groups run sequentially. A final single prompt uses the chat endpoint.
 If a group fails, the CLI returns its IDs for review and reports the count
 of unsent prompts. No failed group is retried as individual requests.
@@ -394,6 +397,41 @@ Check quality at the batch size you plan to use. A reply can change when
 the same model processes different groups of prompts. Compare each case
 against its expected answer and check for new mistakes even when the total
 score is unchanged. Use `--parallel 1` to submit one prompt at a time.
+
+#### Check speed and quality on one warm GPU
+
+Use approved evaluation JSONL with exactly three nonempty string fields per
+line. Keep IDs unique and opaque. For example,
+
+```json
+{"id":"sample-01","input":"Return the sum of 2 and 3 as JSON.","expected":"5"}
+```
+
+The example below needs a ready session with room for groups of eight.
+Choose a number of cases divisible by both group sizes. For 96 cases
+at a hold of $0.01 per request, both passes together require $1.92.
+
+```sh
+uv run examples/managed_lora.py benchmark "$TRAINING_RUN_ID" cases.jsonl \
+  --baseline 4 --candidate 8 --max-hold-usd 1.92 > comparison.json
+```
+
+The command sends only the inputs to the current model. It never starts a GPU
+or retries an uncertain request. Both passes use the same session and prompt
+order. The command checks limits before each pass and stops on a session
+change. The cap covers request holds. Active compute estimates use the
+reported hourly rate and elapsed time during each pass, excluding startup,
+idle time and shutdown. An unknown rate leaves those estimates empty.
+
+The output records case IDs, individual receipts, correctness and throughput.
+Use `--metric exact_match` for text or the default `json_match` for JSON.
+On a later run add `--reference comparison.json` and write to a **new** file.
+This also checks the current candidate against the previous candidate for
+the same training run, file digest, metric and output limit. The command
+returns a nonzero exit code for incomplete runs, any newly missed case or
+zero correct candidate replies. Existing errors can remain even when the
+comparison passes. Review accuracy and repeat with representative data
+before changing a deployment.
 
 For direct API use, send a workspace-authenticated
 `POST /v1/inference/batches` with fresh UUIDs in the body. Application
