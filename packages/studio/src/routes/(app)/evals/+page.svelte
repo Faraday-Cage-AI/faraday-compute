@@ -1,0 +1,172 @@
+<script lang="ts">
+    import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
+    import PlusIcon from "@lucide/svelte/icons/plus";
+    import ActionButton from "#lib/components/studio/action-button.svelte";
+    import EmptyState from "#lib/components/studio/empty-state.svelte";
+    import FilterInput from "#lib/components/studio/filter-input.svelte";
+    import PageHeading from "#lib/components/studio/page-heading.svelte";
+    import { Badge } from "#lib/components/ui/badge/index.js";
+    import { Button, buttonVariants } from "#lib/components/ui/button/index.js";
+    import * as Card from "#lib/components/ui/card/index.js";
+    import * as Collapsible from "#lib/components/ui/collapsible/index.js";
+    import * as Tabs from "#lib/components/ui/tabs/index.js";
+    import { startModelComparison } from "#lib/features/environments/open.ts";
+    import { selectEvaluationTab } from "#lib/features/environments/list/actions.ts";
+    import ComparisonTable from "#lib/features/environments/list/comparison-table.svelte";
+    import { matchingWorkflowReports } from "#lib/features/environments/list/list.ts";
+    import LoadPanel from "#lib/features/evaluations/load-panel.svelte";
+    import QualityCostPanel from "#lib/features/evaluations/quality-cost-panel.svelte";
+    import { openReleaseCheck } from "#lib/features/evaluations/release-check.ts";
+    import ReportTable from "#lib/features/evaluations/report-table.svelte";
+    import { openNewPlan } from "#lib/features/plans/new-plan.ts";
+    import { plansOf } from "#lib/features/plans/plan-fields.ts";
+    import PlanTable from "#lib/features/plans/plan-table.svelte";
+    import { openCompareHelp } from "#lib/features/reviews/open.ts";
+    import { filtered } from "#lib/format/index.ts";
+    import { useStudio } from "#lib/state/context.ts";
+    import { cn } from "#lib/utils.js";
+
+    const studio = useStudio();
+
+    const tab = $derived(
+        (["workflows", "models", "plans"] as const).find(
+            (value) => value === studio.consoleLists.evals.tab,
+        ) ?? "workflows",
+    );
+    const evaluationPlans = $derived(plansOf(studio.plans, "evaluation"));
+    const workflowReports = $derived(
+        matchingWorkflowReports(
+            studio.environmentReports,
+            studio.environments,
+            studio.filter,
+        ),
+    );
+    const modelReports = $derived(
+        filtered(
+            studio.reports,
+            (r) =>
+                `${r.id ?? ""} ${Object.keys(r.targets ?? {}).join(" ")} ${r.evidence_kind ?? ""}`,
+            studio.filter,
+        ),
+    );
+    const plans = $derived(
+        filtered(
+            evaluationPlans,
+            (p) =>
+                `${p.spec.name} ${p.id} ${p.status} ${String(p.spec.model ?? "")}`,
+            studio.filter,
+        ),
+    );
+</script>
+
+{#snippet actions()}
+    {#if tab === "plans"}
+        <ActionButton
+            action={() => openNewPlan(studio, { kind: "evaluation" })}
+        >
+            <PlusIcon data-icon="inline-start" />
+            New evaluation
+        </ActionButton>
+    {:else if tab === "models"}
+        <Button onclick={() => openCompareHelp(studio)}>Compare models</Button>
+    {:else}
+        <ActionButton action={() => startModelComparison(studio)}>
+            <PlusIcon data-icon="inline-start" />
+            New comparison
+        </ActionButton>
+    {/if}
+{/snippet}
+
+{#snippet list()}
+    <Card.Root size="sm">
+        <Card.Content>
+            {#if tab === "workflows"}
+                <ComparisonTable
+                    reports={workflowReports}
+                    total={studio.environmentReports.length}
+                    environments={studio.environments}
+                />
+            {:else if tab === "plans"}
+                <PlanTable {plans} createKind="evaluation" />
+            {:else if modelReports.length || !studio.reports.length}
+                <ReportTable reports={modelReports} />
+            {:else}
+                <EmptyState
+                    title="No matching comparisons"
+                    description="Try a different filter."
+                />
+            {/if}
+        </Card.Content>
+    </Card.Root>
+{/snippet}
+
+<div class="flex flex-col gap-4">
+    <PageHeading title="Evaluations" {actions} />
+
+    <Tabs.Root
+        bind:value={() => tab, (value) => selectEvaluationTab(studio, value)}
+        class="gap-3"
+    >
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <Tabs.List aria-label="Evaluation views">
+                <Tabs.Trigger value="workflows">
+                    Workflow runs
+                    <Badge variant="secondary">
+                        {studio.environmentReports.length}
+                    </Badge>
+                </Tabs.Trigger>
+                <Tabs.Trigger value="models">
+                    Model comparisons
+                    <Badge variant="secondary">{studio.reports.length}</Badge>
+                </Tabs.Trigger>
+                <Tabs.Trigger value="plans">
+                    Job plans
+                    <Badge variant="secondary">{evaluationPlans.length}</Badge>
+                </Tabs.Trigger>
+            </Tabs.List>
+            <div class="w-full sm:w-64">
+                <FilterInput
+                    placeholder={tab === "plans"
+                        ? "Search plans"
+                        : "Search comparisons"}
+                />
+            </div>
+        </div>
+        <Tabs.Content value="workflows">
+            {#if tab === "workflows"}{@render list()}{/if}
+        </Tabs.Content>
+        <Tabs.Content value="models">
+            {#if tab === "models"}{@render list()}{/if}
+        </Tabs.Content>
+        <Tabs.Content value="plans">
+            {#if tab === "plans"}{@render list()}{/if}
+        </Tabs.Content>
+    </Tabs.Root>
+
+    <Collapsible.Root class="border-t pt-3">
+        <Collapsible.Trigger
+            class={cn(
+                buttonVariants({ variant: "ghost", size: "sm" }),
+                "group/tools -ml-2.5",
+            )}
+        >
+            <ChevronRightIcon
+                data-icon="inline-start"
+                class="transition-transform group-data-[state=open]/tools:rotate-90"
+            />
+            Quality, cost and load tests
+        </Collapsible.Trigger>
+        <Collapsible.Content class="flex flex-col gap-4 pt-3">
+            <QualityCostPanel />
+            <LoadPanel />
+            <div>
+                <Button
+                    variant="outline"
+                    onclick={() => openReleaseCheck(studio)}
+                >
+                    Release check
+                </Button>
+            </div>
+        </Collapsible.Content>
+    </Collapsible.Root>
+</div>

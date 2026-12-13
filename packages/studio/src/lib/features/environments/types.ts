@@ -1,6 +1,8 @@
 export interface Environments {
     items: Record<string, unknown>[];
     errors: unknown[];
+    /** The server returned only the first page of environments. */
+    truncated?: boolean;
 }
 
 /** A workflow comparison run as `/v1/environment-runs/{id}` returns it. */
