@@ -597,12 +597,24 @@ describe("managed run catalog and sessions", () => {
         expect(managedMethodLabel(reward)).toBe("RLHF 1 · Train reward model");
         expect(managedMethodLabel(grpo)).toBe("RLHF 2 · Train policy (GRPO)");
         expect(managedStatusLabel(record("candidate"))).toBe("Preparing model");
+        const pending = {
+            ...record("candidate"),
+            progress: { provider_status: "allocating" },
+        };
+        expect(managedStatusLabel(pending)).toBe("Waiting for GPU");
+        expect(managedRunMessage(pending)).toBe("Waiting for GPU capacity.");
+        expect(
+            managedStatusLabel({
+                ...pending,
+                progress: { provider_status: "ready" },
+            }),
+        ).toBe("Model ready");
         expect(
             managedStatusLabel({
                 ...record("candidate"),
                 progress: { provider_status: "loading_model" },
             }),
-        ).toBe("Starting GPU");
+        ).toBe("Loading model");
         expect(managedRunMessage(record("artifact_ready"))).toBe(
             "Reward model saved. Choose GRPO with the same dataset and base model to train a policy.",
         );
@@ -739,7 +751,7 @@ describe("managed run catalog and sessions", () => {
                 provider_status: "loading_model",
             },
         };
-        expect(managedStatusLabel(r)).toBe("Starting GPU");
+        expect(managedStatusLabel(r)).toBe("Loading model");
         expect(sessionTiming(r, now)).toEqual([
             ["Elapsed", "1m 21s"],
             ["Time left", "10m 47s"],

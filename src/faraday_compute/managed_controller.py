@@ -23,6 +23,14 @@ from .store import Conflict
 from .trained_serving import ServingLimits, validate_token
 from .training_metrics import collect_metrics
 
+CANDIDATE_FAILURES = {
+    "capacity_unavailable": "No available GPUs in the AWS pool. Retry later or change GPU types.",
+    "quota_exceeded": "Check the regional AWS endpoint quota before retrying.",
+    "model_download_failed": "Model download failed. Check artifact access.",
+    "health_check_failed": "Startup health check failed. Check the worker logs.",
+    "startup_failed": "AWS could not start the endpoint. Check the deployment logs.",
+}
+
 
 class ManagedController:
     def __init__(self, runs, backend=None, interval=1):
@@ -321,7 +329,12 @@ class ManagedController:
                     ].get("provider_status"):
                         self.save(identifier, result={"provider_status": state["provider_status"]})
                     if state["phase"] not in {"running", "pending"}:
-                        self.stopping(identifier, "Candidate worker is unavailable")
+                        self.stopping(
+                            identifier,
+                            CANDIDATE_FAILURES.get(
+                                state.get("provider_status"), "Candidate worker is unavailable"
+                            ),
+                        )
                     elif self.candidate_ready(run):
                         self.save(identifier, phase="evaluating")
                         self.wake()

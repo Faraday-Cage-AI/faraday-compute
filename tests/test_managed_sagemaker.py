@@ -1428,6 +1428,53 @@ def review_session(runs, parent, seconds=900, requests=3):
     )
 
 
+@pytest.mark.parametrize(
+    "reason,code,hint",
+    [
+        ("CapacityError: insufficient capacity", "capacity_unavailable", "available GPUs"),
+        (
+            "Unable to provision requested ML compute capacity due to "
+            "InsufficientInstanceCapacity error.",
+            "capacity_unavailable",
+            "available GPUs",
+        ),
+        ("ResourceLimitExceeded", "quota_exceeded", "quota"),
+        ("Failed to download model data", "model_download_failed", "artifact access"),
+        ("Container failed the ping health check", "health_check_failed", "health check"),
+        ("Unexpected failure", "startup_failed", "deployment logs"),
+    ],
+)
+def test_endpoint_progress_and_safe_failure_survive_cleanup(stopped_model, reason, code, hint):
+    runs, cloud, parent = stopped_model
+    key = SavedServing(runs).submit(parent, review_session(runs, parent), "operator")["id"]
+    for _ in range(3):
+        runs.controller.tick(key)
+    endpoint_key = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
+    endpoint = cloud.objects[endpoint_key]
+    endpoint["ProductionVariants"] = [{"DesiredInstanceCount": 1, "CurrentInstanceCount": 0}]
+    runs.controller.tick(key)
+    assert runs.get(key)["progress"]["provider_status"] == "allocating"
+    endpoint["ProductionVariants"][0]["InstancePools"] = [{"CurrentInstanceCount": 1}]
+    runs.controller.tick(key)
+    assert runs.get(key)["progress"]["provider_status"] == "loading_model"
+    endpoint.update(EndpointStatus="Failed", FailureReason=reason + " secret-test")
+    runs.controller.tick(key)
+    failed = runs.get(key)
+    assert failed["phase"] == "stopping"
+    assert failed["progress"]["provider_status"] == code
+    assert hint in failed["progress"]["reason"]
+    with pytest.raises(Conflict, match="closing or unavailable"):
+        SavedServing(runs).quote(parent, 900, 1, prefer_warm=True, l4_only=True)
+    runs.controller.tick(key)
+    cloud.objects.pop(endpoint_key)
+    for _ in range(5):
+        runs.controller.tick(key)
+    final = runs.get(key)
+    assert final["phase"] == "failed"
+    assert final["progress"]["reason"] == failed["progress"]["reason"]
+    assert "secret-test" not in json.dumps(final)
+
+
 def test_serve_route_is_a_read_then_idempotent_admission(stopped_model):
     runs, cloud, parent = stopped_model
     app = FastAPI()

@@ -29,6 +29,30 @@ TRANSIENT = {
 REJECTED = {"Throttling", "ThrottlingException", "TooManyRequestsException", "RequestLimitExceeded"}
 
 
+def _endpoint_failure(reason):
+    # AWS errors can include private resource names and customer paths. Persist
+    # only a fixed code, including after cleanup deletes the endpoint.
+    text = (reason or "").casefold()
+    if any(x in text for x in ("quota", "resource limit", "resourcelimitexceeded")):
+        return "quota_exceeded"
+    if any(
+        x in text
+        for x in (
+            "insufficient capacity",
+            "insufficientcapacity",
+            "insufficientinstancecapacity",
+            "capacityerror",
+            "not enough capacity",
+        )
+    ):
+        return "capacity_unavailable"
+    if "download" in text and ("model" in text or "s3" in text):
+        return "model_download_failed"
+    if "health check" in text or "healthcheck" in text:
+        return "health_check_failed"
+    return "startup_failed"
+
+
 def _missing_resource(exc):
     # SageMaker uses ValidationException for missing named resources as well
     # as invalid input. An arbitrary validation error is not proof of absence.
@@ -375,13 +399,22 @@ class SageMakerBackend:
                 "provider_status": stage,
             }
         status = current["EndpointStatus"]
+        if status == "InService":
+            return {"phase": "running", "provider_status": "ready"}
+        if status not in {"Creating", "Updating", "SystemUpdating"}:
+            return {
+                "phase": "failed",
+                "provider_status": _endpoint_failure(current.get("FailureReason")),
+            }
+        # Desired capacity alone does not mean SageMaker has allocated a worker.
+        allocated = any(
+            item.get("CurrentInstanceCount", 0) > 0
+            for variant in current.get("ProductionVariants", [])
+            for item in (variant, *variant.get("InstancePools", []))
+        )
         return {
-            "phase": "running"
-            if status == "InService"
-            else "pending"
-            if status in {"Creating", "Updating", "SystemUpdating"}
-            else "failed",
-            "provider_status": "ready" if status == "InService" else "loading_model",
+            "phase": "pending",
+            "provider_status": "loading_model" if allocated else "allocating",
         }
 
     def discover(self, contract, identifier, role):
