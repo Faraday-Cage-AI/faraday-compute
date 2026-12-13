@@ -144,12 +144,16 @@ def serving_contracts(backend, run, deadline):
         limits["evaluation_batch_size"] = width
     if (width := aws.inference_width(run)) > 1:
         limits["inference_batch_size"] = width
+    # Freeze the operator selection at admission, including for a resumed run.
+    image = aws.serving_image
+    if "serving_digest" in run:
+        image = image.split("@", 1)[0] + "@" + run["serving_digest"]
     model = {
         "ModelName": name,
         "ExecutionRoleArn": aws.execution_role_arn,
         "EnableNetworkIsolation": True,
         "PrimaryContainer": {
-            "Image": aws.serving_image,
+            "Image": image,
             "ModelDataUrl": backend.storage.uri(archive["key"]),
             "Environment": {
                 "FARADAY_ARTIFACT_SHA256": run["result"]["artifact"]["sha256"],

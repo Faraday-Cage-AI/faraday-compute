@@ -111,3 +111,28 @@ def test_model_details_escape_content_and_inference_rechecks_availability_withou
  assert.equal(opened.length,1);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """)
+
+
+def test_models_prioritize_existing_sessions_and_require_review_for_a_cold_start():
+    run(r"""
+state.managed.catalog.execution="aws-sagemaker";
+const a=model('a'), b=model('b'), c=model('c');
+a.phase="stopped";a.original_startup_ms=263991;
+b.phase="stopped";b.serving_session='d'.repeat(32);b.serving.session_phase='candidate';
+c.phase="stopped";c.serving_session='e'.repeat(32);
+Object.assign(c.serving,{available:true,state:"serving",requests_remaining:21,
+  expires_at:Math.floor(Date.now()/1000)+90});
+state.modelInventory.items=[a,b,c];
+const html=modelInventoryTable();
+assert.ok(html.indexOf("owned-c")<html.indexOf("owned-b") &&
+          html.indexOf("owned-b")<html.indexOf("owned-a"));
+assert.match(html,/21 left/);assert.match(html,/Starting GPU/);
+assert.match(html,/First startup · 264s/);
+assert.equal((html.match(/Start inference/g)||[]).length,1);
+assert.equal((html.match(/Try model/g)||[]).length,1);
+assert.equal(writes.length,0);
+c.serving.expires_at=1;
+assert.doesNotMatch(modelInventoryTable(),/Try model/);
+a.access.allowed=false;
+assert.doesNotMatch(modelInventoryTable(),/Start inference/);
+""")

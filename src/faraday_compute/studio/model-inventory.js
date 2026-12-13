@@ -16,6 +16,40 @@ function modelEvaluation(m) {
   return e ? badge(`${e.passed} / ${e.total} passed`, e.gate_passed ? "good" : "bad")
     : `<span class="muted">${m.kind === "reward-model" ? "Reward model" : "Not evaluated"}</span>`;
 }
+function canStartModel(m) {
+  return m.access.allowed && m.phase === "stopped" && m.evaluation?.gate_passed &&
+    !m.serving_session && !m.serving_from && !m.serving.session_id && !m.serving.available &&
+    m.kind === "causal-lm" && state.managed.catalog?.available &&
+    state.managed.catalog.execution === "aws-sagemaker";
+}
+function sessionRank(m) {
+  if (!m.access.allowed) return 3;
+  if (m.serving.available && (!m.serving.expires_at || m.serving.expires_at * 1000 > Date.now())) return 0;
+  return m.serving_session || m.serving.session_id ? 1 : 2;
+}
+function modelSessionStatus(m) {
+  const s = m.serving, rank = sessionRank(m);
+  if (!m.access.allowed) return badge("Access blocked", "bad");
+  if (rank === 0) {
+    const detail = [];
+    if (Number.isInteger(s.requests_remaining)) detail.push(`${s.requests_remaining} left`);
+    if (s.expires_at) detail.push("ends " + new Date(s.expires_at * 1000).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}));
+    return badge("Ready", "good") + (detail.length ? `<small class="model-base">${esc(detail.join(" · "))}</small>` : "");
+  }
+  const phase = {queued: "Queued", staging: "Checking weights", candidate: "Starting GPU", evaluating: "Evaluating"}[s.session_phase];
+  const label = phase || (s.available ? "Serving ended" : modelServingLabels[s.state] || "Unavailable");
+  const timing = canStartModel(m) && m.original_startup_ms > 0
+    ? `<small class="model-base">First startup · ${Math.ceil(m.original_startup_ms / 1000)}s</small>` : "";
+  return badge(label, "") + timing;
+}
+function modelSessionAction(m) {
+  const attrs = `data-id="${esc(m.id)}"`;
+  if (sessionRank(m) === 0) return button("Try model", "owned-inference", attrs, "primary");
+  const active = m.serving_session || m.serving.session_id;
+  if (m.access.allowed && active) return button("View session", "managed-open", `data-id="${esc(active)}"`);
+  if (canStartModel(m)) return button("Start inference", "managed-serve", attrs);
+  return button("View model", "owned-open", attrs, "text-button");
+}
 function modelInventoryTable() {
   const s = state.modelInventory;
   if (!s.items.length) {
@@ -25,7 +59,19 @@ function modelInventoryTable() {
       s.query ? "Search by name, base model or run ID." : "Your weights and evaluation results will appear here after training.",
       s.query ? "" : button("View training", "page", 'data-id="training"'));
   }
-  return `<div class="table-wrap"><table class="model-inventory-table"><thead><tr><th>Model</th><th>Method</th><th>Evaluation</th><th>Inference</th><th>Updated</th></tr></thead><tbody>${s.items.map(m => `<tr><td><button class="table-name" data-action="owned-open" data-id="${esc(m.id)}">${esc(m.name)}</button><small class="model-base">${esc(m.base_model)}${m.source.evidence_kind === "synthetic" ? ' · Synthetic data' : ''}</small></td><td data-label="Method">${esc({sft: "SFT · LoRA", dpo: "DPO · LoRA", reward: "Reward model", grpo: "Reward-based RL"}[m.method] || m.method)}</td><td data-label="Evaluation">${modelEvaluation(m)}</td><td data-label="Inference">${badge(m.access.allowed ? modelServingLabels[m.serving.state] || "Unavailable" : "Access blocked", m.serving.available ? "good" : "")}</td><td class="muted" data-label="Updated">${esc(date(m.updated_at))}</td></tr>`).join("")}</tbody></table></div>`;
+  // Keep the server cursor intact while putting usable capacity first on this page.
+  const items = s.items.slice().sort((a, b) => sessionRank(a) - sessionRank(b));
+  return `<div class="table-wrap"><table class="model-inventory-table">
+    <thead><tr><th>Model</th><th>Method</th><th>Evaluation</th><th>Inference</th><th>Updated</th><th><span class="sr-only">Actions</span></th></tr></thead>
+    <tbody>${items.map(m => `<tr class="${sessionRank(m) === 0 ? "model-ready" : ""}">
+      <td><button class="table-name" data-action="owned-open" data-id="${esc(m.id)}">${esc(m.name)}</button>
+        <small class="model-base">${esc(m.base_model)}${m.source.evidence_kind === "synthetic" ? " · Synthetic data" : ""}</small></td>
+      <td data-label="Method">${esc({sft: "SFT · LoRA", dpo: "DPO · LoRA", reward: "Reward model", grpo: "Reward-based RL"}[m.method] || m.method)}</td>
+      <td data-label="Evaluation">${modelEvaluation(m)}</td>
+      <td data-label="Inference">${modelSessionStatus(m)}</td>
+      <td class="muted" data-label="Updated">${esc(date(m.updated_at))}</td>
+      <td data-label="Action" class="model-quick-action">${modelSessionAction(m)}</td>
+    </tr>`).join("")}</tbody></table></div>`;
 }
 function modelInventoryStatus() {
   const s = state.modelInventory;
@@ -105,11 +151,9 @@ async function inspectOwnedModel(id) {
   const m = validateInventoryModel(await api(`/v1/trained-models/${encodeURIComponent(id)}`));
   if (epoch !== state.epoch || opening !== managedOpening || !connected()) return;
   state.selected = {type: "trained-model", id: m.id, record: m};
-  const canServe = m.access.allowed && m.phase === "stopped" && m.evaluation?.gate_passed &&
-    !m.serving_session && !m.serving_from && m.kind === "causal-lm" &&
-    state.managed.catalog?.available && state.managed.catalog.execution === "aws-sagemaker";
+  const canServe = canStartModel(m);
   showDetail(m.name, m.base_model,
-    `<div class="managed-status">${modelEvaluation(m)}${badge(modelServingLabels[m.serving.state] || "Unavailable", m.serving.available ? "good" : "")}</div>` +
+    `<div class="managed-status">${modelEvaluation(m)}${modelSessionStatus(m)}</div>` +
     `<div class="button-row model-actions">${m.serving_session ? button("View session", "managed-open", `data-id="${esc(m.serving_session)}"`) : canServe ? button("Serve again", "managed-serve", `data-id="${m.id}"`, "primary") : ""}${button("Model files", "managed-files", `data-id="${m.id}" ${m.access.allowed ? "" : "disabled"}`, canServe ? "" : "primary")}${m.serving.available ? button("Try model", "owned-inference", `data-id="${m.id}"`) : ""}${button("View run", "managed-open", `data-id="${m.id}"`)}</div>` +
     (!m.access.allowed ? `<p class="alert-box">${esc(m.access.detail)}</p>` : "") +
     kv([["Method", esc(managedMethods[m.method] || m.method)], ["Data", `${esc(m.source.name)} · ${esc(labelStatus(m.source.evidence_kind))}`],
@@ -122,13 +166,13 @@ async function modelInventoryAction(action, b) {
   if (action === "owned-more") return refreshModelInventory(true);
   if (action === "owned-open") return inspectOwnedModel(b.dataset.id);
   if (action === "owned-inference") {
-    const epoch = state.epoch, view = state.selected;
+    const epoch = state.epoch, view = state.selected, page = state.page;
     if (state.inference.pending) throw Error("Finish the current inference request first.");
     const m = validateInventoryModel(await api(`/v1/trained-models/${encodeURIComponent(b.dataset.id)}`));
-    if (epoch !== state.epoch || state.selected !== view || !connected()) return;
-    if (!m.serving.available) throw Error("This model is not available for inference. Refresh its status.");
+    if (epoch !== state.epoch || state.page !== page || state.selected !== view || !connected()) return;
+    if (sessionRank(m) !== 0) throw Error("This model is not available for inference. Refresh its status.");
     await refreshInference();
-    if (epoch !== state.epoch || state.selected !== view || !connected()) return;
+    if (epoch !== state.epoch || state.page !== page || state.selected !== view || !connected()) return;
     state.inference.stream = false;
     resetInferenceConversation(m.serving.model);
     navigate("inference");

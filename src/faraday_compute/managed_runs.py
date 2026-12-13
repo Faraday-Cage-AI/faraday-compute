@@ -13,7 +13,7 @@ from .managed_models import (
     ManagedRunCreate,
     ManagedRunOptions,
 )
-from .managed_sagemaker_models import reviewed_rates
+from .managed_sagemaker_models import reviewed_rates, serving_digest
 from .managed_store import TERMINAL, ManagedStore
 from .source_data import encode, sha
 from .store import Conflict, Store
@@ -53,6 +53,7 @@ class ManagedRuns:
     def __init__(self, settings, profile: ManagedProfile | None = None, inference=None):
         self.settings, self.profile = settings, profile
         self.rates = reviewed_rates(profile.compute) if profile else None
+        self.serving_digest = serving_digest(profile.compute) if profile else None
         self.store = Store(settings.data_dir)
         self.journal = ManagedStore(self.store, settings.tenant)
         self.drafts = TrainingDrafts(settings)
@@ -192,6 +193,7 @@ class ManagedRuns:
                     "compute",
                 )
             }
+            | ({"serving_digest": run["serving_digest"]} if "serving_digest" in run else {})
             | (
                 {"gpu_rates": run["gpu_rates"], "compute_estimates": compute_estimates(run)}
                 if "gpu_rates" in run
@@ -452,6 +454,7 @@ class ManagedRuns:
             model,
             actor,
             gpu_rates=self.rates,
+            serving_digest=self.serving_digest,
             reward_binding=reward,
             learning_draft=link,
             serving_from=serving_from,

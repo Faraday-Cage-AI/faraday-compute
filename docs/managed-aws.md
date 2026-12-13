@@ -313,6 +313,26 @@ model** action opens that session without starting another GPU or extending
 the lease. If a session is still loading, check `serving_session` for the ID to
 watch in Training.
 
+On Models, ready sessions appear first. **Try model** rechecks availability,
+**View session** opens the existing run, and **Start inference** opens a quote.
+The first startup is historical, measured on the original run. A different GPU
+or image may take longer. Startup, evaluation and requests all share one lease.
+The saved model API exposes the session ID, free request allowance and the
+configured maximum concurrency. Admission still checks every request.
+
+Use an existing session for a batch with a trusted workspace and an approved
+input file containing one JSON string per line.
+
+```sh
+uv run examples/managed_lora.py batch "$TRAINING_RUN_ID" prompts.jsonl --parallel 4
+```
+
+The client resolves the original run to a ready session, caps parallelism at
+the endpoint limit and returns results in input order with individual receipt
+IDs. It will not start compute or retry interrupted requests. Check each
+receipt before resubmitting failed items. Use a lower parallelism setting for
+latency-sensitive work. The default of four assumes queued work.
+
 For new deployments Studio shows measured AWS endpoint startup when the
 provider supplies both timestamps. This includes worker initialization, which
 includes tokenizer and model loading. Do not add those durations. The worker
@@ -371,6 +391,30 @@ pool. The Studio form includes this reserve and respects workspace time limits.
 Storage and shared infrastructure need their own allowance. A stop schedule is a
 cleanup control, not an AWS billing cap. Holds remain until measured charges are
 explicitly reconciled with billing evidence; a completed job never means zero cost.
+
+### Smaller serving image for eager inference
+
+For merged models using the eager PyTorch runtime on Linux amd64 with the
+reviewed Python 3.12 CUDA 13 training image, build a separate serving image.
+
+```sh
+docker buildx build --platform linux/amd64 --network=none --provenance=false \
+  --build-arg TRAINING_IMAGE="$PINNED_TRAINING_IMAGE" \
+  -f deploy/sagemaker-inference.Dockerfile -t "$SERVING_TAG" --load .
+```
+
+The image splits CUDA and PyTorch into reusable layers. Training packages,
+Triton compilation and dataset tooling are omitted. Keep the full image for
+workloads requiring those dependencies. Qualify actual GPU inference and
+compare the same verified weights, evaluation set and model outputs before
+rolling out. Check end-to-end cold startup separately from warm request latency.
+
+Publish to the profile’s existing serving repository and set
+`FARADAY_SAGEMAKER_SERVING_DIGEST` on the operator to the reviewed image
+digest, including the `sha256:` prefix. A customer request cannot select
+a registry, repository or digest. New quotes bind that selection and new
+runs pin it before dispatch. Remove the setting to return future runs to the
+profile image. Existing sessions retain the image selected at admission.
 
 ### Prefer lower hourly prices
 

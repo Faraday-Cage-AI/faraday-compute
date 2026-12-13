@@ -14,7 +14,7 @@ function managedActive(run) { return !managedTerminal.has(run.phase); }
 function managedStatus(run) {
   return run.stop_requested && managedActive(run) ? "Stopping" : ({
     queued: "Queued", staging: run.serving_from ? "Checking weights" : "Preparing data", training: "Training",
-    verifying: "Checking weights", candidate: "Starting evaluation", evaluating: "Evaluating",
+    verifying: "Checking weights", candidate: run.progress?.provider_status === "loading_model" ? "Starting GPU" : "Preparing model", evaluating: "Evaluating",
     serving: "Serving", stopped: "Stopped", failed: "Failed",
     evaluation_failed: "Below quality threshold", artifact_ready: "Weights ready",
     attention: "Needs attention", stopping: "Stopping",
@@ -144,6 +144,23 @@ async function refreshManagedRuns() {
   Object.assign(state.managed, next);
   if (state.page === "training") render();
 }
+function sessionDuration(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
+}
+function sessionTiming(r) {
+  if (r.stop_requested || !r.serving_from || !["queued", "staging", "candidate", "evaluating", "serving"].includes(r.phase)) return "";
+  const now = Date.now(), started = Date.parse(r.created_at);
+  const expires = r.progress.lease_expires_at * 1000;
+  const current = r.phase === "serving";
+  const entries = [];
+  if (current && r.progress.endpoint_startup_ms) entries.push(["GPU startup", sessionDuration(r.progress.endpoint_startup_ms / 1000)]);
+  if (!current && Number.isFinite(started)) entries.push(["Elapsed", sessionDuration((now - started) / 1000)]);
+  if (expires) entries.push(["Time left", sessionDuration((expires - now) / 1000)]);
+  const rate = r.compute_estimates?.serving?.hourly_usd;
+  if (rate) entries.push(["Serving rate", managedMoney(rate) + "/h"]);
+  return entries.map(([k, v]) => `<span>${esc(k)} <b>${esc(v)}</b></span>`).join("");
+}
 function managedRunMessage(r) {
   if (r.serving_from && r.phase === "staging" && !r.stop_requested) return "Checking saved weights and data permissions.";
   if (r.stop_requested && managedActive(r)) return "Stop requested. Waiting for worker cleanup; compute holds remain until charges are confirmed.";
@@ -192,6 +209,7 @@ function managedProgressHTML(r) {
   const session = canServe && state.managed.items.find(x => x.serving_from === r.id && managedActive(x));
   const warm = session && session.phase === "serving" && !session.stop_requested && session.progress.lease_expires_at * 1000 > Date.now();
   return `<div class="managed-status">${managedBadge(r)}<span class="hint">${esc(timestamp(r.updated_at))}</span></div><p>${esc(managedRunMessage(r))}</p>` +
+    (r.serving_from && !r.stop_requested && managedActive(r) ? `<div class="session-timing" id="session-timing">${sessionTiming(r)}</div>` : "") +
     (p.reason ? `<p class="alert-box">${esc(p.reason)}</p>` : "") +
     `<div class="managed-stages">${[["Training", r.serving_from ? "Reused" : t ? `${t.steps} steps` : Number.isInteger(p.training_metrics?.steps) ? `${p.training_metrics.steps} steps reported` : "Awaiting result", !!t || !!r.serving_from], ["Weights", p.artifact ? "Verified" : r.serving_from ? "Checking" : "Awaiting export", !!p.artifact], ["Evaluation", ev ? `${ev.passed} / ${ev.total} passed` : r.request.recipe.method === "reward" ? "Not a chat model" : "Awaiting result", !!ev?.gate_passed], ["Inference", isServing || warm ? "Serving" : "Not serving", isServing || warm]].map(([label, value, done]) => `<div class="${done ? "complete" : ""}"><small>${label}</small><strong>${esc(value)}</strong></div>`).join("")}</div>` +
     `<div class="button-row">${warm ? button("Try model", "managed-inference", `data-id="${esc(session.id)}"`, "primary") : ""}${session ? button("View session", "managed-open", `data-id="${esc(session.id)}"`, warm ? "" : "primary") : canServe ? button("Serve again", "managed-serve", `data-id="${r.id}"`, "primary") : ""}${isServing ? button("Try model", "managed-inference", `data-id="${r.id}"`, "primary") : ""}${p.artifact ? button("Model files", "managed-files", `data-id="${r.id}"`) : ""}${button("Activity", "managed-events", `data-id="${r.id}"`)}${managedActive(r) ? button(r.stop_requested ? "Stopping…" : "Stop run", "managed-stop", `data-id="${r.id}" ${r.stop_requested ? "disabled" : ""}`, "text-button") : ""}</div>` +
@@ -249,6 +267,10 @@ async function pollManagedRuns(view) {
       if (run.revision >= state.selected.record.revision && upsertManagedRun(run)) {
         const changed = run.revision !== state.selected.record.revision;
         state.selected.record = run;
+        if (!changed && run.serving_from && managedActive(run)) {
+          const timing = $("#session-timing");
+          if (timing) timing.innerHTML = sessionTiming(run);
+        }
         // Leave file links, activity, expanded details, focus and dialog scroll alone.
         if (changed) {
           $("#managed-run-progress").innerHTML = managedProgressHTML(run);
