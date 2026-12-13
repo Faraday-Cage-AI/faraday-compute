@@ -1,0 +1,133 @@
+"""Explicit, single-session text batches. Never combine separate callers' prompts."""
+
+import json
+import time
+from contextlib import ExitStack
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .aws_inference import AwsCompleter, AwsFailure
+from .inference_models import ChatRequest, InferenceEndpoint, InferenceError
+from .inference_recovery import RunnerActive
+from .portability import CompletionSettings
+
+
+class Prompt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    prompt: str = Field(min_length=1, max_length=128000)
+
+
+class PromptBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    model: str = Field(pattern=r"^managed-[a-f0-9]{32}$")
+    items: list[Prompt] = Field(min_length=2, max_length=8)
+    max_tokens: int = Field(strict=True, ge=1, le=8192)
+
+    @model_validator(mode="after")
+    def distinct(self):
+        if len({item.id for item in self.items}) != len(self.items):
+            raise ValueError("Use a distinct request ID per prompt")
+        if any(not item.prompt.strip() for item in self.items):
+            raise ValueError("Use nonempty prompts")
+        return self
+
+
+def dispatch_batch(service, body: PromptBatch, parent=None):
+    ids = [str(item.id) for item in body.items]
+    rows = [
+        ChatRequest(
+            model=body.model,
+            max_tokens=body.max_tokens,
+            messages=[{"role": "user", "content": item.prompt}],
+        )
+        for item in body.items
+    ]
+    preview = service.preview(rows[0])
+    endpoint = InferenceEndpoint.model_validate(preview["endpoint"]["config"])
+    if (
+        preview["alias"]
+        or endpoint.name != body.model
+        or not endpoint.aws
+        or endpoint.aws.service != "sagemaker"
+        or endpoint.model != body.model
+    ):
+        raise InferenceError(422, "Select a managed SageMaker session directly")
+    if len(rows) > endpoint.limits.max_concurrency:
+        raise InferenceError(422, "Batch exceeds the session concurrency limit")
+    # All other preview fields are identical across these single-message prompts.
+    if any(row.input_characters() > endpoint.limits.max_input_chars for row in rows):
+        raise InferenceError(422, "Shorten the prompts to fit the model's input limit")
+    client = AwsCompleter(
+        CompletionSettings((endpoint,), body.max_tokens, endpoint.limits.timeout_seconds)
+    )
+    payloads = [{"messages": [row.messages[0].wire()]} for row in rows]
+    # Allow room for the envelope. Recheck the encoded body at signing time.
+    if len(json.dumps(payloads)) > 2_000_000:
+        raise InferenceError(422, "Shorten the batch to fit one worker request")
+    batch = (ids[0], len(ids))
+    with ExitStack() as stack:
+        try:
+            for identifier in sorted(ids):
+                stack.enter_context(service.recovery.guard(identifier))
+        except RunnerActive:
+            raise InferenceError(409, "A batch item is already running", identifier) from None
+        except OSError:
+            raise InferenceError(503, "Request tracking is unavailable") from None
+        with service.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for identifier, row in zip(ids, rows, strict=True):
+                service._reserve(
+                    endpoint,
+                    identifier,
+                    body.max_tokens,
+                    guarded=True,
+                    request=row,
+                    transaction=db,
+                    batch=batch,
+                )
+        traces = [
+            stack.enter_context(service.traces.capture(endpoint, row, identifier, parent=parent))
+            for identifier, row in zip(ids, rows, strict=True)
+        ]
+        started = time.perf_counter()
+        try:
+            # Use the worker's bounded, ID-checked tensor batch protocol. Decode
+            # every result before publishing the first one. Never retry a batch.
+            raw = client.evaluate_batch(endpoint, payloads)
+            replies = []
+            for payload, result in zip(payloads, raw, strict=True):
+                choices = result["choices"]
+                if (
+                    not isinstance(choices, list)
+                    or len(choices) != 1
+                    or choices[0]["message"]["role"] != "assistant"
+                    or choices[0]["finish_reason"] not in ("stop", "length")
+                ):
+                    raise ValueError("Invalid batch response")
+                replies.append(client.parse_reply(endpoint, payload["messages"], result))
+        except (OSError, ValueError, KeyError, IndexError, TypeError, RecursionError) as exc:
+            code = "aws_" + exc.code if isinstance(exc, AwsFailure) else "response_failed"
+            for identifier in ids:
+                service._settle(
+                    identifier,
+                    status="failed",
+                    error=type(exc).__name__,
+                    failure_code=code,
+                    elapsed_ms=round((time.perf_counter() - started) * 1000, 3),
+                )
+            raise InferenceError(
+                502,
+                "Batch failed. Check the individual receipts before retrying.",
+                ids[0],
+                code=code,
+            ) from None
+        return {
+            "id": ids[0],
+            "model": body.model,
+            "items": [
+                service._finish(endpoint, identifier, reply, trace, started)
+                for identifier, reply, trace in zip(ids, replies, traces, strict=True)
+            ],
+        }

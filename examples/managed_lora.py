@@ -74,7 +74,32 @@ def ready_session(client, run, wait_seconds):
             raise SessionError("Wait timed out. Check Studio. No prompts sent.")
 
 
-def warm_batch(client, run, prompts, parallel, max_tokens, wait_seconds=0):
+def packed_group(client, model, prompts, max_tokens):
+    items = [{"id": str(uuid4()), "prompt": prompt} for prompt in prompts]
+    try:
+        data = checked(
+            client.post(
+                "/v1/inference/batches",
+                json={"items": items, "model": model, "max_tokens": max_tokens},
+            )
+        )
+        rows = data["items"]
+        if (
+            data["model"] != model
+            or not isinstance(rows, list)
+            or len(rows) != len(items)
+            or any(
+                result["id"] != item["id"] or result["model"] != model
+                for item, result in zip(items, rows, strict=True)
+            )
+        ):
+            raise ValueError("Wrong batch response")
+        return [{"id": row["id"], "response": row} for row in rows]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return [{"id": row["id"], "error": "Check each receipt before retrying"} for row in items]
+
+
+def warm_batch(client, run, prompts, parallel, max_tokens, wait_seconds=0, separate=False):
     """Resolve an already running model. Never provision or retry charged calls."""
     if not prompts or any(not isinstance(x, str) or not x.strip() for x in prompts):
         raise ValueError("Provide at least one nonempty text prompt")
@@ -82,7 +107,11 @@ def warm_batch(client, run, prompts, parallel, max_tokens, wait_seconds=0):
         raise ValueError("Invalid parallelism or output limit")
     start = time.perf_counter()
     session = ready_session(client, run, wait_seconds)
-    if len(prompts) > session["requests_remaining"]:
+    if max_tokens > session.get("max_output_tokens", 4096):
+        raise SessionError("Output limit exceeds this model's allowance. No prompts sent.")
+    if len(prompts) > min(
+        session["requests_remaining"], session.get("budget_requests_remaining", len(prompts))
+    ):
         raise SessionError("Too few requests left in this session. No prompts sent.")
     width = min(parallel, session["max_concurrency"], len(prompts))
     if width < 1 or session["model"] != "managed-" + UUID(session["session_id"]).hex:
@@ -108,10 +137,27 @@ def warm_batch(client, run, prompts, parallel, max_tokens, wait_seconds=0):
             return {"id": key, "error": "Check the request receipt before retrying"}
         return {"id": key, "response": response}
 
-    with ThreadPoolExecutor(max_workers=width) as pool:
-        results = list(pool.map(ask, prompts))
+    packed = 1 if separate else min(width, session.get("max_batch_size", 1))
+    if packed >= 2:
+        width = packed
+        results = []
+        for i in range(0, len(prompts), width):
+            group = prompts[i : i + width]
+            rows = (
+                packed_group(client, session["model"], group, max_tokens)
+                if len(group) > 1
+                else [ask(group[0])]
+            )
+            results.extend(rows)
+            if any("error" in row for row in rows):
+                break
+    else:
+        with ThreadPoolExecutor(max_workers=width) as pool:
+            results = list(pool.map(ask, prompts))
     return {
         "session": session["session_id"],
+        "mode": "packed" if packed >= 2 else "individual",
+        "unsent": len(prompts) - len(results),
         "parallel": width,
         "lookup_ms": round((ready - start) * 1000, 2),
         "batch_ms": round((time.perf_counter() - ready) * 1000, 2),
@@ -123,7 +169,13 @@ def execute(client, args):
     if args.action == "batch":
         prompts = [json.loads(row) for row in args.prompts.read_text().splitlines() if row.strip()]
         return warm_batch(
-            client, args.run, prompts, args.parallel, args.max_tokens, args.wait_seconds
+            client,
+            args.run,
+            prompts,
+            args.parallel,
+            args.max_tokens,
+            args.wait_seconds,
+            args.separate,
         )
     if args.action == "catalog":
         return checked(client.get(RUNS + "/catalog"))
@@ -176,6 +228,9 @@ def main():
     batch.add_argument("run", type=UUID, help="Original training run ID")
     batch.add_argument("prompts", type=Path)
     batch.add_argument("--parallel", type=int, choices=range(1, 5), default=4)
+    batch.add_argument(
+        "--separate", action="store_true", help="Use individual chat calls instead of one GPU batch"
+    )
     batch.add_argument("--max-tokens", type=int, default=96)
     batch.add_argument(
         "--wait-seconds",

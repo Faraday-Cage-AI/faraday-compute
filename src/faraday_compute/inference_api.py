@@ -13,6 +13,7 @@ from .inference import InferenceService
 from .inference_aliases import AliasCreate, AliasPromote, AliasRollback, AliasState
 from .inference_budget import BudgetBinding, BudgetState, InferenceBudget, ReconcileCharge
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceSetup
+from .inference_packed import PromptBatch, dispatch_batch
 from .inference_queue import InferenceQueue
 from .inference_recovery import UnknownOutcomeReview
 from .inference_setups import SetupCreate, SetupReview, SetupUpdate
@@ -232,6 +233,29 @@ def inference_router(service: InferenceService, draining) -> APIRouter:
                 if alias["enabled"] and not alias["blocker"]
             ],
         }
+
+    @router.post("/inference/batches")
+    async def complete_batch(body: PromptBatch, request: Request):
+        """Send one operator batch to an idle managed GPU. Provide UUIDs per prompt."""
+        if request.state.principal.get("credential_id"):
+            raise HTTPException(403, "Batch submission requires workspace access.")
+        forbidden = (
+            "Idempotency-Key",
+            "X-Faraday-Provider",
+            "X-Faraday-Provider-Key",
+            "X-Faraday-Alias-Digest",
+            "X-Faraday-Queue-Seconds",
+            *RUN_KEY_HEADERS.values(),
+        )
+        if any(key in request.headers for key in forbidden):
+            raise HTTPException(422, "Use a direct managed model and one ID per prompt.")
+        if draining.is_set():
+            raise HTTPException(503, "Workspace is restarting. No model call was made.")
+        result = await run_in_threadpool(
+            dispatch_batch, service, body, parent=TraceContext.from_headers(request.headers)
+        )
+        queue.notify(body.model)
+        return result
 
     @router.post(
         "/chat/completions",
