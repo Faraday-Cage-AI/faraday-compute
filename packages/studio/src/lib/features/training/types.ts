@@ -171,7 +171,12 @@ export interface ManagedComputeEstimate {
     [key: string]: unknown;
 }
 
-export interface ManagedRun {
+interface WarmSchedule {
+    ready_at?: number;
+    prewarm_at?: number;
+    l4_only?: boolean;
+}
+export interface ManagedRun extends WarmSchedule {
     id: string;
     tenant?: string;
     created_at?: string;
@@ -231,7 +236,7 @@ export interface ManagedSubmission {
 }
 
 /** The cost review of serving saved weights again, valid for these exact limits. */
-export interface ManagedServeQuote {
+export interface ManagedServeQuote extends WarmSchedule {
     action: "start";
     run_id: string;
     artifact_sha256?: string;
@@ -255,7 +260,7 @@ export type ManagedServeOffer =
     | {
           action: "reuse" | "wait";
           run_id: string;
-          serving: { session_id: string };
+          serving: WarmSchedule & { session_id: string };
           additional_compute_hold_usd: string;
       };
 

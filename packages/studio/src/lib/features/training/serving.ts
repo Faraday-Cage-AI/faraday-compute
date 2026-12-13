@@ -38,6 +38,10 @@ export function servingQuoteFacts(quote: ManagedServeQuote): string {
                 : "Unknown",
         ],
     ];
+    if (quote.ready_at && quote.prewarm_at) {
+        const start = quote.prewarm_at * 1000;
+        return `GPU start · ${start <= Date.now() ? "Now" : new Date(start).toLocaleTimeString()} · First request target · ${new Date(quote.ready_at * 1000).toLocaleTimeString()}`;
+    }
     if (observed > 0)
         facts.push(["First startup", sessionDuration(observed / 1000)]);
     return facts.map(([label, value]) => `${label}: ${value}`).join(" · ");
@@ -60,8 +64,14 @@ export function servingQuoteCost(
     );
 }
 
-const limits = (seconds: unknown, requests: unknown, idle: unknown) =>
-    `${Number(seconds)}:${Number(requests)}:${idle}`;
+const limits = (values: Record<string, unknown>) =>
+    JSON.stringify([
+        values.serving_seconds,
+        values.serving_requests,
+        values.idle_seconds,
+        Number(values.ready_at ?? 0),
+        values.l4_only === true,
+    ]);
 
 const validLimit = (value: unknown, max: number) =>
     typeof value === "number" &&
@@ -75,12 +85,20 @@ function verifiedQuote(
     seconds: number,
     requests: number,
     idle: number,
+    readyAt: number,
+    l4: boolean,
 ): quote is ManagedServeQuote {
     return Boolean(
         quote &&
         quote.action === "start" &&
         quote.run_id === parent &&
         (quote.idle_seconds ?? 0) === idle &&
+        (quote.l4_only ?? false) === l4 &&
+        (quote.ready_at ?? 0) === readyAt &&
+        (!readyAt ||
+            (Number.isSafeInteger(quote.prewarm_at) &&
+                Number(quote.prewarm_at) < readyAt &&
+                readyAt > Date.now() / 1000)) &&
         quote.serving_seconds === seconds &&
         quote.serving_requests === requests &&
         /^[a-f0-9]{64}$/.test(quote.quote_sha256) &&
@@ -124,6 +142,7 @@ export function openSavedServing(
     let revision = 0;
     let timer: unknown;
 
+    const now = Math.floor(Date.now() / 1000);
     const fields: FieldSpec[] = [
         {
             name: "serving_seconds",
@@ -163,6 +182,23 @@ export function openSavedServing(
             required: true,
             hint: "Starts when ready. Each reply resets the timer. Set 0 to disable.",
         },
+        {
+            name: "ready_at",
+            label: "First request",
+            value: "0",
+            options: [
+                { value: "0", label: "Start now" },
+                ...[5, 10, 15, 30, 60].map((minutes) => {
+                    const at = now + minutes * 60;
+                    return {
+                        value: String(at),
+                        label: new Date(at * 1000).toLocaleTimeString(),
+                    };
+                }),
+            ],
+            hint: "Local time. Startup is estimated. Scheduling reserves one session now.",
+        },
+        { name: "l4_only", type: "checkbox", label: "Use NVIDIA L4 only" },
         { name: factsText, type: "note", label: "", hidden: true },
         { name: costText, type: "note", label: "", live: true },
         {
@@ -189,6 +225,15 @@ export function openSavedServing(
         const seconds = values.serving_seconds;
         const requests = values.serving_requests;
         const idle = values.idle_seconds;
+        const readyAt = Number(values.ready_at ?? 0);
+        const l4 = values.l4_only === true;
+        const key = limits(values);
+        if (readyAt && (!idle || readyAt <= Date.now() / 1000)) {
+            values[costText] = !idle
+                ? "Set an idle limit for a scheduled start."
+                : "Choose a future time.";
+            return Promise.resolve();
+        }
         if (!validLimit(seconds, max) || !validLimit(requests, 9999)) {
             values[costText] = "Enter the limits to see the cost.";
             return Promise.resolve();
@@ -207,7 +252,7 @@ export function openSavedServing(
             if (!current() || ticket !== revision) return;
             try {
                 const reply = await studio.api<ManagedServeOffer | null>(
-                    `${path}?serving_seconds=${seconds}&serving_requests=${requests}&idle_seconds=${idle}&prefer_warm=true`,
+                    `${path}?serving_seconds=${seconds}&serving_requests=${requests}&idle_seconds=${idle}&prefer_warm=true${readyAt ? `&ready_at=${readyAt}` : ""}${l4 ? "&l4_only=true" : ""}`,
                 );
                 if (!current() || ticket !== revision) return;
                 if (
@@ -219,11 +264,14 @@ export function openSavedServing(
                 ) {
                     quote = reply;
                     values[existingSession] = true;
-                    values[quotedLimits] = limits(seconds, requests, idle);
+                    values[quotedLimits] = key;
                     values[costText] =
                         (reply.action === "reuse"
                             ? "GPU already running."
-                            : "GPU already starting.") +
+                            : reply.serving.prewarm_at &&
+                                reply.serving.prewarm_at * 1000 > Date.now()
+                              ? `GPU scheduled for ${new Date(reply.serving.prewarm_at * 1000).toLocaleString()}.`
+                              : "GPU already starting.") +
                         " Existing limits apply. No new compute hold.";
                     return;
                 }
@@ -234,6 +282,8 @@ export function openSavedServing(
                         seconds as number,
                         requests as number,
                         idle,
+                        readyAt,
+                        l4,
                     )
                 )
                     throw new Error(
@@ -246,7 +296,7 @@ export function openSavedServing(
                     requests as number,
                 );
                 quote = reply;
-                values[quotedLimits] = limits(seconds, requests, idle);
+                values[quotedLimits] = key;
             } catch (error) {
                 if (current() && ticket === revision)
                     values[costText] = message(error);
@@ -269,6 +319,8 @@ export function openSavedServing(
                 hidden: !live[factsText],
             },
             [costText]: { label: String(live[costText] ?? "") },
+            ready_at: { hidden: !!live[existingSession] },
+            l4_only: { hidden: !!live[existingSession] },
             serving_seconds: { hidden: !!live[existingSession] },
             serving_requests: { hidden: !!live[existingSession] },
             idle_seconds: { hidden: !!live[existingSession] },
@@ -277,6 +329,8 @@ export function openSavedServing(
         onChange: (name) => {
             if (
                 [
+                    "ready_at",
+                    "l4_only",
                     "serving_seconds",
                     "serving_requests",
                     "idle_seconds",
@@ -285,27 +339,20 @@ export function openSavedServing(
                 return refresh(true);
         },
         canSubmit: (live) =>
-            live[quotedLimits] !== "" &&
-            live[quotedLimits] ===
-                limits(
-                    live.serving_seconds,
-                    live.serving_requests,
-                    live.idle_seconds,
-                ),
+            live[quotedLimits] !== "" && live[quotedLimits] === limits(live),
         submitLabel: (live) =>
-            live[existingSession] ? "View session" : "Start serving",
+            live[existingSession]
+                ? "View session"
+                : Number(live.ready_at)
+                  ? "Schedule GPU"
+                  : "Start serving",
         onSubmit: async (submitted) => {
             // An existing session keeps its limits. Only a new start submits editable fields.
             const requested = quote?.action === "start" ? submitted : values;
             if (
                 !current() ||
                 !quote ||
-                values[quotedLimits] !==
-                    limits(
-                        requested.serving_seconds,
-                        requested.serving_requests,
-                        requested.idle_seconds,
-                    )
+                values[quotedLimits] !== limits(requested)
             )
                 throw new Error("Wait for a current cost estimate.");
             if (quote.action !== "start") {
@@ -326,6 +373,8 @@ export function openSavedServing(
                     serving_seconds,
                     serving_requests,
                     idle_seconds: quote.idle_seconds ?? 0,
+                    ...(quote.ready_at ? { ready_at: quote.ready_at } : {}),
+                    ...(quote.l4_only ? { l4_only: true } : {}),
                     max_serving_usd,
                     quote_sha256,
                 },

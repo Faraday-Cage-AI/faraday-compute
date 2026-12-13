@@ -375,6 +375,13 @@ const phaseMessages: Record<string, string> = {
 /** The sentence under the run's status, explaining what happens now. */
 export function managedRunMessage(run: Partial<ManagedRun>): string {
     const phase = run.phase ?? "";
+    if (
+        phase === "queued" &&
+        run.prewarm_at &&
+        run.ready_at &&
+        !run.stop_requested
+    )
+        return `GPU start · ${new Date(run.prewarm_at * 1000).toLocaleString()} · First request target · ${new Date(run.ready_at * 1000).toLocaleString()}`;
     if (run.serving_from && phase === "staging" && !run.stop_requested)
         return "Checking saved weights and data permissions.";
     if (run.stop_requested && managedActive(run))

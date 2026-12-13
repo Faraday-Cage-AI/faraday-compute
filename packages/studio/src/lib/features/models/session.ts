@@ -88,6 +88,12 @@ export function modelSessionStatus(
         return { label: "Ready", tone: "good", detail: detail.join(" · ") };
     }
     const phase = s.session_phase ?? "";
+    if (phase === "queued" && s.prewarm_at && s.prewarm_at * 1000 > now)
+        return {
+            label: "Scheduled",
+            tone: "",
+            detail: `GPU starts ${new Date(s.prewarm_at * 1000).toLocaleString()}`,
+        };
     const label = Object.hasOwn(sessionPhases, phase)
         ? sessionPhases[phase]
         : s.available

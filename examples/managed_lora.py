@@ -111,7 +111,9 @@ def money(value):
     return number
 
 
-def acquire(client, run, count, tokens, cap, requests, seconds, idle):
+def acquire(
+    client, run, count, tokens, cap, requests, seconds, idle, *, ready_at=None, l4_only=False
+):
     """Prefer an existing lease. The server serializes competing cold starts."""
     cap = money(cap)
     parent = UUID(str(run)).hex
@@ -123,6 +125,12 @@ def acquire(client, run, count, tokens, cap, requests, seconds, idle):
     params = dict(
         prefer_warm=True, serving_seconds=seconds, serving_requests=requests, idle_seconds=idle
     )
+    options = {}
+    if ready_at is not None:
+        options["ready_at"] = ready_at
+    if l4_only:
+        options["l4_only"] = True
+    params.update(options)
 
     def resolve():
         result = checked(client.get(path, params=params))
@@ -140,6 +148,7 @@ def acquire(client, run, count, tokens, cap, requests, seconds, idle):
             offer["serving_seconds"] != seconds
             or offer["serving_requests"] != requests
             or offer.get("idle_seconds", 0) != idle
+            or any(offer.get(key) != value for key, value in options.items())
             or tokens > offer["max_output_tokens"]
         ):
             raise SessionError("Check session limits and output tokens. No GPU started.")
@@ -151,6 +160,7 @@ def acquire(client, run, count, tokens, cap, requests, seconds, idle):
             idle_seconds=idle,
             max_serving_usd=str(hold),
             quote_sha256=offer["quote_sha256"],
+            **options,
         )
         print(f"Requesting session {identifier.hex} with up to ${exposure} held.", file=sys.stderr)
         response = client.post(path, json=body)
@@ -158,7 +168,7 @@ def acquire(client, run, count, tokens, cap, requests, seconds, idle):
             new = checked(response)
             if new["id"] != identifier.hex or new["serving_from"] != parent:
                 raise SessionError("Check the requested session in Studio. No prompts sent.")
-            return identifier.hex, "started", hold
+            return identifier.hex, "scheduled" if ready_at else "started", hold
         # Another operator may have won the race. Read once, never POST twice.
         offer = resolve()
         if offer["action"] == "start":
@@ -398,6 +408,28 @@ def benchmark(client, args):
 
 
 def execute(client, args):
+    if args.action == "prewarm":
+        if not 1 <= args.in_minutes <= 1440:
+            raise SessionError("Choose a first request time between 1 and 1440 minutes from now.")
+        ready_at = int(time.time()) + args.in_minutes * 60
+        session, action, hold = acquire(
+            client,
+            args.run,
+            1,
+            1,
+            args.start_within_usd,
+            args.requests,
+            args.seconds,
+            args.idle_seconds,
+            ready_at=ready_at,
+            l4_only=args.l4_only,
+        )
+        return {
+            "session_id": session,
+            "action": action,
+            "additional_compute_hold_usd": str(hold),
+            "ready_at": ready_at,
+        }
     if args.action == "benchmark":
         return benchmark(client, args)
     if args.action == "batch":
@@ -515,6 +547,20 @@ def main():
         type=int,
         default=None,
         help="Wait up to 3600 seconds (default 600 with a start cap, otherwise 0)",
+    )
+    warm = actions.add_parser("prewarm", help="Schedule one capped session before a batch")
+    warm.add_argument("run", type=UUID, help="Original training run ID")
+    warm.add_argument(
+        "--in-minutes", type=int, required=True, help="Minutes until the first request"
+    )
+    warm.add_argument(
+        "--start-within-usd", required=True, help="Combined compute and request hold cap"
+    )
+    warm.add_argument("--requests", type=int, default=32)
+    warm.add_argument("--seconds", type=int, default=900)
+    warm.add_argument("--idle-seconds", type=int, default=300)
+    warm.add_argument(
+        "--l4-only", action="store_true", help="Restrict selection to approved L4 GPUs"
     )
     bench = actions.add_parser("benchmark", help="Check two batch sizes on one ready model")
     bench.add_argument("run", type=UUID, help="Original training run ID")

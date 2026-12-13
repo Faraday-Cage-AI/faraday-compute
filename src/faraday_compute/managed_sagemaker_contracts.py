@@ -5,7 +5,9 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from .managed_files import read_file
+from .managed_sagemaker_models import L4_TYPES
 from .source_data import encode, sha
+from .store import Conflict
 
 RUN_TAG = "faraday.compute/managed-run"
 CONTRACT_TAG = "faraday.compute/contract-sha256"
@@ -13,10 +15,15 @@ CONTRACT_TAG = "faraday.compute/contract-sha256"
 
 def instance_order(aws, run, stage):
     # Existing runs retain their original priority, including after a controller restart.
+    allowed = aws.instance_types
+    if stage == "serving" and run.get("serving_from", {}).get("l4_only"):
+        allowed = [name for name in allowed if name in L4_TYPES]
+        if not allowed:
+            raise Conflict("This workspace has no approved L4 instance")
     if "gpu_rates" not in run:
-        return aws.instance_types
+        return allowed
     rates = run["gpu_rates"][stage]
-    return sorted(aws.instance_types, key=lambda name: Decimal(rates[name]))
+    return sorted(allowed, key=lambda name: Decimal(rates[name]))
 
 
 def job_name(backend, run, role):

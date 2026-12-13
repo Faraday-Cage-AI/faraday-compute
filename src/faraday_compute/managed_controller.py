@@ -14,7 +14,8 @@ from .evaluator import NoRedirect, evaluate
 from .inference_models import InferenceEndpoint
 from .managed_backend import KubernetesBackend, LocalQualification
 from .managed_files import read_file, write_once
-from .managed_serving import SavedServing, idle_deadline, idle_limit
+from .managed_models import ManagedRunCreate
+from .managed_serving import SavedServing, ScheduledStartBlocked, idle_deadline, idle_limit
 from .managed_store import TERMINAL
 from .managed_wait import ProviderWait, ShutdownGuardLost
 from .source_data import encode, sha
@@ -167,6 +168,22 @@ class ManagedController:
             )
         return run
 
+    def check_scheduled_launch(self, run):
+        link = run.get("serving_from", {})
+        if "ready_at" not in link:
+            return
+        try:
+            with self.store.connection() as db:
+                _, _, budget, _ = self.runs._validate(
+                    db, ManagedRunCreate.model_validate(run["request"]), link
+                )
+                if not budget["can_dispatch"]:
+                    raise Conflict("Inference paused")
+        except Conflict:
+            raise ScheduledStartBlocked("Scheduled session no longer authorized") from None
+        if not link["prewarm_at"] <= time.time() < link["ready_at"]:
+            raise ScheduledStartBlocked("Missed scheduled start")
+
     def tick(self, identifier):
         try:
             run = self.journal.get(identifier)
@@ -189,6 +206,19 @@ class ManagedController:
                         result={"cleanup_complete": True},
                     )
                 return
+            link = run.get("serving_from", {})
+            if "prewarm_at" in link and run["phase"] in {"queued", "staging", "candidate"}:
+                if time.time() < link["prewarm_at"]:
+                    return
+                # An operations plan is not a launch. Continue checking until a
+                # Job is observed or has an uncertain outcome (read-only recovery).
+                job = self.job_operation(run, "candidate")
+                if not job or job["state"] == "rejected":
+                    if time.time() >= link["ready_at"]:
+                        self.stopping(identifier, "Missed scheduled start", "stopped")
+                        return
+                    if run["phase"] == "candidate":
+                        self.check_scheduled_launch(run)
             try:
                 run = self.check(identifier)
             except Conflict:
@@ -320,6 +350,8 @@ class ManagedController:
                         self.stopping(identifier, "Serving worker is unavailable")
                     elif getattr(self.backend, "uses_iam", False):
                         self.backend.verify_serving_guard(run)
+        except ScheduledStartBlocked as exc:
+            self.stopping(identifier, str(exc))
         except ShutdownGuardLost:
             self.stopping(identifier, "The automatic shutdown schedule is missing or changed")
         except ProviderWait:
@@ -434,8 +466,8 @@ class ManagedController:
                 receipt = self.backend.ensure(
                     contract, allow_create=allow_create, uid=(operation["receipt"] or {}).get("uid")
                 )
-            except ProviderWait as exc:
-                if exc.retry_create and allow_create:
+            except (ProviderWait, ScheduledStartBlocked) as exc:
+                if allow_create and (isinstance(exc, ScheduledStartBlocked) or exc.retry_create):
                     with self.store.connection() as db:
                         db.execute("BEGIN IMMEDIATE")
                         self.journal.rejected(db, run["id"], name)
@@ -461,7 +493,12 @@ class ManagedController:
                 name = self.operation_name(role, contract)
                 with self.store.connection() as db:
                     operation = self.journal.operation(db, run["id"], name)
-                if operation is None:
+                if operation is None or (
+                    operation["state"] == "rejected"
+                    and contract["kind"] == "Job"
+                    and "ready_at" in run.get("serving_from", {})
+                ):
+                    # A durable rejection is positive evidence that no job exists.
                     continue
                 receipt = operation["receipt"]
                 if receipt is None:

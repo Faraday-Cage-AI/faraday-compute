@@ -54,6 +54,42 @@ const costText = (request: FormRequest, values: FormValues) =>
     request.update?.(values).serving_cost?.label;
 
 describe("openSavedServing", () => {
+    it("binds a scheduled first request and L4 placement to the review", async () => {
+        const h = connectHarness(createHarness());
+        h.studio.managed.catalog = sagemakerCatalog();
+        h.route = async () => response(200, quote());
+        const { request, values } = open(h);
+        await settle();
+        const at = Math.floor(Date.now() / 1000) + 600;
+        values.ready_at = String(at);
+        values.l4_only = true;
+        await request.onChange?.("ready_at", values);
+        expect(request.canSubmit?.(values)).toBe(false);
+        h.route = async () =>
+            response(
+                200,
+                quote({ ready_at: at, prewarm_at: at - 260, l4_only: true }),
+            );
+        await runTimer(h.timers, servingQuoteDelay);
+        await settle();
+        expect(h.calls.at(-1)?.path).toContain(`&ready_at=${at}&l4_only=true`);
+        expect(request.canSubmit?.(values)).toBe(true);
+        expect(request.canSubmit?.({ ...values, l4_only: false })).toBe(false);
+        expect(request.update?.(values).serving_facts?.label).toContain(
+            "First request target",
+        );
+        h.route = async () => {
+            throw new Error("interrupted");
+        };
+        await request.onSubmit(values, form);
+        const body = JSON.parse(String(writesOf(h.calls)[0].options.body));
+        expect(body).toMatchObject({
+            ready_at: at,
+            l4_only: true,
+            idle_seconds: 120,
+        });
+        expect(body).not.toHaveProperty("prewarm_at");
+    });
     it("uses the workspace idle limit and caps the session at the remaining allowance", () => {
         const h = connectHarness(createHarness());
         h.studio.managed.catalog = sagemakerCatalog({

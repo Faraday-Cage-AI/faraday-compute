@@ -1,10 +1,12 @@
 """Start a fresh serving lease for an already evaluated SageMaker artifact."""
 
+import math
 import time
 from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 
 from .managed_models import ManagedRunCreate, ServeSavedModel
+from .managed_sagemaker_models import L4_TYPES
 from .managed_sagemaker_storage import training_output_key
 from .managed_store import TERMINAL
 from .model_snapshot import plain_path
@@ -12,11 +14,40 @@ from .source_data import encode, sha
 from .store import Conflict
 
 
+class ScheduledStartBlocked(Exception):
+    """A scheduled GPU must not be allocated, including on provider retries."""
+
+
+def warm_options(link):
+    return {k: link[k] for k in ("ready_at", "prewarm_at", "l4_only") if k in link}
+
+
+def warm_schedule(result, ready_at, seconds, idle):
+    if ready_at is None:
+        return {}
+    now = time.time()
+    if not now < ready_at <= now + 86400:
+        raise Conflict("Choose a first request time within the next 24 hours")
+    if not idle:
+        raise Conflict("Scheduled starts require an idle limit")
+    # Use the verified cold start plus the publication gate and a small handoff margin.
+    # Keep the quote stable across a clock tick and fence stale starts separately.
+    startup = result.get("endpoint_startup_ms") or 240000
+    gate = result["evaluation"].get("evaluation_elapsed_ms") or 0
+    lead = math.ceil((startup + gate) / 1000) + min(10, idle // 4)
+    if lead >= seconds:
+        raise Conflict("Choose a session long enough for startup and evaluation")
+    # A faster allocation must not idle out before the requested time. Preserve
+    # the actual idle timeout and leave a few seconds for the first request.
+    lead = min(lead, idle - min(5, idle // 4))
+    return {"ready_at": ready_at, "prewarm_at": ready_at - lead}
+
+
 class SavedServing:
     def __init__(self, runs):
         self.runs = runs
 
-    def _review(self, db, identifier, seconds, requests, idle=0):
+    def _review(self, db, identifier, seconds, requests, idle=0, ready_at=None, l4_only=False):
         runs, parent = self.runs, self.runs.journal.get(identifier, db)
         profile = runs.profile
         if (
@@ -56,6 +87,8 @@ class SavedServing:
             raise Conflict("Choose a shorter session or fewer requests")
         if idle and not 10 <= idle < seconds:
             raise Conflict("Choose at least 10 idle seconds and less than the session limit")
+        if l4_only and not L4_TYPES.intersection(aws.instance_types):
+            raise Conflict("This workspace has no approved L4 instance")
         if active_session(db, parent):
             raise Conflict(
                 "This model already has a serving session. Open its run to check progress"
@@ -117,6 +150,9 @@ class SavedServing:
             "cleanup_seconds": aws.cleanup_seconds,
             "inference_reserve_per_request_usd": str(per_request),
         }
+        review.update(warm_schedule(result, ready_at, seconds, idle))
+        if l4_only:
+            review["l4_only"] = True
         if idle:
             review["idle_seconds"] = idle
         digest = sha(
@@ -124,7 +160,9 @@ class SavedServing:
         )
         return parent, archive, {**review, "quote_sha256": digest}
 
-    def quote(self, identifier, seconds, requests, idle=0, prefer_warm=False):
+    def quote(
+        self, identifier, seconds, requests, idle=0, prefer_warm=False, ready_at=None, l4_only=False
+    ):
         with self.runs.store.connection() as db:
             db.execute("BEGIN")
             if prefer_warm:
@@ -138,6 +176,14 @@ class SavedServing:
                     raise Conflict("The saved model is unavailable")
                 state = info["serving"]
                 if info.get("serving_session") or state.get("session_id"):
+                    if (
+                        l4_only
+                        and not state.get("l4_only")
+                        and state.get("instance") not in L4_TYPES
+                    ):
+                        raise Conflict("Existing session is not verified for L4")
+                    if ready_at is not None and state.get("ready_at") != ready_at:
+                        raise Conflict("A session already exists. Open it to review its limits")
                     if state["available"]:
                         action = "reuse"
                     elif state.get("session_phase") in {
@@ -157,7 +203,7 @@ class SavedServing:
                         "serving": state,
                         "additional_compute_hold_usd": "0",
                     }
-            quote = self._review(db, identifier, seconds, requests, idle)[2]
+            quote = self._review(db, identifier, seconds, requests, idle, ready_at, l4_only)[2]
             if prefer_warm:
                 return {
                     "action": "start",
@@ -177,7 +223,13 @@ class SavedServing:
             if existing:
                 return runs.public(existing)
             parent, archive, quote = self._review(
-                db, identifier, body.serving_seconds, body.serving_requests, body.idle_seconds
+                db,
+                identifier,
+                body.serving_seconds,
+                body.serving_requests,
+                body.idle_seconds,
+                body.ready_at,
+                body.l4_only,
             )
             if body.quote_sha256 != quote["quote_sha256"] or body.max_serving_usd != Decimal(
                 quote["max_serving_usd"]
@@ -199,6 +251,7 @@ class SavedServing:
                 "submission_sha256": digest,
                 "archive_sha256": archive["sha256"],
                 "archive_bytes": archive["bytes"],
+                **warm_options(quote),
             }
             if body.idle_seconds:
                 link["idle_seconds"] = body.idle_seconds

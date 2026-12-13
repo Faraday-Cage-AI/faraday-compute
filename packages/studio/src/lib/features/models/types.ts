@@ -15,6 +15,9 @@ export interface TrainedModelServing {
     session_id?: string | null;
     /** Such as "queued", "staging", "candidate" or "evaluating" while the session starts. */
     session_phase?: string | null;
+    prewarm_at?: number;
+    ready_at?: number;
+    l4_only?: boolean;
     /** Requests the serving session still allows. */
     requests_remaining?: number | null;
     /** Prompts one batch may hold now; 0 while a request is in flight. */
