@@ -5,6 +5,8 @@ SageMaker training, private S3 artifacts and SageMaker inference. Customers choo
 reviewed data, a registered model, a training method and a cost allowance. Cloud
 roles, image digests, storage paths and GPU placement stay in the operator profile.
 
+To run Studio and the API directly on AWS, see the [EKS installer](aws-eks.md).
+
 This backend is opt-in. Install and qualify it on the target account before making
 managed compute available. The isolated serving receipt in
 [sagemaker-worker.md](sagemaker-worker.md) does not qualify this complete lifecycle.

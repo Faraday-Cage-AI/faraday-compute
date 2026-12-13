@@ -162,8 +162,9 @@ The server binds to loopback. Put it behind a private TLS gateway for remote acc
 ## Open Studio
 
 For an operator host, use the [persistent container and recovery guide](docs/hosting.md).
-Reuse an existing cluster with the [Porter image deployment guide](docs/porter-hosting.md).
-The [AWS launcher](docs/aws-hosting.md) prepares a small private-access host in an existing VPC.
+For managed training and inference, [run Studio directly on Amazon EKS](docs/aws-eks.md)
+with a workload role and [SageMaker](docs/managed-aws.md).
+For a CPU-only host, the [AWS launcher](docs/aws-hosting.md) prepares an EC2 instance.
 The image runs without GPUs and refuses to start without a mounted data volume.
 The included Compose setup binds only to loopback; remote access needs a private TLS gateway.
 
