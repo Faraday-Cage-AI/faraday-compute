@@ -18,6 +18,7 @@
     import * as Alert from "#lib/components/ui/alert/index.js";
     import { Button } from "#lib/components/ui/button/index.js";
     import { Skeleton } from "#lib/components/ui/skeleton/index.js";
+    import { openEnvironment } from "#lib/features/environments/open.ts";
     import SourcePermissionNote from "#lib/features/environments/source-permission-note.svelte";
     import {
         sourceBlockedReason,
@@ -26,6 +27,7 @@
     import { timestamp } from "#lib/format/index.ts";
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
+    import { openLearningDraft } from "#lib/features/training/open.ts";
     import { openPlan, openTrainingInputs, planLabel } from "./open.ts";
     import { approvePlan, mutatePlan, preparePlan } from "./plan-forms.ts";
     import type {
@@ -129,26 +131,6 @@
                 `${plan.spec.name}${foundation ? "-foundation" : ""}.yaml`,
             );
     }
-
-    function openEnvironment(environmentId: string, name: string) {
-        studio.openDetail({
-            key: `environment:${environmentId}`,
-            title: name,
-            label: "Workflow environment",
-            view: "environment",
-            params: { id: environmentId },
-        });
-    }
-
-    function openLearningDraft(draftId: string) {
-        studio.openDetail({
-            key: `learning-draft:${draftId}`,
-            title: "Learning draft",
-            label: "Learning draft",
-            view: "learning-draft",
-            params: { id: draftId },
-        });
-    }
 </script>
 
 {#if failure}
@@ -176,10 +158,10 @@
                         size="sm"
                         class="px-0"
                         onclick={() =>
-                            openEnvironment(
-                                provenance.source.id,
-                                provenance.source.name,
-                            )}
+                            openEnvironment(studio, {
+                                id: provenance.source.id,
+                                name: provenance.source.name,
+                            })}
                     >
                         Back to workflow
                     </Button>
@@ -203,7 +185,9 @@
                         size="sm"
                         class="h-auto px-0"
                         onclick={() =>
-                            openLearningDraft(provenance.learning_draft_id)}
+                            openLearningDraft(studio, {
+                                id: provenance.learning_draft_id,
+                            })}
                     >
                         Open learning draft
                     </Button>
