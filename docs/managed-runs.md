@@ -7,11 +7,9 @@ belongs to the operator. Data services and customer VPC deployment are optional.
 The managed-run API now connects approved data, TRL training, verified model exports,
 held-out text evaluation and bounded inference. A real synthetic CPU qualification
 exercises this sequence through the authenticated API, including restart and stop.
-Kubernetes contracts are schema/recovery tested; an actual AWS GPU run is still required.
-Studio exposes the guided managed-run flow; managed cloud compute remains disabled
-until its operator profile and a real GPU lifecycle have been qualified.
-The broader lifecycle below remains the product target: aliases, rollback, native-tool
-hosting and online Harbor policy optimization are not complete.
+Managed compute requires an enabled operator profile. Qualify the GPU lifecycle
+for each deployment before accepting work. Workflow RL uses recorded actions.
+Live tool execution, aliases and rollback remain separate work.
 
 ## Use Studio
 
@@ -137,6 +135,43 @@ profile, disable thinking, install the pinned Harbor runtime, select the Harbor
 workflow engine, and allow the method on a compatible model. Both GPU images
 must understand the workflow artifact. The managed protocol uses text JSON
 actions with recorded tool results. No calls reach a live ERP.
+
+### Try a workflow from the CLI
+
+Start with one decision such as reading an order status. A table of orders
+alone is missing the task, the tools used and the correct answer. For each
+reviewed example, keep an ID, a group (such as the order ID), the instruction,
+each tool call with arguments and recorded result, the expected answer, and
+the approval and review reference. Keep related examples in the same group.
+Use the real data origin and only data approved for training and evaluation.
+
+Set `TENANT` and `PROJECT` to your workspace values. The example generates
+synthetic records. Checking the package runs locally and reports split sizes,
+leakage checks and the test request count without uploading records.
+
+```sh
+uv run scripts/harbor_orders.py --tenant "$TENANT" --project "$PROJECT" > workflow.json
+uv run examples/managed_lora.py check-workflow workflow.json
+```
+
+In a trusted shell, set `FARADAY_WORKSPACE` to the HTTPS origin and
+`FARADAY_API_TOKEN` to the operator token. If required, also supply
+`CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`. Import saves the workflow.
+You can then open it in **Environments** or prepare a plan from the terminal.
+Check the quote and make sure the test request limit covers every action.
+
+```sh
+uv run examples/managed_lora.py import-workflow workflow.json > imported.json
+uv run examples/managed_lora.py preview plan.json "$(jq -er .environment imported.json)" \
+  --method grpo_env --name harbor-rl --metric exact_match --steps 32 \
+  --batch-size 4 --gradient-accumulation-steps 1
+```
+
+Only `uv run examples/managed_lora.py submit plan.json` starts paid training.
+Use `uv run examples/managed_lora.py status plan.json` to follow the same run.
+For demonstration-only training choose `--method sft_env`.
+
+### Use the HTTP API
 
 1. Set `API` to the Studio origin and supply your operator token through `TOKEN`.
    Use your workspace's tenant and project. The fixture makes 160 synthetic
