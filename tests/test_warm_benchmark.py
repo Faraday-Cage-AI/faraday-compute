@@ -331,3 +331,168 @@ def test_invalid_sample_cannot_send_a_partial_comparison(workspace, change):
     with pytest.raises(ValueError):
         w.run()
     assert not w.calls and w.seen == 0
+
+
+@pytest.fixture
+def sustained(workspace, monkeypatch):
+    w = workspace
+    w.args.sustained_passes = 20
+    w.args.max_hold_usd = "3.32"
+    w.serving.update(requests_remaining=332, budget_requests_remaining=332)
+    clock = SimpleNamespace(now=0, delay=3, gap=0, missing=None, miss=None)
+    w.clock = clock
+    run = w.cli["benchmark"].__globals__
+    send = run["packed_group"]
+
+    def timed(*args):
+        replies = send(*args)
+        n = len(w.calls)
+        clock.now += 50 if n in (1, 42) else clock.delay
+        for reply in replies:
+            if "error" in reply:
+                continue
+            if n != clock.missing:
+                reply["response"]["usage"] = dict(prompt_tokens=5, completion_tokens=2)
+            if n == clock.miss:
+                reply["response"]["choices"][0]["finish_reason"] = "length"
+        return replies
+
+    import faraday_compute.evaluator as evaluator
+
+    score = evaluator.score_answer
+
+    def timed_score(*args):
+        clock.now += clock.gap
+        return score(*args)
+
+    monkeypatch.setattr(evaluator, "score_answer", timed_score)
+    monkeypatch.setitem(run, "packed_group", timed)
+    monkeypatch.setitem(
+        run, "time", SimpleNamespace(perf_counter=lambda: clock.now, monotonic=lambda: clock.now)
+    )
+    return w
+
+
+def test_sustained_full_window_includes_gaps_and_excludes_both_warmups(sustained):
+    w = sustained
+    w.clock.gap = 0.125
+    r = w.run()
+    assert r["sustained"] and r["complete"] and r["unsent"] == 0
+    assert r["request_hold_limit_usd"] == "3.32"
+    assert w.calls == [4] * 41 + [8] * 21
+    keys = []
+    for name, seconds in [("baseline", 140), ("candidate", 80)]:
+        run = r[name]
+        assert run["seconds"] == seconds
+        assert run["batch_p50_ms"] == run["batch_p95_ms"] == 3000
+        assert run["correct_per_pass"] == [8] * 20
+        assert run["correct"] == run["requests"] == 160
+        assert run["prompt_tokens"] == 800 and run["completion_tokens"] == 320
+        assert run["output_tokens_per_second"] == 320 / seconds
+        cost = 1.25 * seconds / 3600
+        assert run["active_usd_per_1000_correct"] == pytest.approx(cost * 1000 / 160)
+        assert run["active_usd_per_million_tokens"] == pytest.approx(cost * 1e6 / 1120)
+        keys.extend(run["warmup_receipts"])
+        keys.extend(x["receipt"] for c in run["cases"].values() for x in c["attempts"])
+    assert len(set(keys)) == 332
+    assert r["compute_time_saved_fraction_per_correct"] == pytest.approx(1 - 80 / 140)
+    assert "private-" not in json.dumps(r) and "label" not in json.dumps(r)
+
+
+def test_sustained_no_estimates_from_missing_usage_or_hold(sustained):
+    w = sustained
+    w.serving.pop("hourly_usd")
+    w.clock.missing = 50
+    r = w.run()
+    assert r["sustained"] and r["hourly_usd"] is None
+    assert r["baseline"]["completion_tokens"] == 320
+    assert r["candidate"]["completion_tokens"] is None
+    assert r["candidate"]["output_tokens_per_second"] is None
+    assert r["baseline"]["active_usd_per_1000_requests"] is None
+    assert r["baseline"]["active_usd_per_million_tokens"] is None
+
+
+def test_sustained_one_late_regression_blocks_savings(sustained):
+    sustained.clock.miss = 61
+    r = sustained.run()
+    assert r["sustained"] and r["candidate"]["correct"] == 152
+    assert len(r["regressions"]) == 8 and not r["no_new_errors"]
+    assert r["compute_time_saved_fraction_per_correct"] is None
+
+
+@pytest.mark.parametrize("at,unsent", [(1, 328), (2, 324), (42, 160), (43, 152)])
+def test_sustained_keeps_ambiguous_receipts_and_never_retries(sustained, at, unsent):
+    w = sustained
+    w.fail = at
+    r = w.run()
+    assert not r["complete"] and not r["sustained"]
+    assert len(w.calls) == at and r["unsent"] == unsent
+    partial = r["baseline" if at < 42 else "candidate"]
+    assert "active_compute_usd" not in partial
+    assert len(partial["warmup_receipts"]) == partial["width"]
+    if at in (2, 43):
+        assert all(c["attempts"][0]["uncertain"] for c in partial["cases"].values())
+
+
+@pytest.mark.parametrize("passes,cap", [(0, "3.32"), (20, "3.31"), (9999, "2000")])
+def test_sustained_budgets_every_warmup_and_pass_before_sending(sustained, passes, cap):
+    sustained.args.sustained_passes = passes
+    sustained.args.max_hold_usd = cap
+    with pytest.raises(ValueError):
+        sustained.run()
+    assert sustained.calls == []
+
+
+@pytest.mark.parametrize("change", [{"requests_remaining": 167}, {"hourly_usd": "1.27"}])
+def test_sustained_rechecks_candidate_with_warmup(sustained, change):
+    sustained.before_second = change
+    r = sustained.run()
+    assert not r["complete"] and r["unsent"] == 168
+    assert sustained.calls == [4] * 41
+
+
+def test_sustained_cli_rejects_burst_without_sending_more(sustained, monkeypatch, capsys):
+    w = sustained
+    w.clock.delay = 2
+    main = w.cli["main"]
+    monkeypatch.setitem(main.__globals__, "connection", lambda: nullcontext(w.client))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "managed_lora.py",
+            "benchmark",
+            str(w.args.run),
+            str(w.args.cases),
+            "--sustained-passes",
+            "20",
+            "--max-hold-usd",
+            "3.32",
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 1
+    r = json.loads(capsys.readouterr().out)
+    assert r["complete"] and r["baseline"]["sustained"] and not r["sustained"]
+    assert r["compute_time_saved_fraction_per_correct"] is None
+    assert sum(w.calls) == 332
+
+
+def test_sustained_few_slow_batches_are_a_burst(sustained):
+    sustained.args.sustained_passes = 2
+    sustained.clock.delay = 35
+    result = sustained.run()
+    assert result["candidate"]["seconds"] == 70
+    assert not result["sustained"] and result["complete"]
+    assert result["compute_time_saved_fraction_per_correct"] is None
+
+
+def test_sustained_zero_correct_and_missing_tokens_have_no_unit_price(sustained):
+    sustained.wrong = {(8, f"private-{i}") for i in range(8)}
+    sustained.clock.missing = 49
+    result = sustained.run()
+    assert result["sustained"] and result["candidate"]["correct"] == 0
+    assert result["candidate"]["active_usd_per_1000_correct"] is None
+    assert result["candidate"]["active_usd_per_million_tokens"] is None
+    assert result["compute_time_saved_fraction_per_correct"] is None

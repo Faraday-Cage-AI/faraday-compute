@@ -3,7 +3,9 @@
 import argparse
 import hashlib
 import json
+import math
 import os
+import statistics
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -313,14 +315,109 @@ def warm_batch(
     }
 
 
+def benchmark_window(client, model, rows, width, args, passes, report, remaining, rate):
+    """Time back-to-back batches including client work. Keep receipts even on failure."""
+    from faraday_compute.evaluator import completed_answer, score_answer
+
+    cases = report["cases"]
+    latency = []
+    inputs = outputs = metered = 0
+    per_pass = []
+
+    def send(group):
+        receipts = packed_group(client, model, [r["input"] for r in group], args.max_tokens)
+        remaining["unsent"] -= width
+        return receipts
+
+    if passes is not None:
+        warm = send(rows[:width])
+        report["warmup_receipts"] = [r["id"] for r in warm]
+        for reply in warm:
+            if "error" in reply:
+                return "Uncertain warmup. Check receipts before retrying."
+            try:
+                completed_answer(reply["response"])
+            except ValueError:
+                return "Warmup did not finish normally. Check receipts and output limit."
+
+    started = time.perf_counter()
+    for _ in range(passes or 1):
+        hits = 0
+        for offset in range(0, len(rows), width):
+            group = rows[offset : offset + width]
+            before = time.perf_counter()
+            replies = send(group)
+            latency.append((time.perf_counter() - before) * 1000)
+            for row, reply in zip(group, replies, strict=True):
+                record = {"receipt": reply["id"]}
+                if passes is None:
+                    cases[row["id"]] = record
+                else:
+                    cases.setdefault(row["id"], {"attempts": []})["attempts"].append(record)
+                if "error" in reply:
+                    record["uncertain"] = True
+                    continue
+                response = reply["response"]
+                try:
+                    answer = completed_answer(response)
+                    record["passed"] = score_answer(answer, row["expected"], args.metric)
+                except ValueError:
+                    record["passed"] = False
+                hits += int(record["passed"])
+                usage = response.get("usage")
+                if isinstance(usage, dict):
+                    p, c = usage.get("prompt_tokens"), usage.get("completion_tokens")
+                    if (
+                        type(p) is int
+                        and type(c) is int
+                        and p > 0
+                        and c > 0
+                        and usage.get("total_tokens", p + c) == p + c
+                    ):
+                        inputs += p
+                        outputs += c
+                        metered += 1
+            if any("error" in r for r in replies):
+                return "Uncertain batch. Check receipts before retrying."
+        per_pass.append(hits)
+    seconds = time.perf_counter() - started
+    if seconds <= 0:
+        return "No measurable elapsed time."
+    correct = sum(per_pass)
+    count = len(rows) * len(per_pass)
+    estimate = float(rate) * seconds / 3600 if rate else None
+    report.update(
+        correct=correct,
+        seconds=seconds,
+        prompts_per_second=count / seconds,
+        active_compute_usd=estimate,
+        active_usd_per_correct=estimate / correct if estimate and correct else None,
+    )
+    if passes is not None:
+        for case in cases.values():
+            case["passed"] = all(a["passed"] for a in case["attempts"])
+        report.update(
+            sustained=seconds >= 60 and len(latency) >= 20,
+            batches=len(latency),
+            requests=count,
+            correct_per_pass=per_pass,
+            correct_per_second=correct / seconds,
+            batch_p50_ms=statistics.median(latency),
+            batch_p95_ms=sorted(latency)[math.ceil(0.95 * len(latency)) - 1],
+            prompt_tokens=inputs if metered == count else None,
+            completion_tokens=outputs if metered == count else None,
+            output_tokens_per_second=outputs / seconds if metered == count else None,
+            active_usd_per_1000_requests=1000 * estimate / count if estimate else None,
+            active_usd_per_1000_correct=1000 * estimate / correct if estimate and correct else None,
+            active_usd_per_million_tokens=(
+                1e6 * estimate / (inputs + outputs) if estimate and metered == count else None
+            ),
+        )
+
+
 def benchmark(client, args):
     """Compare two explicit widths against the same answers on one existing GPU."""
-    from faraday_compute.evaluator import (
-        MAX_DATASET_BYTES,
-        completed_answer,
-        load_cases,
-        score_answer,
-    )
+    from faraday_compute.evaluator import MAX_DATASET_BYTES, load_cases
 
     a, b = args.baseline, args.candidate
     if not 2 <= a < b <= 8 or not 1 <= args.max_tokens <= 4096:
@@ -345,6 +442,12 @@ def benchmark(client, args):
         metric=args.metric,
         max_tokens=args.max_tokens,
     )
+    passes = getattr(args, "sustained_passes", None)
+    if passes is not None and (type(passes) is not int or not 1 <= passes <= 9999):
+        raise SessionError("Choose a positive number of complete passes per width.")
+    needed = 2 * count * (passes or 1) + (a + b if passes else 0)
+    if needed > 9999:
+        raise SessionError("Use at most 9999 requests including warmups. No prompts sent.")
     case_ids = {row["id"] for row in rows}
     reference = set()
     if args.reference:
@@ -361,8 +464,8 @@ def benchmark(client, args):
     sid = session["session_id"]
     model = "managed-" + UUID(sid).hex
     hold = money(session["request_hold_usd"])
-    if 2 * count * hold > money(args.max_hold_usd):
-        raise SessionError("Both passes exceed the request hold cap. No prompts sent.")
+    if needed * hold > money(args.max_hold_usd):
+        raise SessionError("Both widths together exceed the request hold cap. No prompts sent.")
 
     def fits(current, needed):
         return (
@@ -373,7 +476,7 @@ def benchmark(client, args):
             and min(current["requests_remaining"], current["budget_requests_remaining"]) >= needed
         )
 
-    if not fits(session, 2 * count):
+    if not fits(session, needed):
         raise SessionError("The ready session cannot fit this comparison. No prompts sent.")
     rate = money(session["hourly_usd"]) if session.get("hourly_usd") else None
     result = dict(
@@ -381,50 +484,52 @@ def benchmark(client, args):
         session=sid,
         instance=session.get("instance"),
         complete=False,
-        request_hold_limit_usd=str(2 * count * hold),
-        unsent=2 * count,
+        request_hold_limit_usd=str(needed * hold),
+        unsent=needed,
     )
+    if passes:
+        result.update(
+            sustained_passes=passes, sustained=False, hourly_usd=str(rate) if rate else None
+        )
     passed = {}
     for name, width in (("baseline", a), ("candidate", b)):
         if name == "candidate":
             try:
                 current = ready_session(client, args.run, 0, pinned=sid)
-                if not fits(current, count):
+                if not fits(current, result["unsent"]) or (
+                    passes
+                    and any(current.get(k) != session.get(k) for k in ("hourly_usd", "instance"))
+                ):
                     raise SessionError("Session limits changed")
             except (httpx.HTTPError, ValueError, TypeError, KeyError):
                 return {**result, "error": "Session or limits changed. Candidate not sent."}
         cases = {}
         result[name] = dict(width=width, cases=cases)
-        started = time.perf_counter()
-        for offset in range(0, count, width):
-            group = rows[offset : offset + width]
-            replies = packed_group(client, model, [r["input"] for r in group], args.max_tokens)
-            result["unsent"] -= width
-            for row, reply in zip(group, replies, strict=True):
-                case = cases[row["id"]] = {"receipt": reply["id"]}
-                if "error" in reply:
-                    case["uncertain"] = True
-                    continue
-                try:
-                    answer = completed_answer(reply["response"])
-                    case["passed"] = score_answer(answer, row["expected"], args.metric)
-                except ValueError:
-                    case["passed"] = False
-            if any("error" in r for r in replies):
-                return {**result, "error": "Uncertain batch. Check receipts before retrying."}
-        seconds = time.perf_counter() - started
-        passed[name] = {k for k, v in cases.items() if v["passed"]}
-        correct = len(passed[name])
-        estimate = float(rate) * seconds / 3600 if rate else None
-        result[name].update(
-            correct=correct,
-            seconds=seconds,
-            prompts_per_second=count / seconds,
-            active_compute_usd=estimate,
-            active_usd_per_correct=estimate / correct if estimate and correct else None,
+        error = benchmark_window(
+            client, model, rows, width, args, passes, result[name], result, rate
         )
+        if error:
+            return {**result, "error": error}
+        passed[name] = {k for k, v in cases.items() if v["passed"]}
+    if passes:
+        result["sustained"] = result["baseline"]["sustained"] and result["candidate"]["sustained"]
+        # A case that sometimes succeeds at the baseline must not regress on any repeat.
+        passed["baseline"] = {
+            k
+            for k, v in result["baseline"]["cases"].items()
+            if any(a["passed"] for a in v["attempts"])
+        }
     regressions = sorted(passed["baseline"] - passed["candidate"])
     lost = sorted(reference - passed["candidate"])
+    if passes:
+        base = result["baseline"]["correct_per_second"]
+        candidate = result["candidate"]["correct_per_second"]
+        # The same device rate cancels. Negative savings mean the candidate cost more.
+        result["compute_time_saved_fraction_per_correct"] = (
+            1 - base / candidate
+            if result["sustained"] and base and candidate and not regressions and not lost
+            else None
+        )
     return {
         **result,
         "complete": True,
@@ -693,6 +798,11 @@ def main():
     bench.add_argument("--candidate", type=int, default=8)
     bench.add_argument("--max-tokens", type=int, default=96)
     bench.add_argument("--metric", choices=["exact_match", "json_match"], default="json_match")
+    bench.add_argument(
+        "--sustained-passes",
+        type=int,
+        help="Time N passes after warmup. Require 60 s and 20 batches at each width.",
+    )
     bench.add_argument("--reference", type=Path, help="Also check against a previous candidate")
     preview = actions.add_parser("preview", help="Check a dataset and save a new plan for review")
     preview.add_argument("plan", type=Path)
@@ -742,7 +852,9 @@ def main():
             result = execute(client, args)
             print(json.dumps(result, indent=2))
             if args.action == "benchmark" and (
-                not result.get("no_new_errors") or not result["candidate"]["correct"]
+                not result.get("no_new_errors")
+                or not result["candidate"]["correct"]
+                or result.get("sustained") is False
             ):
                 raise SystemExit(1)
             if args.action == "batch" and any("error" in x for x in result["items"]):

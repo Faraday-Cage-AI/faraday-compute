@@ -576,6 +576,42 @@ zero correct candidate replies. Existing errors can remain even when the
 comparison passes. Review accuracy and repeat with representative data
 before changing a deployment.
 
+##### Measure sustained inference without startup
+
+Use `--sustained-passes N` for an already queued workload. The command sends
+one warmup batch at each width, then times N passes through the same file at
+that width, one batch at a time. Both windows use the same ready session.
+No GPU starts, automatic extensions, model switches or retries occur.
+
+For 96 cases, ten passes per width and widths 4 and 8, the request count is
+`2 × 96 × 10 + 4 + 8 = 1,932`. At $0.01 held per request this requires $19.32
+in available request holds. Check the session lifetime and remaining slots
+first. The hold cap includes warmups and is separate from the GPU hourly rate.
+
+```sh
+uv run examples/managed_lora.py benchmark "$TRAINING_RUN_ID" cases.jsonl \
+  --baseline 4 --candidate 8 --sustained-passes 10 \
+  --max-hold-usd 19.32 > sustained.json
+```
+
+- Read `sustained` first. Both timed windows must reach 60 seconds and
+  20 batches. A shorter run still prints its observations and exits nonzero.
+  The command never sends extra requests to satisfy those thresholds.
+- Check `correct_per_pass` and `regressions`. A case the baseline gets right
+  even once must pass every candidate attempt. Repeated inputs test stability
+  and throughput. They do not increase the number of distinct evaluation cases.
+- Compare `active_usd_per_1000_correct` and `batch_p95_ms` together.
+  Active compute equals the session hourly rate times elapsed seconds divided
+  by 3,600. The timer includes API calls, gaps and scoring. It excludes
+  provisioning, warmups, the session checks and shutdown. Batch latency
+  starts at dispatch, excluding any time spent waiting to fill the queue.
+  These are compute estimates. The full bill can include other charges.
+- `compute_time_saved_fraction_per_correct` compares time per correct reply
+  at the same rate. Positive values mean the candidate used less time.
+  This field stays empty for short runs, any regression, or zero correct
+  replies at either width. Token rates use reported counts only. The cost
+  per million tokens combines input and output at this workload's actual mix.
+
 For direct API use, send a workspace-authenticated
 `POST /v1/inference/batches` with fresh UUIDs in the body. Application
 credentials retain their existing single-request scope.
