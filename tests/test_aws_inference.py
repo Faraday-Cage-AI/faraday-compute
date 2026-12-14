@@ -85,6 +85,7 @@ def aws(monkeypatch, settings):
         probes=[],
         configs=[],
         loaders=[],
+        transports=[],
         errors={},
         credentials=Credentials("ASIAFIRST", "secret-canary", "token-canary"),
         identity={"Account": ACCOUNT, "Arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/inference/test"},
@@ -127,6 +128,11 @@ def aws(monkeypatch, settings):
     class Client:
         def __init__(self, service):
             self.service = service
+            self.meta = SimpleNamespace(
+                events=SimpleNamespace(
+                    register=lambda name, fn: state.transports.append((name, fn))
+                )
+            )
 
         def close(self):
             pass
@@ -167,6 +173,8 @@ def aws(monkeypatch, settings):
             state.configs.append((name, value))
 
         def get_config_variable(self, name):
+            if name == "ca_bundle":
+                return getattr(state, "ca_bundle", None)
             assert name == "data_path"
             return getattr(state, "data_path", None)
 

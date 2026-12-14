@@ -10,6 +10,7 @@ import re
 import socket
 import ssl
 import threading
+import time
 import urllib.error
 import urllib.request
 from contextlib import closing, contextmanager
@@ -22,6 +23,7 @@ from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
+from botocore.httpsession import URLLib3Session
 from botocore.loaders import create_loader
 
 from .evaluator import MAX_RESPONSE_BYTES, NoRedirect
@@ -90,13 +92,51 @@ def policy_digest(policy):
     ).hexdigest()
 
 
+_READS = {
+    "sts": ("GetCallerIdentity",),
+    "sagemaker": ("DescribeEndpoint", "DescribeEndpointConfig", "DescribeModel"),
+}
+
+
+class _ControlSlot:
+    """One exclusive slot. Only regional control-plane sockets survive a request."""
+
+    def __init__(self):
+        self.key = None
+        self.transport = None
+        self.expires = 0
+
+    def prepare(self, aws, timeout):
+        key = (os.getpid(), aws.account_id, aws.region, timeout)
+        now = time.monotonic()
+        if self.key != key or now >= self.expires:
+            if self.transport is not None:
+                self.transport.close()
+            self.transport = URLLib3Session(
+                verify=True, timeout=(timeout, timeout), proxies={}, max_pool_connections=3
+            )
+            self.key, self.expires = key, now + 60
+
+    def send(self, request, event_name, **kwargs):
+        # Botocore prepares and signs a new request before this hook. Never
+        # handle model traffic, private route probes or redirects here.
+        region = self.key[2]
+        _, service, operation = event_name.split(".")
+        if operation not in _READS.get(service, ()):
+            raise AwsFailure("network")
+        host = "sts" if service == "sts" else "api.sagemaker"
+        if request.url != f"https://{host}.{region}.amazonaws.com/":
+            raise AwsFailure("network")
+        return self.transport.send(request)
+
+
 @lru_cache(maxsize=1)
 def _loader_slots(pid):
     # The API thread pool is larger than the GPU concurrency limit. Give each
     # active signer exclusive use of a slot, independent of which thread woke up.
     slots = queue.LifoQueue(maxsize=4)
     for _ in range(slots.maxsize):
-        slots.put_nowait(object())
+        slots.put_nowait(_ControlSlot())
     return slots
 
 
@@ -121,7 +161,7 @@ def _loader_slot(aws):
 
 @lru_cache(maxsize=4)
 def _sdk_models(pid, slot):
-    # Reuse only local service definitions. Never reuse clients, credential
+    # Cache local service definitions here. Never reuse clients, credential
     # snapshots, STS results, private route checks or deployment decisions.
     return create_loader()
 
@@ -136,11 +176,12 @@ class AwsConnection:
         # Construction is lazy: registration, list and previews never resolve credentials.
         self.session = None
         self.credentials = None
+        self._transport_slot = None
 
     def client(self, service):
         # Fixed regional HTTPS endpoints ignore SDK endpoint overrides and environment proxies.
         host = "api.sagemaker" if service == "sagemaker" else service
-        return self.session.create_client(
+        client = self.session.create_client(
             service,
             region_name=self.aws.region,
             endpoint_url=f"https://{host}.{self.aws.region}.amazonaws.com",
@@ -157,7 +198,19 @@ class AwsConnection:
             ),
         )
 
+        if self._transport_slot is not None:
+            for operation in _READS.get(service, ()):
+                client.meta.events.register(
+                    f"before-send.{service}.{operation}", self._transport_slot.send
+                )
+        return client
+
+    @property
+    def parallel_reads(self):
+        return self._transport_slot is not None
+
     def identity(self):
+        self._transport_slot = None
         try:
             self.session = botocore.session.Session(profile=self.aws.profile)
             if (
@@ -169,6 +222,9 @@ class AwsConnection:
                 self.session.register_component(
                     "data_loader", _sdk_models(os.getpid(), self._loader_slot)
                 )
+                if not self.session.get_config_variable("ca_bundle"):
+                    self._loader_slot.prepare(self.aws, self.timeout)
+                    self._transport_slot = self._loader_slot
             self.session.set_config_variable("region", self.aws.region)
             self.session.set_config_variable("sts_regional_endpoints", "regional")
             credentials = self.session.get_credentials()

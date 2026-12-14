@@ -372,3 +372,96 @@ def test_invalid_destination_overrides_are_rejected(field):
     data[field] = values[field]
     with pytest.raises(ValidationError):
         InferenceEndpoint.model_validate(data)
+
+
+def test_fresh_signatures_and_parallel_reads_over_the_same_control_sockets(monkeypatch):
+    import threading
+
+    from botocore.awsrequest import AWSResponse
+    from botocore.httpsession import URLLib3Session
+
+    from faraday_compute.aws_inference import AwsConnection, AwsFailure, _loader_slot
+
+    target = endpoint()
+    gate = threading.Barrier(3, timeout=5)
+    sent = []
+
+    def send(pool, request):
+        signed = request.headers["Authorization"]
+        sent.append((pool, signed))
+        if request.url == "https://sts.us-east-1.amazonaws.com/":
+            raw = f"""<GetCallerIdentityResponse><GetCallerIdentityResult>
+            <Account>{ACCOUNT}</Account><Arn>arn:aws:sts::{ACCOUNT}:assumed-role/test/worker</Arn>
+            </GetCallerIdentityResult></GetCallerIdentityResponse>""".encode()
+        else:
+            assert request.url == "https://api.sagemaker.us-east-1.amazonaws.com/"
+            gate.wait()
+            raw = b"{}"
+        response = AWSResponse(request.url, 200, {}, None)
+        response._content = raw
+        return response
+
+    monkeypatch.setattr(URLLib3Session, "send", send)
+    for name in ("AWS_DATA_PATH", "AWS_CA_BUNDLE", "AWS_PROFILE", "AWS_DEFAULT_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"):
+        monkeypatch.setenv(name, "/dev/null")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fixture")
+    for key in ("FIRST", "SECOND"):
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", key)
+        with _loader_slot(target.aws) as slot:
+            connection = AwsConnection(target, loader_slot=slot)
+            connection.identity()
+            # Even a warm connection must reject an incomplete description.
+            with pytest.raises(AwsFailure, match="deployment"):
+                connection.model_access()
+            assert all(
+                pool is slot.transport and key.encode() + b"/" in signed
+                for pool, signed in sent[-4:]
+            )
+    assert len(sent) == 8 and sent[0][0] is sent[-1][0]
+
+
+def test_warm_control_pool_is_bounded_and_never_handles_prompts_or_other_hosts(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from faraday_compute import aws_inference as iam
+
+    constructor = Mock(side_effect=lambda **kw: Mock())
+    monkeypatch.setattr(iam, "URLLib3Session", constructor)
+    slot = iam._ControlSlot()
+    target_aws = endpoint().aws
+    slot.prepare(target_aws, 6)
+    first = slot.transport
+    slot.prepare(target_aws, 6)
+    assert slot.transport is first
+    for event, url in [
+        ("before-send.sts.GetCallerIdentity", "https://sts.us-east-1.amazonaws.com.example/"),
+        ("before-send.sagemaker.DescribeModel", "https://api.sagemaker.eu-west-2.amazonaws.com/"),
+        ("before-send.sagemaker.InvokeEndpoint", "https://api.sagemaker.us-east-1.amazonaws.com/"),
+    ]:
+        with pytest.raises(iam.AwsFailure):
+            slot.send(SimpleNamespace(url=url), event)
+    first.send.assert_not_called()
+    slot.prepare(target_aws.model_copy(update={"account_id": "999999999998"}), 6)
+    first.close.assert_called_once()
+    second = slot.transport
+    slot.expires = 0
+    slot.prepare(target_aws.model_copy(update={"account_id": "999999999998"}), 6)
+    second.close.assert_called_once()
+    assert constructor.call_count == 3
+    assert constructor.call_args.kwargs["verify"] is True
+    assert constructor.call_args.kwargs["proxies"] == {}
+
+
+def test_custom_ca_keeps_original_sdk_transport(hosted, settings):
+    hosted.ca_bundle = "/custom/ca.pem"
+    config = reviewed(hosted)
+    service = InferenceService(settings)
+    try:
+        service.register(config)
+        service.complete(chat())
+        assert len(hosted.http) == 1 and not hosted.transports
+    finally:
+        service.close()
