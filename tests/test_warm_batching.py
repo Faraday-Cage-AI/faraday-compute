@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 from test_managed_sagemaker import aws_managed as aws_managed
 from test_managed_sagemaker import packed_model as packed_model
 
@@ -79,6 +80,62 @@ def test_concurrent_chat_has_one_dispatch_and_independent_receipts(packed_model)
         assert service.request(str(item.id))["batch_size"] == 4
     assert len(service.requests()) == 4
     assert service.credentials.get(app)["used"] == 4
+
+
+@pytest.mark.parametrize("scenario", ["together", "staggered", "drain"])
+def test_busy_session_keeps_second_pair_together_without_holds(packed_model, monkeypatch, scenario):
+    service, batch, calls = packed_model
+    app = application(service, batch.model)
+    queue = InferenceQueue(threading.Event())
+    queue.probe_seconds = 10
+    entered, release = threading.Event(), threading.Event()
+    stub = AwsCompleter.evaluate_batch
+
+    def blocked(self, endpoint, bodies):
+        entered.set()
+        assert release.wait(5)
+        return stub(self, endpoint, bodies)
+
+    monkeypatch.setattr(AwsCompleter, "evaluate_batch", blocked)
+    monkeypatch.setattr(
+        AwsCompleter, "__call__", lambda *a, **kw: pytest.fail("split into singles")
+    )
+
+    async def execute():
+        first = asyncio.gather(*(offer(queue, service, batch, i, app) for i in batch.items[:2]))
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            async with asyncio.timeout(1):
+                third = asyncio.create_task(offer(queue, service, batch, batch.items[2], app))
+                if scenario == "staggered":
+                    while not queue.waiting:
+                        await asyncio.sleep(0.001)
+                second = asyncio.gather(
+                    third, offer(queue, service, batch, batch.items[3], app), return_exceptions=True
+                )
+                while len(queue.waiting) < 2:
+                    await asyncio.sleep(0.001)
+            assert len(service.requests()) == service.credentials.get(app)["used"] == 2
+            if scenario == "drain":
+                queue.draining.set()
+        finally:
+            release.set()
+        return await first, await second
+
+    first, second = asyncio.run(execute())
+    assert not queue.waiting and not queue.batches.collecting and not queue.next_probe
+    if scenario == "drain":
+        assert all(isinstance(e, HTTPException) and e.status_code == 503 for e in second)
+        assert (
+            len(calls) == 1 and len(service.requests()) == service.credentials.get(app)["used"] == 2
+        )
+    else:
+        assert [len(items) for items in calls] == [2, 2]
+        assert len(service.requests()) == service.credentials.get(app)["used"] == 4
+        for reply, item in zip(first + second, batch.items, strict=True):
+            assert reply["id"] == str(item.id)
+            assert reply["choices"][0]["message"]["content"] == item.prompt
+            assert service.request(reply["id"])["batch_size"] == 2
 
 
 def test_no_replay_after_worker_error(packed_model, monkeypatch):

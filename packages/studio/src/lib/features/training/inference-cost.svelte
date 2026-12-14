@@ -13,6 +13,21 @@
 
 <section aria-label="Inference cost" class="flex flex-col gap-2">
     <h3 class="text-sm font-medium">Inference cost</h3>
+    {#if cost.delivery}
+        {@const delivery = cost.delivery}
+        <div class="text-sm tabular-nums">
+            {#if delivery.estimated_usd_per_1000_completed != null}
+                <strong class="font-medium">
+                    {managedMoney(delivery.estimated_usd_per_1000_completed)}
+                    per 1,000 completed requests
+                </strong>
+            {/if}
+            <p class="text-xs text-muted-foreground">
+                {delivery.completed.toLocaleString()} of {delivery.requests.toLocaleString()}
+                requests completed. Completion measures delivery only.
+            </p>
+        </div>
+    {/if}
     {#if cost.evaluation || cost.session}
         <Table.Root aria-label="Estimated inference cost">
             <Table.Header>
@@ -47,10 +62,12 @@
         {#if cost.startup_estimated_usd}
             Startup cost about {managedMoney(cost.startup_estimated_usd)}.
         {/if}
+        {#if cost.delivery || cost.session}
+            Full session estimates include startup, evaluation, failed calls and
+            idle time. Training is separate.
+        {/if}
         {#if cost.session || cost.evaluation}
-            The full session includes startup, evaluation, requests and idle
-            time. Rates divide GPU cost by combined input and output tokens.
-            Training is separate.
+            Token rates combine input and output.
         {/if}
     </p>
 </section>
