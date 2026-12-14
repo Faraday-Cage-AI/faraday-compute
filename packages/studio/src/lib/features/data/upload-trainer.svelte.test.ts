@@ -207,8 +207,10 @@ it("re-quotes each GPU stop choice and submits exactly the reviewed limit", asyn
     const choice = page.getByLabelText("After evaluation");
     await choice.selectOptions("4");
     await expect.element(page.getByText(/for 4 requests/)).toBeVisible();
+    await expect.element(choice).toHaveValue("4");
     await choice.selectOptions("0");
     await expect.element(page.getByText(/No inference hold/)).toBeVisible();
+    await expect.element(choice).toHaveValue("0");
     await button("Start training on AWS").click();
     const posts = writesOf(h.calls);
     expect(posts.at(-1)?.path).toBe("/v1/managed-runs");

@@ -14,7 +14,7 @@
     After evaluation
     <select
         class="mt-1 block h-9 w-full rounded-md border bg-background px-2"
-        value={requests ?? "default"}
+        value={String(requests ?? "default")}
         {disabled}
         onchange={(event) => {
             const value = event.currentTarget.value;
