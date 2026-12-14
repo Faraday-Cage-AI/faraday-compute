@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { goto } from "$app/navigation";
+import { endpoint } from "#lib/features/inference/playground/testing/fixtures.ts";
 import {
     sagemakerCatalog,
     writesOf,
@@ -147,6 +148,53 @@ describe("trained model serving", () => {
 });
 
 describe("tryOwnedModel", () => {
+    it.each(["inference", "overview"] as const)(
+        "checks only the selected AWS model when the destination is %s",
+        async (page) => {
+            const h = connectHarness(createHarness());
+            const { studio } = h;
+            const m = trainedModel();
+            const name = "managed-orders";
+            const target = endpoint(name, {
+                aws: {
+                    service: "sagemaker",
+                    account_id: "123456789012",
+                    region: "us-east-1",
+                },
+            });
+            const check = "/v1/inference/endpoints/" + name + "/readiness";
+            studio.inference.readiness[name] = { ready_for_smoke_test: true };
+            h.route = (path) => {
+                if (path.startsWith("/v1/trained-models/"))
+                    return response(200, {
+                        ...m,
+                        serving: { ...m.serving, available: true, model: name },
+                    });
+                if (path === "/v1/inference/endpoints")
+                    return response(200, [endpoint("other"), target]);
+                if (path === check)
+                    return response(200, {
+                        state: "reachable",
+                        ready_for_smoke_test: true,
+                    });
+                return h.normal(path);
+            };
+            vi.mocked(goto).mockImplementationOnce(async () => {
+                studio.page = page;
+            });
+            await tryOwnedModel(studio, m.id);
+            expect(studio.inference.model).toBe(name);
+            expect(writesOf(h.calls).map((r) => r.path)).toEqual(
+                page === "inference" ? [check] : [],
+            );
+            expect(studio.inference.readiness[name]).toEqual(
+                page === "inference"
+                    ? { state: "reachable", ready_for_smoke_test: true }
+                    : undefined,
+            );
+        },
+    );
+
     it("test_try_model_from_training_rechecks_current_serving_eligibility", async () => {
         const h = connectHarness(createHarness());
         const { studio } = h;

@@ -1,5 +1,7 @@
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
+import { checkAwsReadiness } from "#lib/features/inference/playground/playground.ts";
+import { selectedInferenceEndpoint } from "#lib/features/inference/selection.ts";
 import {
     refreshInference,
     resetInferenceConversation,
@@ -55,7 +57,27 @@ export async function tryOwnedModel(studio: Studio, id: string): Promise<void> {
         );
     await refreshInference(studio);
     if (!current()) return;
-    studio.inference.stream = false;
-    resetInferenceConversation(studio, String(model.serving.model ?? ""));
+    const chat = studio.inference;
+    const name = String(model.serving.model ?? "");
+    if (chat.pending)
+        throw new Error("Finish the current inference request first.");
+    chat.stream = false;
+    resetInferenceConversation(studio, name);
+    const endpoint = selectedInferenceEndpoint(studio, name);
+    // A new lease can replace the worker behind the same model name.
+    if (endpoint?.config.aws) delete chat.readiness[endpoint.config.name];
     await goto(resolve("/(app)/inference"));
+    const active = () =>
+        epoch === studio.epoch &&
+        studio.connected &&
+        studio.page === "inference" &&
+        studio.inference === chat &&
+        chat.view === "playground" &&
+        chat.model === name;
+    if (!active() || !name || !endpoint?.config.aws) return;
+    try {
+        await checkAwsReadiness(studio);
+    } catch (error) {
+        if (active()) throw error;
+    }
 }

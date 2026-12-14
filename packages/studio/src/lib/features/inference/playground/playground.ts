@@ -147,6 +147,8 @@ export function inferenceBlocked(
             (endpoint.config.limits?.max_concurrency ?? Infinity)
     )
         return "A request is still in flight. Refresh to check its status.";
+    if (endpoint.config.aws && chat.checkingAws === endpoint.config.name)
+        return "Checking the AWS connection…";
     if (
         endpoint.config.aws &&
         !readinessOf(chat, endpoint.config.name)?.ready_for_smoke_test
