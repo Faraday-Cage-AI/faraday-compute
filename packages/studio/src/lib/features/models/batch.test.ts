@@ -4,6 +4,8 @@ import {
     batchPrompts,
     batchReplies,
     batchSubmitLabel,
+    batchSizes,
+    pasteLimit,
     batchView,
 } from "./batch.ts";
 import { modelBatchSize, modelSessionAction } from "./session.ts";
@@ -98,4 +100,40 @@ it("test_batch_form_limits_and_receipts_are_bound_to_one_session", () => {
     m.access.allowed = false;
     expect(modelSessionAction(m, null).kind).not.toBe("try");
     expect(modelBatchSize(m)).toBe(0);
+});
+
+it("packs a paste in the fewest calls and never leaves a singleton", () => {
+    expect(batchSizes(10, 4)).toEqual([4, 4, 2]);
+    expect(batchSizes(9, 4)).toEqual([4, 3, 2]);
+    expect(batchSizes(3, 2)).toEqual([]);
+    expect(batchSizes(129, 4)).toEqual([]);
+    for (let width = 3; width <= 8; width++) {
+        for (let count = 2; count <= 128; count++) {
+            const sizes = batchSizes(count, width);
+            expect(sizes).toHaveLength(Math.ceil(count / width));
+            expect(sizes.every((n) => n >= 2 && n <= width)).toBe(true);
+            expect(sizes.reduce((sum, v) => sum + v, 0)).toBe(count);
+        }
+    }
+});
+
+it("caps a paste by both allowances and shows the full hold before sending", () => {
+    expect(pasteLimit(4, 36, 10)).toBe(10);
+    expect(pasteLimit(4, 5, 16)).toBe(5);
+    expect(pasteLimit(4, 999, 999)).toBe(128);
+    expect(pasteLimit(4, 10, 0)).toBe(0);
+    expect(pasteLimit(4, 10, undefined)).toBe(4);
+    expect(pasteLimit(0, 32, 32)).toBe(0);
+    expect(pasteLimit(2, 32, 32)).toBe(2);
+    expect(batchSubmitLabel(10, 10, "0.01", false, 4)).toBe(
+        "Run 10 prompts · 3 batches · $0.1 hold",
+    );
+    expect(batchSubmitLabel(11, 10, "0.01", false, 4)).toBe("Run batch");
+    const partial = {
+        kind: "receipts" as const,
+        ids: ["second"],
+        unsent: 2,
+        replies: [{ id: "first", label: "Reply 1", text: "ok" }],
+    };
+    expect(batchView(batchDetailParams(partial))).toEqual(partial);
 });

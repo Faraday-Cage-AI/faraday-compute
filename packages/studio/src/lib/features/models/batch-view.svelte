@@ -1,6 +1,6 @@
 <!--
     @component
-    The replies of one model batch with their receipt ids, or, when the replies could not
+    The replies from a single paste with their receipt ids, or, when the replies could not
     be confirmed, the receipt ids to check in Inference. Text shows as typed, never as markup.
 -->
 <script lang="ts">
@@ -12,8 +12,27 @@
     const view = $derived(batchView(detail.params));
 </script>
 
-{#if view.kind === "results"}
-    <div class="flex flex-col gap-4">
+{#if view.kind === "receipts"}
+    <div class="flex flex-col gap-3 text-sm">
+        <p>
+            Results could not be confirmed. Check Inference before submitting
+            again.
+        </p>
+        {#if view.replies?.length || view.unsent}
+            <p>
+                {view.replies?.length ?? 0} confirmed · {view.ids.length} to check
+                · {view.unsent ?? 0} unsent
+            </p>
+        {/if}
+        <ul class="flex flex-col gap-1 font-mono text-xs">
+            {#each view.ids as id (id)}
+                <li>{id}</li>
+            {/each}
+        </ul>
+    </div>
+{/if}
+{#if view.replies?.length}
+    <div class="mt-3 flex flex-col gap-4">
         {#each view.replies as reply (reply.id)}
             <section class="flex flex-col gap-1.5">
                 <h3 class="text-sm font-semibold">{reply.label}</h3>
@@ -24,17 +43,5 @@
                 </small>
             </section>
         {/each}
-    </div>
-{:else}
-    <div class="flex flex-col gap-3 text-sm">
-        <p>
-            Results could not be confirmed. Check Inference before submitting
-            again.
-        </p>
-        <ul class="flex flex-col gap-1 font-mono text-xs">
-            {#each view.ids as id (id)}
-                <li>{id}</li>
-            {/each}
-        </ul>
     </div>
 {/if}

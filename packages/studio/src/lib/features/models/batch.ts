@@ -15,7 +15,12 @@ export interface BatchReply {
 /** What the `model-batch` detail view shows: confirmed replies, or ids to look up. */
 export type BatchView =
     | { kind: "results"; replies: BatchReply[] }
-    | { kind: "receipts"; ids: string[] };
+    | {
+          kind: "receipts";
+          ids: string[];
+          replies?: BatchReply[];
+          unsent?: number;
+      };
 /** Milliseconds a batch request may take before Studio stops waiting for its reply. */
 export const batchTimeoutMs = 130000;
 
@@ -24,7 +29,42 @@ export function batchPrompts(text: string): string[] {
     return text.split(/\r?\n/).filter((line) => line.trim());
 }
 
-/** Whether `count` prompts can be sent in one batch of at most `max`. */
+/** A paste can span calls only with an explicit budget and session allowance.
+ * Width two cannot cover arbitrary odd lists with the batch-only API.
+ */
+export function pasteLimit(
+    width: number,
+    requests?: number | null,
+    budget?: number | null,
+): number {
+    if (width < 2 || !Number.isSafeInteger(width)) return 0;
+    if (requests == null || budget == null) return width;
+    if (!Number.isSafeInteger(requests) || !Number.isSafeInteger(budget))
+        return 0;
+    return Math.max(0, Math.min(width === 2 ? 2 : 128, requests, budget));
+}
+
+/** Fill the GPU first. Borrow one prompt for a final pair instead of a lone call. */
+export function batchSizes(count: number, width: number): number[] {
+    if (
+        !Number.isSafeInteger(count) ||
+        count < 2 ||
+        count > 128 ||
+        !Number.isSafeInteger(width) ||
+        width < 2 ||
+        (width === 2 && count % 2)
+    )
+        return [];
+    const sizes: number[] = [];
+    while (count > 0) {
+        const n = count === width + 1 ? width - 1 : Math.min(width, count);
+        sizes.push(n);
+        count -= n;
+    }
+    return sizes;
+}
+
+/** Whether the complete paste fits the reviewed allowance. */
 export function canRunBatch(
     count: number,
     max: number,
@@ -47,10 +87,12 @@ export function batchSubmitLabel(
     max: number,
     hold: unknown,
     sent: boolean,
+    width = max,
 ): string {
-    return canRunBatch(count, max, sent)
-        ? `Run ${count} prompts · $${batchHold(count, hold)} hold`
-        : "Run batch";
+    const calls = batchSizes(count, width).length;
+    if (!calls || !canRunBatch(count, max, sent)) return "Run batch";
+    const groups = calls > 1 ? ` · ${calls} batches` : "";
+    return `Run ${count} prompts${groups} · $${batchHold(count, hold)} hold`;
 }
 
 interface BatchRow {
@@ -70,6 +112,7 @@ export function batchReplies(
     result: unknown,
     model: string,
     items: readonly { id: string }[],
+    offset = 0,
 ): BatchView & { kind: "results" } {
     const r = result as { model?: unknown; items?: unknown } | null;
     if (
@@ -93,7 +136,7 @@ export function batchReplies(
             choice?.finish_reason === "length" ? " · Output limit reached" : "";
         return {
             id: items[index].id,
-            label: `Reply ${index + 1}${ended}`,
+            label: `Reply ${offset + index + 1}${ended}`,
             text,
         };
     });
@@ -104,7 +147,14 @@ export function batchReplies(
 export function batchDetailParams(view: BatchView): Record<string, string> {
     return view.kind === "results"
         ? { kind: "results", replies: JSON.stringify(view.replies) }
-        : { kind: "receipts", ids: JSON.stringify(view.ids) };
+        : {
+              kind: "receipts",
+              ids: JSON.stringify(view.ids),
+              ...(view.replies?.length
+                  ? { replies: JSON.stringify(view.replies) }
+                  : {}),
+              ...(view.unsent ? { unsent: String(view.unsent) } : {}),
+          };
 }
 
 const isString = (value: unknown): value is string => typeof value === "string";
@@ -127,10 +177,24 @@ export function batchView(
                 )
             )
                 return { kind: "results", replies };
-        } else {
+        } else if (params?.kind === "receipts") {
             const ids: unknown = JSON.parse(params?.ids ?? "");
-            if (Array.isArray(ids) && ids.every(isString))
-                return { kind: "receipts", ids };
+            if (Array.isArray(ids) && ids.every(isString)) {
+                const prior =
+                    params.replies &&
+                    batchView({ kind: "results", replies: params.replies });
+                const unsent = Number(params.unsent);
+                return {
+                    kind: "receipts",
+                    ids,
+                    ...(prior && prior.kind === "results"
+                        ? { replies: prior.replies }
+                        : {}),
+                    ...(Number.isSafeInteger(unsent) && unsent > 0
+                        ? { unsent }
+                        : {}),
+                };
+            }
         }
     } catch {
         // Falls through to the empty receipts view below.

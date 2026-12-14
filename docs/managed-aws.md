@@ -459,8 +459,13 @@ keep their original archive format and digest.
 ### Run multiple prompts on one GPU
 
 On **Models**, choose **Run batch** on a ready model, enter one prompt per
-line and review the total request hold. The batch uses the current session.
-Each reply includes its own request ID.
+line and review the total request hold. Studio groups a paste into sequential
+calls on the same warm session when both the session and budget report enough
+remaining requests. Ten prompts at width four use three calls (4, 4, 2).
+Each prompt has its own hold and receipt. The form allows up to 128 prompts,
+or a single group when capacity details are missing or the width is two.
+If a call cannot be confirmed, Studio keeps earlier replies, shows the IDs
+to check in Inference and counts unsent prompts. It never retries the group.
 
 The CLI groups prompts automatically on an idle worker that advertises
 `serving.max_batch_size` of at least two. The default group size is four.
