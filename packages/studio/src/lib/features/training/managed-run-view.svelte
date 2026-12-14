@@ -39,6 +39,7 @@
         managedRunMessage,
         managedStages,
         managedTrainingSummary,
+        refreshManagedRuns,
         sessionTiming,
         startManagedRunPolling,
         stopManagedRun,
@@ -105,6 +106,14 @@
 
     const message = (reason: unknown) =>
         reason instanceof Error ? reason.message : String(reason);
+
+    async function continueWithReward() {
+        // Detail polling can see the artifact before the list has refreshed its catalog.
+        await refreshManagedRuns(studio);
+        if (!current() || studio.form || run?.phase !== "artifact_ready")
+            return;
+        openManagedRunForm(studio, { rewardRunId: id });
+    }
 
     function refreshMetrics(r: ManagedRun) {
         if (r.serving_from) return;
@@ -247,10 +256,7 @@
                 {#key run.id}<OrderCheck {run} />{/key}
             {/if}
             {#if run.phase === "artifact_ready" && run.request?.recipe.method === "reward"}
-                <ActionButton
-                    action={() =>
-                        openManagedRunForm(studio, { rewardRunId: id })}
-                >
+                <ActionButton action={continueWithReward}>
                     Continue RLHF with GRPO
                 </ActionButton>
             {/if}
