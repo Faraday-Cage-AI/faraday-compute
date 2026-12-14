@@ -74,12 +74,34 @@ class InferenceBatcher:
                 if not self.running and self.queue[0] is row:
                     if now >= row.close_at or len(self.queue) == self.width:
                         group = [r for r in self.queue if r.limit == row.limit and r.deadline > now]
+                        group = self._group(group)
                         self.queue = [r for r in self.queue if r not in group]
                         self.running = True
                         return group
                     wait = min(wait, row.close_at - now)
                 self.ready.wait(wait)
         return []
+
+    @staticmethod
+    def _group(group):
+        """Split skewed prompts only when padding dominates a second decode."""
+        if len(group) < 2:
+            return group
+        # A single long row can force every request to process its full width.
+        # For a cut after n short prompts, savings are n * (longest - cutoff).
+        lengths = [r.inputs["input_ids"].shape[-1] for r in group]
+        width = max(lengths)
+        saved, cutoff = max((n * (width - size), size) for n, size in enumerate(sorted(lengths), 1))
+        # Keep small batches, similar lengths and long completions together.
+        # These are conservative heuristics in token positions, not GPU timings.
+        if saved < max(1024, 16 * group[0].limit) or saved * 4 < len(group) * width:
+            return group
+        # Serve the oldest eligible caller first. Others stay in the original
+        # queue with their existing slots, deadlines and response ownership.
+        short_first = lengths[0] <= cutoff
+        return [
+            r for r, length in zip(group, lengths, strict=True) if (length <= cutoff) == short_first
+        ]
 
     def _run(self, runtime, group):
         responses = None
