@@ -122,6 +122,23 @@ contract as workflow RL. Register native tool support and the deployed template 
 
 ## Start with company data
 
+In Studio, open **Data → Upload and train**. Try the messy sample or choose a CSV, TSV, JSON
+array or JSONL export (UTF-8, up to 1 MiB and 1,000 records).
+
+1. Pick the question, a short approved answer and an ID that keeps related examples together.
+   Choose **Each question is independent** only when the rows are unrelated.
+2. Check the exclusions and remove any other rows that should stay private. Enter the reviewer
+   and approval reference. **Save dataset and review cost** stores just the reviewed fields,
+   hashed group IDs, row numbers and approval metadata. No GPU starts at this step.
+3. Review the test split, model and budget holds. **Start training on AWS** runs supervised
+   LoRA and scores held-out answers. Only passing models proceed to inference. Open the run
+   and choose **Try model** while the endpoint is ready.
+
+The importer checks for common secrets, contact details, duplicates, missing fields and
+conflicting labels. Review remains necessary. It cannot invent approved answers or reliably
+detect all private data. This flow does not send examples to external model providers.
+The built-in sample is synthetic. Uploaded files require a company-enabled AWS workspace.
+
 ```bash
 uv run faraday data demo .faraday/first-data-demo
 ```

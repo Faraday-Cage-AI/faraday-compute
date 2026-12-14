@@ -39,6 +39,7 @@ from .model_inventory import model_inventory_router
 from .models import Approval, EvaluationSpec, ModelSpec, TrainingSpec
 from .provider_config import provider_catalog
 from .providers import ProviderComparison
+from .reviewed_uploads import ReviewedUpload
 from .service import Service
 from .source_api import UploadSource, data_router
 from .store import Conflict
@@ -346,6 +347,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
             TraceOutcome,
             EnvironmentImport,
             UploadSource,
+            ReviewedUpload,
             WorkflowCostSubmission,
             WorkflowEvaluationSubmission,
         ],

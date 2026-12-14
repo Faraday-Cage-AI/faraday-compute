@@ -1,0 +1,302 @@
+import Papa from "papaparse";
+
+export const independent = "__faraday_independent_questions__";
+export const roles = ["prompt", "answer", "group"] as const;
+export type Mapping = Record<(typeof roles)[number], string>;
+export type Example = {
+    row: number;
+    prompt: string;
+    answer: string;
+    group: string;
+};
+type InputRow = { row: number; data: Record<string, unknown> | null };
+export interface ParsedUpload {
+    columns: string[];
+    inputs: InputRow[];
+}
+
+const aliases = {
+    prompt: [
+        "question",
+        "prompt",
+        "input",
+        "request",
+        "instruction",
+        "user message",
+        "ticket",
+        "description",
+        "query",
+        "subject",
+    ],
+    answer: [
+        "approved answer",
+        "reviewed answer",
+        "correct answer",
+        "corrected answer",
+        "expected",
+        "answer",
+        "resolution",
+        "completion",
+        "target",
+        "label",
+        "response",
+        "output",
+        "decision",
+        "status",
+    ],
+    group: [
+        "group",
+        "group id",
+        "order id",
+        "order number",
+        "ticket id",
+        "entity id",
+        "account id",
+        "customer id",
+        "case id",
+        "reference",
+        "id",
+    ],
+};
+const normalized = (s: string) => s.toLowerCase().replace(/[\s._#-]/g, "");
+export function suggest(columns: string[]): Mapping {
+    function pick(role: keyof Mapping) {
+        for (const alias of aliases[role]) {
+            const col = columns.find(
+                (c) => normalized(c) === normalized(alias),
+            );
+            if (col) return col;
+        }
+        return "";
+    }
+    return {
+        prompt: pick("prompt"),
+        answer: pick("answer"),
+        group: pick("group"),
+    };
+}
+
+const objectRow = (v: unknown): Record<string, unknown> | null =>
+    v !== null && typeof v === "object" && !Array.isArray(v)
+        ? (v as Record<string, unknown>)
+        : null;
+
+export function parseUpload(raw: string, name: string): ParsedUpload {
+    if (new TextEncoder().encode(raw).length > 1048576)
+        throw new Error("Use a file up to 1 MiB.");
+    const text = raw.replace(/^\uFEFF/, "").replace(/[\r\n]+$/, "");
+    if (!text || text.includes("\uFFFD"))
+        throw new Error("Choose a nonempty UTF-8 export.");
+    let columns: string[] = [];
+    let inputs: InputRow[] = [];
+    const file = name.toLowerCase();
+    if (/\.(?:json|jsonl|ndjson)$/.test(file)) {
+        if (file.endsWith(".json") || text.startsWith("[")) {
+            let parsed: unknown;
+            try {
+                parsed = JSON.parse(text);
+            } catch {
+                throw new Error(
+                    "Use a JSON array of records or one record per line in a JSONL file.",
+                );
+            }
+            if (!Array.isArray(parsed))
+                throw new Error("Choose a JSON array of records.");
+            inputs = parsed.map((v: unknown, i: number) => ({
+                row: i + 1,
+                data: objectRow(v),
+            }));
+        } else {
+            text.split(/\r?\n/).forEach((line, i) => {
+                if (!line.trim()) return;
+                let data: InputRow["data"] = null;
+                try {
+                    data = objectRow(JSON.parse(line));
+                } catch {
+                    /* Count the line as malformed. */
+                }
+                inputs.push({ row: i + 1, data });
+            });
+        }
+        columns = [
+            ...new Set(inputs.flatMap(({ data }) => Object.keys(data ?? {}))),
+        ];
+    } else if (/\.(?:csv|tsv)$/.test(file)) {
+        const rows = Papa.parse<string[]>(text, {
+            delimiter: file.endsWith(".tsv") ? "\t" : "",
+            delimitersToGuess: [",", "\t", ";", "|"],
+            skipEmptyLines: "greedy",
+        });
+        if (rows.errors.length)
+            throw new Error(
+                "Check the delimiter and quotes in the file. Use comma, tab, semicolon or pipe separators.",
+            );
+        columns = (rows.data.shift() ?? []).map((s) => s.trim());
+        inputs = rows.data.map((values, i) => ({
+            row: i + 2,
+            data:
+                values.length === columns.length
+                    ? Object.fromEntries(columns.map((k, j) => [k, values[j]]))
+                    : null,
+        }));
+    } else throw new Error("Choose CSV, TSV, JSON or JSONL.");
+    if (
+        !inputs.length ||
+        inputs.length > 1000 ||
+        inputs.some((r) => r.row > 10000)
+    )
+        throw new Error(
+            "Use 1 to 1,000 records, with a header for CSV or TSV.",
+        );
+    if (
+        columns.length < 2 ||
+        columns.length > 100 ||
+        columns.some((c) => !c.trim() || c === independent || c.length > 120) ||
+        new Set(columns.map((c) => c.trim().toLowerCase())).size !==
+            columns.length
+    )
+        throw new Error(
+            "Use 2 to 100 distinct column names, including a question and an approved answer.",
+        );
+    return { columns, inputs };
+}
+
+const contact = /@[^\s@]{1,128}\.[a-z]{2,}|\+\d[\d ().-]{8,}\d/i;
+const control =
+    // eslint-disable-next-line no-control-regex -- refuse embedded control characters before upload
+    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u0085\u2028\u2029]/u;
+const sensitive =
+    /(?:\[REDACTED\]|-----BEGIN [A-Z ]*PRIVATE KEY-----|Bearer\s+\S+|(?:password|passwd|api[_-]?key|secret|access[_-]?token)["']?\s*[=:]\s*\S+|\b(?:sk-|gh[pousr]_|AKIA|fc[ti]_|eyJ)[\w.-]{10,})/i;
+const field = (v: unknown) =>
+    typeof v === "string"
+        ? v.replace(/\r\n?/g, "\n").trim()
+        : typeof v === "boolean" ||
+            (typeof v === "number" && Number.isFinite(v))
+          ? String(v)
+          : "";
+const missing = (s: string) => /^(?:null|n\/a|undefined|nan)?$/i.test(s);
+const key = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+
+export function cleanUpload(
+    parsed: ParsedUpload,
+    mapping: Mapping,
+    excluded: ReadonlySet<number>,
+) {
+    if (
+        !roles.every(
+            (role) =>
+                (role === "group" && mapping.group === independent) ||
+                parsed.columns.includes(mapping[role]),
+        ) ||
+        new Set(Object.values(mapping)).size !== 3
+    )
+        return null;
+    const skipped: { row: number; reason: string }[] = [];
+    const candidates = new Map<string, Example[]>();
+    const skip = (row: number, reason: string) => skipped.push({ row, reason });
+    for (const { row, data } of parsed.inputs) {
+        if (!data) {
+            skip(row, "Malformed record");
+            continue;
+        }
+        const read = (name: string) =>
+            Object.hasOwn(data, name) ? field(data[name]) : "";
+        const prompt = read(mapping.prompt),
+            answer = read(mapping.answer),
+            group =
+                mapping.group === independent
+                    ? key(prompt)
+                    : read(mapping.group);
+        if ([prompt, answer, group].some(missing)) {
+            skip(row, "Missing value");
+            continue;
+        }
+        if (
+            prompt.length > 4000 ||
+            answer.length > 1000 ||
+            (mapping.group !== independent && group.length > 1000)
+        ) {
+            skip(row, "Field too long");
+            continue;
+        }
+        if (
+            [prompt, answer].some((v) => contact.test(v) || sensitive.test(v))
+        ) {
+            skip(row, "Possible contact or secret");
+            continue;
+        }
+        if (control.test(prompt) || control.test(answer)) {
+            skip(row, "Unsupported character");
+            continue;
+        }
+        const bucket = candidates.get(key(prompt)) ?? [];
+        bucket.push({ row, prompt, answer, group });
+        candidates.set(key(prompt), bucket);
+    }
+    const rows: Example[] = [];
+    for (const bucket of candidates.values()) {
+        const first = bucket[0];
+        if (
+            bucket.some(
+                (r) => r.answer !== first.answer || r.group !== first.group,
+            )
+        ) {
+            for (const r of bucket) skip(r.row, "Conflicting answer or group");
+        } else {
+            // Apply exclusions after deduplication so a duplicate can never
+            // silently reintroduce an example the reviewer just removed.
+            if (excluded.has(first.row)) skip(first.row, "Excluded by you");
+            else rows.push(first);
+            for (const r of bucket.slice(1)) skip(r.row, "Duplicate question");
+        }
+    }
+    skipped.sort((a, b) => a.row - b.row);
+    return { rows, skipped, groups: new Set(rows.map((r) => r.group)).size };
+}
+
+// Only send grouped aliases and reviewed fields. The raw file stays in this tab.
+export async function projectRows(rows: Example[]) {
+    const aliases = new Map<string, Promise<string>>();
+    async function hash(group: string) {
+        const data = await crypto.subtle.digest(
+            "SHA-256",
+            new TextEncoder().encode("faraday-upload-v1\0" + group),
+        );
+        return [...new Uint8Array(data)]
+            .map((b) => b.toString(16).padStart(2, "0"))
+            .join("");
+    }
+    return Promise.all(
+        rows.map(async (r) => {
+            const alias = aliases.get(r.group) ?? hash(r.group);
+            aliases.set(r.group, alias);
+            return { ...r, group: await alias };
+        }),
+    );
+}
+
+export function practiceOrders() {
+    const cases = [
+        "Order ID, Customer email, Question, Approved Answer, Notes",
+    ];
+    for (let n = 1; n <= 60; n++) {
+        const condition = n % 2 ? "has an active hold" : "has no hold";
+        cases.push(
+            [
+                n,
+                "buyer@example.invalid",
+                "  Order " + n + " " + condition + ". Reply hold or release.  ",
+                n % 2 ? " hold " : " release ",
+                "omit",
+            ].join(","),
+        );
+    }
+    cases.push(
+        cases[1],
+        "61,,Missing label,,",
+        "62,,Email buyer@example.invalid,hold,",
+        "63,,Check status,hold,",
+        "63,,Check status,release,",
+    );
+    return cases.join("\n");
+}

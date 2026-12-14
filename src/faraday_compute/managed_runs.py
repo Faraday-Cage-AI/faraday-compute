@@ -107,6 +107,12 @@ class ManagedRuns:
             p["project"] != self.profile.project for p in source["policies"]
         ):
             raise Conflict("The data project does not match the managed compute profile")
+        aws = self.profile.compute.aws
+        if aws and aws.customer_sft_only and source["evidence_kind"] != "synthetic":
+            if request.recipe.method != "sft" or request.source.kind != "datasets":
+                raise Conflict(
+                    "This profile accepts company data for supervised text training only"
+                )
         return source
 
     def current_source(self, run, db=None):
@@ -140,6 +146,9 @@ class ManagedRuns:
             **({"session_defaults": defaults.model_dump(mode="json")} if defaults else {}),
             "compute_allowance": compute,
             "inference_allowance": requests,
+            "customer_sft_only": bool(
+                self.profile.compute.aws and self.profile.compute.aws.customer_sft_only
+            ),
             "synthetic_only": self.profile.compute.backend == "local-qualification"
             or bool(self.profile.compute.aws and self.profile.compute.aws.synthetic_only),
             "profile": self.profile.name,

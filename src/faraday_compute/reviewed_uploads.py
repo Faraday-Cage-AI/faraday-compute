@@ -1,0 +1,135 @@
+"""Persist a projected set of reviewed examples, never the original spreadsheet."""
+
+import re
+import tempfile
+from pathlib import Path
+from typing import Annotated, Literal
+
+from pydantic import Field, StrictBool, model_validator
+
+from .connectors import strict_json
+from .learning_models import Actor, Contract, Digest, Name
+from .source_data import SourceStore, jsonl, normalize
+from .source_models import DatasetSpec, SourcePolicy, SourceSpec
+from .store import Conflict
+from .trace_redaction import MARKER, redact
+
+MAX_UPLOAD = 2 * 1024 * 1024
+CONTACT = re.compile(r"@[^\s@]{1,128}\.[a-zA-Z]{2,}|\+\d[\d ().-]{8,}\d")
+CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029]")
+
+
+class Example(Contract):
+    row: Annotated[int, Field(strict=True, ge=1, le=10000)]
+    group: Digest
+    prompt: Annotated[str, Field(min_length=1, max_length=4000)]
+    answer: Annotated[str, Field(min_length=1, max_length=1000)]
+
+
+class ReviewedUpload(Contract):
+    name: Name
+    project: Name
+    evidence_kind: Literal["customer", "synthetic"]
+    approved_by: Actor
+    rights_ref: Annotated[str, Field(min_length=1, max_length=300)]
+    principals: list[Actor] = Field(min_length=1, max_length=100)
+    approved_for_training_and_evaluation: StrictBool
+    rows: list[Example] = Field(min_length=3, max_length=1000)
+
+    @model_validator(mode="after")
+    def require_review(self):
+        if not self.approved_for_training_and_evaluation:
+            raise ValueError("Explicit review is required")
+        return self
+
+
+def check_examples(body):
+    if any(redact(v)[1] for v in (body.approved_by, body.rights_ref, *body.principals)):
+        raise ValueError("Remove credentials from the approval fields")
+    prompts, numbers = set(), set()
+    for item in body.rows:
+        if item.row in numbers or normalize(item.prompt) in prompts:
+            raise ValueError("Resolve duplicate rows or conflicting answers before saving")
+        numbers.add(item.row)
+        prompts.add(normalize(item.prompt))
+        for text in (item.prompt, item.answer):
+            if CONTROL.search(text) or CONTACT.search(text) or MARKER in text or redact(text)[1]:
+                raise ValueError(f"Review row {item.row} for private or unsupported content")
+
+
+def structured(text):
+    if not text.startswith(("{", "[")):
+        return False
+    try:
+        return isinstance(strict_json(text), (dict, list))
+    except (ValueError, RecursionError):
+        return False
+
+
+def partition(body):
+    """Choose the first nonempty group split using only group IDs, never labels or scores."""
+    spec = DatasetSpec(
+        name=body.name,
+        snapshot_ids=["0" * 64],
+        input_field="prompt",
+        target_field="answer",
+        metric="json_match" if all(structured(r.answer) for r in body.rows) else "exact_match",
+        group_field="group",
+    )
+    groups = {item.group for item in body.rows}
+    if len(groups) < 3:
+        raise ValueError("Use at least three independent groups")
+    for i in range(64):
+        if i:
+            spec.split_seed = f"faraday-upload-v1-{i}"
+        if len({SourceStore._split(group, spec) for group in groups}) == 3:
+            return spec
+    raise ValueError("Add more independent groups for the training and test split")
+
+
+def save_reviewed(body: ReviewedUpload, settings, profile, store):
+    aws = profile.compute.aws if profile else None
+    if not aws or profile.compute.backend != "aws-sagemaker" or body.project != profile.project:
+        raise Conflict("Connect the AWS project before saving this upload")
+    if body.evidence_kind == "customer" and aws.synthetic_only:
+        raise Conflict("Company uploads are disabled for this synthetic workspace")
+    if not any("sft" in m.methods and m.kind == "causal-lm" for m in profile.models):
+        raise Conflict("No supervised model is configured for this project")
+    check_examples(body)
+    spec = partition(body)
+    policy = SourcePolicy(
+        tenant=settings.tenant,
+        project=profile.project,
+        principals=body.principals,
+        approved_by=body.approved_by,
+        rights_ref=body.rights_ref,
+        allowed_uses=["training", "evaluation"],
+    )
+    with tempfile.TemporaryDirectory(prefix="faraday-reviewed-") as folder:
+        path = Path(folder) / "projected.jsonl"
+        path.write_bytes(
+            jsonl(
+                [
+                    {
+                        "id": f"row-{r.row:05d}",
+                        "group": r.group,
+                        "prompt": r.prompt,
+                        "answer": r.answer,
+                    }
+                    for r in body.rows
+                ]
+            )
+        )
+        snapshot = store.snapshot(
+            SourceSpec(
+                name=body.name,
+                kind="erp_jsonl",
+                path=str(path),
+                policy=policy,
+                evidence_kind=body.evidence_kind,
+                include_fields=["group", "prompt", "answer"],
+                max_file_bytes=MAX_UPLOAD,
+            )
+        )
+    spec.snapshot_ids = [snapshot["id"]]
+    return snapshot, store.build(spec)

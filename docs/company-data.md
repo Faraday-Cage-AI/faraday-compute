@@ -131,3 +131,27 @@ evidence label remains a declaration, not proof that a customer workload or live
 
 Compare prompted/retrieval baselines before tuning. Then run a bounded LoRA experiment, load the exported
 artifact, re-evaluate, and qualify the customer-VPC path. See [platform priorities](platform-plan.md).
+
+## From a spreadsheet to an AWS run
+
+Studio's **Upload and train** action is available in Data and Training. Use a workspace
+dedicated to the organization. Operators in the same workspace can inspect stored data.
+The browser parses flat records and displays exclusions locally. The authenticated
+`POST /v1/data/reviewed-uploads` endpoint receives a projected dataset, never a workbook.
+The input includes `name`, `project`, `evidence_kind`, `approved_by`, `principals`, `rights_ref`,
+`approved_for_training_and_evaluation: true` and `rows`. Each row has a unique integer
+`row`, a `prompt`, an `answer` and a `group` (a lowercase SHA-256 hex digest).
+Keep IDs stable between related examples. A hash can be guessed for simple IDs.
+Do not put personal information in prompts or answers. Include at least three groups.
+
+The response contains a snapshot and dataset summary. Structured JSON answers use JSON
+comparison. Other answers use exact matching, best suited to short classifications.
+Use the dataset ID with `POST /v1/managed-runs/prepare` (method `sft`, dataset metric),
+then explicitly submit the quoted request to `POST /v1/managed-runs`. Generation limits
+and the quality gate still apply. A tiny test split is useful for plumbing checks only.
+
+Synthetic-only AWS profiles reject company uploads. To allow supervised training in a
+dedicated workspace that also runs synthetic Harbor workflows, provision a new reviewed
+profile with `compute.aws.synthetic_only` false and `compute.aws.customer_sft_only` true.
+This restricts company training to dataset SFT. Harbor, preference and reward runs
+remain synthetic. No profile setting replaces tenant isolation or data authorization.

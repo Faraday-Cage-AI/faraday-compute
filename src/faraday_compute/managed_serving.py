@@ -78,6 +78,13 @@ class SavedServing:
             )
             or parent["model"] not in [m.model_dump(mode="json") for m in profile.models]
             or (aws.synthetic_only and parent["source"]["evidence_kind"] != "synthetic")
+            or (
+                aws.customer_sft_only
+                and parent["source"]["evidence_kind"] != "synthetic"
+                and (
+                    request["recipe"]["method"] != "sft" or request["source"]["kind"] != "datasets"
+                )
+            )
         ):
             raise Conflict("The current workspace cannot serve these saved weights")
         if (

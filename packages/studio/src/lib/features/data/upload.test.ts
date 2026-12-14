@@ -1,0 +1,111 @@
+import { describe, expect, it } from "vitest";
+import {
+    independent,
+    cleanUpload,
+    parseUpload,
+    practiceOrders,
+    projectRows,
+    suggest,
+} from "./upload.ts";
+
+function clean(text: string, name = "orders.csv") {
+    const parsed = parseUpload(text, name);
+    return cleanUpload(parsed, suggest(parsed.columns), new Set())!;
+}
+
+describe("reviewed imports", () => {
+    it("only treats two-column examples as independent when explicitly selected", () => {
+        const input = parseUpload(
+            "question,answer\na,one\nb,two\nc,three\na,one",
+            "test.csv",
+        );
+        const mapping = suggest(input.columns);
+        expect(cleanUpload(input, mapping, new Set())).toBeNull();
+        const ready = cleanUpload(
+            input,
+            { ...mapping, group: independent },
+            new Set([2]),
+        );
+        expect(ready?.groups).toBe(2);
+        expect(ready?.rows.map((r) => r.prompt)).toEqual(["b", "c"]);
+    });
+    it("accounts for every practice row and omits private columns", async () => {
+        const ready = clean(practiceOrders());
+        expect(ready.rows.length).toBe(60);
+        expect(ready.groups).toBe(60);
+        expect(ready.skipped.map(({ reason }) => reason)).toEqual([
+            "Duplicate question",
+            "Missing value",
+            "Possible contact or secret",
+            "Conflicting answer or group",
+            "Conflicting answer or group",
+        ]);
+        const body = await projectRows(ready.rows);
+        expect(JSON.stringify(body)).not.toContain("buyer@");
+        expect(body[0]).toEqual({
+            row: 2,
+            prompt: "Order 1 has an active hold. Reply hold or release.",
+            answer: "hold",
+            group: expect.stringMatching(/^[a-f0-9]{64}$/),
+        });
+    });
+    it("preserves quotes, tabs, mixed newlines and grouped examples", async () => {
+        const result = clean(
+            '\uFEFFCase_ID,Request,Resolution\r\nfoo,"Ship, ""now""?", wait \r\nfoo,"Check\r\nbalance",yes\r\nbar,short\r\n',
+        );
+        expect(result.rows.map((r) => r.prompt)).toEqual([
+            'Ship, "now"?',
+            "Check\nbalance",
+        ]);
+        expect(result.skipped[0].reason).toBe("Malformed record");
+        const [a, b] = await projectRows(result.rows);
+        expect(a.group).toBe(b.group);
+        expect(a.group).not.toBe("foo");
+        expect(
+            clean("id\tinput\toutput\nfoo\tgo\tno\nbar\tstop\t", "test.tsv")
+                .skipped[0].reason,
+        ).toBe("Missing value");
+    });
+    it("quarantines broken lines, sensitive output and conflicting answers", () => {
+        const rows = clean(
+            [
+                '{"id":1,"input":"A","label":0}',
+                "broken",
+                '{"id":2,"input":"B","label":"password=example"}',
+                '{"id":3,"input":"b","label":null}',
+            ].join("\n"),
+            "test.jsonl",
+        );
+        expect(rows.rows).toHaveLength(1);
+        expect(rows.rows[0].answer).toBe("0");
+        expect(rows.skipped.map((r) => r.row)).toEqual([2, 3, 4]);
+        expect(
+            clean(
+                JSON.stringify([
+                    { id: 1, input: "Can I?", target: "yes" },
+                    { id: 1, input: " CAN   I?", target: "no" },
+                ]),
+                "data.json",
+            ).rows,
+        ).toHaveLength(0);
+    });
+    it("requires a clear mapping, bounded UTF-8 files and unambiguous headers", () => {
+        const text = "ID,Question,Unsure\n3,A,yes";
+        const p = parseUpload(text, "text.csv");
+        expect(cleanUpload(p, suggest(p.columns), new Set())).toBeNull();
+        expect(
+            cleanUpload(
+                p,
+                { prompt: "Question", answer: "Question", group: "ID" },
+                new Set(),
+            ),
+        ).toBeNull();
+        for (const bad of [
+            "ID,Question, Question \n1,A,b",
+            "x".repeat(1048577),
+            text + "\n3,A,yes".repeat(1000),
+            "\uFFFD",
+        ])
+            expect(() => parseUpload(bad, "data.csv")).toThrow();
+    });
+});

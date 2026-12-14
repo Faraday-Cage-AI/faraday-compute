@@ -9,6 +9,7 @@
     import EmptyState from "#lib/components/studio/empty-state.svelte";
     import FilterInput from "#lib/components/studio/filter-input.svelte";
     import PageHeading from "#lib/components/studio/page-heading.svelte";
+    import UploadTrainer from "#lib/features/data/upload-trainer.svelte";
     import * as Alert from "#lib/components/ui/alert/index.js";
     import { Badge } from "#lib/components/ui/badge/index.js";
     import { Button, buttonVariants } from "#lib/components/ui/button/index.js";
@@ -51,6 +52,7 @@
     import { cn } from "#lib/utils.js";
 
     const studio = useStudio();
+    let uploading = $state(false);
 
     const managed = $derived(studio.managed);
     const runs = $derived(matchingManagedRuns(managed, studio.filter));
@@ -96,6 +98,11 @@
 </script>
 
 {#snippet actions()}
+    {#if !uploading}
+        <Button variant="outline" onclick={() => (uploading = true)}>
+            Upload and train
+        </Button>
+    {/if}
     {#if createRun}
         <ActionButton
             disabled={Boolean(managed.pending)}
@@ -198,6 +205,11 @@
         description="Train a model on prepared data, check its evaluation and serve it."
         {actions}
     />
+    {#if uploading}
+        {#key studio.epoch}
+            <UploadTrainer close={() => (uploading = false)} />
+        {/key}
+    {/if}
     <Tabs.Root
         bind:value={() => managed.tab, (value) => selectTab(value)}
         class="gap-3"

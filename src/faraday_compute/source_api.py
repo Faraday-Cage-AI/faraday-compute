@@ -16,6 +16,7 @@ from .api_schema import json_request
 from .config import Settings
 from .connectors import strict_json
 from .learning_models import Actor, Contract, Name
+from .reviewed_uploads import MAX_UPLOAD, ReviewedUpload, save_reviewed
 from .source_data import SourceStore
 from .source_demo import run_data_demo
 from .source_eligibility import SourceEligibility
@@ -61,6 +62,35 @@ def data_router(settings: Settings) -> APIRouter:
             "metric": manifest.get("spec", {}).get("metric"),
             "group_counts": manifest.get("group_counts"),
         }
+
+    @router.post(
+        "/reviewed-uploads",
+        status_code=201,
+        summary="Save reviewed examples and build group-separated SFT and evaluation files",
+        openapi_extra=json_request(
+            ReviewedUpload,
+            examples={},
+            limit=MAX_UPLOAD,
+            description="Only approved, projected rows. Hash group IDs before upload. "
+            "This creates a dataset without reserving compute.",
+        ),
+    )
+    async def reviewed_upload(request: Request):
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > MAX_UPLOAD:
+                raise HTTPException(
+                    413, "Use a smaller file. Reviewed payloads are limited to 2 MiB."
+                )
+            raw.extend(chunk)
+        try:
+            body = ReviewedUpload.model_validate(strict_json(raw.decode()))
+        except (ValueError, TypeError, RecursionError):
+            raise HTTPException(422, "Check the approved fields, rows and group hashes") from None
+        snapshot, dataset = await run_in_threadpool(
+            save_reviewed, body, settings, request.app.state.managed_runs.profile, store
+        )
+        return {"snapshot": describe(snapshot), "dataset": describe(dataset)}
 
     @router.get("/workspace")
     def workspace():
