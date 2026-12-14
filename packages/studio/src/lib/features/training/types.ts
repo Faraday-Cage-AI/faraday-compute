@@ -61,6 +61,7 @@ export interface ManagedComputeRate {
 }
 
 export interface ManagedCatalog {
+    short_answers?: boolean;
     models: unknown[];
     training_options?: { method: string; models: string[] }[];
     session_defaults?: {
@@ -186,7 +187,19 @@ interface WarmSchedule {
     prewarm_at?: number;
     l4_only?: boolean;
 }
+interface InferenceWindow {
+    prompt_tokens: number;
+    completion_tokens: number;
+    estimated_usd: string;
+    effective_usd_per_million: string;
+}
+
 export interface ManagedRun extends WarmSchedule {
+    inference_cost?: {
+        startup_estimated_usd?: string;
+        evaluation?: InferenceWindow;
+        session?: InferenceWindow & { served_requests: number };
+    };
     id: string;
     tenant?: string;
     created_at?: string;

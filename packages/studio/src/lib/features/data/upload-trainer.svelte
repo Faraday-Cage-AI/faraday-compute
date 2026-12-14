@@ -26,8 +26,9 @@
         request: ManagedSubmission & {
             source: { id: string; kind: string };
             model: string;
-            recipe: { method: string; max_steps: number };
+            recipe: { method: string; max_steps: number; max_length?: number };
             evaluation: {
+                max_tokens?: number;
                 min_score: number;
                 metric: string;
                 max_samples: number;
@@ -70,8 +71,22 @@
     let offset = $state(0);
     let dataset = $state<DataArtifact | null>(null);
     let quote = $state<Quote | null>(null);
+    let quick = $state(false);
+    const compactModel = "qwen3-06b";
+    const canUseQuick = $derived(
+        catalog?.short_answers &&
+            models.includes(compactModel) &&
+            dataset &&
+            (dataset.metric ?? "exact_match") === "exact_match",
+    );
+    const compact = $derived(!!canUseQuick && quick);
     const model = $derived(
-        selected || catalog?.session_defaults?.sft_model || models[0] || "",
+        compact
+            ? compactModel
+            : selected ||
+                  catalog?.session_defaults?.sft_model ||
+                  models[0] ||
+                  "",
     );
     const review = $derived(parsed && cleanUpload(parsed, mapping, excluded));
     const permission = $derived(
@@ -109,6 +124,7 @@
         parsed = null;
         invalidate();
         sample = practice;
+        quick = practice;
         excluded = new Set();
         name = practice ? "order-review" : "company-examples";
         origin = practice ? "synthetic" : "customer";
@@ -215,6 +231,7 @@
         problem = "";
         quote = null;
         const id = crypto.randomUUID();
+        const useQuick = compact;
         try {
             const result = await studio.post<Quote>(
                 "/v1/managed-runs/prepare",
@@ -226,6 +243,7 @@
                     model,
                     metric: dataset.metric ?? "exact_match",
                     lora_rank: 16,
+                    ...(useQuick ? { short_answers: true, max_steps: 64 } : {}),
                 },
             );
             if (epoch !== studio.epoch) return;
@@ -237,6 +255,12 @@
                 req.source.id !== dataset.id ||
                 req.source.kind !== "datasets" ||
                 req.model !== model ||
+                useQuick !== compact ||
+                (useQuick &&
+                    (req.recipe.max_steps !== 64 ||
+                        req.recipe.max_length !== 512 ||
+                        req.evaluation.max_tokens !== 32 ||
+                        req.evaluation.min_score !== 1)) ||
                 req.recipe.method !== "sft" ||
                 req.evaluation.metric !== (dataset.metric ?? "exact_match")
             )
@@ -555,11 +579,34 @@
             {dataset.name} · {dataset.counts?.train} training · {dataset.counts
                 ?.dev} development · {dataset.counts?.test} test
         </p>
+        {#if canUseQuick}
+            <label class="mt-4 flex items-start gap-2 text-sm">
+                <input
+                    type="checkbox"
+                    class="mt-1 accent-primary"
+                    aria-label="Short answers"
+                    checked={compact}
+                    disabled={busy}
+                    onchange={(event) => {
+                        quick = event.currentTarget.checked;
+                        quote = null;
+                        void prepare();
+                    }}
+                />
+                <span>
+                    <strong>Short answers · Qwen3 0.6B</strong>
+                    <span class="block text-muted-foreground">
+                        For labels and short replies. Up to 512 tokens per
+                        training example, 32 per reply. Every test must pass.
+                    </span>
+                </span>
+            </label>
+        {/if}
         <label class="mt-4 block max-w-md text-sm">
             Base model<select
                 class="mt-1 block h-9 w-full rounded-md border bg-background px-2"
                 value={model}
-                disabled={busy}
+                disabled={busy || compact}
                 onchange={(e) => {
                     selected = e.currentTarget.value;
                     quote = null;

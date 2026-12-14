@@ -685,14 +685,6 @@ export function managedEvaluationRows(
                       `${ev.passed} / ${ev.total} tasks passed`,
                   ],
                   ["Model calls", String(ev.model_requests)],
-                  [
-                      "Latency · p50 / p95",
-                      `${ev.latency_ms?.p50} / ${ev.latency_ms?.p95} ms`,
-                  ],
-                  [
-                      "Evaluation time",
-                      `${(Number(ev.evaluation_elapsed_ms) / 1000).toFixed(2)} s`,
-                  ],
               ] as [string, string][])
             : []),
         ...(ev.batch_size
@@ -701,9 +693,23 @@ export function managedEvaluationRows(
                       "Evaluation batches",
                       `${ev.batches} · up to ${ev.batch_size} cases each`,
                   ],
+              ] as [string, string][])
+            : []),
+        ...(ev.latency_ms
+            ? ([
+                  [
+                      (ev.batch_size && ev.batch_size > 1
+                          ? "Batch latency"
+                          : "Latency") + " · p50 / p95",
+                      `${ev.latency_ms.p50} / ${ev.latency_ms.p95} ms`,
+                  ],
+              ] as [string, string][])
+            : []),
+        ...(ev.evaluation_elapsed_ms !== undefined
+            ? ([
                   [
                       "Evaluation time",
-                      `${(Number(ev.evaluation_elapsed_ms) / 1000).toFixed(2)} s`,
+                      `${(ev.evaluation_elapsed_ms / 1000).toFixed(2)} s`,
                   ],
               ] as [string, string][])
             : []),

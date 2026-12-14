@@ -67,9 +67,12 @@ class ManagedRunOptions(StrictModel):
     gradient_accumulation_steps: int = Field(default=2, strict=True, ge=1, le=128)
     metric: Literal["exact_match", "contains", "json_match"] = "exact_match"
     serving_requests: int = Field(default=5, strict=True, ge=1, le=9900)
+    short_answers: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def provenance(self):
+        if self.short_answers and (self.method != "sft" or self.metric != "exact_match"):
+            raise ValueError("Short answers require supervised training and exact match")
         check_feedback(self.method, self.reward_model, self.feedback_origin, self.feedback_ref)
         return self
 

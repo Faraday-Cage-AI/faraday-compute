@@ -372,3 +372,32 @@ it("tests a new synthetic order on the serving model, with session and receipt c
     await expect.element(view.getByText(/needs two requests/)).toBeVisible();
     expect(messages).toHaveLength(2);
 });
+
+it("shows the evaluation inside the full session estimate with measured token counts", async () => {
+    const h = connectHarness(createHarness());
+    const view = await show(h, runId, {
+        [runId]: {
+            ...managedRun("stopped"),
+            inference_cost: {
+                startup_estimated_usd: "0.11478916",
+                evaluation: {
+                    prompt_tokens: 252,
+                    completion_tokens: 20,
+                    estimated_usd: "0.00139675",
+                    effective_usd_per_million: "5.1351",
+                },
+                session: {
+                    prompt_tokens: 303,
+                    completion_tokens: 24,
+                    estimated_usd: "0.14606852",
+                    effective_usd_per_million: "446.6927",
+                    served_requests: 2,
+                },
+            },
+        },
+    });
+    const region = view.getByRole("region", { name: "Inference cost" });
+    await expect.element(region).toHaveTextContent("252 / 20");
+    await expect.element(region).toHaveTextContent("303 / 24");
+    await expect.element(region).toHaveTextContent("446.69");
+});

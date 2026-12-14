@@ -158,6 +158,7 @@ def evaluate(
 
     failures = (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError)
     measurements = {}
+    complete_usage = True
     evaluation_started = time.perf_counter()
     for offset in range(0, len(cases), batch_size):
         group = cases[offset : offset + batch_size]
@@ -199,6 +200,7 @@ def evaluate(
                     raise ValueError("Invalid token usage")
                 # A rejected/truncated reply can still consume tokens. Keep valid usage
                 # even when the completion below cannot qualify for the release gate.
+                complete_usage &= prompt > 0 and output_tokens > 0
                 prompt_tokens += prompt
                 completion_tokens += output_tokens
                 answer = completed_answer(result)
@@ -218,13 +220,16 @@ def evaluate(
             {
                 "batch_size": batch_size,
                 "batches": math.ceil(len(cases) / batch_size),
-                "evaluation_elapsed_ms": round(
-                    (time.perf_counter() - evaluation_started) * 1000, 2
-                ),
             }
             if batch_size > 1
             else {}
         ),
+        **(
+            {"evaluation_elapsed_ms": round((time.perf_counter() - evaluation_started) * 1000, 2)}
+            if completion is not None
+            else {}
+        ),
+        **({"usage_incomplete": True} if not complete_usage else {}),
         "model": model,
         "dataset_sha256": dataset_sha256,
         "metric": metric,
