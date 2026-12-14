@@ -622,6 +622,45 @@ uv run examples/managed_lora.py benchmark "$TRAINING_RUN_ID" cases.jsonl \
   replies at either width. Token rates use reported counts only. The cost
   per million tokens combines input and output at this workload's actual mix.
 
+##### Measure cost per correct lookup on a ready model
+
+Use the same synthetic questions across model sizes. Preview the workload offline
+without credentials or GPU access.
+
+```sh
+uv run examples/benchmark_lookups.py
+```
+
+The 48 cases span orders, returns and shipments. Every model sees all three
+tools. It chooses a tool and supplies the record ID before the local replay
+returns a previous and a current status. A second model response must report
+the current status exactly. The benchmark rejects early answers, invalid actions
+and truncated replies. Each lookup uses at most two requests.
+
+For a ready session, set the cap to cover up to 96 request holds. At a hold of
+$0.01 per request, one pass needs at most $0.96. The hold cap is separate from
+the cost of a running GPU. The example never starts, extends or stops a session.
+
+```sh
+uv run examples/benchmark_lookups.py --run "$TRAINING_RUN_ID" \
+  --width 8 --max-hold-usd 0.96 > lookups.json
+```
+
+Use widths 1, 2, 4 or 8. Each group sends the first actions together and then
+the valid follow-ups together. The worker can reuse common instructions when
+its approved profile enables `reuse_batch_prefix`. A single remaining action
+uses the chat endpoint. An uncertain response stops the run and preserves
+request IDs for review without retrying.
+
+Compare `correct` and individual `outcomes` first. The command exits nonzero on
+any miss or incomplete pass. For equal quality, compare
+`active_usd_per_1000_correct` and `group_p95_ms`. Each pass includes the API,
+model, replay and scoring time after the session check. Estimates use the
+reported instance rate and exclude startup, idle time outside the pass,
+training and non-GPU costs. A missing price or zero correct answers leaves
+unit cost empty. This short synthetic check measures a burst. Use the
+sustained test above for a longer single-turn workload.
+
 For direct API use, send a workspace-authenticated
 `POST /v1/inference/batches` with fresh UUIDs in the body. Application
 credentials retain their existing single-request scope.

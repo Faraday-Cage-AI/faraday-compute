@@ -78,8 +78,29 @@ def ready_session(client, run, wait_seconds, pinned=None):
             raise SessionError("Wait timed out. Check Studio. No prompts sent.")
 
 
-def packed_group(client, model, prompts, max_tokens):
-    items = [{"id": str(uuid4()), "prompt": prompt} for prompt in prompts]
+def single_request(client, model, messages, max_tokens):
+    key = str(uuid4())
+    request = {
+        "model": model,
+        "max_tokens": max_tokens,
+        "messages": messages,
+    }
+    try:
+        response = checked(
+            client.post(
+                "/v1/chat/completions",
+                json=request,
+                headers={"Idempotency-Key": key, "X-Faraday-Queue-Seconds": "15"},
+            )
+        )
+    except (httpx.HTTPError, ValueError):
+        return {"id": key, "error": "Check the request receipt before retrying"}
+    return {"id": key, "response": response}
+
+
+def packed_group(client, model, prompts, max_tokens, *, conversations=False):
+    field = "messages" if conversations else "prompt"
+    items = [{"id": str(uuid4()), field: prompt} for prompt in prompts]
     try:
         data = checked(
             client.post(
@@ -265,23 +286,9 @@ def warm_batch(
     ready = time.perf_counter()
 
     def ask(prompt):
-        key = str(uuid4())
-        request = {
-            "model": session["model"],
-            "max_tokens": max_tokens,
-            "messages": [{"role": "user", "content": prompt}],
-        }
-        try:
-            response = checked(
-                client.post(
-                    "/v1/chat/completions",
-                    json=request,
-                    headers={"Idempotency-Key": key, "X-Faraday-Queue-Seconds": "15"},
-                )
-            )
-        except (httpx.HTTPError, ValueError):
-            return {"id": key, "error": "Check the request receipt before retrying"}
-        return {"id": key, "response": response}
+        return single_request(
+            client, session["model"], [{"role": "user", "content": prompt}], max_tokens
+        )
 
     packed = 1 if separate else min(width, session.get("max_batch_size", 1))
     if packed >= 2:
