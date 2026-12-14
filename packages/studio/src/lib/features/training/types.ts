@@ -199,6 +199,11 @@ interface InferenceWindow {
 export interface ManagedRun extends WarmSchedule {
     inference_cost?: {
         startup_estimated_usd?: string;
+        delivery?: {
+            requests: number;
+            completed: number;
+            estimated_usd_per_1000_completed: string | null;
+        };
         evaluation?: InferenceWindow;
         session?: InferenceWindow & { served_requests: number };
     };

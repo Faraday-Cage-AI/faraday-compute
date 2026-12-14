@@ -1,4 +1,4 @@
-"""Attribute a single managed endpoint's time to observed tokens, without billing it."""
+"""Estimate a managed endpoint's cost per request and per token, without billing it."""
 
 from decimal import Decimal
 
@@ -27,14 +27,13 @@ def inference_economics(db, run):
         result["startup_estimated_usd"] = format(rate * startup / 3_600_000, ".8f")
     usage = evaluation.get("tokens") or {}
     prompt, completion = usage.get("prompt"), usage.get("completion")
-    if (
-        evaluation.get("usage_incomplete")
-        or evaluation.get("errors") != 0
-        or not all(type(x) is int and x > 0 for x in (prompt, completion))
-    ):
-        return result or None
+    valid_tokens = (
+        not evaluation.get("usage_incomplete")
+        and evaluation.get("errors") == 0
+        and all(type(x) is int and x > 0 for x in (prompt, completion))
+    )
     elapsed = evaluation.get("evaluation_elapsed_ms")
-    if elapsed and elapsed > 0:
+    if valid_tokens and elapsed and elapsed > 0:
         result["evaluation"] = _window(rate, Decimal(str(elapsed)) / 1000, prompt, completion)
     # Only a completed cleanup gives us the end of the serving window. Use the
     # complete endpoint index, never the truncated recent-requests feed.
@@ -42,6 +41,8 @@ def inference_economics(db, run):
         return result or None
     row = db.execute(
         """SELECT COUNT(*) AS requests,
+               COUNT(*) FILTER (WHERE status='completed') AS completed,
+               COUNT(*) FILTER (WHERE status='pending') AS pending,
                COUNT(*) FILTER (WHERE status='completed'
                    AND json_type(body, '$.usage.prompt_tokens')='integer'
                    AND json_type(body, '$.usage.completion_tokens')='integer'
@@ -52,12 +53,24 @@ def inference_economics(db, run):
            FROM inference_requests WHERE endpoint=?""",
         (model,),
     ).fetchone()
-    if row["measured"] == row["requests"]:
+    seconds = Decimal(str(serving["seconds"]))
+    if row["requests"] and not row["pending"]:
+        # Only delivered responses divide the lease. Failed and unknown
+        # requests still cost time. Quality needs a separate task grader.
+        completed = row["completed"]
+        result["delivery"] = {
+            "requests": row["requests"],
+            "completed": completed,
+            "estimated_usd_per_1000_completed": (
+                format(rate * seconds * 1000 / (3600 * completed), ".8f") if completed else None
+            ),
+        }
+    if valid_tokens and row["measured"] == row["requests"]:
         # Count every prompt once, including batched requests. Summing receipt
         # durations would count the same GPU seconds several times.
         result["session"] = _window(
             rate,
-            Decimal(str(serving["seconds"])),
+            seconds,
             prompt + int(row["prompt"]),
             completion + int(row["completion"]),
         )

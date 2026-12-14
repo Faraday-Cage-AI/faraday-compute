@@ -430,6 +430,11 @@ it("shows the evaluation inside the full session estimate with measured token co
             ...managedRun("stopped"),
             inference_cost: {
                 startup_estimated_usd: "0.11478916",
+                delivery: {
+                    requests: 2,
+                    completed: 2,
+                    estimated_usd_per_1000_completed: "73.03425986",
+                },
                 evaluation: {
                     prompt_tokens: 252,
                     completion_tokens: 20,
@@ -450,4 +455,27 @@ it("shows the evaluation inside the full session estimate with measured token co
     await expect.element(region).toHaveTextContent("252 / 20");
     await expect.element(region).toHaveTextContent("303 / 24");
     await expect.element(region).toHaveTextContent("446.69");
+    await expect
+        .element(region)
+        .toHaveTextContent("$73.03426 per 1,000 completed requests");
+    await expect.element(region).toHaveTextContent("2 of 2 requests completed");
+});
+
+it("shows failed requests without quoting a cost per delivery", async () => {
+    const h = connectHarness(createHarness());
+    const view = await show(h, runId, {
+        [runId]: {
+            ...managedRun("stopped"),
+            inference_cost: {
+                delivery: {
+                    requests: 3,
+                    completed: 0,
+                    estimated_usd_per_1000_completed: null,
+                },
+            },
+        },
+    });
+    const region = view.getByRole("region", { name: "Inference cost" });
+    await expect.element(region).toHaveTextContent("0 of 3 requests completed");
+    await expect.element(region).not.toHaveTextContent("per 1,000");
 });

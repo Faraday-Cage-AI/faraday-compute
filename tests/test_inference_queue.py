@@ -177,6 +177,29 @@ def test_queue_bounds_and_cancelled_waiters():
     asyncio.run(exercise())
 
 
+def test_paired_wake_preserves_queue_order_and_caller_limits():
+    async def exercise():
+        queue = InferenceQueue(Event())
+        key = ("tenant", "model", 8)
+        slots = [
+            _Waiter("a", "shared", batch_key=key),
+            _Waiter("b", "shared", batch_key=("other", "model", 8)),
+            _Waiter("a", "shared", batch_key=key),
+        ]
+        tasks = [asyncio.create_task(queue.pause(s, float("inf"))) for s in slots]
+        await asyncio.sleep(0)
+        with pytest.raises(HTTPException, match="full"):
+            await queue.pause(_Waiter("a", "shared", batch_key=key), float("inf"))
+        for index in range(3):
+            queue.notify("shared")
+            await tasks[index]
+            assert sum(s.wake.is_set() for s in slots) == index + 1
+            assert not any(s.regroup for s in slots)
+        assert not queue.waiting and not queue.next_probe
+
+    asyncio.run(exercise())
+
+
 def test_shared_capacity_check_wakes_only_one_waiter_per_endpoint():
     async def exercise():
         q = InferenceQueue(Event())

@@ -51,6 +51,11 @@ def test_cost_is_time_based_and_counts_each_batch_token_once(inference, session)
         full = costs["session"]
         assert (full["prompt_tokens"], full["completion_tokens"]) == (303, 24)
         assert full["effective_usd_per_million"] == "446.6927"
+        assert costs["delivery"] == {
+            "requests": 2,
+            "completed": 2,
+            "estimated_usd_per_1000_completed": "73.03425986",
+        }
         for n in range(3, 65):
             receipt(db, endpoint, n, 1)
         assert inference_economics(db, session)["session"]["served_requests"] == 64
@@ -61,9 +66,31 @@ def test_cost_is_time_based_and_counts_each_batch_token_once(inference, session)
 
 def test_cost_does_not_invent_missing_rates_or_tokens(inference, session):
     with inference.store.connection() as db:
+        assert "delivery" not in inference_economics(db, session)
+        receipt(db, session["progress"]["evaluation"]["model"], 1, 42)
         del session["compute_estimates"]["serving"]["seconds"]
-        assert "session" not in inference_economics(db, session)
+        assert not {"session", "delivery"} & inference_economics(db, session).keys()
         session["progress"]["evaluation"]["usage_incomplete"] = True
         assert set(inference_economics(db, session)) == {"startup_estimated_usd"}
         del session["compute_estimates"]["serving"]["hourly_usd"]
         assert inference_economics(db, session) is None
+
+
+def test_request_cost_includes_failed_time_without_counting_failures_or_evals(inference, session):
+    endpoint = session["progress"]["evaluation"]["model"]
+    session["progress"]["evaluation"]["usage_incomplete"] = True
+    with inference.store.connection() as db:
+        receipt(db, endpoint, 1, status="failed")
+        receipt(db, endpoint, 2, status="unknown")
+        costs = inference_economics(db, session)
+        assert costs["delivery"]["estimated_usd_per_1000_completed"] is None
+        receipt(db, endpoint, 3)
+        costs = inference_economics(db, session)
+        assert "session" not in costs and "evaluation" not in costs
+        assert costs["delivery"] == {
+            "requests": 3,
+            "completed": 1,
+            "estimated_usd_per_1000_completed": "146.06851972",
+        }
+        receipt(db, endpoint, 4, status="pending")
+        assert "delivery" not in inference_economics(db, session)

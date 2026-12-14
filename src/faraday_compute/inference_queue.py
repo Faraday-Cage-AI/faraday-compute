@@ -8,7 +8,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from starlette.concurrency import run_in_threadpool
 
-from .inference_coalescing import WarmBatches
+from .inference_coalescing import WAIT_FOR_ENDPOINT, WarmBatches
 from .inference_models import InferenceError
 
 
@@ -17,6 +17,8 @@ class _Waiter:
     owner: str
     endpoint: str
     wake: asyncio.Event = field(default_factory=asyncio.Event)
+    batch_key: tuple | None = None
+    regroup: bool = False
 
 
 class InferenceQueue:
@@ -43,10 +45,22 @@ class InferenceQueue:
     def notify(self, endpoint):
         if endpoint in self.next_probe:
             self.next_probe[endpoint] = time.monotonic() + self.probe_seconds
+        first = None
         for waiter in self.waiting:
-            if waiter.endpoint == endpoint and not waiter.wake.is_set():
+            if waiter.endpoint != endpoint or waiter.wake.is_set():
+                continue
+            if first is None:
+                first = waiter
                 waiter.wake.set()
-                break
+                if waiter.batch_key is None:
+                    break
+                continue
+            # Reassemble adjacent compatible calls only. Never skip an earlier
+            # waiter or count two requests as one slot against the owner's cap.
+            if first.batch_key == waiter.batch_key:
+                first.regroup = waiter.regroup = True
+                waiter.wake.set()
+            break
 
     async def pause(self, slot, deadline):
         if (
@@ -55,6 +69,7 @@ class InferenceQueue:
         ):
             self.reject("The waiting list is full. No model call was made.")
         slot.wake.clear()
+        slot.regroup = False
         self.waiting.append(slot)
         self.next_probe.setdefault(slot.endpoint, time.monotonic() + self.probe_seconds)
         try:
@@ -92,7 +107,8 @@ class InferenceQueue:
         )
         if alias:
             options["expected_alias_digest"] = alias["digest"]
-        slot = _Waiter(owner, target.model)
+        key = None if alias else self.batches.key(request, body, window, options)
+        slot = _Waiter(owner, target.model, batch_key=key)
 
         def check():
             if self.draining.is_set():
@@ -102,16 +118,24 @@ class InferenceQueue:
             if time.monotonic() >= deadline:
                 self.reject("The model is still busy. No model call was made.")
 
-        if window and not alias:
-            check()
-            reply = await self.batches.offer(
-                service, request, body, identifier, window, options, check
-            )
-            if reply is not None:
-                self.notify(target.model)
-                return reply
+        collect = key is not None
         while True:
             check()
+            if collect:
+                reply = await self.batches.offer(
+                    service, request, body, identifier, window, options, check, key
+                )
+                if reply is WAIT_FOR_ENDPOINT:
+                    check()
+                    if await request.is_disconnected():
+                        raise HTTPException(499, "Client disconnected before admission")
+                    await self.pause(slot, deadline)
+                    collect = slot.regroup
+                    continue
+                if reply is not None:
+                    self.notify(target.model)
+                    return reply
+                check()
             if await request.is_disconnected():
                 raise HTTPException(499, "Client disconnected before admission")
             try:
@@ -127,3 +151,4 @@ class InferenceQueue:
                 self.notify(target.model)
                 return result
             await self.pause(slot, deadline)
+            collect = slot.regroup

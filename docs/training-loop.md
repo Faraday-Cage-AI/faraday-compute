@@ -121,10 +121,31 @@ X-Faraday-Batch-Window-Ms: 8
 
 An operator can combine up to four compatible requests for the same caller,
 application, endpoint, window and token cap in one worker call. The window is
-optional (0–25 ms). Each request still has its own permission check, allowance
-and receipt. Unmatched requests use the ordinary queue. Check
+optional (0–25 ms). A full group can dispatch immediately. If the GPU is busy,
+adjacent compatible requests can batch together when capacity returns. Each
+still uses one queue slot and keeps its original deadline, permission check,
+allowance and receipt. The [queue limits](inference-access.md) still apply.
+Unmatched requests use the ordinary queue. Check
 `GET /v1/inference/requests/{id}` before retrying an interrupted request.
 Batching uses existing capacity and does not launch additional GPUs.
+
+### Measure serving cost at real traffic levels
+
+After cleanup, open **Inference cost** or read `inference_cost.delivery` from
+`GET /v1/managed-runs/{id}`. The estimate per 1,000 completed requests is
+`hourly GPU rate × session seconds × 1000 / (3600 × completed requests)`.
+Startup, evaluations, idle time and failed attempts consume time. Only completed
+inference receipts count as deliveries, including one per batch item. The
+estimate is absent while requests are pending and null if none completed.
+It excludes training, storage, network and other services.
+
+For a model comparison, replay the same unseen tasks at their original arrival
+times, including quiet periods. Check task accuracy and end-to-end p95 latency
+first. Then divide the total cost across all sessions, including fallback calls,
+retries and the training share for that period, by the number of correct tasks
+that met the deadline. A task may take several requests. A completed response
+can still be incorrect. Compare against the cheapest approved alternative that
+meets the same quality and latency requirements.
 
 For a trace-based environment, review and approve new captures in **Trace inbox**.
 Select **Check for new feedback** in the environment or call

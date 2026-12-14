@@ -13,6 +13,9 @@ from .inference_models import InferenceError
 from .inference_packed import PromptBatch, dispatch_batch
 from .trace_context import TraceContext
 
+# Only a busy endpoint before the admission transaction committed can wait.
+WAIT_FOR_ENDPOINT = object()
+
 
 @dataclass
 class Member:
@@ -28,6 +31,7 @@ class Group:
     application: str | None
     members: dict[str, Member] = field(default_factory=dict)
     admitted: bool = False
+    full: asyncio.Event = field(default_factory=asyncio.Event)
 
     def check(self):
         for member in self.members.values():
@@ -42,7 +46,8 @@ class WarmBatches:
     def __init__(self):
         self.collecting = {}
 
-    async def offer(self, service, request, body, identifier, window, options, check):
+    @staticmethod
+    def key(request, body, window, options):
         if (
             not window
             or not re.fullmatch(r"managed-[a-f0-9]{32}", body.model)
@@ -56,21 +61,22 @@ class WarmBatches:
         ):
             return None
         principal = request.state.principal
-        application = options.get("application")
-        key = (
-            application,
+        return (
+            options.get("application"),
             principal.get("method"),
             principal.get("email"),
             body.model,
             body.max_tokens,
             window,
         )
+
+    async def offer(self, service, request, body, identifier, window, options, check, key):
         group = self.collecting.get(key)
         leader = group is None
         if leader:
             if len(self.collecting) >= 32:
                 return None
-            group = self.collecting[key] = Group(application)
+            group = self.collecting[key] = Group(options.get("application"))
         if identifier in group.members:
             raise InferenceError(409, "This request ID is already waiting", identifier)
         future = asyncio.get_running_loop().create_future()
@@ -79,6 +85,7 @@ class WarmBatches:
         )
         if len(group.members) == 4:
             del self.collecting[key]
+            group.full.set()
         if leader:
             await self._lead(service, body, key, group, window)
         result = await future
@@ -90,7 +97,11 @@ class WarmBatches:
         replies = {}
         dispatched = False
         try:
-            await asyncio.sleep(window / 1000)
+            try:
+                async with asyncio.timeout(window / 1000):
+                    await group.full.wait()
+            except TimeoutError:
+                pass
             if self.collecting.get(key) is group:
                 del self.collecting[key]
             if len(group.members) < 2:
@@ -111,8 +122,10 @@ class WarmBatches:
             mapped = {row["id"]: row for row in result["items"]}
             if len(mapped) == len(result["items"]) and mapped.keys() == group.members.keys():
                 replies = mapped
-        except (InferenceError, InferenceCredentialError, HTTPException):
+        except (InferenceError, InferenceCredentialError, HTTPException) as exc:
             dispatched = group.admitted
+            if not dispatched and isinstance(exc, InferenceError) and exc.code == "endpoint_busy":
+                replies = dict.fromkeys(group.members, WAIT_FOR_ENDPOINT)
         finally:
             if self.collecting.get(key) is group:
                 del self.collecting[key]
