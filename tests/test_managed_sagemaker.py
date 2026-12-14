@@ -972,7 +972,8 @@ def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(
     monkeypatch.setattr(backend, "completion", original)
     sizes = []
 
-    def batch(client, endpoint, bodies):
+    def batch(client, endpoint, bodies, *, explicit):
+        assert explicit is True and endpoint.aws.deployment.reuse_batch_prefix
         sizes.append(len(bodies))
         return [
             {
@@ -2444,7 +2445,7 @@ def packed_model(aws_managed, monkeypatch):
     )
     calls = []
 
-    def stub(self, endpoint, bodies):
+    def stub(self, endpoint, bodies, *, explicit):
         calls.append(bodies)
         return [
             {
@@ -2472,7 +2473,8 @@ def test_packed_session_commits_individual_receipts_and_rejects_overlap(packed_m
     service, batch, calls = packed_model
     stub = AwsCompleter.evaluate_batch
 
-    def inspect(self, endpoint, bodies):
+    def inspect(self, endpoint, bodies, *, explicit):
+        assert explicit is True
         assert len(service.requests()) == 2
         assert all(item["status"] == "pending" for item in service.requests())
         with pytest.raises(InferenceError, match="active requests"):
@@ -2481,7 +2483,7 @@ def test_packed_session_commits_individual_receipts_and_rejects_overlap(packed_m
             )
         with pytest.raises(InferenceError, match="active requests"):
             dispatch_batch(service, batch.model_copy(update={"items": batch.items[2:]}))
-        return stub(self, endpoint, bodies)
+        return stub(self, endpoint, bodies, explicit=explicit)
 
     monkeypatch.setattr(AwsCompleter, "evaluate_batch", inspect)
     small = batch.model_copy(update={"items": batch.items[:2]})
@@ -2511,8 +2513,8 @@ def test_packed_session_never_retries_or_returns_partial_results(
     service, batch, calls = packed_model
     original = AwsCompleter.evaluate_batch
 
-    def broken(self, endpoint, bodies):
-        rows = original(self, endpoint, bodies)
+    def broken(self, endpoint, bodies, *, explicit):
+        rows = original(self, endpoint, bodies, explicit=explicit)
         if failure == "timeout":
             raise TimeoutError("hidden model input")
         if failure == "missing":

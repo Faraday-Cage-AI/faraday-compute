@@ -70,6 +70,23 @@ def test_oversize_batch_is_rejected_before_worker_dispatch():
         assert len(response.content) < 150
 
 
+def test_worker_does_not_infer_reuse_permission_from_the_number_of_cases():
+    permissions = []
+
+    def evaluate(requests, *, reuse_prefix):
+        permissions.append(reuse_prefix)
+        return [{"model": req.model} for req in requests]
+
+    body = {"model": "candidate", "messages": [{"role": "user", "content": "test"}]}
+    cases = [{"id": f"{i:032x}", "request": body} for i in range(4)]
+    with TestClient(application(SimpleNamespace(evaluate_batch=evaluate))) as client:
+        for extra in ({}, {"reuse_prefix": False}, {"reuse_prefix": True}):
+            assert client.post("/invocations", json={"cases": cases, **extra}).status_code == 200
+        invalid = client.post("/invocations", json={"cases": cases, "reuse_prefix": "true"})
+        assert invalid.status_code == 422
+    assert permissions == [False, False, True]
+
+
 def test_worker_rejects_credentials_without_importing_or_echoing_them():
     marker = "synthetic-private-key"
     result = subprocess.run(

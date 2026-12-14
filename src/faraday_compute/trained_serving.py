@@ -171,10 +171,12 @@ class TrainedModel:
             return self.batcher.complete(self, request, maximum)
         return self._generate([request])[0]
 
-    def evaluate_batch(self, requests: list[ServingRequest]):
+    def evaluate_batch(self, requests: list[ServingRequest], *, reuse_prefix=False):
         if not 2 <= len(requests) <= self.limits.evaluation_batch_size:
             raise HTTPException(422, "Batch exceeds the evaluation limit")
-        return self._generate(requests, reuse_prefix=self.limits.reuse_batch_prefix)
+        return self._generate(
+            requests, reuse_prefix=reuse_prefix and self.limits.reuse_batch_prefix
+        )
 
     def _shared_prefix(self, rows, lengths):
         # One explicit invocation only. Leave a real final token for each row

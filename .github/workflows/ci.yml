@@ -146,7 +146,7 @@ jobs:
           report = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "training-results.xml")
           cases = report.findall(".//testcase")
           prefix = [t for t in cases if t.get("classname", "").endswith("test_batch_prefix")]
-          assert len(prefix) >= 14, "Expected Qwen3 batch checks on both attention backends"
+          assert len(prefix) >= 16, "Expected Qwen3 batch checks on both attention backends"
           assert len(cases) - len(prefix) >= 12, "Expected all twelve training integration cases"
           assert not report.findall(".//skipped"), "Training integration checks cannot be skipped"
           print(f"Verified {len(cases)} training integration cases with no skips")

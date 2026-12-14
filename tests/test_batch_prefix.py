@@ -84,12 +84,12 @@ def test_one_shared_prefill_keeps_each_suffix_answer_usage_and_order(
         shapes.append(tuple(kwargs["input_ids"].shape))
 
     hook = worker.model.model.register_forward_pre_hook(inspect_batch, with_kwargs=True)
-    baseline = worker.evaluate_batch(requests)
+    baseline = worker.evaluate_batch(requests, reuse_prefix=True)
     assert shapes[0] == (4, shared + remaining)
     worker.limits.reuse_batch_prefix = True
     for _ in range(2):
         shapes.clear()
-        result = worker.evaluate_batch(requests)
+        result = worker.evaluate_batch(requests, reuse_prefix=True)
         assert shapes[:2] == [(1, shared), (4, remaining)]
         assert [r["choices"] for r in result] == [b["choices"] for b in baseline]
         assert [r["usage"] for r in result] == [b["usage"] for b in baseline]
@@ -132,6 +132,25 @@ def test_independently_queued_requests_do_not_share_a_prefix(worker, monkeypatch
     requests = group()
     rows = [worker._inputs(q) for q in requests]
     assert len(worker._generate(requests, prepared=rows)) == 4
+    assert len(worker.evaluate_batch(requests)) == 4
+
+
+def test_mixed_early_stops_preserve_per_row_token_accounting(worker):
+    requests = group()
+    # Pick a real first token from this seeded model, then let that row stop
+    # while other rows keep decoding. Padding after EOS must never be billed.
+    probe = worker.evaluate_batch(requests)
+    first = [int(row["choices"][0]["message"]["content"].split()[0]) for row in probe]
+    assert len(set(first)) > 1
+    worker.model.generation_config.eos_token_id = first[0]
+    expected = worker.evaluate_batch(requests)
+    worker.limits.reuse_batch_prefix = True
+    result = worker.evaluate_batch(requests, reuse_prefix=True)
+    assert [r["choices"] for r in result] == [r["choices"] for r in expected]
+    assert [r["usage"] for r in result] == [r["usage"] for r in expected]
+    assert result[0]["usage"]["completion_tokens"] == 1
+    assert result[0]["choices"][0]["finish_reason"] == "stop"
+    assert any(r["usage"]["completion_tokens"] > 1 for r in result[1:])
 
 
 def test_failure_during_prefill_consumes_allowance_without_replaying(worker, monkeypatch):
@@ -145,9 +164,9 @@ def test_failure_during_prefill_consumes_allowance_without_replaying(worker, mon
 
     monkeypatch.setattr(worker.model.model, "forward", broken)
     with pytest.raises(RuntimeError, match="failed prefill"):
-        worker.evaluate_batch(group())
+        worker.evaluate_batch(group(), reuse_prefix=True)
     with pytest.raises(HTTPException) as caught:
-        worker.evaluate_batch(group())
+        worker.evaluate_batch(group(), reuse_prefix=True)
     assert caught.value.status_code == 429 and worker.used == 4
     assert calls == [(1, 160)] and not worker.lock.locked()
 
@@ -161,6 +180,6 @@ def test_expiry_during_prefill_charges_each_request_and_never_decodes(worker, mo
     worker.model.model.register_forward_hook(expire)
     monkeypatch.setattr(worker.model, "generate", lambda **_: pytest.fail("Late decode"))
     with pytest.raises(HTTPException) as caught:
-        worker.evaluate_batch(group())
+        worker.evaluate_batch(group(), reuse_prefix=True)
     assert caught.value.status_code == 504 and worker.used == 4
     assert not worker.lock.locked()

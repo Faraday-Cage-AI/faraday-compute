@@ -86,6 +86,34 @@ def reviewed(hosted):
     return endpoint(result["model_access"]["deployment_sha256"])
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("explicit", [True, False])
+def test_prefix_reuse_requires_both_pinned_deployment_and_explicit_batch(
+    hosted, monkeypatch, enabled, explicit
+):
+    from faraday_compute.aws_inference import AwsCompleter
+    from faraday_compute.portability import CompletionSettings
+
+    config = reviewed(hosted)
+    config.aws.deployment.reuse_batch_prefix = enabled
+    assert ("reuse_batch_prefix" in config.model_dump()["aws"]["deployment"]) == enabled
+    client = AwsCompleter(CompletionSettings((config,), 12, 30))
+    sent = []
+
+    def inspect(request):
+        assert request.get_header("Authorization").startswith("AWS4-HMAC-SHA256")
+        sent.append(json.loads(request.data))
+        return io.BytesIO(b'{"results":[]}')
+
+    monkeypatch.setattr(client, "open_request", inspect)
+    bodies = [{"messages": [{"role": "user", "content": "test"}]}] * 4
+    with pytest.raises(ValueError, match="Incomplete evaluation batch"):
+        client.evaluate_batch(config, bodies, explicit=explicit)
+    assert len(sent) == 1
+    sent[0].pop("cases")
+    assert sent[0] == ({"reuse_prefix": True} if enabled and explicit else {})
+
+
 @pytest.mark.parametrize(
     "change",
     ["none", "reorder", "wrong-model", "partial", "duplicate", "oversize", "usage", "missing"],

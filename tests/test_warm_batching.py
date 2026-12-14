@@ -91,10 +91,11 @@ def test_busy_session_keeps_second_pair_together_without_holds(packed_model, mon
     entered, release = threading.Event(), threading.Event()
     stub = AwsCompleter.evaluate_batch
 
-    def blocked(self, endpoint, bodies):
+    def blocked(self, endpoint, bodies, *, explicit):
+        assert explicit is False
         entered.set()
         assert release.wait(5)
-        return stub(self, endpoint, bodies)
+        return stub(self, endpoint, bodies, explicit=explicit)
 
     monkeypatch.setattr(AwsCompleter, "evaluate_batch", blocked)
     monkeypatch.setattr(
@@ -144,7 +145,8 @@ def test_no_replay_after_worker_error(packed_model, monkeypatch):
     app = application(service, batch.model)
     calls = []
 
-    def fail(*args):
+    def fail(*args, explicit):
+        assert explicit is False
         calls.append(1)
         raise ValueError("unusable output")
 
