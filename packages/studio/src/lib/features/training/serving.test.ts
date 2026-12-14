@@ -312,7 +312,7 @@ describe("openSavedServing", () => {
         const { request, values } = open(h);
         await settle();
         const reads = h.calls.length;
-        for (const idle of [1, 9, 900, 91.5, null]) {
+        for (const idle of [0, 1, 9, 301, 900, 91.5, null]) {
             values.idle_seconds = idle;
             await request.onChange?.("idle_seconds", values);
             expect(request.canSubmit?.(values)).toBe(false);
@@ -341,11 +341,11 @@ describe("openSavedServing", () => {
             await runTimer(h.timers, servingQuoteDelay);
             expect(request.canSubmit?.(values)).toBe(false);
         }
-        values.idle_seconds = 0;
+        values.idle_seconds = 120;
         h.route = async () => response(200, quote({ idle_seconds: undefined }));
         await request.onChange?.("idle_seconds", values);
         await runTimer(h.timers, servingQuoteDelay);
-        expect(request.canSubmit?.(values)).toBe(true);
+        expect(request.canSubmit?.(values)).toBe(false);
         expect(writesOf(h.calls)).toHaveLength(0);
     });
 

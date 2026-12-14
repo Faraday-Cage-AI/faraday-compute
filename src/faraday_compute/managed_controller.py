@@ -663,6 +663,13 @@ class ManagedController:
             self.save(identifier, result={"evaluation": report})
             self.stopping(identifier, "Held-out evaluation did not pass", "evaluation_failed")
             return
+        if run["request"]["serving_requests"] == 0:
+            # Keep the passing artifact and take the normal verified cleanup path.
+            # No endpoint, even briefly, is exposed to inference callers.
+            self.save(identifier, result={"evaluation": report})
+            self.stopping(identifier, "Evaluation passed. Saved without serving.", "stopped")
+            self.wake()
+            return
         if getattr(self.backend, "uses_iam", False):
             self.backend.verify_serving_guard(run, force=True)
             endpoint = self.backend.endpoint(run)

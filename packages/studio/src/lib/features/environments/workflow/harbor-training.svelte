@@ -6,6 +6,7 @@
         submitManagedRun,
     } from "#lib/features/training/managed.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
+    import AfterEvaluation from "#lib/features/training/after-evaluation.svelte";
     import type { ManagedSubmission } from "#lib/features/training/types.ts";
     import type { WorkflowEnvironment } from "./types.ts";
     import { workflowChoice } from "./workflow-choice.ts";
@@ -47,6 +48,7 @@
             ),
     );
     let selected = $state<string>("");
+    let requests = $state<number | undefined>();
     let quote = $state<Quote | null>(null);
     let epoch = $state(-1);
     let busy = $state(false);
@@ -92,6 +94,9 @@
                     metric: environment.metric ?? "exact_match",
                     max_steps: 32,
                     lora_rank: 16,
+                    ...(requests !== undefined
+                        ? { serving_requests: requests }
+                        : {}),
                     batch_size: 4,
                     gradient_accumulation_steps: 1,
                 },
@@ -101,6 +106,8 @@
                 proposal.request.id !== id ||
                 proposal.request.source.id !== environment.id ||
                 proposal.request.model !== choice.model ||
+                (requests !== undefined &&
+                    proposal.request.serving_requests !== requests) ||
                 proposal.request.recipe.method !== choice.method
             )
                 throw new Error("The run changed. Review it again.");
@@ -212,9 +219,16 @@
                 )}% to pass.
             </p>
             <p class="text-muted-foreground">
-                {r.serving_requests} requests · {r.serving_seconds / 60} min max{quote.idle_seconds
-                    ? " · stops after " + quote.idle_seconds / 60 + " min idle"
-                    : ""}
+                {#if r.serving_requests === 0}
+                    The GPU stops after testing. Start inference later from
+                    Models if the model passes.
+                {:else}
+                    {r.serving_requests} requests · {r.serving_seconds / 60} min max{quote.idle_seconds
+                        ? " · stops after " +
+                          quote.idle_seconds / 60 +
+                          " min idle"
+                        : ""}
+                {/if}
             </p>
             <div class="border-t pt-3">
                 Budget hold · {managedMoney(quote.compute_hold_usd)} compute + {managedMoney(
@@ -253,6 +267,13 @@
                 {environment.counts.train} to train · {environment.counts.dev} for
                 development · {environment.counts.test} for the final test
             </p>
+            {#if studio.managed.catalog?.save_after_evaluation}
+                <AfterEvaluation
+                    {requests}
+                    {disabled}
+                    change={(n) => (requests = n)}
+                />
+            {/if}
             <div class="flex flex-wrap gap-2">
                 <select
                     class="min-w-0 flex-1 rounded-md border bg-background px-2 py-1"
