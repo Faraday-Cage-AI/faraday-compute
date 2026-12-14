@@ -139,6 +139,21 @@ budgets and paused endpoints still reject requests directly. The server
 never repeats a provider call. If a connection breaks, check the original
 request ID before sending anything again.
 
+### Queue a workspace batch
+
+Workspace operators may send `X-Faraday-Queue-Seconds` from 1 to 15 on
+`POST /v1/inference/batches`. Omit it or set 0 for immediate admission. This
+requires the updated operator. Application credentials still use the chat API.
+
+A waiting batch stays together, occupies that operator identity’s full waiting
+allowance and counts each of its 2–8 rows toward the 32-request process limit.
+Only temporary endpoint or budget concurrency conflicts can wait. The operator
+rolls back all item reservations before waiting and checks the original IDs,
+lease, expiry, limits and budget again before admitting the batch. The wait
+limit applies to admission. Generation takes additional time. A worker error
+or uncertain response ends the attempt. Check each item’s receipt before
+resubmitting.
+
 ## Replace or revoke
 
 Open the application to inspect usage and access history. Create and test a

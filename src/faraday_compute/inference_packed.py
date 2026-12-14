@@ -54,12 +54,16 @@ class PromptBatch(BaseModel):
         ]
 
 
-def dispatch_batch(service, body: PromptBatch, parent=None):
+def dispatch_batch(service, body: PromptBatch, parent=None, *, admission_check=None):
     ids = [str(item.id) for item in body.items]
-    return dispatch_conversations(service, ids, body.requests(), parent=parent)
+    return dispatch_conversations(
+        service, ids, body.requests(), parent=parent, admission_check=admission_check
+    )
 
 
-def dispatch_conversations(service, ids, rows: list[ChatRequest], *, parent=None, group=None):
+def dispatch_conversations(
+    service, ids, rows: list[ChatRequest], *, parent=None, group=None, admission_check=None
+):
     """Send independent text histories together, preserving each caller's original request."""
     if not 2 <= len(rows) <= 8 or len(ids) != len(rows) or len(set(ids)) != len(ids):
         raise InferenceError(422, "Use a distinct request ID per conversation")
@@ -85,6 +89,9 @@ def dispatch_conversations(service, ids, rows: list[ChatRequest], *, parent=None
         raise InferenceError(422, "Select a managed SageMaker session directly")
     if len(rows) > endpoint.limits.max_concurrency:
         raise InferenceError(422, "Batch exceeds the session concurrency limit")
+    budget = preview["endpoint"]["budget"]
+    if admission_check and budget and len(rows) > budget["config"]["max_concurrency"]:
+        raise InferenceError(422, "Batch exceeds the shared budget concurrency limit")
     # Check every history, including prior replies and system instructions.
     if any(row.input_characters() > endpoint.limits.max_input_chars for row in rows):
         raise InferenceError(422, "Shorten the prompts to fit the model's input limit")
@@ -104,20 +111,28 @@ def dispatch_conversations(service, ids, rows: list[ChatRequest], *, parent=None
             raise InferenceError(409, "A batch item is already running", identifier) from None
         except OSError:
             raise InferenceError(503, "Request tracking is unavailable") from None
-        with service.store.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            for identifier, row in zip(ids, rows, strict=True):
-                service._reserve(
-                    endpoint,
-                    identifier,
-                    row.max_tokens,
-                    guarded=True,
-                    request=row,
-                    application=group.application if group else None,
-                    admission_check=group.check if group else None,
-                    transaction=db,
-                    batch=batch,
-                )
+        try:
+            with service.store.connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                for identifier, row in zip(ids, rows, strict=True):
+                    service._reserve(
+                        endpoint,
+                        identifier,
+                        row.max_tokens,
+                        guarded=True,
+                        request=row,
+                        application=group.application if group else None,
+                        admission_check=group.check if group else admission_check,
+                        transaction=db,
+                        batch=batch,
+                    )
+                if admission_check:
+                    admission_check()
+        except InferenceError as exc:
+            # All item reservations rolled back. No worker has received this batch.
+            if admission_check and exc.code in ("endpoint_busy", "budget_busy"):
+                exc.before_reservation = True
+            raise
         if group:
             group.admitted = True
         traces = [

@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .inference_coalescing import WAIT_FOR_ENDPOINT, WarmBatches
 from .inference_models import InferenceError
+from .inference_packed import dispatch_batch
 
 
 @dataclass(eq=False)
@@ -19,6 +20,7 @@ class _Waiter:
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     batch_key: tuple | None = None
     regroup: bool = False
+    rows: int = 1
 
 
 class InferenceQueue:
@@ -63,9 +65,14 @@ class InferenceQueue:
             break
 
     async def pause(self, slot, deadline):
+        # A waiting explicit batch occupies its owner's whole queue allowance.
+        # Count every row against the shared bound, including cancelled callers
+        # until their cleanup has run.
         if (
-            len(self.waiting) >= self.max_waiting
-            or sum(w.owner == slot.owner for w in self.waiting) >= self.per_owner
+            sum(w.rows for w in self.waiting) + slot.rows > self.max_waiting
+            or sum(w.rows for w in self.waiting if w.owner == slot.owner)
+            + min(slot.rows, self.per_owner)
+            > self.per_owner
         ):
             self.reject("The waiting list is full. No model call was made.")
         slot.wake.clear()
@@ -92,6 +99,43 @@ class InferenceQueue:
             if not any(w.endpoint == slot.endpoint for w in self.waiting):
                 self.next_probe.pop(slot.endpoint)
 
+    def admission_check(self, principal, deadline):
+        def check():
+            if self.draining.is_set():
+                self.reject("Workspace is restarting. No model call was made.", 503)
+            if principal.get("expires_at") and principal["expires_at"] <= time.time():
+                raise HTTPException(401, "Sign in again. No model call was made.")
+            if time.monotonic() >= deadline:
+                self.reject("The model is still busy. No model call was made.")
+
+        return check
+
+    async def complete_batch(self, service, request, body, seconds, parent):
+        if not seconds:
+            result = await run_in_threadpool(dispatch_batch, service, body, parent=parent)
+            self.notify(body.model)
+            return result
+
+        deadline = time.monotonic() + seconds
+        principal = request.state.principal
+        slot = _Waiter(principal.get("email") or "operator", body.model, rows=len(body.items))
+        check = self.admission_check(principal, deadline)
+        while True:
+            check()
+            if await request.is_disconnected():
+                raise HTTPException(499, "Client disconnected before admission")
+            try:
+                result = await run_in_threadpool(
+                    dispatch_batch, service, body, parent=parent, admission_check=check
+                )
+            except InferenceError as exc:
+                if not exc.before_reservation or exc.code not in ("endpoint_busy", "budget_busy"):
+                    raise
+                await self.pause(slot, deadline)
+            else:
+                self.notify(body.model)
+                return result
+
     async def complete(self, service, request, body, identifier, seconds, *, window=0, **options):
         if not seconds:
             result = await run_in_threadpool(service.complete, body, identifier, **options)
@@ -114,14 +158,7 @@ class InferenceQueue:
             key = (*key, width) if width > 1 else None
         slot = _Waiter(owner, target.model, batch_key=key)
 
-        def check():
-            if self.draining.is_set():
-                self.reject("Workspace is restarting. No model call was made.", 503)
-            if principal.get("expires_at") and principal["expires_at"] <= time.time():
-                raise HTTPException(401, "Sign in again. No model call was made.")
-            if time.monotonic() >= deadline:
-                self.reject("The model is still busy. No model call was made.")
-
+        check = self.admission_check(principal, deadline)
         collect = key is not None
         while True:
             check()
