@@ -167,9 +167,11 @@ export function runFormCost(
         `Required allowance: ${trainingCost()} training + ` +
         `${managedMoney(managedCost(rate.hourly_usd, (serving as number) + cleanup))} evaluation and serving.` +
         (rate.cleanup_seconds ? " Includes a cleanup reserve." : "") +
-        (catalog.session_defaults
-            ? ` The GPU stops after ${catalog.session_defaults.idle_seconds} idle seconds or at the time limit, whichever comes first.`
-            : "")
+        (values.serving_requests === 0 && catalog.save_after_evaluation
+            ? " The GPU stops after evaluation. Start inference later from Models."
+            : catalog.idle_limit_seconds || catalog.session_defaults
+              ? ` The GPU stops after ${catalog.idle_limit_seconds ?? catalog.session_defaults?.idle_seconds} idle seconds or at the time limit, whichever comes first.`
+              : "")
     );
 }
 
@@ -410,12 +412,14 @@ export function runFormFields(
         ),
         number(
             "serving_requests",
-            "Inference request allowance",
+            catalog.save_after_evaluation
+                ? "Inference requests (0 stops the GPU after tests)"
+                : "Inference request allowance",
             Math.min(
                 defaults?.serving_requests ?? 5,
                 catalog.inference_allowance?.remaining_requests || 5,
             ),
-            1,
+            catalog.save_after_evaluation ? 0 : 1,
             10000,
         ),
     ];

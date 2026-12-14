@@ -94,6 +94,10 @@ class SavedServing:
             raise Conflict("Choose a shorter session or fewer requests")
         if idle and not 10 <= idle < seconds:
             raise Conflict("Choose at least 10 idle seconds and less than the session limit")
+        if idle > aws.idle_ceiling:
+            raise Conflict(f"Choose an idle limit of at most {aws.idle_ceiling} seconds")
+        if not idle and ready_at is None:
+            idle = aws.session_idle(seconds)
         if l4_only and not L4_TYPES.intersection(aws.instance_types):
             raise Conflict("This workspace has no approved L4 instance")
         if active_session(db, parent):
@@ -266,8 +270,8 @@ class SavedServing:
                 "archive_bytes": archive["bytes"],
                 **warm_options(quote),
             }
-            if body.idle_seconds:
-                link["idle_seconds"] = body.idle_seconds
+            if quote.get("idle_seconds"):
+                link["idle_seconds"] = quote["idle_seconds"]
             if "output_etag" in archive:
                 link["output_etag"] = archive["output_etag"]
             run = runs._admit(db, request, actor, serving_from=link)

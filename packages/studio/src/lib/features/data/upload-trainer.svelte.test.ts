@@ -20,6 +20,7 @@ function show(synthetic = false, compact = false) {
     const catalog = sagemakerCatalog({
         project: "orders",
         synthetic_only: synthetic,
+        save_after_evaluation: true,
         short_answers: compact,
         training_options: [
             {
@@ -53,9 +54,13 @@ function show(synthetic = false, compact = false) {
                 name: dataset.name,
             });
         if (url === "/v1/managed-runs/prepare") {
-            const { id, model, method, short_answers } = JSON.parse(
-                String(options.body),
-            );
+            const {
+                id,
+                model,
+                method,
+                short_answers,
+                serving_requests = 32,
+            } = JSON.parse(String(options.body));
             return h.response(200, {
                 request: {
                     id,
@@ -73,12 +78,12 @@ function show(synthetic = false, compact = false) {
                         max_samples: 100,
                     },
                     serving_seconds: 900,
-                    serving_requests: 32,
+                    serving_requests,
                 },
                 reserved: false,
                 data_origin: dataset.evidence_kind,
                 compute_hold_usd: "2.37",
-                inference_hold_usd: "0.32",
+                inference_hold_usd: (serving_requests * 0.01).toFixed(2),
                 idle_seconds: 300,
             });
         }
@@ -192,6 +197,26 @@ it("quotes the compact preset for the synthetic practice file without spending",
         short_answers: true,
         max_steps: 64,
     });
+});
+
+it("re-quotes each GPU stop choice and submits exactly the reviewed limit", async () => {
+    const { h } = show(true);
+    await button("Try feedback pairs").click();
+    await page.getByRole("checkbox").click();
+    await button("Save dataset and review cost").click();
+    const choice = page.getByLabelText("After evaluation");
+    await choice.selectOptions("4");
+    await expect.element(page.getByText(/for 4 requests/)).toBeVisible();
+    await expect.element(choice).toHaveValue("4");
+    await choice.selectOptions("0");
+    await expect.element(page.getByText(/No inference hold/)).toBeVisible();
+    await expect.element(choice).toHaveValue("0");
+    await button("Start training on AWS").click();
+    const posts = writesOf(h.calls);
+    expect(posts.at(-1)?.path).toBe("/v1/managed-runs");
+    expect(
+        JSON.parse(String(posts.at(-1)?.options.body)).serving_requests,
+    ).toBe(0);
 });
 
 it("uses pairs for DPO and prices the reward step separately before RLHF", async () => {

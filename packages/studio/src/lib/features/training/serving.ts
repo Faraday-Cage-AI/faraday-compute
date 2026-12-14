@@ -64,11 +64,15 @@ export function servingQuoteCost(
     );
 }
 
+// The hard deadline already stops these sessions before an idle timer can fire.
+const hardStopOnly = (seconds: unknown) =>
+    typeof seconds === "number" && seconds >= 1 && seconds <= 10;
+
 const limits = (values: Record<string, unknown>) =>
     JSON.stringify([
         values.serving_seconds,
         values.serving_requests,
-        values.idle_seconds,
+        hardStopOnly(values.serving_seconds) ? 0 : values.idle_seconds,
         Number(values.ready_at ?? 0),
         values.l4_only === true,
     ]);
@@ -136,7 +140,8 @@ export function openSavedServing(
     const max = studio.managed.catalog?.time_limits?.serving_seconds || 86400;
     const defaults = studio.managed.catalog?.session_defaults;
     const limit = Math.min(max, 900);
-    const idle = defaults?.idle_seconds ?? 120;
+    const ceiling = studio.managed.catalog?.idle_limit_seconds ?? 300;
+    const idle = Math.min(defaults?.idle_seconds ?? 120, ceiling);
     const id = crypto.randomUUID();
     let quote: ManagedServeOffer | null = null;
     let revision = 0;
@@ -175,12 +180,12 @@ export function openSavedServing(
             type: "number",
             notifyOnInput: true,
             label: "Stop after inactivity (seconds)",
-            value: limit > idle ? idle : 0,
-            min: 0,
-            max,
+            value: Math.max(10, Math.min(idle, limit - 1)),
+            min: 10,
+            max: ceiling,
             step: 1,
             required: true,
-            hint: "Starts when ready. Each reply resets the timer. Set 0 to disable.",
+            hint: `Each reply resets the timer. Choose 10 to ${ceiling} seconds, below the session length.`,
         },
         {
             name: "ready_at",
@@ -224,10 +229,16 @@ export function openSavedServing(
         values[factsText] = "";
         const seconds = values.serving_seconds;
         const requests = values.serving_requests;
-        const idle = values.idle_seconds;
+        const hardStop = hardStopOnly(seconds);
+        const idle = hardStop ? 0 : values.idle_seconds;
         const readyAt = Number(values.ready_at ?? 0);
         const l4 = values.l4_only === true;
         const key = limits(values);
+        if (readyAt && hardStop) {
+            values[costText] =
+                "Start now or choose a longer session to schedule inference.";
+            return Promise.resolve();
+        }
         if (readyAt && (!idle || readyAt <= Date.now() / 1000)) {
             values[costText] = !idle
                 ? "Set an idle limit for a scheduled start."
@@ -241,10 +252,12 @@ export function openSavedServing(
         if (
             typeof idle !== "number" ||
             !Number.isInteger(idle) ||
-            (idle !== 0 && (idle < 10 || idle >= Number(seconds)))
+            (!hardStop && idle < 10) ||
+            idle > ceiling ||
+            idle >= Number(seconds)
         ) {
             values[costText] =
-                "Use 0 or at least 10 idle seconds, below the time limit.";
+                `Use at least 10 idle seconds, up to ${ceiling} and below the time limit.`;
             return Promise.resolve();
         }
         values[costText] = "Checking limits and budget…";
@@ -323,7 +336,11 @@ export function openSavedServing(
             l4_only: { hidden: !!live[existingSession] },
             serving_seconds: { hidden: !!live[existingSession] },
             serving_requests: { hidden: !!live[existingSession] },
-            idle_seconds: { hidden: !!live[existingSession] },
+            idle_seconds: {
+                hidden:
+                    !!live[existingSession] ||
+                    hardStopOnly(live.serving_seconds),
+            },
             serving_scope: { hidden: !!live[existingSession] },
         }),
         onChange: (name) => {

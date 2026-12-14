@@ -66,7 +66,13 @@ class ManagedRunOptions(StrictModel):
     batch_size: int = Field(default=1, strict=True, ge=1, le=32)
     gradient_accumulation_steps: int = Field(default=2, strict=True, ge=1, le=128)
     metric: Literal["exact_match", "contains", "json_match"] = "exact_match"
-    serving_requests: int = Field(default=5, strict=True, ge=1, le=9900)
+    serving_requests: int = Field(
+        default=5,
+        strict=True,
+        ge=0,
+        le=9900,
+        description="Use zero to evaluate and stop without publishing an inference endpoint.",
+    )
     short_answers: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
@@ -112,7 +118,13 @@ class ManagedRunCreate(StrictModel):
     max_serving_usd: USD
     training_timeout_seconds: int = Field(default=7200, strict=True, ge=1, le=86400)
     serving_seconds: int = Field(default=3600, strict=True, ge=1, le=86400)
-    serving_requests: int = Field(default=100, strict=True, ge=1, le=10000)
+    serving_requests: int = Field(
+        default=100,
+        strict=True,
+        ge=0,
+        le=10000,
+        description="Use zero to evaluate and stop without publishing an inference endpoint.",
+    )
     reward_model: Name | None = None
     feedback_origin: Literal["human", "synthetic"] | None = None
     feedback_ref: str | None = Field(default=None, min_length=1, max_length=1000)

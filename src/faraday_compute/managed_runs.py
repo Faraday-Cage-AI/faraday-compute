@@ -148,6 +148,14 @@ class ManagedRuns:
                 self.profile.compute.aws and self.profile.compute.aws.enable_thinking is False
             ),
             **({"session_defaults": defaults.model_dump(mode="json")} if defaults else {}),
+            **(
+                {
+                    "idle_limit_seconds": self.profile.compute.aws.idle_ceiling,
+                    "save_after_evaluation": True,
+                }
+                if self.profile.compute.aws
+                else {}
+            ),
             "compute_allowance": compute,
             "inference_allowance": requests,
             "customer_sft_only": bool(
@@ -399,16 +407,15 @@ class ManagedRuns:
             self.journal.check_capacity(db, self.profile, amount)
             count = 0 if request.recipe.method == "reward" else request.serving_requests
             unit = Decimal(budget["config"]["reserve_per_request_usd"])
-            defaults = self.profile.compute.aws and self.profile.compute.aws.session_defaults
+            aws = self.profile.compute.aws
+            idle = aws.session_idle(request.serving_seconds) if aws and count else 0
             return {
                 "request": body,
                 "adapter": "lora",
                 "training_file": source["file"],
-                **(
-                    {"idle_seconds": defaults.idle_seconds, "serving_weights": "merged"}
-                    if defaults and count
-                    else {}
-                ),
+                **({"idle_seconds": idle} if idle else {}),
+                **({"serving_weights": "merged"} if aws and aws.session_defaults and count else {}),
+                **({"save_after_evaluation": True} if request.serving_requests == 0 else {}),
                 "counts": source["counts"],
                 "data_origin": source["evidence_kind"],
                 "compute_hold_usd": format(amount, ".6f"),
@@ -498,6 +505,10 @@ class ManagedRuns:
         if model is None or model.kind != "causal-lm" or request.recipe.method not in model.methods:
             raise Conflict("Choose a registered base model with this training method enabled")
         self.controller.require_capabilities(request)
+        if request.serving_requests == 0 and (
+            self.profile.compute.backend != "aws-sagemaker" or request.recipe.method == "reward"
+        ):
+            raise Conflict("Save after evaluation requires a SageMaker policy training run")
         source = self.source(request, db)
         if (
             self.profile.compute.backend == "local-qualification"

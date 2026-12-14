@@ -2763,3 +2763,80 @@ def test_archive_read_ahead_cannot_hide_trailing_content(tmp_path):
     data = gzip.compress(stream.getvalue() + b"unexpected")
     with pytest.raises(Conflict, match="Unexpected data"):
         extract_artifact(io.BytesIO(data), tmp_path, 1024)
+
+
+@pytest.mark.parametrize("passes", [True, False])
+def test_stop_after_evaluation_never_exposes_endpoint(aws_managed, monkeypatch, passes):
+    from faraday_compute.managed_models import ManagedRunOptions
+
+    runs, backend, cloud, request = aws_managed
+    options = ManagedRunOptions(
+        name="save-only",
+        dataset=request.source.id,
+        method="sft",
+        serving_requests=0,
+    )
+    quote = runs.prepare(options)
+    assert quote["save_after_evaluation"] and quote["request"]["serving_requests"] == 0
+    assert quote["inference_hold_usd"] == "0.000000" and not quote["reserved"]
+    assert Decimal(quote["compute_hold_usd"]) > 0 and "idle_seconds" not in quote
+    before = runs.catalog()["inference_allowance"]
+    saved = request.model_copy(update={"serving_requests": 0})
+    run, key = evaluating((runs, backend, cloud, saved), monkeypatch, pass_gate=passes)
+    ident = run["id"]
+    runs.controller.tick(ident)
+    current = runs.get(ident)
+    assert current["phase"] == "stopping"
+    assert current["progress"]["evaluation"]["gate_passed"] is passes
+    assert "endpoint" not in current["progress"]
+    assert "idle_seconds" not in current
+    with runs.store.connection() as db:
+        assert db.execute("SELECT count(*) FROM inference_endpoints").fetchone()[0] == 0
+    for _ in range(2):
+        runs.controller.tick(ident)
+    assert cloud.objects[key]["EndpointStatus"] == "Deleting"
+    cloud.objects.pop(key)
+    for _ in range(5):
+        runs.controller.tick(ident)
+    assert runs.get(ident)["phase"] == ("stopped" if passes else "evaluation_failed")
+    assert runs.catalog()["inference_allowance"] == before
+    if passes:
+        fresh = SavedServing(runs).quote(ident, 900, 4, prefer_warm=True)
+        assert fresh["action"] == "start" and fresh["idle_seconds"] == 300
+        resumed = SavedServing(runs).submit(ident, review_session(runs, ident), "operator")
+        assert resumed["request"]["serving_requests"] == 3
+        assert resumed["idle_seconds"] == 300
+    else:
+        with pytest.raises(Conflict, match="passing evaluation"):
+            SavedServing(runs).quote(ident, 900, 3)
+
+
+def test_restart_uses_guaranteed_idle_limit_even_when_client_omits_it(stopped_model, monkeypatch):
+    runs, cloud, parent = stopped_model
+    service = SavedServing(runs)
+    assert runs.get(parent)["idle_seconds"] == 300
+    assert runs.catalog()["idle_limit_seconds"] == 300
+    assert service.quote(parent, 900, 3, idle=0)["idle_seconds"] == 300
+    with pytest.raises(Conflict, match="at most 300"):
+        service.quote(parent, 900, 3, idle=301)
+    body = review_session(runs, parent)
+    identifier = service.submit(parent, body, "operator")["id"]
+    assert runs.journal.get(identifier)["serving_from"]["idle_seconds"] == 300
+    assert service.submit(parent, body, "operator")["id"] == identifier
+    for _ in range(3):
+        runs.controller.tick(identifier)
+    key = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
+    cloud.objects[key]["EndpointStatus"] = "InService"
+    runs.controller.tick(identifier)
+    runs.controller.tick(identifier)
+    session = ModelInventory(runs).get(parent)["serving"]
+    assert session["available"]
+    stamp = session["idle_expires_at"]
+    monkeypatch.setattr(time, "time", lambda: stamp - 1)
+    runs.controller.tick(identifier)
+    assert runs.get(identifier)["phase"] == "serving"
+    monkeypatch.setattr(time, "time", lambda: stamp)
+    for _ in range(3):
+        runs.controller.tick(identifier)
+    assert runs.get(identifier)["phase"] == "stopping"
+    assert cloud.objects[key]["EndpointStatus"] == "Deleting"

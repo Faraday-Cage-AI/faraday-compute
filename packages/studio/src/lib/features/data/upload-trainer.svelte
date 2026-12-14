@@ -8,6 +8,7 @@
         submitManagedRun,
     } from "#lib/features/training/managed.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
+    import AfterEvaluation from "#lib/features/training/after-evaluation.svelte";
     import DatasetComparison from "./dataset-comparison.svelte";
     import type { ManagedSubmission } from "#lib/features/training/types.ts";
     import type { DataArtifact } from "./types.ts";
@@ -74,6 +75,7 @@
     let dataset = $state<DataArtifact | null>(null);
     let quote = $state<Quote | null>(null);
     let quick = $state(false);
+    let requests = $state<number | undefined>();
     const allowPairs = $derived(
         !catalog?.customer_sft_only || origin === "synthetic",
     );
@@ -147,6 +149,7 @@
         sample = practice;
         humanReviewed = false;
         quick = practice && file === "orders.csv";
+        requests = undefined;
         selected = "";
         choice = "";
         excluded = new Set();
@@ -286,6 +289,9 @@
                     model,
                     metric: dataset.metric ?? "exact_match",
                     lora_rank: 16,
+                    ...(method !== "reward" && requests !== undefined
+                        ? { serving_requests: requests }
+                        : {}),
                     ...(useQuick ? { short_answers: true, max_steps: 64 } : {}),
                 },
             );
@@ -298,6 +304,9 @@
                 req.source.id !== dataset.id ||
                 req.source.kind !== "datasets" ||
                 req.model !== model ||
+                (method !== "reward" &&
+                    requests !== undefined &&
+                    req.serving_requests !== requests) ||
                 useQuick !== compact ||
                 (useQuick &&
                     (req.recipe.max_steps !== 64 ||
@@ -744,6 +753,17 @@
                 {#each models as m (m)}<option value={m}>{m}</option>{/each}
             </select>
         </label>
+        {#if method !== "reward" && catalog?.save_after_evaluation}
+            <AfterEvaluation
+                {requests}
+                disabled={busy}
+                change={(n) => {
+                    requests = n;
+                    quote = null;
+                    void prepare();
+                }}
+            />
+        {/if}
         {#if quote}
             <div
                 class="mt-4 grid gap-3 rounded-lg border bg-muted/30 p-4 text-sm sm:grid-cols-2"
@@ -756,6 +776,11 @@
                         <p>
                             Scores answer pairs. Review the separate GRPO run
                             after the reward model is ready.
+                        </p>
+                    {:else if quote.request.serving_requests === 0}
+                        <p>
+                            Run the held-out tests and shut down the GPU. Start
+                            inference later from Models if the model passes.
                         </p>
                     {:else}
                         <p>
@@ -773,11 +798,16 @@
                 <div>
                     <strong>Budget hold</strong>
                     <p>
-                        {managedMoney(quote.compute_hold_usd)} compute{#if method !== "reward"}
+                        {managedMoney(quote.compute_hold_usd)} compute{#if method !== "reward" && quote.request.serving_requests}
                             + {managedMoney(quote.inference_hold_usd)} for {quote
                                 .request.serving_requests} requests.{/if}
                     </p>
-                    {#if method !== "reward"}
+                    {#if method !== "reward" && !quote.request.serving_requests}
+                        <p>
+                            No inference hold. Startup, evaluation and cleanup
+                            are included.
+                        </p>
+                    {:else if method !== "reward"}
                         <p>
                             Stops after {quote.request.serving_seconds / 60} minutes{quote.idle_seconds
                                 ? " or " +

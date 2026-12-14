@@ -83,6 +83,15 @@ class SageMakerCompute(StrictModel):
     def inference_width(self, run):
         return self._width(run, min(self.inference_batch_size, run["request"]["serving_requests"]))
 
+    @property
+    def idle_ceiling(self) -> int:
+        """A request can shorten the workspace idle policy, never turn it off."""
+        return min(self.session_defaults.idle_seconds, 300) if self.session_defaults else 300
+
+    def session_idle(self, seconds: int) -> int:
+        # The absolute lease already ends sooner for very short sessions.
+        return min(self.idle_ceiling, seconds - 1) if seconds > 10 else 0
+
     @staticmethod
     def _width(run, desired):
         request = run["request"]

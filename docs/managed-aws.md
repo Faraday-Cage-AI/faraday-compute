@@ -376,12 +376,23 @@ first, resolve once more. Never repeat a start or a prompt after an uncertain
 response. The CLI reports the session ID, action, new compute hold, time to
 ready and batch duration.
 
-An optional idle timer starts after the model passes evaluation. Pending
-requests prevent idle shutdown and settled requests reset the timer. Set
-it to zero to disable or use at least 10 seconds below the session lifetime.
-The absolute AWS cutoff stays in force. Studio uses 120 idle seconds for
-new saved-model sessions unless the workspace specifies a different value.
-Explicit saved-model API requests retain their own reviewed limits.
+The idle timer starts when a model passes evaluation. Pending requests prevent
+idle shutdown and settled requests reset the timer. For a new SageMaker
+session the maximum idle time is five minutes or the workspace limit, whichever
+is shorter. Omit `idle_seconds` or pass zero for an immediate start with the
+workspace timer. A scheduled start needs an explicit timer. To shorten it, use
+at least 10 seconds and less than the session lifetime. A lease of 10 seconds
+or less already has a shorter hard stop. Use the returned limit in the start
+request. Reuse never extends a running session.
+
+For training, use **After evaluation → Save and stop the GPU** or pass
+`serving_requests: 0` to `POST /v1/managed-runs/prepare` on an AWS workspace
+with `save_after_evaluation` enabled. This still pays for startup, training,
+held-out evaluation and cleanup. The candidate is deleted without publishing
+an inference endpoint. After cleanup, a passing artifact can be started from
+Models with a separate quote. To try a few prompts while the GPU is warm,
+choose four requests instead. The GPU stops at the request cap, idle limit
+or absolute deadline. Reward training always saves a scorer separately.
 
 ### Schedule one GPU before the first request
 

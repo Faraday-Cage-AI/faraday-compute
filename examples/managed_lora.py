@@ -144,10 +144,14 @@ def acquire(
         exposure = hold + requests * money(offer["inference_reserve_per_request_usd"])
         if exposure > cap:
             raise SessionError(f"Combined hold ${exposure} exceeds your cap. No GPU started.")
+        timer = offer.get("idle_seconds", 0)
+        if type(timer) is not int or (
+            timer != idle and (idle != 0 or not 10 <= timer <= min(300, seconds - 1))
+        ):
+            raise SessionError("Check the returned idle limit. No GPU started.")
         if (
             offer["serving_seconds"] != seconds
             or offer["serving_requests"] != requests
-            or offer.get("idle_seconds", 0) != idle
             or any(offer.get(key) != value for key, value in options.items())
             or tokens > offer["max_output_tokens"]
         ):
@@ -157,7 +161,7 @@ def acquire(
             id=str(identifier),
             serving_seconds=seconds,
             serving_requests=requests,
-            idle_seconds=idle,
+            idle_seconds=timer,
             max_serving_usd=str(hold),
             quote_sha256=offer["quote_sha256"],
             **options,

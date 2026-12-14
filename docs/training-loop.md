@@ -55,6 +55,14 @@ quote at `POST /v1/managed-runs/prepare` and an explicit submission at
 `POST /v1/managed-runs`. The quote does not reserve capacity. See the
 [AWS examples](managed-aws.md) for submission, status and shutdown.
 
+## Choose when the GPU stops
+
+Use **After evaluation** to save the model and stop the GPU, try up to four
+requests, or keep the model available until idle. You can serve a passing
+model later. The training and evaluation charges still apply. The AWS
+workspace enforces an idle limit of at most five minutes, including restarts.
+Check the run for completed cleanup before assuming billing has stopped.
+
 ## Compare models on the same inputs
 
 Select **Compare models** from the dataset or training view. Both this action

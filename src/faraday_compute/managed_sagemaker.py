@@ -513,7 +513,9 @@ class SageMakerBackend:
                 },
             },
             limits={
-                "max_requests": run["request"]["serving_requests"],
+                # The private evaluation client requires a positive transport limit.
+                # Save-only runs never register this endpoint for caller traffic.
+                "max_requests": max(1, run["request"]["serving_requests"]),
                 "max_concurrency": self.aws.inference_width(run),
                 "max_output_tokens": run["request"]["evaluation"]["max_tokens"],
                 "timeout_seconds": run["request"]["evaluation"]["request_timeout_seconds"],
