@@ -112,7 +112,18 @@ def money(value):
 
 
 def acquire(
-    client, run, count, tokens, cap, requests, seconds, idle, *, ready_at=None, l4_only=False
+    client,
+    run,
+    count,
+    tokens,
+    cap,
+    requests,
+    seconds,
+    idle,
+    *,
+    ready_at=None,
+    l4_only=False,
+    min_start_prompts=1,
 ):
     """Prefer an existing lease. The server serializes competing cold starts."""
     cap = money(cap)
@@ -140,6 +151,12 @@ def acquire(
 
     offer = resolve()
     if offer["action"] == "start":
+        # Count work available now, never unused slots reserved for later.
+        if count < min_start_prompts:
+            raise SessionError(
+                f"Only {count} prompts ready. Combine files to reach {min_start_prompts} "
+                "or reuse a warm session. No GPU started or prompts sent."
+            )
         hold = money(offer["max_serving_usd"])
         exposure = hold + requests * money(offer["inference_reserve_per_request_usd"])
         if exposure > cap:
@@ -193,6 +210,7 @@ def warm_batch(
     requests=None,
     seconds=900,
     idle_seconds=0,
+    min_start_prompts=None,
 ):
     """Reuse a ready session. Only an explicit cap can authorize one cold start."""
     if not prompts or any(not isinstance(x, str) or not x.strip() for x in prompts):
@@ -201,6 +219,11 @@ def warm_batch(
         raise ValueError("Invalid parallelism or output limit")
     if separate and parallel > 4:
         raise SessionError("Use at most four individual chat requests at once.")
+    if min_start_prompts is not None:
+        if type(min_start_prompts) is not int or not 1 <= min_start_prompts <= 9999:
+            raise SessionError("Choose a cold start minimum from 1 to 9999 prompts.")
+        if start_within_usd is None:
+            raise SessionError("A cold start minimum requires --start-within-usd.")
     start = time.perf_counter()
     if type(wait_seconds) is not int or not 0 <= wait_seconds <= 3600:
         raise SessionError("Choose a wait from 0 to 3600 seconds.")
@@ -217,6 +240,7 @@ def warm_batch(
             len(prompts) if requests is None else requests,
             seconds,
             idle_seconds,
+            min_start_prompts=min_start_prompts or 1,
         )
     elif requests is not None or idle_seconds or seconds != 900:
         raise SessionError(
@@ -451,6 +475,30 @@ def check_workflow(path):
     }
 
 
+def read_prompts(paths):
+    """Validate every input file before quoting a session or dispatching any work."""
+    prompts = []
+    for index, path in enumerate(paths, 1):
+        before = len(prompts)
+        with path.open(encoding="utf-8") as source:
+            for line, row in enumerate(source, 1):
+                if not row.strip():
+                    continue
+                try:
+                    text = json.loads(row)
+                    if not isinstance(text, str) or not text.strip() or len(text) > 128000:
+                        raise ValueError
+                    text.encode("utf-8")
+                except ValueError:
+                    raise SessionError(
+                        f"Invalid prompt on line {line} of file {index}. No prompts sent."
+                    ) from None
+                prompts.append(text)
+        if len(prompts) == before:
+            raise SessionError(f"No prompts in file {index}. No prompts sent.")
+    return prompts
+
+
 def execute(client, args):
     if args.action == "import-workflow":
         raw, summary = check_workflow(args.file)
@@ -498,8 +546,12 @@ def execute(client, args):
     if args.action == "benchmark":
         return benchmark(client, args)
     if args.action == "batch":
-        prompts = [json.loads(row) for row in args.prompts.read_text().splitlines() if row.strip()]
+        prompts = read_prompts(args.prompts)
         requests, idle = args.requests, args.idle_seconds
+        # For a queued job, let the request cap end a new lease after the last
+        # receipt unless the operator explicitly asks for additional slots.
+        if args.min_start_prompts is not None and requests is None:
+            requests = len(prompts)
         if args.start_within_usd is not None and (requests is None or idle is None):
             catalog = checked(client.get(RUNS + "/catalog"))
             settings = catalog.get("session_defaults")
@@ -523,6 +575,7 @@ def execute(client, args):
             requests=requests,
             seconds=args.seconds,
             idle_seconds=0 if idle is None else idle,
+            min_start_prompts=args.min_start_prompts,
         )
     if args.action == "catalog":
         return checked(client.get(RUNS + "/catalog"))
@@ -578,7 +631,12 @@ def main():
         "batch", help="Reuse a session for JSONL prompts or allow one capped GPU start"
     )
     batch.add_argument("run", type=UUID, help="Original training run ID")
-    batch.add_argument("prompts", type=Path)
+    batch.add_argument("prompts", type=Path, nargs="+", help="JSONL files in delivery order")
+    batch.add_argument(
+        "--min-start-prompts",
+        type=int,
+        help="Minimum queued prompts for a new GPU. Reuse a warm GPU even for smaller files.",
+    )
     batch.add_argument(
         "--parallel",
         type=int,
@@ -605,7 +663,7 @@ def main():
     batch.add_argument(
         "--idle-seconds",
         type=int,
-        help="Idle limit for a new GPU. Uses workspace defaults. Set 0 to disable.",
+        help="Idle limit for a new GPU. Omit or set 0 to use the workspace limit.",
     )
     batch.add_argument(
         "--wait-seconds",

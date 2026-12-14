@@ -367,6 +367,26 @@ for later batches. Set `--requests` to the number of prompts for a single batch.
 Without workspace defaults, the CLI requests only enough slots for this file.
 Omit the start cap to use a warm GPU without authorizing a new one.
 
+For queued work, pass multiple files for the same model and set a minimum
+number of prompts before paying for a new GPU. For example, to combine two
+approved files and require at least 1,000 prompts for a cold start, use
+your own combined hold limit in `MAX_HOLD_USD`.
+
+```sh
+uv run examples/managed_lora.py batch "$TRAINING_RUN_ID" first.jsonl second.jsonl \
+  --min-start-prompts 1000 --start-within-usd "$MAX_HOLD_USD"
+```
+
+The CLI reads all files before contacting the workspace and preserves file
+and line order, including repeated prompts. A smaller job can still use a
+ready or starting session. If none exists, the command exits without saving
+the input or starting a GPU. Combine more work and submit again. There is no
+background queue. With this option the new session requests exactly the input
+count unless you explicitly reserve extra slots with `--requests`. Extra slots
+never count toward the minimum. The worker still enforces its own batch width,
+budget, idle limit and deadline. The minimum is a count of work ready now,
+not a guarantee that all requests fit in the lease.
+
 For the same flow over HTTP, request
 `GET /v1/managed-runs/{training_id}/serve?prefer_warm=true&serving_seconds=600&serving_requests=192&idle_seconds=30`.
 For `reuse` or `wait`, pin `serving.session_id` and check the trained model
