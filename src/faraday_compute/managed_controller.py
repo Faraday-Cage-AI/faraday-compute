@@ -32,6 +32,10 @@ CANDIDATE_FAILURES = {
 }
 
 
+class _StopRequested(Conflict):
+    """An explicit stop was already committed when authorization was checked."""
+
+
 class ManagedController:
     def __init__(self, runs, backend=None, interval=1):
         from .managed_sagemaker import SageMakerBackend
@@ -125,8 +129,10 @@ class ManagedController:
     def check(self, identifier, db=None):
         run = self.journal.get(identifier, db)
         self.runs.profile_matches(run, db)
-        if run["stop_requested"] or run["phase"] in TERMINAL | {"stopping", "attention"}:
+        if run["phase"] in TERMINAL | {"stopping", "attention"}:
             raise Conflict("Run is no longer authorized for new work")
+        if run["stop_requested"]:
+            raise _StopRequested("Run has a pending stop")
         self.runs.current_source(run, db)
         if self._stop.is_set():
             raise Conflict("Controller is shutting down")
@@ -233,6 +239,11 @@ class ManagedController:
                         self.check_scheduled_launch(run)
             try:
                 run = self.check(identifier)
+            except _StopRequested:
+                # Stop can commit between tick's first read and check's fresh read.
+                # Preserve genuine source failures even if a stop arrives later.
+                self.stopping(identifier, "Stopped by request", "stopped")
+                return
             except Conflict:
                 if self._stop.is_set():
                     return
