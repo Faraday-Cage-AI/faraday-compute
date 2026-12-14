@@ -664,6 +664,21 @@ training and non-GPU costs. A missing price or zero correct answers leaves
 unit cost empty. This short synthetic check measures a burst. Use the
 sustained test above for a longer single-turn workload.
 
+For a lower input-token count, add `--compact`. The first call still chooses
+among all three tools and supplies the ID. After that lookup succeeds, the
+second call receives the original question and the entire observation. It
+omits the tool catalog and the previous assistant turn. Both calls still
+require valid JSON. This optimization applies to this single-read task only.
+Compare `outcomes` for the same cases before drawing cost conclusions.
+
+The `turns.tool` and `turns.answer` reports count requests, dispatches, elapsed
+seconds and reported token usage. Time includes sending, queueing and receiving
+each group once. `other_seconds` includes local replay, scoring and bookkeeping.
+`active_usd_per_million_tokens` blends input and output tokens at this task mix.
+Compare that metric only for equivalent workloads. Shorter prompts can make a
+correct task cheaper while increasing the blended price per token. Incomplete
+or inconsistent usage leaves token rates empty.
+
 For direct API use, send a workspace-authenticated
 `POST /v1/inference/batches` with fresh UUIDs in the body. Application
 credentials retain their existing single-request scope.

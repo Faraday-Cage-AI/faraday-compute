@@ -21,6 +21,7 @@ def job(monkeypatch):
         demo=demo,
         run=uuid4(),
         posts=[],
+        compact=False,
         waits=[],
         elapsed=0,
         fault=None,
@@ -64,21 +65,33 @@ def job(monkeypatch):
         for i, item in enumerate(items):
             assert UUID(item["id"]).version == 4
             history = item["messages"]
-            context, task = history[1]["content"].split("\nTask: ")
-            assert json.loads(context.removeprefix("Tools: ")) == demo.CHOICES
+            compact = state.compact and history[0]["content"] == demo.GUIDE[1]
+            if compact:
+                assert len(history) == 2
+                task, actual = (
+                    history[1]["content"].removeprefix("Task: ").split("\nRecorded tool result: ")
+                )
+            else:
+                context, task = history[1]["content"].split("\nTask: ")
+                assert json.loads(context.removeprefix("Tools: ")) == demo.CHOICES
             row = tasks[task]
             call = row["calls"][0]
             action = dict(tool=call["name"], arguments=call["arguments"])
-            if len(history) == 2:
+            if len(history) == 2 and not compact:
                 assert history[0]["content"] == demo.GUIDE[0]
                 if state.fault == "one valid" and i:
                     action["arguments"] = {}
                 if state.fault == "early":
                     action = dict(final=row["expected"])
             else:
-                assert len(history) == 4 and history[0]["content"] == demo.GUIDE[1]
-                assert json.loads(history[2]["content"]) == action
-                result = json.loads(history[3]["content"].removeprefix("Recorded tool result: "))
+                if compact:
+                    result = json.loads(actual)
+                else:
+                    assert len(history) == 4 and history[0]["content"] == demo.GUIDE[1]
+                    assert json.loads(history[2]["content"]) == action
+                    result = json.loads(
+                        history[3]["content"].removeprefix("Recorded tool result: ")
+                    )
                 assert result == call["result"]
                 action = dict(final=result["previous_status" if state.fault == "old" else "status"])
             choice = dict(
@@ -86,6 +99,11 @@ def job(monkeypatch):
                 message=dict(role="assistant", content=json.dumps(action)),
             )
             replies.append(dict(id=item["id"], model=data["model"], choices=[choice]))
+            if state.compact:
+                usage = dict(prompt_tokens=5 if compact else 10, completion_tokens=2)
+                if state.fault == "missing usage" and len(state.posts) == 2 and i == 3:
+                    usage["total_tokens"] = 0
+                replies[-1]["usage"] = usage
         if state.fault == "reorder":
             replies.reverse()
         return httpx.Response(
@@ -97,7 +115,7 @@ def job(monkeypatch):
         base_url="https://workspace.invalid", transport=httpx.MockTransport(handle)
     ) as client:
         state.call = lambda width=8, cap="0.96", wait=0: demo.benchmark(
-            client, state.run, width, cap, wait
+            client, state.run, width, cap, wait, compact=state.compact
         )
         yield state
 
@@ -179,3 +197,39 @@ def test_wait_is_explicit_and_bounded_on_both_turns(job):
     job.fault = "one valid"
     result = job.call(wait=5)
     assert result["queue_seconds"] == 5 and job.waits == ["5"] * 12
+
+
+def test_compact_final_preserves_evidence_and_counts_wall_once(job):
+    job.compact = True
+    result = job.call()
+    assert result["correct"] == 48 and result["calls"] == 96
+    assert result["protocol"] == "lookup-compact-v1"
+    assert result["cases_sha256"] == job.demo.plan(8)["cases_sha256"]
+    assert result["turns"]["tool"] == dict(
+        seconds=6, dispatches=6, requests=48, prompt_tokens=480, completion_tokens=96
+    )
+    assert result["turns"]["answer"] == dict(
+        seconds=6, dispatches=6, requests=48, prompt_tokens=240, completion_tokens=96
+    )
+    assert result["seconds"] == 12 and result["other_seconds"] == 0
+    assert result["tokens_per_second"] == 912 / 12
+    assert result["active_usd_per_million_tokens"] == pytest.approx(
+        1.4 * 12 / 3600 * 1_000_000 / 912
+    )
+
+
+def test_bad_usage_cannot_create_a_unit_price(job):
+    job.compact = True
+    job.fault = "missing usage"
+    result = job.call()
+    assert result["turns"]["answer"]["prompt_tokens"] is None
+    assert result["turns"]["tool"]["prompt_tokens"] == 480
+    assert result["tokens_per_second"] is result["active_usd_per_million_tokens"] is None
+    assert result["correct"] == 48 and result["active_usd_per_1000_correct"] > 0
+
+
+def test_compact_mode_rejects_the_old_status(job):
+    job.compact = True
+    job.fault = "old"
+    result = job.call()
+    assert result["correct"] == 0 and result["active_usd_per_1000_correct"] is None
