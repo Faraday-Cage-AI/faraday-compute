@@ -13,7 +13,7 @@ from .inference import InferenceService
 from .inference_aliases import AliasCreate, AliasPromote, AliasRollback, AliasState
 from .inference_budget import BudgetBinding, BudgetState, InferenceBudget, ReconcileCharge
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceSetup
-from .inference_packed import PromptBatch, dispatch_batch
+from .inference_packed import PromptBatch
 from .inference_queue import InferenceQueue
 from .inference_recovery import UnknownOutcomeReview
 from .inference_setups import SetupCreate, SetupReview, SetupUpdate
@@ -235,8 +235,15 @@ def inference_router(service: InferenceService, draining) -> APIRouter:
         }
 
     @router.post("/inference/batches")
-    async def complete_batch(body: PromptBatch, request: Request):
-        """Send a batch to an idle managed GPU. Each item takes a UUID and prompt or messages."""
+    async def complete_batch(
+        body: PromptBatch,
+        request: Request,
+        x_faraday_queue_seconds: Annotated[
+            int,
+            Header(ge=0, le=15, description="Maximum wait for the whole batch before admission."),
+        ] = 0,
+    ):
+        """Send one batch to a managed GPU. Each item takes a UUID and prompt or messages."""
         if request.state.principal.get("credential_id"):
             raise HTTPException(403, "Batch submission requires workspace access.")
         forbidden = (
@@ -244,7 +251,6 @@ def inference_router(service: InferenceService, draining) -> APIRouter:
             "X-Faraday-Provider",
             "X-Faraday-Provider-Key",
             "X-Faraday-Alias-Digest",
-            "X-Faraday-Queue-Seconds",
             "X-Faraday-Batch-Window-Ms",
             *RUN_KEY_HEADERS.values(),
         )
@@ -252,11 +258,13 @@ def inference_router(service: InferenceService, draining) -> APIRouter:
             raise HTTPException(422, "Use a direct managed model and one ID per prompt.")
         if draining.is_set():
             raise HTTPException(503, "Workspace is restarting. No model call was made.")
-        result = await run_in_threadpool(
-            dispatch_batch, service, body, parent=TraceContext.from_headers(request.headers)
+        return await queue.complete_batch(
+            service,
+            request,
+            body,
+            x_faraday_queue_seconds,
+            TraceContext.from_headers(request.headers),
         )
-        queue.notify(body.model)
-        return result
 
     @router.post(
         "/chat/completions",

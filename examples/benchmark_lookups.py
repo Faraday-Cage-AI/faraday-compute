@@ -95,11 +95,13 @@ def conversation(session):
     ]
 
 
-def send(client, model, active):
+def send(client, model, active, wait):
     messages = [conversation(s) for s in active]
     if len(active) > 1:
-        return api.packed_group(client, model, messages, MAX_TOKENS, conversations=True)
-    return [api.single_request(client, model, messages[0], MAX_TOKENS)]
+        return api.packed_group(
+            client, model, messages, MAX_TOKENS, conversations=True, queue_seconds=wait
+        )
+    return [api.single_request(client, model, messages[0], MAX_TOKENS, queue_seconds=wait)]
 
 
 def run_group(client, model, group, report):
@@ -110,7 +112,7 @@ def run_group(client, model, group, report):
         active = [s for s in sessions if s.status == "running"]
         if not active:
             break
-        replies = send(client, model, active)
+        replies = send(client, model, active, report["queue_seconds"])
         for s, reply in zip(active, replies, strict=True):
             receipts[s.task["id"]].append(reply["id"])
         if any(
@@ -142,7 +144,9 @@ def plan(width):
     )
 
 
-def benchmark(client, run, width, cap):
+def benchmark(client, run, width, cap, wait=0):
+    if type(wait) is not int or not 0 <= wait <= 15:
+        raise api.SessionError("Choose a queue timeout from 0 to 15 seconds.")
     if width not in (1, 2, 4, 8):
         raise api.SessionError("Choose a width of 1, 2, 4 or 8.")
     report = plan(width)
@@ -162,6 +166,7 @@ def benchmark(client, run, width, cap):
     rate = api.money(ready["hourly_usd"]) if ready.get("hourly_usd") else None
     report.update(
         training_run=run.hex,
+        queue_seconds=wait,
         model=model,
         instance=ready.get("instance"),
         hourly_usd=str(rate) if rate else None,
@@ -198,6 +203,9 @@ def benchmark(client, run, width, cap):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--queue-seconds", type=int, default=0, help="Wait 0 to 15 seconds for each dispatch"
+    )
     parser.add_argument("--width", type=int, choices=(1, 2, 4, 8), default=8)
     parser.add_argument(
         "--run", type=UUID, help="Training run with a ready model. Omit to plan offline."
@@ -211,7 +219,7 @@ def main():
         parser.error("Specify both --run and --max-hold-usd, or neither to plan offline.")
     try:
         with api.connection() as client:
-            result = benchmark(client, args.run, args.width, args.max_hold_usd)
+            result = benchmark(client, args.run, args.width, args.max_hold_usd, args.queue_seconds)
     except api.SessionError as exc:
         raise SystemExit(str(exc)) from None
     except (httpx.HTTPError, KeyError, TypeError, ValueError, httpx.InvalidURL):

@@ -21,6 +21,7 @@ def job(monkeypatch):
         demo=demo,
         run=uuid4(),
         posts=[],
+        waits=[],
         elapsed=0,
         fault=None,
         serving=dict(
@@ -55,6 +56,7 @@ def job(monkeypatch):
             ChatRequest.model_validate(data)
             items = [dict(id=request.headers["Idempotency-Key"], messages=data["messages"])]
         state.posts.append(len(items))
+        state.waits.append(request.headers.get("X-Faraday-Queue-Seconds"))
         state.elapsed += 1
         if state.fault == "network" and len(state.posts) == 2:
             raise httpx.ReadTimeout("no response")
@@ -94,7 +96,9 @@ def job(monkeypatch):
     with httpx.Client(
         base_url="https://workspace.invalid", transport=httpx.MockTransport(handle)
     ) as client:
-        state.call = lambda width=8, cap="0.96": demo.benchmark(client, state.run, width, cap)
+        state.call = lambda width=8, cap="0.96", wait=0: demo.benchmark(
+            client, state.run, width, cap, wait
+        )
         yield state
 
 
@@ -166,3 +170,12 @@ def test_preflight_covers_both_turns(job, field, value):
     with pytest.raises(job.demo.api.SessionError):
         job.call()
     assert job.posts == []
+
+
+def test_wait_is_explicit_and_bounded_on_both_turns(job):
+    with pytest.raises(job.demo.api.SessionError):
+        job.call(wait=16)
+    assert not job.posts
+    job.fault = "one valid"
+    result = job.call(wait=5)
+    assert result["queue_seconds"] == 5 and job.waits == ["5"] * 12

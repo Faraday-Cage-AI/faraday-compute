@@ -649,7 +649,10 @@ uv run examples/benchmark_lookups.py --run "$TRAINING_RUN_ID" \
 Use widths 1, 2, 4 or 8. Each group sends the first actions together and then
 the valid follow-ups together. The worker can reuse common instructions when
 its approved profile enables `reuse_batch_prefix`. A single remaining action
-uses the chat endpoint. An uncertain response stops the run and preserves
+uses the chat endpoint. With a compatible operator, add `--queue-seconds 5`
+to allow up to five seconds per dispatch for other requests to finish. This
+wait counts toward measured latency and cost. The default is zero.
+An uncertain response stops the run and preserves
 request IDs for review without retrying.
 
 Compare `correct` and individual `outcomes` first. The command exits nonzero on

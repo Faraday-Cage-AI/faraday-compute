@@ -78,7 +78,7 @@ def ready_session(client, run, wait_seconds, pinned=None):
             raise SessionError("Wait timed out. Check Studio. No prompts sent.")
 
 
-def single_request(client, model, messages, max_tokens):
+def single_request(client, model, messages, max_tokens, *, queue_seconds=15):
     key = str(uuid4())
     request = {
         "model": model,
@@ -90,7 +90,7 @@ def single_request(client, model, messages, max_tokens):
             client.post(
                 "/v1/chat/completions",
                 json=request,
-                headers={"Idempotency-Key": key, "X-Faraday-Queue-Seconds": "15"},
+                headers={"Idempotency-Key": key, "X-Faraday-Queue-Seconds": str(queue_seconds)},
             )
         )
     except (httpx.HTTPError, ValueError):
@@ -98,13 +98,14 @@ def single_request(client, model, messages, max_tokens):
     return {"id": key, "response": response}
 
 
-def packed_group(client, model, prompts, max_tokens, *, conversations=False):
+def packed_group(client, model, prompts, max_tokens, *, conversations=False, queue_seconds=0):
     field = "messages" if conversations else "prompt"
     items = [{"id": str(uuid4()), field: prompt} for prompt in prompts]
     try:
         data = checked(
             client.post(
                 "/v1/inference/batches",
+                headers={"X-Faraday-Queue-Seconds": str(queue_seconds)} if queue_seconds else {},
                 json={"items": items, "model": model, "max_tokens": max_tokens},
             )
         )
