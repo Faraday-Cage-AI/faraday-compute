@@ -83,7 +83,20 @@ def cases():
     return output
 
 
-def conversation(session):
+def conversation(session, compact=False):
+    # This fixture has exactly one read and a single independent status question.
+    # Keep the model's whole observation, including any distracting previous status.
+    if compact and session.position:
+        return [
+            {"role": "system", "content": GUIDE[1]},
+            {
+                "role": "user",
+                "content": "Task: "
+                + session.task["input"]
+                + "\n"
+                + session.messages[-1]["content"],
+            },
+        ]
     # Never construct the advertised tools from the expected call in the fixture.
     return [
         {"role": "system", "content": GUIDE[session.position]},
@@ -95,8 +108,8 @@ def conversation(session):
     ]
 
 
-def send(client, model, active, wait):
-    messages = [conversation(s) for s in active]
+def send(client, model, active, wait, compact):
+    messages = [conversation(s, compact) for s in active]
     if len(active) > 1:
         return api.packed_group(
             client, model, messages, MAX_TOKENS, conversations=True, queue_seconds=wait
@@ -104,15 +117,39 @@ def send(client, model, active, wait):
     return [api.single_request(client, model, messages[0], MAX_TOKENS, queue_seconds=wait)]
 
 
+def account_turn(stats, replies, seconds):
+    # One wall interval per dispatch, even when eight requests share it.
+    stats["seconds"] += seconds
+    stats["dispatches"] += 1
+    stats["requests"] += len(replies)
+    for reply in replies:
+        usage = reply["response"].get("usage")
+        if (
+            not isinstance(usage, dict)
+            or any(
+                type(usage.get(k)) is not int or usage[k] <= 0
+                for k in ("prompt_tokens", "completion_tokens")
+            )
+            or usage.get("total_tokens", usage["prompt_tokens"] + usage["completion_tokens"])
+            != usage["prompt_tokens"] + usage["completion_tokens"]
+        ):
+            stats["prompt_tokens"] = stats["completion_tokens"] = None
+        elif stats["prompt_tokens"] is not None:
+            stats["prompt_tokens"] += usage["prompt_tokens"]
+            stats["completion_tokens"] += usage["completion_tokens"]
+
+
 def run_group(client, model, group, report):
     sessions = [ReplaySession(row) for row in group]
     receipts = {s.task["id"]: [] for s in sessions}
     report["receipts"].update(receipts)
-    for _ in range(2):
+    for name in ("tool", "answer"):
         active = [s for s in sessions if s.status == "running"]
         if not active:
             break
-        replies = send(client, model, active, report["queue_seconds"])
+        before = time.perf_counter()
+        replies = send(client, model, active, report["queue_seconds"], report["compact"])
+        duration = time.perf_counter() - before
         for s, reply in zip(active, replies, strict=True):
             receipts[s.task["id"]].append(reply["id"])
         if any(
@@ -122,6 +159,7 @@ def run_group(client, model, group, report):
             for r in replies
         ):
             return False
+        account_turn(report["turns"][name], replies, duration)
         for s, reply in zip(active, replies, strict=True):
             try:
                 s.step(parse_action(completed_answer(reply["response"])))
@@ -131,7 +169,7 @@ def run_group(client, model, group, report):
     return True
 
 
-def plan(width):
+def plan(width, compact=False):
     rows = cases()
     digest = hashlib.sha256("".join(canonical(r) + "\n" for r in rows).encode()).hexdigest()
     return dict(
@@ -140,16 +178,17 @@ def plan(width):
         width=width,
         max_calls=2 * len(rows),
         max_tokens_per_call=MAX_TOKENS,
-        protocol="lookup-v1",
+        protocol="lookup-compact-v1" if compact else "lookup-v1",
+        compact=compact,
     )
 
 
-def benchmark(client, run, width, cap, wait=0):
+def benchmark(client, run, width, cap, wait=0, *, compact=False):
     if type(wait) is not int or not 0 <= wait <= 15:
         raise api.SessionError("Choose a queue timeout from 0 to 15 seconds.")
     if width not in (1, 2, 4, 8):
         raise api.SessionError("Choose a width of 1, 2, 4 or 8.")
-    report = plan(width)
+    report = plan(width, compact)
     ready = api.ready_session(client, run, 0)
     model = "managed-" + UUID(ready["session_id"]).hex
     required = report["max_calls"]
@@ -174,6 +213,10 @@ def benchmark(client, run, width, cap, wait=0):
         complete=False,
         receipts={},
         outcomes={},
+        turns={
+            k: dict(seconds=0.0, dispatches=0, requests=0, prompt_tokens=0, completion_tokens=0)
+            for k in ("tool", "answer")
+        },
     )
     rows = cases()
     random.Random(207).shuffle(rows)
@@ -186,6 +229,13 @@ def benchmark(client, run, width, cap, wait=0):
             return report
         elapsed.append(time.perf_counter() - before)
     seconds = time.perf_counter() - started
+    for turn in report["turns"].values():
+        if not turn["requests"]:
+            turn["prompt_tokens"] = turn["completion_tokens"] = None
+    sent = [t for t in report["turns"].values() if t["requests"]]
+    tokens = None
+    if sent and all(t["prompt_tokens"] is not None for t in sent):
+        tokens = sum(t["prompt_tokens"] + t["completion_tokens"] for t in sent)
     correct = sum(x == "passed" for x in report["outcomes"].values())
     usd = float(rate) * seconds / 3600 if rate else None
     report.update(
@@ -193,7 +243,10 @@ def benchmark(client, run, width, cap, wait=0):
         calls=sum(map(len, report["receipts"].values())),
         correct=correct,
         seconds=seconds,
+        other_seconds=seconds - sum(t["seconds"] for t in report["turns"].values()),
         correct_per_minute=60 * correct / seconds,
+        tokens_per_second=tokens / seconds if tokens else None,
+        active_usd_per_million_tokens=usd * 1_000_000 / tokens if usd and tokens else None,
         group_p95_ms=1000 * sorted(elapsed)[math.ceil(0.95 * len(elapsed)) - 1],
         active_compute_usd=usd,
         active_usd_per_1000_correct=1000 * usd / correct if usd and correct else None,
@@ -204,6 +257,11 @@ def benchmark(client, run, width, cap, wait=0):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--compact",
+        action="store_true",
+        help="Send the task and complete observation on the final turn",
+    )
+    parser.add_argument(
         "--queue-seconds", type=int, default=0, help="Wait 0 to 15 seconds for each dispatch"
     )
     parser.add_argument("--width", type=int, choices=(1, 2, 4, 8), default=8)
@@ -213,13 +271,20 @@ def main():
     parser.add_argument("--max-hold-usd", help="Ceiling for request holds on an existing GPU")
     args = parser.parse_args()
     if args.run is None and args.max_hold_usd is None:
-        print(json.dumps(plan(args.width), indent=2))
+        print(json.dumps(plan(args.width, args.compact), indent=2))
         return
     if args.run is None or args.max_hold_usd is None:
         parser.error("Specify both --run and --max-hold-usd, or neither to plan offline.")
     try:
         with api.connection() as client:
-            result = benchmark(client, args.run, args.width, args.max_hold_usd, args.queue_seconds)
+            result = benchmark(
+                client,
+                args.run,
+                args.width,
+                args.max_hold_usd,
+                args.queue_seconds,
+                compact=args.compact,
+            )
     except api.SessionError as exc:
         raise SystemExit(str(exc)) from None
     except (httpx.HTTPError, KeyError, TypeError, ValueError, httpx.InvalidURL):
