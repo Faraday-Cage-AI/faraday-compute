@@ -9,7 +9,7 @@ from harbor.models.verifier.result import VerifierResult
 from harbor.verifier.base import BaseVerifier
 
 from . import harbor_channel
-from .environment_runtime import NativeReplaySession, ReplaySession, parse_action
+from .comparison_protocol import accept_reply, comparison_session
 from .harbor_recorded import RecordedEnvironment, source_task
 
 _POOLS = {}
@@ -36,22 +36,13 @@ class ModelEnvironment(RecordedEnvironment):
         self._eligibility, self._manifest, task = source_task(self._binding)
         self._maximum_steps = len(task["calls"]) + 1
         self._protocol = self._binding["protocol"]
-        self._session = (
-            NativeReplaySession(task) if self._protocol == "native_tools" else ReplaySession(task)
-        )
+        self._session = comparison_session(task, self._protocol)
 
     def respond(self, message, finish_reason=None):
         if self._session is None:
             raise ValueError("Recorded environment is not running")
         self._eligibility.require(self._manifest)
-        try:
-            if finish_reason in {"length", "content_filter", "error"}:
-                raise ValueError("Incomplete model response cannot complete a task")
-            self._session.step(
-                message if self._protocol == "native_tools" else parse_action(message["content"])
-            )
-        except (ValueError, TypeError, RecursionError):
-            self._session.status = "invalid_action"
+        accept_reply(self._session, self._protocol, message, finish_reason)
 
 
 class ModelAgent(BaseAgent):

@@ -59,6 +59,43 @@ def build_request(spec, plan, **changes):
     )
 
 
+def test_new_feedback_preview_keeps_old_partitions_and_rechecks_withdrawal(inbox):
+    traces, service, records, spec = inbox
+    original = service.build(build_request(spec, service.preview(spec)))
+    identifier = original["id"]
+    assert service.updates(identifier)["plan"] is None
+
+    def add(prompt):
+        row = traces.record(capture(content={"input": prompt, "output": "unreviewed"}))
+        return traces.review(row["id"], review(row, group="next-group", expected="corrected"))
+
+    add(records[0]["body"]["content"]["input"])
+    add("duplicate input")
+    add("DUPLICATE  input")
+    new = add("a new eligible request")
+    suggestion = service.updates(identifier)
+    assert suggestion["duplicates"] == 3 and suggestion["added"] == 1
+    assert suggestion["plan"]["task_count"] == len(records) + 1
+    assert "a new eligible request" not in json.dumps(suggestion)
+    assert "corrected" not in json.dumps(suggestion)
+    updated_spec = type(spec).model_validate(suggestion["plan"]["selection"])
+    request = build_request(updated_spec, suggestion["plan"])
+    newer = service.build(request)
+    assert newer["id"] != identifier
+
+    def task_ids(env, split):
+        return {t["id"] for t in service.artifacts.tasks(env, split)}
+
+    for split in ("train", "dev", "test"):
+        assert task_ids(identifier, split) <= task_ids(newer["id"], split)
+    assert service.updates(newer["id"])["added"] == 0
+    traces.revoke(new["id"], withdraw(new))
+    with pytest.raises(Conflict):
+        service.updates(newer["id"])
+    with pytest.raises(Conflict):
+        service.build(request)
+
+
 def test_preview_then_build_preserves_review_provenance_and_training_boundaries(inbox):
     traces, service, records, spec = inbox
     before = sum(len(record["events"]) for record in records)

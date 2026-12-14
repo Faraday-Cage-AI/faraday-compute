@@ -251,6 +251,14 @@ it("test_policy_picker_filters_dataset_and_model_and_reward_skips_serving", () =
     expect(runFormCost(catalog, values, "reward")).toBe(
         "$0.3 training. Saves a scorer for GRPO. No inference endpoint.",
     );
+    h.studio.closeForm();
+    openManagedRunForm(h.studio, { rewardRunId: "123" });
+    expect(opened(h).values).toMatchObject({
+        "recipe.method": "grpo",
+        model: "small",
+        source: dataset.id,
+        reward_model: "reward-123",
+    });
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 

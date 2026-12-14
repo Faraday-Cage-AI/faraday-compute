@@ -3,7 +3,7 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, JsonValue, field_validator, model_validator
+from pydantic import Field, JsonValue, StrictBool, field_validator, model_validator
 
 from .learning_models import Contract, Digest, Name
 from .source_models import SourcePolicy
@@ -61,10 +61,21 @@ class EnvironmentImport(EnvironmentSpec):
     trace_export_id: UUID | None = None
 
 
+class DatasetEnvironment(Contract):
+    dataset: Digest
+    approve_retained_copy: StrictBool
+
+    @model_validator(mode="after")
+    def consent(self):
+        if not self.approve_retained_copy:
+            raise ValueError("Approve a separately retained evaluation package")
+        return self
+
+
 class EnvironmentBenchmark(Contract):
     models: list[Name] = Field(min_length=1, max_length=4)
     split: Literal["dev", "test"] = "dev"
-    protocol: Literal["native_tools", "json_actions"] = "native_tools"
+    protocol: Literal["native_tools", "json_actions", "direct_answer"] = "native_tools"
     max_cases: int = Field(default=3, ge=1, le=20)
     max_requests: int = Field(default=24, ge=1, le=256)
     repetitions: int = Field(default=1, ge=1, le=10)

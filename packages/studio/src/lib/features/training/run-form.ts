@@ -32,6 +32,7 @@ import type { LearningDraft, ManagedCatalog } from "./types.ts";
 export interface ManagedRunFormOptions {
     /** Starts the run from this reviewed draft, which fixes its data, model and method. */
     draft?: LearningDraft | null;
+    rewardRunId?: string;
 }
 
 /** What the run form's summary and request preview need besides the live values. */
@@ -568,8 +569,25 @@ export function openManagedRunForm(
     }
     const epoch = studio.epoch;
     const id = crypto.randomUUID();
+    const reward =
+        options.rewardRunId && !draft
+            ? catalog.reward_models?.find(
+                  (r) => r.run_id === options.rewardRunId,
+              )
+            : undefined;
+    const data = reward && datasets.find((d) => d.id === reward.dataset);
+    const base = reward?.models?.find((m) =>
+        compatibleModels(catalog, "grpo").includes(m),
+    );
+    if (options.rewardRunId && (!reward || !data || !base)) {
+        throw new Error(
+            "Refresh Training to check the reward model, dataset and GRPO availability.",
+        );
+    }
     let method: string =
-        draft?.spec.method || managedObjectives(catalog)[0] || "sft";
+        draft?.spec.method ||
+        (reward ? "grpo" : managedObjectives(catalog)[0]) ||
+        "sft";
     const all = runFormFields(catalog, datasets, method);
     const fields: FieldSpec[] = draft
         ? [
@@ -586,6 +604,14 @@ export function openManagedRunForm(
     const state = new FormState();
     state.seed(fields);
     const values = state.values;
+    if (reward && data && base) {
+        values.source = data.id;
+        values.model = base;
+        values.reward_model = reward.name;
+        values.name = "feedback-policy";
+        if (data.metric && evaluationMetrics.has(data.metric))
+            values["evaluation.metric"] = data.metric;
+    }
     if (draft) values[draftReadyKey] = "Checking this draft…";
     chooseReward(catalog, values, draft);
 

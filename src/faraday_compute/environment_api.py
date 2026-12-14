@@ -10,9 +10,11 @@ from starlette.concurrency import run_in_threadpool
 from .api_examples import ENVIRONMENT_EXAMPLES
 from .api_schema import json_request
 from .connectors import strict_json
+from .dataset_environment import from_dataset
 from .environment_checks import ComparisonAdmission
 from .environment_demo import example
 from .environment_models import (
+    DatasetEnvironment,
     EnvironmentBenchmark,
     EnvironmentImport,
     EnvironmentRun,
@@ -64,6 +66,14 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
     @router.get("/worker")
     def worker():
         return comparisons.status()
+
+    @router.post("/from-dataset", status_code=201)
+    def dataset_environment(body: DatasetEnvironment):
+        """Keep the original group splits. Saves a separate copy without calling any model."""
+        try:
+            return from_dataset(service, body.dataset)
+        except FileNotFoundError:
+            raise HTTPException(404, "Dataset unavailable") from None
 
     @router.post("/reports/{run_id}/stop")
     def stop(run_id: UUID, request: Request):

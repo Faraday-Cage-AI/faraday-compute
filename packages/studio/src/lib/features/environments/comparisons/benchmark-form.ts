@@ -38,6 +38,7 @@ export function comparisonFields(
     previous: ComparisonSpec = {},
 ): FieldSpec[] {
     const names = endpoints.map((e) => endpointConfig(e).name ?? "");
+    const direct = previous.protocol === "direct_answer";
     return [
         {
             name: "models",
@@ -50,17 +51,21 @@ export function comparisonFields(
                 const config = endpointConfig(e);
                 return {
                     value: config.name ?? "",
-                    label: `${config.name} · ${config.model}${jsonActionProviders.includes(config.provider ?? "") ? " · JSON actions" : ""}`,
+                    label: `${config.name} · ${config.model}${!direct && jsonActionProviders.includes(config.provider ?? "") ? " · JSON actions" : ""}`,
                 };
             }),
         },
         {
             name: "protocol",
-            label: "How the model uses tools",
+            label: direct ? "Response format" : "How the model uses tools",
             value: comparisonProtocol(endpoints, previous),
             required: true,
-            advanced: true,
+            advanced: !direct,
             options: [
+                {
+                    value: "direct_answer",
+                    label: "Direct answers · no recorded tools",
+                },
                 {
                     value: "native_tools",
                     label: "Native tool calls · matches workflow RL",
@@ -70,7 +75,7 @@ export function comparisonFields(
                     label: "JSON actions · text-only endpoints",
                 },
             ],
-            hint: "Use JSON actions for the OpenAI, Anthropic and Gemini presets. Every model gets the same protocol and recorded tool results. Native calls need registered tool support.",
+            hint: "Direct answers send just the input. For recorded tools, choose JSON actions or an endpoint with native tool support.",
         },
         {
             name: "split",

@@ -146,6 +146,7 @@ export function planSummary(plan: ActivityPlan): string {
 }
 
 export function environmentProtocol(protocol: unknown): string {
+    if (protocol === "direct_answer") return "Direct answers";
     return protocol === "native_tools" ? "Native tool calls" : "JSON actions";
 }
 

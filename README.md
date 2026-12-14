@@ -1,5 +1,7 @@
 # Faraday Compute
 
+[Walk through upload, training, comparison and inference](docs/training-loop.md).
+
 Train a LoRA adapter from examples (SFT) or preference pairs (DPO), test it on held-out
 cases and call a passing model through the inference API. Start in **Studio → Training**
 or use the [Python example](docs/managed-aws.md#run-the-python-example). A preview shows

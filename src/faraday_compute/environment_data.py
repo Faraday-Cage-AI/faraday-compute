@@ -141,7 +141,7 @@ class EnvironmentStore(SourceStore):
 
     @staticmethod
     def prepare_environment(
-        spec: EnvironmentSpec, content: str, *, require_partitions=True
+        spec: EnvironmentSpec, content: str, *, require_partitions=True, dataset_splits=None
     ) -> tuple[dict, dict[str, bytes]]:
         """Validate and assemble a package in memory, without publishing any files."""
         if len(content.encode()) > 8 * 1024 * 1024:
@@ -184,6 +184,9 @@ class EnvironmentStore(SourceStore):
                 if bucket < spec.train_fraction + spec.dev_fraction
                 else "test"
             )
+            if dataset_splits is not None:
+                # Loaded from the verified dataset's lineage, never a client-supplied split.
+                split = dataset_splits[task["group"]]
             tasks.append((split, task))
             lineage.append(
                 {
@@ -221,6 +224,8 @@ class EnvironmentStore(SourceStore):
                         for c in task["calls"]
                     )
                 )
+                if dataset_splits is not None:
+                    context = task["input"]
                 examples.append({"id": task["id"], "input": context, "expected": task["expected"]})
             if split == "train":
                 files["train.sft.jsonl"] = jsonl(

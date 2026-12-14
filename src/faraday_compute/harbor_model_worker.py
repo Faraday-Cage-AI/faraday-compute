@@ -27,6 +27,7 @@ async def run(root, channel_fds):
     if request["split"] not in {"dev", "test"} or request["protocol"] not in {
         "native_tools",
         "json_actions",
+        "direct_answer",
     }:
         raise ValueError("Model comparisons must use a held-out partition and reviewed protocol")
     tasks = []

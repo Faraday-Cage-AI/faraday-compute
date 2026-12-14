@@ -1,4 +1,4 @@
-"""Explicit, single-session text batches. Never combine separate callers' prompts."""
+"""Single-session text batches. Never combine separate principals' prompts."""
 
 import json
 import time
@@ -34,7 +34,7 @@ class PromptBatch(BaseModel):
         return self
 
 
-def dispatch_batch(service, body: PromptBatch, parent=None):
+def dispatch_batch(service, body: PromptBatch, parent=None, *, group=None):
     ids = [str(item.id) for item in body.items]
     rows = [
         ChatRequest(
@@ -84,11 +84,22 @@ def dispatch_batch(service, body: PromptBatch, parent=None):
                     body.max_tokens,
                     guarded=True,
                     request=row,
+                    application=group.application if group else None,
+                    admission_check=group.check if group else None,
                     transaction=db,
                     batch=batch,
                 )
+        if group:
+            group.admitted = True
         traces = [
-            stack.enter_context(service.traces.capture(endpoint, row, identifier, parent=parent))
+            stack.enter_context(
+                service.traces.capture(
+                    endpoint,
+                    row,
+                    identifier,
+                    parent=group.members[identifier].parent if group else parent,
+                )
+            )
             for identifier, row in zip(ids, rows, strict=True)
         ]
         started = time.perf_counter()

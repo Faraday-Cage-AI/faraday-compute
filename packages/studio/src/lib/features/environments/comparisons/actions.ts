@@ -82,7 +82,13 @@ export function compareEnvironment(
         startModelComparison(studio);
         return false;
     }
-    const spec = previous as ComparisonSpec;
+    const fromDataset = studio.environments.items.some(
+        (e) => e.id === environmentId && e.dataset_id,
+    );
+    const spec = {
+        ...(fromDataset ? { protocol: "direct_answer" } : {}),
+        ...previous,
+    } as ComparisonSpec;
     const epoch = studio.epoch;
     return studio.openForm({
         title: "Benchmark models",
@@ -95,7 +101,10 @@ export function compareEnvironment(
         onChange: (name, values) => {
             if (name !== "models") return;
             const names = (values.models as readonly string[] | null) ?? [];
-            if (needsJsonActions(studio.endpoints, names))
+            if (
+                values.protocol !== "direct_answer" &&
+                needsJsonActions(studio.endpoints, names)
+            )
                 values.protocol = "json_actions";
         },
         onSubmit: async (values) => {

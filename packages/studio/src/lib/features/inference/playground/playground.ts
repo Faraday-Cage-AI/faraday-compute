@@ -265,6 +265,11 @@ export async function sendInference(
                     "Idempotency-Key": requestId,
                     ...providerHeaders,
                     ...(!stream ? { "X-Faraday-Queue-Seconds": "15" } : {}),
+                    ...(!stream &&
+                    !endpoint.alias &&
+                    model.startsWith("managed-")
+                        ? { "X-Faraday-Batch-Window-Ms": "8" }
+                        : {}),
                     ...(endpoint.alias?.digest
                         ? { "X-Faraday-Alias-Digest": endpoint.alias.digest }
                         : {}),

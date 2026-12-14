@@ -93,6 +93,7 @@ it("test_generated_setup_uses_scoped_credentials_explicit_requests_and_no_implic
     expect(code.call).toMatch(/Idempotency-Key/);
     expect(code.status).toMatch(/REQUEST_ID/);
     expect(code.call).toContain("X-Faraday-Queue-Seconds: 15");
+    expect(code.call).toContain("X-Faraday-Batch-Window-Ms: 8");
     expect(code.call).toContain("--max-time 145");
     expect(code.python).toContain('"X-Faraday-Queue-Seconds": "15"');
     expect(code.python).toContain("timeout=145.0");

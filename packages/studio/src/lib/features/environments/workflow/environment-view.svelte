@@ -30,6 +30,8 @@
     import type { WorkflowActivity, WorkflowEnvironment } from "./types.ts";
     import { environmentFacts } from "./workflow.ts";
     import WorkflowOverview from "./workflow-overview.svelte";
+    import { showTraceEnvironmentPlan } from "../../traces/detail/environment-plan.ts";
+    import type { TraceEnvironmentPlan } from "../../traces/detail/types.ts";
 
     let { detail }: DetailViewProps = $props();
 
@@ -42,6 +44,28 @@
     let failed = $state(false);
     let loading = $state(true);
     let verified = $state("");
+    async function checkUpdates() {
+        const next = await studio.api<{
+            added: number;
+            duplicates: number;
+            plan: TraceEnvironmentPlan | null;
+        }>("/v1/traces/environments/" + encodeURIComponent(id) + "/updates");
+        if (!open()) return;
+        const skipped = next.duplicates
+            ? " · " + next.duplicates + " duplicate rows skipped"
+            : "";
+        if (!next.plan) {
+            studio.notify("No new compatible approvals" + skipped);
+            return;
+        }
+        studio.traceEnvironmentPreview = {
+            plan: next.plan,
+            epoch,
+            started: false,
+        };
+        showTraceEnvironmentPlan(studio, next.plan);
+        studio.notify(next.added + " new approved examples" + skipped);
+    }
     let reads = 0;
 
     const blockedReason = $derived(
@@ -149,6 +173,16 @@
         </div>
         <WorkflowOverview environment={e} {activity} onrefresh={load} />
         <div class="flex flex-wrap gap-2">
+            {#if e.trace_source}
+                <ActionButton
+                    variant="outline"
+                    disabled={blocked}
+                    title={blockedReason}
+                    action={checkUpdates}
+                >
+                    Check for new feedback
+                </ActionButton>
+            {/if}
             <Button
                 variant="ghost"
                 size="sm"

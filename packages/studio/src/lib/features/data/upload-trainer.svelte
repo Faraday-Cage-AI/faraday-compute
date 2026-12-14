@@ -8,6 +8,7 @@
         submitManagedRun,
     } from "#lib/features/training/managed.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
+    import DatasetComparison from "./dataset-comparison.svelte";
     import type { ManagedSubmission } from "#lib/features/training/types.ts";
     import type { DataArtifact } from "./types.ts";
     import {
@@ -15,6 +16,7 @@
         parseUpload,
         cleanUpload,
         practiceOrders,
+        practiceFeedback,
         projectRows,
         roles,
         suggest,
@@ -46,10 +48,9 @@
     const studio = useStudio();
     const epoch = untrack(() => studio.epoch);
     const catalog = $derived(studio.managed.catalog);
-    const models = $derived(
-        catalog?.training_options?.find((o) => o.method === "sft")?.models ??
-            [],
-    );
+    const compatible = (method: string) =>
+        catalog?.training_options?.find((o) => o.method === method)?.models ??
+        [];
     const labels = {
         prompt: "Question",
         answer: "Approved answer",
@@ -68,13 +69,30 @@
     let busy = $state(false);
     let problem = $state("");
     let selected = $state("");
+    let humanReviewed = $state(false);
     let offset = $state(0);
     let dataset = $state<DataArtifact | null>(null);
     let quote = $state<Quote | null>(null);
     let quick = $state(false);
+    const allowPairs = $derived(
+        !catalog?.customer_sft_only || origin === "synthetic",
+    );
+    const paired = $derived(!!mapping.rejected);
+    let choice = $state<"dpo" | "reward" | "sft" | "">("");
+    const method = $derived(
+        choice ||
+            (paired ? (compatible("dpo").length ? "dpo" : "reward") : "sft"),
+    );
+    const models = $derived(compatible(method));
+    const methodLabel = {
+        sft: "Supervised LoRA",
+        dpo: "Preference LoRA · DPO",
+        reward: "Reward model · RLHF step 1",
+    };
     const compactModel = "qwen3-06b";
     const canUseQuick = $derived(
-        catalog?.short_answers &&
+        method === "sft" &&
+            catalog?.short_answers &&
             models.includes(compactModel) &&
             dataset &&
             (dataset.metric ?? "exact_match") === "exact_match",
@@ -84,7 +102,7 @@
         compact
             ? compactModel
             : selected ||
-                  catalog?.session_defaults?.sft_model ||
+                  (method === "sft" && catalog?.session_defaults?.sft_model) ||
                   models[0] ||
                   "",
     );
@@ -101,9 +119,12 @@
             !catalog?.available ||
             catalog.execution !== "aws-sagemaker" ||
             !catalog.project ||
+            (paired && !allowPairs) ||
             !models.includes(model),
     );
-    const validName = $derived(/^[a-z][a-z0-9-]{0,62}$/.test(name));
+    const validName = $derived(
+        name.length <= 20 && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(name),
+    );
     const canSave = $derived(
         !!review &&
             review.groups >= 3 &&
@@ -124,9 +145,16 @@
         parsed = null;
         invalidate();
         sample = practice;
-        quick = practice;
+        humanReviewed = false;
+        quick = practice && file === "orders.csv";
+        selected = "";
+        choice = "";
         excluded = new Set();
-        name = practice ? "order-review" : "company-examples";
+        name = practice
+            ? quick
+                ? "order-review"
+                : "ticket-routing"
+            : "company-examples";
         origin = practice ? "synthetic" : "customer";
         rights = practice ? "Faraday synthetic practice file" : "";
         approver =
@@ -134,6 +162,11 @@
         try {
             const next = parseUpload(content, file);
             mapping = suggest(next.columns);
+            if (
+                !allowPairs ||
+                !(compatible("dpo").length || compatible("reward").length)
+            )
+                mapping.rejected = "";
             fileName = file;
             parsed = next;
         } catch (err) {
@@ -224,6 +257,7 @@
             blocked ||
             permission ||
             studio.managed.pending ||
+            (method === "reward" && origin === "customer" && !humanReviewed) ||
             dataset.project !== catalog?.project
         )
             return;
@@ -239,7 +273,16 @@
                     id,
                     name: dataset.name,
                     dataset: dataset.id,
-                    method: "sft",
+                    method,
+                    ...(method === "reward"
+                        ? {
+                              feedback_origin:
+                                  origin === "synthetic"
+                                      ? "synthetic"
+                                      : "human",
+                              feedback_ref: rights.trim(),
+                          }
+                        : {}),
                     model,
                     metric: dataset.metric ?? "exact_match",
                     lora_rank: 16,
@@ -261,7 +304,7 @@
                         req.recipe.max_length !== 512 ||
                         req.evaluation.max_tokens !== 32 ||
                         req.evaluation.min_score !== 1)) ||
-                req.recipe.method !== "sft" ||
+                req.recipe.method !== method ||
                 req.evaluation.metric !== (dataset.metric ?? "exact_match")
             )
                 throw new Error("Settings changed. Review this run again.");
@@ -280,6 +323,7 @@
             permission ||
             studio.managed.pending ||
             dataset?.project !== catalog?.project ||
+            quote.request.recipe.method !== method ||
             quote.request.model !== model
         )
             return;
@@ -330,8 +374,8 @@
     </div>
     {#if !parsed && !dataset}
         <p class="mt-1 text-sm text-muted-foreground">
-            Choose a question and a short approved answer. Use a shared ID for
-            related records. Other columns stay in your browser.
+            Map an input to an approved answer. Add a rejected answer to learn
+            from corrections. Unused columns stay in your browser.
         </p>
         <div
             class="mt-4 flex flex-wrap items-center gap-3 rounded-lg border border-dashed bg-muted/30 p-4"
@@ -358,6 +402,16 @@
             >
                 Try a messy sample
             </Button>
+            {#if compatible("dpo").length || compatible("reward").length}
+                <Button
+                    variant="outline"
+                    disabled={busy}
+                    onclick={() =>
+                        load(practiceFeedback(), "routing.json", true)}
+                >
+                    Try feedback pairs
+                </Button>
+            {/if}
         </div>
     {:else if parsed}
         <div class="mt-3 flex flex-wrap items-center gap-3 text-sm">
@@ -407,6 +461,33 @@
                 </label>
             {/each}
         </fieldset>
+        {#if allowPairs && (compatible("dpo").length || compatible("reward").length)}
+            <label class="mt-3 block text-sm font-medium">
+                Rejected answer · optional
+                <select
+                    class="mt-1 block h-9 w-full rounded-md border bg-background px-2 text-sm font-normal"
+                    disabled={busy}
+                    value={mapping.rejected ?? ""}
+                    onchange={(e) => {
+                        mapping.rejected = e.currentTarget.value;
+                        selected = "";
+                        choice = "";
+                        excluded = new Set();
+                        invalidate();
+                    }}
+                >
+                    <option value="">Use approved answers only</option>
+                    {#each parsed.columns as col (col)}<option value={col}>
+                            {col}
+                        </option>{/each}
+                </select>
+            </label>
+        {:else if catalog?.customer_sft_only && origin === "customer"}
+            <p class="mt-2 text-sm text-muted-foreground">
+                This workspace permits supervised training only for company
+                data. Rejected answers stay local.
+            </p>
+        {/if}
         {#if !review}<p class="mt-3 text-sm">
                 Use one ID per order, ticket or case. If each question stands
                 alone, select “Each question is independent”.
@@ -420,8 +501,8 @@
                 </span><span>{review.skipped.length} excluded</span>
                 <span class="text-muted-foreground">
                     {parsed.columns.length -
-                        (mapping.group === independent ? 2 : 3)} unused columns stay
-                    local
+                        (mapping.group === independent ? 2 : 3) -
+                        Number(paired)} unused columns stay local
                 </span>
             </div>
             <p class="mt-1 text-xs text-muted-foreground">
@@ -447,8 +528,8 @@
                         <thead class="bg-muted/60">
                             <tr>
                                 <th class="p-2">Row</th><th>Question</th><th>
-                                    Answer
-                                </th><th>
+                                    Approved
+                                </th>{#if paired}<th>Rejected</th>{/if}<th>
                                     <span class="sr-only">Action</span>
                                 </th>
                             </tr>
@@ -466,7 +547,11 @@
                                         class="max-w-52 py-2 pr-3 wrap-anywhere whitespace-pre-wrap"
                                     >
                                         {r.answer}
-                                    </td><td class="text-right">
+                                    </td>{#if paired}<td
+                                            class="max-w-52 py-2 pr-3 wrap-anywhere whitespace-pre-wrap"
+                                        >
+                                            {r.rejected}
+                                        </td>{/if}<td class="text-right">
                                         <Button
                                             variant="ghost"
                                             size="sm"
@@ -529,7 +614,7 @@
                     Dataset name<Input
                         class="mt-1"
                         bind:value={name}
-                        maxlength={63}
+                        maxlength={20}
                         oninput={() => (approved = false)}
                     />
                 </label>
@@ -570,7 +655,7 @@
                 <span class="text-sm text-muted-foreground">
                     {validName
                         ? "No GPU starts yet."
-                        : "Use a lowercase name with letters, digits or hyphens."}
+                        : "Start with a lowercase letter. Use up to 20 letters, digits and single hyphens."}
                 </span>
             </div>
         {/if}
@@ -579,6 +664,49 @@
             {dataset.name} · {dataset.counts?.train} training · {dataset.counts
                 ?.dev} development · {dataset.counts?.test} test
         </p>
+        {#if paired}
+            <label class="mt-4 block max-w-md text-sm">
+                Training method
+                <select
+                    class="mt-1 block h-9 w-full rounded-md border bg-background px-2"
+                    value={method}
+                    disabled={busy}
+                    onchange={(e) => {
+                        choice = e.currentTarget.value as
+                            "dpo" | "reward" | "sft";
+                        selected = "";
+                        quote = null;
+                        void prepare();
+                    }}
+                >
+                    {#if compatible("dpo").length}<option value="dpo">
+                            Learn from pairs · DPO
+                        </option>{/if}
+                    {#if compatible("reward").length}<option value="reward">
+                            Train a reward model · RLHF
+                        </option>{/if}
+                    {#if compatible("sft").length}<option value="sft">
+                            Use approved answers only · SFT
+                        </option>{/if}
+                </select>
+            </label>
+        {/if}
+        {#if method === "reward" && origin === "customer"}
+            <label class="mt-3 flex items-start gap-2 text-sm">
+                <input
+                    type="checkbox"
+                    class="mt-1"
+                    disabled={busy}
+                    checked={humanReviewed}
+                    onchange={(e) => {
+                        quote = null;
+                        humanReviewed = e.currentTarget.checked;
+                        if (humanReviewed) void prepare();
+                    }}
+                />
+                A human reviewed each preference under the recorded approval.
+            </label>
+        {/if}
         {#if canUseQuick}
             <label class="mt-4 flex items-start gap-2 text-sm">
                 <input
@@ -622,31 +750,42 @@
             >
                 <div>
                     <strong>
-                        Supervised LoRA · {quote.request.recipe.max_steps} steps
+                        {methodLabel[method]} · {quote.request.recipe.max_steps} steps
                     </strong>
-                    <p>
-                        {dataset.metric === "json_match"
-                            ? "JSON comparison"
-                            : "Exact answers"} on up to {Math.min(
-                            dataset.counts?.test ?? 0,
-                            quote.request.evaluation.max_samples,
-                        )} unseen examples. Inference starts only at {Math.round(
-                            quote.request.evaluation.min_score * 100,
-                        )}% or better.
-                    </p>
+                    {#if method === "reward"}
+                        <p>
+                            Scores answer pairs. Review the separate GRPO run
+                            after the reward model is ready.
+                        </p>
+                    {:else}
+                        <p>
+                            {dataset.metric === "json_match"
+                                ? "JSON comparison"
+                                : "Exact answers"} on up to {Math.min(
+                                dataset.counts?.test ?? 0,
+                                quote.request.evaluation.max_samples,
+                            )} unseen examples. Inference starts only at {Math.round(
+                                quote.request.evaluation.min_score * 100,
+                            )}% or better.
+                        </p>
+                    {/if}
                 </div>
                 <div>
                     <strong>Budget hold</strong>
                     <p>
-                        {managedMoney(quote.compute_hold_usd)} compute + {managedMoney(
-                            quote.inference_hold_usd,
-                        )} for {quote.request.serving_requests} requests.
+                        {managedMoney(quote.compute_hold_usd)} compute{#if method !== "reward"}
+                            + {managedMoney(quote.inference_hold_usd)} for {quote
+                                .request.serving_requests} requests.{/if}
                     </p>
-                    <p>
-                        Stops after {quote.request.serving_seconds / 60} minutes{quote.idle_seconds
-                            ? " or " + quote.idle_seconds / 60 + " minutes idle"
-                            : ""}.
-                    </p>
+                    {#if method !== "reward"}
+                        <p>
+                            Stops after {quote.request.serving_seconds / 60} minutes{quote.idle_seconds
+                                ? " or " +
+                                  quote.idle_seconds / 60 +
+                                  " minutes idle"
+                                : ""}.
+                        </p>
+                    {/if}
                 </div>
             </div>
             <Button
@@ -664,6 +803,9 @@
                 class="mt-3"
                 disabled={blocked ||
                     busy ||
+                    (method === "reward" &&
+                        origin === "customer" &&
+                        !humanReviewed) ||
                     !!studio.managed.pending ||
                     permission}
                 onclick={prepare}
@@ -671,6 +813,7 @@
                 {busy ? "Checking budget…" : "Review run"}
             </Button>
         {/if}
+        <DatasetComparison dataset={dataset.id} disabled={busy} />
         {#if studio.managed.pending}<p class="mt-2 text-sm">
                 Check your last submission in Training first.
             </p>{/if}

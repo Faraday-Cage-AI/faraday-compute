@@ -20,6 +20,7 @@
     import * as Collapsible from "#lib/components/ui/collapsible/index.js";
     import { Skeleton } from "#lib/components/ui/skeleton/index.js";
     import SourcePermissionNote from "#lib/features/environments/source-permission-note.svelte";
+    import DatasetComparison from "./dataset-comparison.svelte";
     import {
         sourceBlockedReason,
         sourceUseBlocked,
@@ -167,6 +168,7 @@
             {/if}
         </KeyValues>
         {#if isDataset}
+            <DatasetComparison dataset={ref.id} disabled={blocked} />
             <div class="flex flex-col gap-2">
                 <div class="flex flex-wrap gap-2">
                     <ActionButton

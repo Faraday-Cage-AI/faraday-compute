@@ -6,7 +6,8 @@ from .connectors import strict_json
 from .environment_data import validate_task
 from .environment_models import EnvironmentSpec
 from .portable_runtime import content_digest
-from .source_data import jsonl
+from .source_data import jsonl, normalize
+from .source_eligibility import SourceEligibility
 from .store import Conflict, now
 from .trace_models import TraceEnvironmentBuild, TraceExport
 
@@ -78,6 +79,66 @@ class TraceEnvironments:
             db.execute("BEGIN")
             plan, _, _, _ = self._prepare(db, spec)
         return plan
+
+    def updates(self, identifier):
+        """Preview newer reviews without changing the active package or starting a job."""
+        manifest = self.artifacts.load("environments", identifier)
+        if not manifest.get("trace_source"):
+            raise Conflict("Choose an environment built from the trace inbox")
+        reviews = manifest["trace_source"]["reviews"]
+        eligibility = SourceEligibility(self.traces.settings, self.traces.store)
+        with self.traces.store.connection() as db:
+            db.execute("BEGIN")
+            eligibility.require(manifest, db)
+            ids = [r["trace_id"] for r in reviews]
+            first = self.traces._record(self.traces._row(db, ids[0]), db=db)
+            workflow = first["body"]["workflow"]
+            known = {
+                normalize(task["input"])
+                for split in ("train", "dev", "test")
+                for task in self.artifacts.tasks(identifier, split)
+            }
+            candidates = {}
+            duplicates = 0
+            rows = db.execute(
+                "SELECT * FROM traces WHERE project=? AND status='approved' AND expires_at>? "
+                "AND json_extract(review,'$.at')>? AND json_extract(body,'$.workflow')=? "
+                "AND json_extract(body,'$.evidence_kind')=? ORDER BY rowid LIMIT 201",
+                (
+                    manifest["policy"]["project"],
+                    now(),
+                    max(r["reviewed_at"] for r in reviews),
+                    workflow,
+                    manifest["evidence_kind"],
+                ),
+            )
+            for index, row in enumerate(rows):
+                if index == 200:
+                    raise Conflict("More than 200 recent approvals. Select a batch in Trace inbox")
+                record = self.traces._record(row, db=db)
+                if (
+                    record["status"] != "approved"
+                    or record.get("comparison")
+                    or record["body"]["consent"]["policy"] != manifest["policy"]
+                    or record["review"]["metric"] != manifest["metric"]
+                ):
+                    continue
+                key = normalize(self.traces._task(record)["input"])
+                if key in known:
+                    duplicates += 1
+                else:
+                    candidates.setdefault(key, []).append(record["id"])
+            # Exclude every ambiguous new prompt. Choosing its newest answer could
+            # silently change the label or the independent group.
+            fresh = [bucket[0] for bucket in candidates.values() if len(bucket) == 1]
+            duplicates += sum(len(bucket) for bucket in candidates.values() if len(bucket) > 1)
+            if len(ids) + len(fresh) > 100:
+                raise Conflict("More than 100 examples. Select a new batch in Trace inbox")
+            plan = None
+            if fresh:
+                spec = TraceExport(name=manifest["spec"]["name"], trace_ids=ids + fresh)
+                plan, _, _, _ = self._prepare(db, spec)
+            return {"added": len(fresh), "duplicates": duplicates, "plan": plan}
 
     def import_export(self, export_id, spec, content, actor="local-operator"):
         """Reconnect downloaded trace inputs without discarding their original consent link."""

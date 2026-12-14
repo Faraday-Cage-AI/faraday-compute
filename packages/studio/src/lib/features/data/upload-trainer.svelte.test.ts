@@ -10,6 +10,7 @@ import {
 } from "#lib/features/training/testing/fixtures.ts";
 import UploadTrainer from "./upload-trainer.svelte";
 import { practiceOrders } from "./upload.ts";
+import { endpoint } from "../environments/comparisons/testing/fixtures.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -25,6 +26,8 @@ function show(synthetic = false, compact = false) {
                 method: "sft",
                 models: compact ? ["qwen", "qwen3-06b"] : ["qwen"],
             },
+            { method: "dpo", models: ["preference"] },
+            { method: "reward", models: ["reward-base"] },
         ],
     });
     h.studio.managed.catalog = catalog;
@@ -43,8 +46,14 @@ function show(synthetic = false, compact = false) {
     h.route = async (url, options) => {
         if (url === "/v1/data/reviewed-uploads")
             return h.response(201, { dataset });
+        if (url === "/v1/environments/from-dataset")
+            return h.response(201, {
+                id: "b".repeat(64),
+                dataset_id: dataset.id,
+                name: dataset.name,
+            });
         if (url === "/v1/managed-runs/prepare") {
-            const { id, model, short_answers } = JSON.parse(
+            const { id, model, method, short_answers } = JSON.parse(
                 String(options.body),
             );
             return h.response(200, {
@@ -53,7 +62,7 @@ function show(synthetic = false, compact = false) {
                     model,
                     source: { kind: "datasets", id: dataset.id },
                     recipe: {
-                        method: "sft",
+                        method,
                         max_steps: short_answers ? 64 : 210,
                         max_length: short_answers ? 512 : 2048,
                     },
@@ -183,4 +192,49 @@ it("quotes the compact preset for the synthetic practice file without spending",
         short_answers: true,
         max_steps: 64,
     });
+});
+
+it("uses pairs for DPO and prices the reward step separately before RLHF", async () => {
+    const { h } = show(true);
+    await button("Try feedback pairs").click();
+    await expect.element(page.getByText("60 ready")).toBeVisible();
+    await page.getByRole("checkbox").click();
+    await button("Save dataset and review cost").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const writes = () =>
+        writesOf(h.calls).map((c) => JSON.parse(String(c.options.body)));
+    expect(writes()[0].rows[0]).toMatchObject({
+        answer: "access",
+        rejected: "billing",
+    });
+    expect(writes()[1]).toMatchObject({ method: "dpo", model: "preference" });
+    await page.getByLabelText("Training method").selectOptions("reward");
+    await expect.element(page.getByText(/RLHF step 1/)).toBeVisible();
+    expect(writes()[2]).toMatchObject({
+        method: "reward",
+        model: "reward-base",
+        feedback_origin: "synthetic",
+    });
+    expect(writes()).toHaveLength(3);
+    h.studio.endpoints = [
+        endpoint("ours"),
+        endpoint("baseline", {
+            provider: "anthropic",
+            tool_calling: "disabled",
+        }),
+    ];
+    await button("Compare models").click();
+    await vi.waitFor(() =>
+        expect(h.studio.form?.title).toBe("Benchmark models"),
+    );
+    const fields = h.studio.form!.fields;
+    expect(fields.find((f) => f.name === "protocol")?.value).toBe(
+        "direct_answer",
+    );
+    expect(fields.find((f) => f.name === "split")?.value).toBe("dev");
+    expect(writes()[3]).toEqual({
+        dataset: "d".repeat(64),
+        approve_retained_copy: true,
+    });
+    expect(writes()).toHaveLength(4);
 });

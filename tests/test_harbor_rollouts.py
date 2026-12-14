@@ -90,6 +90,10 @@ def model_server(environment, monkeypatch):
                 if "tools" in body
                 else {"role": "assistant", "content": json.dumps(action)}
             )
+            if state["behavior"] == "direct":
+                assert messages == [{"role": "user", "content": task["input"]}]
+                assert "tools" not in body
+                response["content"] = task["expected"] if body["model"] == "baseline" else "wrong"
             payload = {
                 "choices": [
                     {
@@ -138,6 +142,31 @@ def choices(**updates):
     return EnvironmentBenchmark.model_validate(
         {"models": ["baseline", "candidate"], "max_cases": 2} | updates
     )
+
+
+def test_direct_answers_in_harbor_use_raw_inputs_and_verify_grades(model_server):
+    from faraday_compute.environment_models import EnvironmentSpec
+    from faraday_compute.source_data import jsonl
+
+    service, manifest, state = model_server
+    spec = choices(protocol="direct_answer", split="test")
+    with pytest.raises(Conflict, match="tool protocol"):
+        service.plan(manifest["id"], spec)
+    rows = [
+        dict(t, calls=[])
+        for split in ("train", "dev", "test")
+        for t in service.artifacts.tasks(manifest["id"], split)
+    ]
+    clean = service.create(EnvironmentSpec.model_validate(manifest["spec"]), jsonl(rows).decode())
+    state["behavior"] = "direct"
+    plan = service.plan(clean["id"], spec)
+    assert plan["protocol_contract"]["version"] == "direct-answer-v1"
+    assert not state["calls"]
+    report = service.run(clean["id"], spec)
+    assert report["status"] == "completed", report
+    assert [row["passed"] for row in report["summary"]] == [2, 0]
+    assert all(row["harbor_verified"] for row in report["cases"])
+    assert len(state["calls"]) == len(report["request_ids"]) == 4
 
 
 def test_configured_harbor_never_falls_back_or_starts_without_runtime(benchmark, monkeypatch):
