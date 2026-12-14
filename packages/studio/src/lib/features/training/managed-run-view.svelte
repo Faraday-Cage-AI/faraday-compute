@@ -23,6 +23,7 @@
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
     import { loadManagedFiles, type ManagedFiles } from "./files.ts";
+    import InferenceCost from "./inference-cost.svelte";
     import ManagedRunFiles from "./managed-run-files.svelte";
     import ManagedStatusBadge from "./managed-status-badge.svelte";
     import {
@@ -87,6 +88,11 @@
     const timing = $derived(run ? sessionTiming(run, now) : []);
     const performance = $derived(
         run ? managedPerformance(run.progress ?? {}) : null,
+    );
+    // Only the detail response includes the per-token calculation. List polling
+    // can return the same revision without those fields.
+    const cost = $derived(
+        own?.revision === run?.revision ? own?.inference_cost : undefined,
     );
     const estimates = $derived(run ? managedComputeEstimates(run) : []);
 
@@ -301,6 +307,9 @@
                 <h3 class="text-sm font-medium">Evaluation</h3>
                 <KeyValues entries={managedEvaluationRows(evaluation)} />
             </section>
+        {/if}
+        {#if cost}
+            <InferenceCost {cost} />
         {/if}
         {#if performance?.entries.length}
             <section

@@ -39,45 +39,83 @@ def _etag(response):
     return tag[1:-1]
 
 
+class _TrainingDownload:
+    """Hash the compressed object once while unpacking it into the quarantine directory."""
+
+    def __init__(self, body, size):
+        self.body = body
+        self.remaining = size
+        self.digest = hashlib.sha256()
+
+    def readinto(self, buffer):
+        # ISA-L reads directly into a buffer. Keep the same byte limits and hash.
+        block = self.read(len(buffer))
+        buffer[: len(block)] = block
+        return len(block)
+
+    def read(self, size=-1):
+        # A one-byte probe at EOF also lets botocore validate its response checksum.
+        limit = min(self.remaining + 1, 1024 * 1024)
+        block = self.body.read(limit if size < 0 else min(size, limit))
+        self.remaining -= len(block)
+        if self.remaining < 0:
+            raise Conflict("AWS artifact exceeds its declared size")
+        if not block and self.remaining and size:
+            raise Conflict("AWS artifact download was truncated")
+        self.digest.update(block)
+        return block
+
+
 def extract_artifact(archive, destination, maximum):
+    # Stream from S3 directly. No additional multi-GB archive on the shared volume.
+    with archive_gzip.open(archive, "rb") as data:
+        with tarfile.open(fileobj=data, mode="r|", bufsize=1024 * 1024) as stream:
+            _extract_files(stream, destination, maximum)
+            # Drain via tar's buffer so read-ahead never hides trailing data.
+            # Reach the gzip checksum while limiting decompressed padding.
+            tail = stream.fileobj.read(1024 * 1024 + 1)
+            if len(tail) > 1024 * 1024 or tail.strip(b"\x00"):
+                raise Conflict("Unexpected data after the AWS training archive")
+
+
+def _extract_files(stream, destination, maximum):
     """Extract regular run/ files only, with no links, duplicates or unbounded expansion."""
     seen, total = set(), 0
-    with tarfile.open(archive, mode="r|gz") as stream:
-        for entry in stream:
-            path = PurePosixPath(entry.name)
-            if (
-                not entry.name
-                or path.is_absolute()
-                or "\\" in entry.name
-                or any(part in {"", ".", ".."} for part in entry.name.rstrip("/").split("/"))
-                or path.parts[0] != "run"
-                or entry.name in seen
-                or not (entry.isdir() or entry.isfile())
-                or len(seen) >= 8192
-            ):
-                raise Conflict("AWS artifact contains an unsafe archive entry")
-            seen.add(entry.name)
-            target = plain_path(destination.joinpath(*path.parts))
-            if entry.isdir():
-                target.mkdir(parents=True, exist_ok=True, mode=0o700)
-                continue
-            total += entry.size
-            if entry.size < 0 or total > maximum:
-                raise Conflict("AWS artifact exceeds its expanded byte limit")
-            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            source = stream.extractfile(entry)
-            if source is None:
-                raise Conflict("AWS artifact entry is unreadable")
-            with source, target.open("xb") as out:
-                remaining = entry.size
-                while remaining:
-                    block = source.read(min(1024 * 1024, remaining))
-                    if not block:
-                        raise Conflict("AWS artifact was truncated")
-                    out.write(block)
-                    remaining -= len(block)
-                out.flush()
-                os.fsync(out.fileno())
+    for entry in stream:
+        path = PurePosixPath(entry.name)
+        if (
+            not entry.name
+            or path.is_absolute()
+            or "\\" in entry.name
+            or any(part in {"", ".", ".."} for part in entry.name.rstrip("/").split("/"))
+            or path.parts[0] != "run"
+            or entry.name in seen
+            or not (entry.isdir() or entry.isfile())
+            or len(seen) >= 8192
+        ):
+            raise Conflict("AWS artifact contains an unsafe archive entry")
+        seen.add(entry.name)
+        target = plain_path(destination.joinpath(*path.parts))
+        if entry.isdir():
+            target.mkdir(parents=True, exist_ok=True, mode=0o700)
+            continue
+        total += entry.size
+        if entry.size < 0 or total > maximum:
+            raise Conflict("AWS artifact exceeds its expanded byte limit")
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        source = stream.extractfile(entry)
+        if source is None:
+            raise Conflict("AWS artifact entry is unreadable")
+        with source, target.open("xb") as out:
+            remaining = entry.size
+            while remaining:
+                block = source.read(min(1024 * 1024, remaining))
+                if not block:
+                    raise Conflict("AWS artifact was truncated")
+                out.write(block)
+                remaining -= len(block)
+            out.flush()
+            os.fsync(out.fileno())
     if not (destination / "run/training-artifact.json").is_file():
         raise Conflict("AWS artifact has no training receipt")
 
@@ -240,28 +278,15 @@ class SageMakerStorage:
         try:
             length = obj["ContentLength"]
             etag = _etag(obj) if direct else None
-            archive_hash = hashlib.sha256()
-            if not 0 < length <= maximum or shutil.disk_usage(folder).free < maximum + length:
+            if not 0 < length <= maximum or shutil.disk_usage(folder).free < maximum:
                 raise Conflict("Artifact exceeds the local import or free-space allowance")
             with tempfile.TemporaryDirectory(prefix=".aws-import-", dir=folder) as temporary:
-                temporary = Path(temporary)
-                archive = temporary / "model.tar.gz"
-                total = 0
-                with archive.open("xb") as out:
-                    while block := obj["Body"].read(1024 * 1024):
-                        total += len(block)
-                        if total > length:
-                            raise Conflict("AWS artifact exceeds its declared size")
-                        if direct:
-                            archive_hash.update(block)
-                        out.write(block)
-                    out.flush()
-                    os.fsync(out.fileno())
-                if total != length:
-                    raise Conflict("AWS artifact download was truncated")
-                extracted = temporary / "extracted"
+                extracted = Path(temporary) / "extracted"
                 extracted.mkdir(mode=0o700)
-                extract_artifact(archive, extracted, maximum)
+                download = _TrainingDownload(obj["Body"], length)
+                extract_artifact(download, extracted, maximum)
+                if download.read(1):
+                    raise Conflict("AWS artifact contains unread trailing bytes")
                 from .training_artifact import TrainingBinding, verify
 
                 received = json.loads(read_file(extracted / "run/training-artifact.json"))["sha256"]
@@ -280,7 +305,7 @@ class SageMakerStorage:
                 if direct:
                     return {
                         "bytes": length,
-                        "sha256": archive_hash.hexdigest(),
+                        "sha256": download.digest.hexdigest(),
                         "output_etag": etag,
                         "artifact_sha256": received,
                     }

@@ -947,6 +947,10 @@ def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(
     aws = backend.aws
     assert "evaluation_batch_size" not in runs.profile.model_dump(mode="json")["compute"]["aws"]
     aws.evaluation_batch_size = 32
+    runs.rates = {
+        "training": dict.fromkeys(aws.instance_types, "1.408"),
+        "serving": dict.fromkeys(aws.instance_types, "1.408"),
+    }
     assert runs.profile.model_dump(mode="json")["compute"]["aws"]["evaluation_batch_size"] == 32
     original = backend.completion
     run, _ = evaluating(aws_managed, monkeypatch)
@@ -1001,6 +1005,9 @@ def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(
         "peak_allocated_bytes": 1024 + max(sizes) - 1,
     }
     assert result["tokens"] == {"prompt": n * 10, "completion": n * 3}
+    cost = runs.get(run["id"])["inference_cost"]
+    assert cost["evaluation"]["prompt_tokens"] == n * 10
+    assert "session" not in cost
     assert not runs.inference.requests()
 
 
@@ -2680,3 +2687,79 @@ def test_harbor_prepare_and_stage_are_bound_to_the_approved_split(aws_managed, m
     assert config["dataset_sha256"] == manifest["files"]["train.grpo.jsonl"]
     assert runs.files.held_out(run)[1] == manifest["files"]["test.tasks.jsonl"]
     assert not cloud.calls
+
+
+def test_short_answer_preview_preserves_idle_limit_and_has_full_gate(aws_managed):
+    from faraday_compute.managed_models import ManagedRunOptions
+    from faraday_compute.managed_sagemaker_models import SessionDefaults
+
+    runs, backend, _, request = aws_managed
+    backend.aws.enable_thinking = False
+    backend.aws.evaluation_batch_size = 10
+    backend.aws.session_defaults = SessionDefaults(
+        sft_model="tiny", sft_steps=210, metric="json_match", serving_requests=32, idle_seconds=300
+    )
+    options = dict(name="review", dataset=request.source.id, method="sft", short_answers=True)
+    assert runs.catalog()["short_answers"]
+    preview = runs.prepare(ManagedRunOptions(**options))
+    r = preview["request"]
+    assert not preview["reserved"] and preview["idle_seconds"] == 300
+    assert r["recipe"]["max_length"] == 512 and r["recipe"]["max_steps"] == 64
+    assert r["evaluation"]["metric"] == "exact_match"
+    assert r["evaluation"]["min_score"] == 1 and r["evaluation"]["max_tokens"] == 32
+    assert r["serving_requests"] == 16 and backend.aws.evaluation_width({"request": r}) == 10
+    with pytest.raises(ValueError, match="Short answers"):
+        ManagedRunOptions(**options, metric="contains")
+    with pytest.raises(ValueError, match="Short answers"):
+        ManagedRunOptions(**{**options, "method": "dpo"})
+    backend.aws.enable_thinking = True
+    assert not runs.catalog()["short_answers"]
+    with pytest.raises(Conflict, match="thinking disabled"):
+        runs.prepare(ManagedRunOptions(**options))
+
+
+@pytest.mark.parametrize("size_delta", [-1, 0, 1])
+def test_training_archive_is_streamed_once_and_verified_before_publication(
+    aws_managed, monkeypatch, size_delta
+):
+    import hashlib
+
+    runs, backend, cloud, _ = aws_managed
+    run, job, key = direct_output(aws_managed, monkeypatch)
+    folder = runs.files.folder(run["id"])
+    response = cloud.get_object(Key=key, Bucket=backend.aws.bucket, ExpectedBucketOwner=ACCOUNT)
+    data = response["Body"].getvalue()
+
+    class NetworkBody(io.BytesIO):
+        def read(self, size=-1):
+            assert 0 < size <= 1024 * 1024
+            assert not list(folder.glob(".aws-import-*/model.tar.gz"))
+            return super().read(size)
+
+        def seek(self, *args):
+            raise AssertionError("Cannot rewind S3 response")
+
+    body = NetworkBody(data)
+    response.update(Body=body, ContentLength=len(data) + size_delta)
+    monkeypatch.setattr(cloud, "get_object", lambda **kwargs: response)
+    if size_delta:
+        with pytest.raises(Conflict, match="declared size|truncated"):
+            backend.storage.collect(run, job)
+        assert not (folder / "output" / "training-artifact.json").exists()
+    else:
+        assert backend.storage.collect(run, job)["sha256"] == hashlib.sha256(data).hexdigest()
+    assert body.closed and not list(folder.glob(".aws-import-*"))
+
+
+def test_archive_read_ahead_cannot_hide_trailing_content(tmp_path):
+    import gzip
+    import tarfile
+
+    from faraday_compute.managed_sagemaker_storage import extract_artifact
+
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        archive.addfile(tarfile.TarInfo("run/training-artifact.json"))
+    data = gzip.compress(stream.getvalue() + b"unexpected")
+    with pytest.raises(Conflict, match="Unexpected data"):
+        extract_artifact(io.BytesIO(data), tmp_path, 1024)

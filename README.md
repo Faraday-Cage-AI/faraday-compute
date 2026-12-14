@@ -134,6 +134,19 @@ array or JSONL export (UTF-8, up to 1 MiB and 1,000 records).
    LoRA and scores held-out answers. Only passing models proceed to inference. Open the run
    and choose **Try model** while the endpoint is ready.
 
+For short labels like `hold` and `release`, select **Short answers** when reviewing cost.
+Studio requests Qwen3 0.6B with 64 LoRA steps, a 512-token training limit and up to 32
+generated tokens per answer. Every evaluated answer must match. This is optional for uploads.
+The API equivalent is `POST /v1/managed-runs/prepare` with `"method": "sft"`,
+`"model": "qwen3-06b"` and `"short_answers": true` alongside your dataset and run name.
+Check `short_answers` in the workspace catalog and confirm the model is available first.
+
+Run details include **Inference cost** when AWS reports the necessary timings and token counts.
+The evaluation estimate covers just the test window. The full session includes those same tests,
+startup, live requests, idle time and shutdown. Compare each estimate separately. The effective
+rate divides estimated GPU cost by the combined input and output tokens in that window.
+Training, storage and credits are separate. Incomplete usage hides the affected rate.
+
 The importer checks for common secrets, contact details, duplicates, missing fields and
 conflicting labels. Review remains necessary. It cannot invent approved answers or reliably
 detect all private data. This flow does not send examples to external model providers.

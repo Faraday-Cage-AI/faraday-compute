@@ -48,6 +48,13 @@ class CandidateCase:
         started = time.monotonic()
         response = gate.complete({"messages": self.session.messages})
         gate.latencies.append(1000 * (time.monotonic() - started))
+        usage = response.get("usage") or {}
+        prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
+        if gate.tokens is not None and all(type(x) is int and x > 0 for x in (prompt, completion)):
+            gate.tokens["prompt"] += prompt
+            gate.tokens["completion"] += completion
+        else:
+            gate.tokens = None
         self.steps += 1
         choice = response["choices"][0]
         message, self.finish_reason = choice["message"], choice.get("finish_reason")
@@ -91,6 +98,7 @@ class HarborGate:
             concurrency=1,
             deadline_seconds=min(600, run["result"]["lease_expires_at"] - time.time()),
         )
+        self.tokens = {"prompt": 0, "completion": 0}
         self.report = {"plan": {"execution_contract": self.contract}}
 
     def case(self, model, task, batch):
@@ -129,6 +137,7 @@ class HarborGate:
             "gate_passed": score >= threshold,
             "evaluation_elapsed_ms": round(1000 * (time.monotonic() - self.started)),
             "model_requests": len(times),
+            **({"tokens": self.tokens} if self.tokens else {}),
             "latency_ms": {
                 f"p{p}": round(times[math.ceil(len(times) * p / 100) - 1], 2) for p in (50, 95)
             },

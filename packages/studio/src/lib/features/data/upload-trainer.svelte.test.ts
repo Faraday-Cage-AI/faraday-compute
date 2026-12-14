@@ -13,13 +13,19 @@ import { practiceOrders } from "./upload.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
-function show(synthetic = false) {
+function show(synthetic = false, compact = false) {
     const h = connectHarness(createHarness());
     const close = vi.fn();
     const catalog = sagemakerCatalog({
         project: "orders",
         synthetic_only: synthetic,
-        training_options: [{ method: "sft", models: ["qwen"] }],
+        short_answers: compact,
+        training_options: [
+            {
+                method: "sft",
+                models: compact ? ["qwen", "qwen3-06b"] : ["qwen"],
+            },
+        ],
     });
     h.studio.managed.catalog = catalog;
     vi.spyOn(h.studio, "refresh").mockResolvedValue(undefined);
@@ -30,7 +36,7 @@ function show(synthetic = false) {
         id: "d".repeat(64),
         project: "orders",
         kind: "datasets",
-        evidence_kind: "customer",
+        evidence_kind: synthetic ? "synthetic" : "customer",
         name: "company-examples",
         counts: { train: 37, dev: 10, test: 12 },
     };
@@ -38,15 +44,22 @@ function show(synthetic = false) {
         if (url === "/v1/data/reviewed-uploads")
             return h.response(201, { dataset });
         if (url === "/v1/managed-runs/prepare") {
-            const { id } = JSON.parse(String(options.body));
+            const { id, model, short_answers } = JSON.parse(
+                String(options.body),
+            );
             return h.response(200, {
                 request: {
                     id,
-                    model: "qwen",
+                    model,
                     source: { kind: "datasets", id: dataset.id },
-                    recipe: { method: "sft", max_steps: 210 },
+                    recipe: {
+                        method: "sft",
+                        max_steps: short_answers ? 64 : 210,
+                        max_length: short_answers ? 512 : 2048,
+                    },
                     evaluation: {
-                        min_score: 0.9,
+                        min_score: short_answers ? 1 : 0.9,
+                        max_tokens: short_answers ? 32 : 256,
                         metric: "exact_match",
                         max_samples: 100,
                     },
@@ -54,7 +67,7 @@ function show(synthetic = false) {
                     serving_requests: 32,
                 },
                 reserved: false,
-                data_origin: "customer",
+                data_origin: dataset.evidence_kind,
                 compute_hold_usd: "2.37",
                 inference_hold_usd: "0.32",
                 idle_seconds: 300,
@@ -121,4 +134,53 @@ it("keeps a real file on device in synthetic-only workspaces", async () => {
     await button("Change file").click();
     await button("Try a messy sample").click();
     await expect.element(page.getByRole("checkbox")).toBeEnabled();
+});
+
+it("keeps short answers optional for company files and replaces the quote before launch", async () => {
+    const { h } = show(false, true);
+    await pick();
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Approved policy");
+    await page.getByRole("checkbox").click();
+    await button("Save dataset and review cost").click();
+    const quick = page.getByRole("checkbox", { name: "Short answers" });
+    await expect.element(quick).not.toBeChecked();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await quick.click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const posts = writesOf(h.calls);
+    expect(posts).toHaveLength(3);
+    expect(
+        JSON.parse(String(posts[1].options.body)).short_answers,
+    ).toBeUndefined();
+    expect(JSON.parse(String(posts[2].options.body))).toMatchObject({
+        model: "qwen3-06b",
+        short_answers: true,
+        max_steps: 64,
+    });
+    await button("Start training on AWS").click();
+    const launch = JSON.parse(String(writesOf(h.calls)[3].options.body));
+    expect(launch).toMatchObject({
+        model: "qwen3-06b",
+        recipe: { max_steps: 64, max_length: 512 },
+        evaluation: { max_tokens: 32, min_score: 1 },
+    });
+});
+
+it("quotes the compact preset for the synthetic practice file without spending", async () => {
+    const { h } = show(true, true);
+    await button("Try a messy sample").click();
+    await page.getByRole("checkbox").click();
+    await button("Save dataset and review cost").click();
+    await expect
+        .element(page.getByRole("checkbox", { name: "Short answers" }))
+        .toBeChecked();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const posts = writesOf(h.calls);
+    expect(posts).toHaveLength(2);
+    expect(JSON.parse(String(posts[1].options.body))).toMatchObject({
+        model: "qwen3-06b",
+        short_answers: true,
+        max_steps: 64,
+    });
 });

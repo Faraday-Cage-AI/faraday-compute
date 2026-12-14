@@ -6,6 +6,7 @@ from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 
 from .inference import InferenceService
+from .inference_economics import inference_economics
 from .managed_files import ManagedFiles
 from .managed_models import (
     ManagedDraftRunCreate,
@@ -143,6 +144,9 @@ class ManagedRuns:
         defaults = self.profile.compute.aws and self.profile.compute.aws.session_defaults
         return {
             "available": bool(self.controller and self.controller.accepting()),
+            "short_answers": bool(
+                self.profile.compute.aws and self.profile.compute.aws.enable_thinking is False
+            ),
             **({"session_defaults": defaults.model_dump(mode="json")} if defaults else {}),
             "compute_allowance": compute,
             "inference_allowance": requests,
@@ -321,6 +325,15 @@ class ManagedRuns:
                 metric = defaults.metric
             if "serving_requests" not in options.model_fields_set:
                 requests = defaults.serving_requests
+        if options.short_answers:
+            if not aws or aws.enable_thinking is not False:
+                raise Conflict("Short answers require an AWS workspace with thinking disabled")
+            # Keep the selected model, idle policy and all workspace spend limits.
+            # The shorter sequence also allows more cases in each evaluation batch.
+            steps = options.max_steps
+            metric = "exact_match"
+            if "serving_requests" not in options.model_fields_set:
+                requests = min(requests, 16)
         training = min(900, aws.max_training_seconds) if aws else 900
         serving = min(900, aws.max_serving_seconds) if aws else 900
         costs = self._amounts(training, serving)
@@ -338,6 +351,7 @@ class ManagedRuns:
                 "reward_model": options.reward_model,
                 "recipe": {
                     "method": options.method,
+                    **({"max_length": 512} if options.short_answers else {}),
                     **(
                         {
                             "max_length": 512,
@@ -358,7 +372,11 @@ class ManagedRuns:
                     "batch_size": options.batch_size,
                     "gradient_accumulation_steps": options.gradient_accumulation_steps,
                 },
-                "evaluation": {"metric": metric, **({"max_tokens": 48} if workflow else {})},
+                "evaluation": {
+                    "metric": metric,
+                    **({"max_tokens": 48} if workflow else {}),
+                    **({"max_tokens": 32, "min_score": 1.0} if options.short_answers else {}),
+                },
                 "training_timeout_seconds": training,
                 "serving_seconds": serving,
                 "serving_requests": requests,
@@ -646,7 +664,12 @@ class ManagedRuns:
         return self.public(run)
 
     def get(self, identifier):
-        return self.public(self.journal.get(identifier))
+        with self.store.connection() as db:
+            db.execute("BEGIN")
+            run = self.public(self.journal.get(identifier, db))
+            if costs := inference_economics(db, run):
+                run["inference_cost"] = costs
+            return run
 
     def metrics(self, identifier):
         run = self.journal.get(identifier)
