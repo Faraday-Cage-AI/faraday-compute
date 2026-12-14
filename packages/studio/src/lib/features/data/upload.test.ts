@@ -14,6 +14,22 @@ function clean(text: string, name = "orders.csv") {
 }
 
 describe("reviewed imports", () => {
+    it("preserves numeric JSON identifiers and labels without rounding", () => {
+        const example =
+            '{"id":9007199254740993,"input":"A","target":99999999999999999}';
+        for (const data of [
+            clean(example, "x.jsonl"),
+            clean("[" + example + "]", "x.json"),
+        ]) {
+            expect(data.rows[0].group).toBe("9007199254740993");
+            expect(data.rows[0].answer).toBe("99999999999999999");
+        }
+    });
+    it("folds Unicode duplicate prompts before sending them to the API", () => {
+        const data = clean("id,question,answer\n1,Straße,yes\n1,STRASSE,no");
+        expect(data.rows).toHaveLength(0);
+        expect(data.skipped).toHaveLength(2);
+    });
     it("only treats two-column examples as independent when explicitly selected", () => {
         const input = parseUpload(
             "question,answer\na,one\nb,two\nc,three\na,one",

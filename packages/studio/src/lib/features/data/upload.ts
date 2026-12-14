@@ -1,4 +1,5 @@
 import Papa from "papaparse";
+import { caseFold } from "unicode-case-folding";
 
 export const independent = "__faraday_independent_questions__";
 export const roles = ["prompt", "answer", "group"] as const;
@@ -81,6 +82,21 @@ const objectRow = (v: unknown): Record<string, unknown> | null =>
         ? (v as Record<string, unknown>)
         : null;
 
+// Preserve numeric IDs and answers exactly as exported. On older browsers
+// without reviver source text, skip unsafe numbers instead of rounding them.
+function parseRecord(text: string): unknown {
+    return JSON.parse(
+        text,
+        (_key, value: unknown, context?: { source?: string }) => {
+            if (typeof value !== "number") return value;
+            return (
+                context?.source ??
+                (Number.isSafeInteger(value) ? String(value) : null)
+            );
+        },
+    );
+}
+
 export function parseUpload(raw: string, name: string): ParsedUpload {
     if (new TextEncoder().encode(raw).length > 1048576)
         throw new Error("Use a file up to 1 MiB.");
@@ -94,7 +110,7 @@ export function parseUpload(raw: string, name: string): ParsedUpload {
         if (file.endsWith(".json") || text.startsWith("[")) {
             let parsed: unknown;
             try {
-                parsed = JSON.parse(text);
+                parsed = parseRecord(text);
             } catch {
                 throw new Error(
                     "Use a JSON array of records or one record per line in a JSONL file.",
@@ -111,7 +127,7 @@ export function parseUpload(raw: string, name: string): ParsedUpload {
                 if (!line.trim()) return;
                 let data: InputRow["data"] = null;
                 try {
-                    data = objectRow(JSON.parse(line));
+                    data = objectRow(parseRecord(line));
                 } catch {
                     /* Count the line as malformed. */
                 }
@@ -175,7 +191,7 @@ const field = (v: unknown) =>
           ? String(v)
           : "";
 const missing = (s: string) => /^(?:null|n\/a|undefined|nan)?$/i.test(s);
-const key = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+const key = (s: string) => caseFold(s.trim().replace(/\s+/g, " "));
 
 export function cleanUpload(
     parsed: ParsedUpload,

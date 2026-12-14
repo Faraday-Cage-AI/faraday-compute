@@ -58,6 +58,7 @@
         "vitest-browser-svelte": "^3.1.0"
     },
     "dependencies": {
-        "papaparse": "5.7.1"
+        "papaparse": "5.7.1",
+        "unicode-case-folding": "2.1.0"
     }
 }
