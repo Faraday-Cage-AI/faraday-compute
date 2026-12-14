@@ -292,12 +292,22 @@ validated by `managed_sagemaker_models.SageMakerCompute`:
   and model. Stop takes effect between invocations. An incomplete batch fails
   the gate without a retry. The report counts the full wait for each case
   in a batch. Use wall time across the whole evaluation to measure throughput.
+  During an SFT or RL workflow evaluation, Harbor can run up to eight tests
+  concurrently under this limit. Each test follows its own sequence of
+  recorded tool calls. The operator waits up to 30 ms for independent actions
+  to share an invocation, then sends the available work. Width one skips
+  collection. In the evaluation receipt, `model_requests` counts every action,
+  `endpoint_invocations` counts calls to the worker and `max_batch_used` is the
+  largest group sent. The task score still requires independent verification.
 - Optional `compute.aws.inference_batch_size` controls simultaneous chat calls on
   one SageMaker worker. The default is 1. A value of 4 enables up to four pending
   calls. The operator caps this at eight, the session request count and 8,192
   padded tokens across the batch. The inference budget and each application key
   can impose a lower concurrency limit. Use a new profile with a compatible pinned
   worker image. Existing profiles keep their single-request behavior.
+  [Queued chat](training-loop.md#reuse-a-warm-session-and-collect-corrections)
+  can also group follow-up messages. For groups of eight, set both batch
+  limits to at least eight and check the application and budget limits.
 
 ### Reducing repeated work on one model
 

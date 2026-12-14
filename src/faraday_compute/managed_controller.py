@@ -642,7 +642,14 @@ class ManagedController:
             from .managed_harbor import evaluate_workflow
 
             report = evaluate_workflow(
-                self.runs, run, digest, self.backend.completion(run), authorized
+                self.runs,
+                run,
+                digest,
+                self.backend.completion(run),
+                authorized,
+                batch_size=self.backend.aws.evaluation_width(run)
+                if getattr(self.backend, "uses_iam", False)
+                else 1,
             )
         else:
             report = evaluate(

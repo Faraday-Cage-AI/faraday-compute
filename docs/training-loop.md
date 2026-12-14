@@ -111,7 +111,7 @@ authorize sharing inputs with a provider.
 For a passing model, check `GET /v1/managed-runs/{id}/serve?prefer_warm=true`.
 Use an eligible running session or review the new start offer. The existing
 idle and hard stop limits still apply. For nonstreaming `POST /v1/chat/completions`
-with one user message, a direct managed model ID and explicit `max_tokens`,
+with a text conversation, a direct managed model ID and explicit `max_tokens`,
 send a separate UUID and these two headers on each concurrent request.
 
 ```http
@@ -119,15 +119,25 @@ X-Faraday-Queue-Seconds: 15
 X-Faraday-Batch-Window-Ms: 8
 ```
 
-An operator can combine up to four compatible requests for the same caller,
-application, endpoint, window and token cap in one worker call. The window is
-optional (0–25 ms). A full group can dispatch immediately. If the GPU is busy,
+The operator can combine up to eight compatible requests for the same caller,
+application, endpoint, window and token cap in one worker call. Each request
+keeps its own system instructions, conversation history and response. Send the
+full history on follow-up turns. Native tool calls use the ordinary queue.
+The model, application and budget concurrency limits can lower the group size.
+The window is optional (0–25 ms). A full group can dispatch immediately.
+If the GPU is busy,
 adjacent compatible requests can batch together when capacity returns. Each
 still uses one queue slot and keeps its original deadline, permission check,
 allowance and receipt. The [queue limits](inference-access.md) still apply.
 Unmatched requests use the ordinary queue. Check
 `GET /v1/inference/requests/{id}` before retrying an interrupted request.
 Batching uses existing capacity and does not launch additional GPUs.
+
+For a queue of independent orders, issue several requests concurrently. Wait
+for each order's own result before sending its next turn. Compare the number
+of correct orders per minute and p95 latency at the same input and output
+limits. A larger group can finish the queue faster while taking longer to
+return each answer.
 
 ### Measure serving cost at real traffic levels
 

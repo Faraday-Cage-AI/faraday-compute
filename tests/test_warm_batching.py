@@ -10,7 +10,7 @@ from test_managed_sagemaker import aws_managed as aws_managed
 from test_managed_sagemaker import packed_model as packed_model
 
 from faraday_compute.aws_inference import AwsCompleter
-from faraday_compute.inference_credentials import InferenceCredentialSpec
+from faraday_compute.inference_credentials import InferenceCredentialError, InferenceCredentialSpec
 from faraday_compute.inference_models import ChatRequest, InferenceError
 from faraday_compute.inference_queue import InferenceQueue
 from faraday_compute.trace_context import TraceContext
@@ -37,7 +37,7 @@ def application(service, model, concurrency=4):
     return str(grant.request_id)
 
 
-def offer(queue, service, batch, item, credential, **options):
+def offer(queue, service, batch, item, credential, *, history=(), **options):
     request = SimpleNamespace(
         state=SimpleNamespace(
             principal={"method": "inference_credential", "credential_id": credential}
@@ -46,7 +46,7 @@ def offer(queue, service, batch, item, credential, **options):
     )
     body = ChatRequest(
         model=batch.model,
-        messages=[{"role": "user", "content": item.prompt}],
+        messages=[*history, {"role": "user", "content": item.prompt}],
         max_tokens=batch.max_tokens,
     )
     return queue.complete(
@@ -80,6 +80,69 @@ def test_concurrent_chat_has_one_dispatch_and_independent_receipts(packed_model)
         assert service.request(str(item.id))["batch_size"] == 4
     assert len(service.requests()) == 4
     assert service.credentials.get(app)["used"] == 4
+
+
+def test_warm_followups_keep_each_history_and_receipt_separate(packed_model):
+    service, batch, calls = packed_model
+    app = application(service, batch.model)
+    queue = InferenceQueue(threading.Event())
+    histories = [
+        [
+            {"role": "system", "content": f"Instructions {i}"},
+            {"role": "user", "content": f"Order {i}"},
+            {"role": "assistant", "content": f"Lookup {i}"},
+        ]
+        for i in range(4)
+    ]
+
+    async def execute():
+        return await asyncio.gather(
+            *(
+                offer(queue, service, batch, item, app, history=history)
+                for item, history in zip(batch.items, histories, strict=True)
+            )
+        )
+
+    results = asyncio.run(execute())
+    assert len(calls) == 1
+    expected = {
+        item.prompt: [*history, {"role": "user", "content": item.prompt}]
+        for item, history in zip(batch.items, histories, strict=True)
+    }
+    assert {c["messages"][-1]["content"]: c["messages"] for c in calls[0]} == expected
+    for reply, item in zip(results, batch.items, strict=True):
+        assert reply["id"] == str(item.id)
+        assert reply["choices"][0]["message"]["content"] == expected[item.prompt][0]["content"]
+        assert service.request(reply["id"])["batch_size"] == 4
+    assert service.credentials.get(app)["used"] == 4
+
+
+def test_width_hint_does_not_cache_authorization(packed_model, monkeypatch):
+    service, batch, calls = packed_model
+    app = application(service, batch.model, 2)
+    queue = InferenceQueue(threading.Event())
+    reads = []
+    original = queue.batches._width
+
+    def count(*args):
+        width = original(*args)
+        reads.append(width)
+        return width
+
+    monkeypatch.setattr(queue.batches, "_width", count)
+
+    async def execute():
+        await asyncio.gather(*(offer(queue, service, batch, i, app) for i in batch.items[:2]))
+        service.credentials.revoke(app, "tester")
+        return await asyncio.gather(
+            *(offer(queue, service, batch, i, app) for i in batch.items[2:]),
+            return_exceptions=True,
+        )
+
+    errors = asyncio.run(execute())
+    assert reads == [2]
+    assert all(isinstance(error, InferenceCredentialError) for error in errors)
+    assert len(calls) == 1 and len(calls[0]) == len(service.requests()) == 2
 
 
 @pytest.mark.parametrize("scenario", ["together", "staggered", "drain"])

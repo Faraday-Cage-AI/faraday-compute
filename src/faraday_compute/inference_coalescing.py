@@ -9,8 +9,8 @@ from fastapi import HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
 from .inference_credentials import InferenceCredentialError
-from .inference_models import InferenceError
-from .inference_packed import PromptBatch, dispatch_batch
+from .inference_models import ChatRequest, InferenceError
+from .inference_packed import dispatch_conversations
 from .trace_context import TraceContext
 
 # Only a busy endpoint before the admission transaction committed can wait.
@@ -19,7 +19,7 @@ WAIT_FOR_ENDPOINT = object()
 
 @dataclass
 class Member:
-    prompt: str
+    body: ChatRequest
     parent: TraceContext | None
     check: Callable[[], None]
     request: Request
@@ -45,6 +45,8 @@ class WarmBatches:
 
     def __init__(self):
         self.collecting = {}
+        self.widths = {}
+        self.sizing = asyncio.Lock()
 
     @staticmethod
     def key(request, body, window, options):
@@ -52,10 +54,11 @@ class WarmBatches:
             not window
             or not re.fullmatch(r"managed-[a-f0-9]{32}", body.model)
             or not body.max_tokens
+            or body.stream
             or body.tools
-            or len(body.messages) != 1
-            or body.messages[0].role != "user"
-            or not body.messages[0].content.strip()
+            or any(m.tool_calls or m.role == "tool" for m in body.messages)
+            or body.messages[-1].role != "user"
+            or not body.messages[-1].content.strip()
             or options.get("provider_key")
             or options.get("expected_alias_digest")
         ):
@@ -70,7 +73,35 @@ class WarmBatches:
             window,
         )
 
-    async def offer(self, service, request, body, identifier, window, options, check, key):
+    async def width(self, service, body, application):
+        # Read the immutable size limits once per session and application. Concurrent
+        # lookups for every row can split a burst across separate collection windows.
+        # Only the width is cached. Admission rechecks access and limits for each row.
+        key = body.model, application
+        if key not in self.widths:
+            async with self.sizing:
+                if key not in self.widths:
+                    width = await run_in_threadpool(self._width, service, body, application)
+                    if len(self.widths) >= 128:
+                        del self.widths[next(iter(self.widths))]
+                    self.widths[key] = width
+        return self.widths[key]
+
+    @staticmethod
+    def _width(service, body, application):
+        if application:
+            with service.store.connection() as db:
+                db.execute("BEGIN")
+                _, spec, profile, _ = service.credentials._request(db, application, body)
+            limit = spec.max_concurrency
+        else:
+            profile = service.endpoint(body.model)
+            limit = 8
+        if profile["budget"]:
+            limit = min(limit, profile["budget"]["config"]["max_concurrency"])
+        return min(limit, profile["config"]["limits"]["max_concurrency"])
+
+    async def offer(self, service, request, body, identifier, window, options, check, key, width):
         group = self.collecting.get(key)
         leader = group is None
         if leader:
@@ -80,20 +111,18 @@ class WarmBatches:
         if identifier in group.members:
             raise InferenceError(409, "This request ID is already waiting", identifier)
         future = asyncio.get_running_loop().create_future()
-        group.members[identifier] = Member(
-            body.messages[0].content, options.get("parent"), check, request, future
-        )
-        if len(group.members) == 4:
+        group.members[identifier] = Member(body, options.get("parent"), check, request, future)
+        if len(group.members) == width:
             del self.collecting[key]
             group.full.set()
         if leader:
-            await self._lead(service, body, key, group, window)
+            await self._lead(service, key, group, window)
         result = await future
         if isinstance(result, InferenceError):
             raise result
         return result
 
-    async def _lead(self, service, body, key, group, window):
+    async def _lead(self, service, key, group, window):
         replies = {}
         dispatched = False
         try:
@@ -110,15 +139,16 @@ class WarmBatches:
                 if member.future.cancelled() or await member.request.is_disconnected():
                     return
             group.check()
-            batch = PromptBatch(
-                model=body.model,
-                max_tokens=body.max_tokens,
-                items=[{"id": i, "prompt": m.prompt} for i, m in group.members.items()],
-            )
             # If the leader is cancelled while the thread runs, treat the outcome
             # as unknown. Only a confirmed pre-admission rejection may fall back.
             dispatched = True
-            result = await run_in_threadpool(dispatch_batch, service, batch, group=group)
+            result = await run_in_threadpool(
+                dispatch_conversations,
+                service,
+                list(group.members),
+                [m.body for m in group.members.values()],
+                group=group,
+            )
             mapped = {row["id"]: row for row in result["items"]}
             if len(mapped) == len(result["items"]) and mapped.keys() == group.members.keys():
                 replies = mapped

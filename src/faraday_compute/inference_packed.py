@@ -34,7 +34,7 @@ class PromptBatch(BaseModel):
         return self
 
 
-def dispatch_batch(service, body: PromptBatch, parent=None, *, group=None):
+def dispatch_batch(service, body: PromptBatch, parent=None):
     ids = [str(item.id) for item in body.items]
     rows = [
         ChatRequest(
@@ -44,25 +44,42 @@ def dispatch_batch(service, body: PromptBatch, parent=None, *, group=None):
         )
         for item in body.items
     ]
-    preview = service.preview(rows[0])
+    return dispatch_conversations(service, ids, rows, parent=parent)
+
+
+def dispatch_conversations(service, ids, rows: list[ChatRequest], *, parent=None, group=None):
+    """Send independent text histories together, preserving each caller's original request."""
+    if not 2 <= len(rows) <= 8 or len(ids) != len(rows) or len(set(ids)) != len(ids):
+        raise InferenceError(422, "Use a distinct request ID per conversation")
+    first = rows[0]
+    if not first.max_tokens or any(
+        row.model != first.model
+        or row.max_tokens != first.max_tokens
+        or row.stream
+        or row.tools
+        or any(m.tool_calls or m.role == "tool" for m in row.messages)
+        for row in rows
+    ):
+        raise InferenceError(422, "Use text conversations with the same model and output limit")
+    preview = service.preview(first)
     endpoint = InferenceEndpoint.model_validate(preview["endpoint"]["config"])
     if (
         preview["alias"]
-        or endpoint.name != body.model
+        or endpoint.name != first.model
         or not endpoint.aws
         or endpoint.aws.service != "sagemaker"
-        or endpoint.model != body.model
+        or endpoint.model != first.model
     ):
         raise InferenceError(422, "Select a managed SageMaker session directly")
     if len(rows) > endpoint.limits.max_concurrency:
         raise InferenceError(422, "Batch exceeds the session concurrency limit")
-    # All other preview fields are identical across these single-message prompts.
+    # Check every history, including prior replies and system instructions.
     if any(row.input_characters() > endpoint.limits.max_input_chars for row in rows):
         raise InferenceError(422, "Shorten the prompts to fit the model's input limit")
     client = AwsCompleter(
-        CompletionSettings((endpoint,), body.max_tokens, endpoint.limits.timeout_seconds)
+        CompletionSettings((endpoint,), first.max_tokens, endpoint.limits.timeout_seconds)
     )
-    payloads = [{"messages": [row.messages[0].wire()]} for row in rows]
+    payloads = [{"messages": [m.wire() for m in row.messages]} for row in rows]
     # Allow room for the envelope. Recheck the encoded body at signing time.
     if len(json.dumps(payloads)) > 2_000_000:
         raise InferenceError(422, "Shorten the batch to fit one worker request")
@@ -81,7 +98,7 @@ def dispatch_batch(service, body: PromptBatch, parent=None, *, group=None):
                 service._reserve(
                     endpoint,
                     identifier,
-                    body.max_tokens,
+                    row.max_tokens,
                     guarded=True,
                     request=row,
                     application=group.application if group else None,
@@ -141,7 +158,7 @@ def dispatch_batch(service, body: PromptBatch, parent=None, *, group=None):
             db.execute("BEGIN IMMEDIATE")
             return {
                 "id": ids[0],
-                "model": body.model,
+                "model": first.model,
                 "items": [
                     service._finish(endpoint, identifier, reply, trace, started, transaction=db)
                     for identifier, reply, trace in zip(ids, replies, traces, strict=True)

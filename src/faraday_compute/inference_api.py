@@ -300,7 +300,8 @@ def inference_router(service: InferenceService, draining) -> APIRouter:
         idempotency_key: Annotated[UUID | None, Header()] = None,
         x_faraday_alias_digest: Annotated[str | None, Header(pattern=r"^[a-f0-9]{64}$")] = None,
         x_faraday_batch_window_ms: Annotated[
-            int, Header(ge=0, le=25, description="Group queued single prompts on one managed GPU.")
+            int,
+            Header(ge=0, le=25, description="Group queued text conversations on one managed GPU."),
         ] = 0,
         x_faraday_queue_seconds: Annotated[
             int,
