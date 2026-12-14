@@ -78,6 +78,10 @@ passing task, with paired business-group bootstrap intervals when supported by t
 sample. These are retrospective estimates, not frozen relative decision gates or
 evidence of a live provider advantage. Small samples and missing costs stay explicit.
 
+The [structured extraction benchmark](structured-extraction.md) compares saved predictions on
+250 public conversations. It measures the effect of schema filtering on whole-record accuracy
+and inference cost per correct record.
+
 ## Priority engineering work remaining
 
 [Endpoint load tests](load-tests.md) now support bounded concurrency, seeded batch order,
