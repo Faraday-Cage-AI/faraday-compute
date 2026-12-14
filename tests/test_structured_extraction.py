@@ -111,3 +111,43 @@ def test_partial_or_unpaired_submissions_rejected():
         score(first, dict(second, prompt_sha256=first["prompt_sha256"]))
     with pytest.raises(ValueError, match="Duplicate"):
         bench["parse"]('{"cost_usd":"0.01","cost_usd":"0"}')
+
+
+def test_sample_retains_last_user_state_per_service(tmp_path, monkeypatch):
+    def frame(service, city):
+        return {"service": service, "state": {"slot_values": {"city": [city]}}}
+
+    def turn(speaker, text, *frames):
+        return {"speaker": speaker, "utterance": text, "frames": frames}
+
+    records = {name: dict(schema["Shipping"], service_name=name) for name in ("Shipping", "Pickup")}
+    turns = [
+        turn("USER", "Two locations", frame("Shipping", "old"), frame("Pickup", "other")),
+        turn("SYSTEM", "Confirm?"),
+        turn("USER", "A change", frame("Shipping", "new")),
+        turn("SYSTEM", "Final reply", frame("Shipping", "ignored")),
+    ]
+    source = [{"dialogue_id": "d", "services": ["Shipping", "Pickup"], "turns": turns}]
+    schema_bytes = bench["canonical"](list(records.values()))
+    (tmp_path / "schema.json").write_bytes(schema_bytes)
+    path = tmp_path / "dialogues_001.json"
+    path.write_bytes(bench["canonical"](source))
+    expected = {"d": {"Shipping": {"city": ["new"]}, "Pickup": {"city": ["other"]}}}
+    names = sorted(records)
+    text = bench["prompt"](names, turns[:3], records)
+    assert "Final reply" not in text and "ignored" not in text
+    prompts = [{"id": "d", "services": names, "prompt": text}]
+    patched = {
+        "SPLIT_SIZE": 1,
+        "SAMPLE_SIZE": 1,
+        "SCHEMA": bench["digest"](schema_bytes),
+        "INPUTS": bench["digest"](bench["canonical"](prompts)),
+        "REFERENCES": bench["digest"](bench["canonical"](expected)),
+    }
+    for name, value in patched.items():
+        monkeypatch.setitem(bench["sample"].__globals__, name, value)
+    assert bench["sample"](tmp_path) == (prompts, expected, records)
+    turns[2]["frames"] = [frame("Shipping", "tampered")]
+    path.write_bytes(bench["canonical"](source))
+    with pytest.raises(ValueError, match="references changed"):
+        bench["sample"](tmp_path)

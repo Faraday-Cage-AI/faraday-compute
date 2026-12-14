@@ -12,6 +12,7 @@ REVISION = "e852981ae34990f4358979625854259302feaa78"
 SCHEMA = "0b4af32e01695aec4788681fe6b22fb7ee908907269f5ac7167d01f4c4132bcb"
 INPUTS = "73066e8e818b3b8f46014b9b1d14073faf3cdf4c8e0524640382eb52383ca96a"
 REFERENCES = "2e8cb01958b44770da4412040179c1b72dea925ef3c5a6f409bd92bea4572154"
+SPLIT_SIZE = 4201
 SAMPLE_SIZE = 250
 
 
@@ -70,7 +71,7 @@ def sample(directory):
             if key in dialogs:
                 raise ValueError("Duplicate dialogue")
             dialogs[key] = dialog
-    if len(dialogs) != 4201:
+    if len(dialogs) != SPLIT_SIZE:
         raise ValueError("Expected the full test split")
     cases, references = [], {}
     for key in random.Random(3396).sample(sorted(dialogs), SAMPLE_SIZE):
