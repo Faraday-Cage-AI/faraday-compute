@@ -18,7 +18,7 @@ _POOLS = {}
 def channel_pool(descriptors):
     key = tuple(descriptors)
     if (
-        not 1 <= len(key) <= 4
+        not 1 <= len(key) <= harbor_channel.MAX_CHANNELS
         or len(set(key)) != len(key)
         or any(type(fd) is not int for fd in key)
     ):

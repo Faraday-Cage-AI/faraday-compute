@@ -4,6 +4,7 @@ import json
 import struct
 
 MAX_FRAME = 2 * 1024 * 1024
+MAX_CHANNELS = 8
 
 
 def send(channel, value):

@@ -108,6 +108,10 @@ class InferenceQueue:
         if alias:
             options["expected_alias_digest"] = alias["digest"]
         key = None if alias else self.batches.key(request, body, window, options)
+        width = 1
+        if key:
+            width = await self.batches.width(service, body, options["application"])
+            key = (*key, width) if width > 1 else None
         slot = _Waiter(owner, target.model, batch_key=key)
 
         def check():
@@ -123,7 +127,7 @@ class InferenceQueue:
             check()
             if collect:
                 reply = await self.batches.offer(
-                    service, request, body, identifier, window, options, check, key
+                    service, request, body, identifier, window, options, check, key, width
                 )
                 if reply is WAIT_FOR_ENDPOINT:
                     check()
