@@ -707,3 +707,89 @@ it("shows the receipt ids once when a batch cannot be confirmed, and sends nothi
     expect(h.studio.form).toBeNull();
     expect(writesOf(h.calls)).toHaveLength(1);
 });
+
+for (const failSecond of [false, true]) {
+    it(`packs ten prompts into one warm session and ${failSecond ? "stops on an uncertain batch" : "keeps reply order"}`, async () => {
+        const m = batchModel();
+        m.serving.budget_requests_remaining = 10;
+        m.serving.requests_remaining = 15;
+        let posts = 0;
+        const h = await show({
+            items: [m],
+            details: true,
+            route: (url, options) => {
+                if (url === `/v1/trained-models/${m.id}`)
+                    return response(200, m);
+                if (url !== "/v1/inference/batches") return undefined;
+                posts++;
+                if (failSecond && posts === 2)
+                    return response(503, { detail: "Interrupted" });
+                const body = JSON.parse(String(options.body)) as BatchBody;
+                return response(200, {
+                    model: body.model,
+                    items: body.items.map((item) => ({
+                        id: item.id,
+                        model: body.model,
+                        choices: [
+                            {
+                                message: { content: "Result " + item.prompt },
+                                finish_reason: "stop",
+                            },
+                        ],
+                    })),
+                });
+            },
+        });
+        await page.getByRole("button", { name: "Run batch owned-a" }).click();
+        const dialog = page.getByRole("dialog", { name: "Run batch" });
+        const submit = dialog.getByRole("button", { name: /^Run (batch|\d)/ });
+        const input = dialog.getByRole("textbox", { name: "Prompts" });
+        const lines = Array.from({ length: 10 }, (_, i) => "row-" + (i + 1));
+        await input.fill([...lines, "over budget"].join("\n"));
+        await expect.element(submit).toBeDisabled();
+        await input.fill(lines.join("\n"));
+        await expect
+            .element(submit)
+            .toHaveTextContent("Run 10 prompts · 3 batches · $0.1 hold");
+        await submit.click();
+        const detail = page.getByRole("dialog", {
+            name: failSecond ? "Check batch receipts" : "Batch results",
+        });
+        await expect.element(detail).toBeVisible();
+        const bodies = batchBodies(h);
+        expect(bodies.map((b) => b.items.length)).toEqual(
+            failSecond ? [4, 4] : [4, 4, 2],
+        );
+        expect(
+            bodies.every(
+                (b) => b.model === m.serving.model && b.max_tokens === 96,
+            ),
+        ).toBe(true);
+        const rows = bodies.flatMap((b) => b.items);
+        expect(rows.map((v) => v.prompt)).toEqual(
+            lines.slice(0, failSecond ? 8 : 10),
+        );
+        expect(new Set(rows.map((v) => v.id)).size).toBe(rows.length);
+        await expect
+            .element(detail.getByText("Result row-4", { exact: true }))
+            .toBeVisible();
+        if (failSecond) {
+            await expect
+                .element(
+                    detail.getByText("4 confirmed · 4 to check · 2 unsent"),
+                )
+                .toBeVisible();
+            for (const item of bodies[1].items)
+                await expect
+                    .element(detail.getByText(item.id, { exact: true }))
+                    .toBeVisible();
+        } else {
+            await expect
+                .element(detail.getByText("Reply 10", { exact: true }))
+                .toBeVisible();
+            await expect
+                .element(detail.getByText("Result row-10", { exact: true }))
+                .toBeVisible();
+        }
+    });
+}

@@ -6,6 +6,9 @@ import {
     batchPrompts,
     batchReplies,
     batchSubmitLabel,
+    batchSizes,
+    pasteLimit,
+    type BatchReply,
     batchTimeoutMs,
     canRunBatch,
     type BatchItem,
@@ -36,7 +39,7 @@ function showBatch(
 
 /**
  * Opens the batch form for a ready session that is idle and takes at least two prompts.
- * Submitting rereads the model, sends the prompts once in one request and shows each
+ * Submitting rereads the model, sends each group once to the same session and shows each
  * reply with its receipt id. When the reply cannot be confirmed it shows the ids to check
  * in Inference instead. Nothing is retried, and the replies are kept only in the detail
  * view that shows them.
@@ -60,15 +63,20 @@ export async function openModelBatch(
     )
         return;
     const s = model.serving;
-    const max = modelBatchSize(model);
-    if (!max || model.id !== id)
+    const width = modelBatchSize(model);
+    const max = pasteLimit(
+        width,
+        s.requests_remaining,
+        s.budget_requests_remaining,
+    );
+    if (max < 2 || model.id !== id)
         throw new Error(
             "This session is busy or no longer available. Refresh Models.",
         );
     const sessionModel = String(s.model);
     const outputLimit = s.max_output_tokens ?? undefined;
     const state = new FormState();
-    const progress = $state({ sent: false });
+    const progress = $state({ sent: false, completed: 0, total: 0 });
     const count = () => batchPrompts(String(state.values.prompts ?? "")).length;
     const active = () =>
         epoch === studio.epoch && studio.connected && studio.form === request;
@@ -86,7 +94,10 @@ export async function openModelBatch(
                 required: true,
                 maxLength: 128000,
                 placeholder: "Enter one prompt per line",
-                hint: `2 to ${max} prompts, one per line. Each reply has its own receipt.`,
+                hint:
+                    max > width
+                        ? `2 to ${max} prompts, one per line. Up to ${width} per batch. Each reply has its own receipt.`
+                        : `2 to ${max} prompts, one per line. Each reply has its own receipt.`,
             },
             {
                 name: "max_tokens",
@@ -103,7 +114,15 @@ export async function openModelBatch(
         state,
         canSubmit: () => canRunBatch(count(), max, progress.sent),
         submitLabel: () =>
-            batchSubmitLabel(count(), max, s.request_hold_usd, progress.sent),
+            progress.sent
+                ? `${progress.completed} of ${progress.total} replies`
+                : batchSubmitLabel(
+                      count(),
+                      max,
+                      s.request_hold_usd,
+                      false,
+                      width,
+                  ),
         onSubmit: async (values) => {
             const text = String(values.prompts ?? "");
             const prompts = batchPrompts(text);
@@ -113,12 +132,25 @@ export async function openModelBatch(
                 );
             if (prompts.length < 2 || prompts.length > max)
                 throw new Error(`Enter 2 to ${max} prompts.`);
+            const sizes = batchSizes(prompts.length, width);
             const current = await read();
+            const fresh = current.serving;
+            const available = modelBatchSize(current);
             if (
                 !active() ||
+                progress.sent ||
                 current.id !== id ||
                 current.serving.session_id !== s.session_id ||
-                modelBatchSize(current) < prompts.length
+                fresh.model !== sessionModel ||
+                Number(fresh.request_hold_usd) !== Number(s.request_hold_usd) ||
+                fresh.max_output_tokens !== s.max_output_tokens ||
+                !sizes.length ||
+                available < sizes[0] ||
+                pasteLimit(
+                    available,
+                    fresh.requests_remaining,
+                    fresh.budget_requests_remaining,
+                ) < prompts.length
             )
                 throw new Error("Session changed or busy. No prompts sent.");
             if (state.values.prompts !== text)
@@ -128,24 +160,49 @@ export async function openModelBatch(
                 id: crypto.randomUUID(),
             }));
             progress.sent = true;
-            let view: BatchView;
-            try {
-                const result = await studio.api("/v1/inference/batches", {
-                    method: "POST",
-                    timeoutMs: batchTimeoutMs,
-                    body: JSON.stringify({
-                        model: sessionModel,
-                        max_tokens: values.max_tokens,
-                        items,
-                    }),
-                });
-                view = batchReplies(result, sessionModel, items);
-            } catch {
-                view = { kind: "receipts", ids: items.map((item) => item.id) };
+            progress.total = items.length;
+            const replies: BatchReply[] = [];
+            // Every POST uses the original session ID. The server rechecks the
+            // budget, source, lease and destination for each group.
+            for (const size of sizes) {
+                if (!active()) return;
+                const group = items.slice(
+                    replies.length,
+                    replies.length + size,
+                );
+                try {
+                    const result = await studio.api("/v1/inference/batches", {
+                        method: "POST",
+                        timeoutMs: batchTimeoutMs,
+                        body: JSON.stringify({
+                            model: sessionModel,
+                            max_tokens: values.max_tokens,
+                            items: group,
+                        }),
+                    });
+                    const chunk = batchReplies(
+                        result,
+                        sessionModel,
+                        group,
+                        replies.length,
+                    );
+                    replies.push(...chunk.replies);
+                    progress.completed = replies.length;
+                } catch {
+                    if (!active()) return;
+                    studio.modelInventory.loaded = false;
+                    showBatch(studio, model, items, {
+                        kind: "receipts",
+                        replies,
+                        ids: group.map((item) => item.id),
+                        unsent: items.length - replies.length - group.length,
+                    });
+                    return;
+                }
             }
             if (!active()) return;
             studio.modelInventory.loaded = false;
-            showBatch(studio, model, items, view);
+            showBatch(studio, model, items, { kind: "results", replies });
         },
     };
     studio.openForm(request);
