@@ -110,6 +110,13 @@ time, detecting recreation under the same name, and hashes configuration without
 environment values. It is a point-in-time check, not an attestation of mutable S3 content. Pin image
 digests and immutable model objects separately; restrict deployment updates to the operator role.
 
+On a SageMaker workload using the standard SDK configuration, the gateway can reuse regional
+TLS connections for the identity check and three read-only deployment checks for up to one
+minute. It still obtains credentials, checks the account and signs each request separately.
+The three deployment checks run concurrently after identity verification. The model request
+uses a separate connection and waits for all checks to pass. Named profiles, custom certificate
+bundles and custom SDK paths retain the default SDK transport.
+
 `access-plan` grants invocation of only the named endpoint and describes only its named resources.
 It grants no deployment permissions. Private routing uses the optional `sagemaker.runtime` interface
 endpoint, with the same policy review, DNS and ENI checks as Bedrock. Network isolation of the model

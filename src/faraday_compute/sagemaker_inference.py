@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime
 
@@ -29,11 +30,23 @@ def deployment_access(connection):
     expected = aws.deployment
     try:
         with closing(connection.client("sagemaker")) as client:
-            endpoint = client.describe_endpoint(EndpointName=expected.endpoint_name)
-            config = client.describe_endpoint_config(
-                EndpointConfigName=expected.endpoint_config_name
-            )
-            model = client.describe_model(ModelName=expected.model_name)
+            if connection.parallel_reads:
+                # All names are pinned. Join both futures before closing the
+                # client. Four exclusive SDK slots bound this to eight threads.
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    cfg = pool.submit(
+                        client.describe_endpoint_config,
+                        EndpointConfigName=expected.endpoint_config_name,
+                    )
+                    mdl = pool.submit(client.describe_model, ModelName=expected.model_name)
+                    endpoint = client.describe_endpoint(EndpointName=expected.endpoint_name)
+                    config, model = cfg.result(), mdl.result()
+            else:
+                endpoint = client.describe_endpoint(EndpointName=expected.endpoint_name)
+                config = client.describe_endpoint_config(
+                    EndpointConfigName=expected.endpoint_config_name
+                )
+                model = client.describe_model(ModelName=expected.model_name)
     except (BotoCoreError, ClientError, OSError) as exc:
         raise aws_failure(exc) from None
     if (
