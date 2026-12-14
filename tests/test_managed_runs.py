@@ -143,6 +143,42 @@ def test_stop_and_source_withdrawal_block_new_operations_and_charge_release(mana
         runs.journal.reconcile(run["id"], "training", Decimal(0), "local zero spend", 0, "tester")
 
 
+@pytest.mark.parametrize("stop_before_check", [True, False])
+def test_stop_racing_authorization_preserves_the_observed_cause(
+    managed, monkeypatch, stop_before_check
+):
+    runs, request = managed
+    identifier = runs.submit(request, "tester")["id"]
+    controller = runs.controller
+    check = controller.check
+
+    def interrupt(current):
+        if stop_before_check:
+            runs.stop(current, "tester")
+            return check(current)
+        # A source failure can also win the race. A later stop must not hide it.
+        monkeypatch.setattr(runs, "source", lambda *_: {})
+        try:
+            return check(current)
+        except Conflict:
+            runs.stop(current, "tester")
+            raise
+
+    monkeypatch.setattr(controller, "check", interrupt)
+    controller.tick(identifier)
+    assert runs.get(identifier)["phase"] == "stopping"
+    controller.tick(identifier)
+    final = runs.journal.get(identifier)
+    assert final["phase"] == ("stopped" if stop_before_check else "failed")
+    assert final["result"]["reason"] == (
+        "Stopped by request"
+        if stop_before_check
+        else "Run permissions changed or the source is no longer available"
+    )
+    assert final["result"]["cleanup_complete"]
+    assert not any(e["action"] == "operation_intent" for e in runs.events(identifier))
+
+
 def test_compute_budget_remains_reserved_after_unknown_outcome(managed):
     runs, request = managed
     request = request.model_copy(
