@@ -8,7 +8,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .aws_inference import AwsCompleter, AwsFailure
-from .inference_models import ChatRequest, InferenceEndpoint, InferenceError
+from .inference_models import ChatMessage, ChatRequest, InferenceEndpoint, InferenceError
 from .inference_recovery import RunnerActive
 from .portability import CompletionSettings
 
@@ -19,32 +19,44 @@ class Prompt(BaseModel):
     prompt: str = Field(min_length=1, max_length=128000)
 
 
+class Conversation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    messages: list[ChatMessage] = Field(min_length=1, max_length=20)
+
+
 class PromptBatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     model: str = Field(pattern=r"^managed-[a-f0-9]{32}$")
-    items: list[Prompt] = Field(min_length=2, max_length=8)
+    items: list[Prompt | Conversation] = Field(min_length=2, max_length=8)
     max_tokens: int = Field(strict=True, ge=1, le=8192)
 
     @model_validator(mode="after")
     def distinct(self):
         if len({item.id for item in self.items}) != len(self.items):
             raise ValueError("Use a distinct request ID per prompt")
-        if any(not item.prompt.strip() for item in self.items):
+        # Reuse the chat API's role ordering, length and tool-call validation
+        # before any UUID or budget reservation can be consumed.
+        if any(not row.messages[-1].content.strip() for row in self.requests()):
             raise ValueError("Use nonempty prompts")
         return self
+
+    def requests(self):
+        return [
+            ChatRequest(
+                model=self.model,
+                max_tokens=self.max_tokens,
+                messages=item.messages
+                if isinstance(item, Conversation)
+                else [{"role": "user", "content": item.prompt}],
+            )
+            for item in self.items
+        ]
 
 
 def dispatch_batch(service, body: PromptBatch, parent=None):
     ids = [str(item.id) for item in body.items]
-    rows = [
-        ChatRequest(
-            model=body.model,
-            max_tokens=body.max_tokens,
-            messages=[{"role": "user", "content": item.prompt}],
-        )
-        for item in body.items
-    ]
-    return dispatch_conversations(service, ids, rows, parent=parent)
+    return dispatch_conversations(service, ids, body.requests(), parent=parent)
 
 
 def dispatch_conversations(service, ids, rows: list[ChatRequest], *, parent=None, group=None):

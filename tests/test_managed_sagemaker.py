@@ -2572,7 +2572,8 @@ def test_packed_session_reservation_failure_rolls_back_every_item(packed_model, 
         type(batch)(model=batch.model, max_tokens=8, items=batch.items * 2)
 
 
-def test_packed_api_uses_only_direct_model_and_item_ids(packed_model):
+@pytest.mark.parametrize("history", [False, True])
+def test_packed_api_uses_only_direct_model_and_item_ids(packed_model, history):
     import threading
 
     from faraday_compute.inference_api import inference_router
@@ -2588,6 +2589,21 @@ def test_packed_api_uses_only_direct_model_and_item_ids(packed_model):
     app.include_router(inference_router(service, threading.Event()))
     with TestClient(app) as client:
         data = batch.model_dump(mode="json")
+        if history:
+            item = data["items"][1]
+            messages = [
+                {"role": "user", "content": item["prompt"]},
+                {"role": "assistant", "content": "Look up the order."},
+                {"role": "user", "content": "Recorded result for this order."},
+            ]
+            item["messages"] = messages
+            # Reject ambiguous input, a dangling assistant turn and a misplaced system message.
+            assert client.post("/v1/inference/batches", json=data).status_code == 422
+            del item["prompt"]
+            for invalid in (messages[:-1], [*messages, {"role": "system", "content": "later"}]):
+                item["messages"] = invalid
+                assert client.post("/v1/inference/batches", json=data).status_code == 422
+            item["messages"] = messages
         for header in ("X-Faraday-Provider-Key", "Idempotency-Key", "X-Faraday-Alias-Digest"):
             assert (
                 client.post("/v1/inference/batches", json=data, headers={header: "bad"}).status_code
@@ -2597,6 +2613,8 @@ def test_packed_api_uses_only_direct_model_and_item_ids(packed_model):
         reply = client.post("/v1/inference/batches", json=data)
         assert reply.status_code == 200 and len(calls) == 1
         assert [v["id"] for v in reply.json()["items"]] == [str(v.id) for v in batch.items]
+        if history:
+            assert calls[0][1]["messages"] == messages
 
 
 @pytest.mark.parametrize("failure", [False, True])

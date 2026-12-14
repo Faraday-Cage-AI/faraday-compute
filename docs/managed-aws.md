@@ -632,12 +632,20 @@ credentials retain their existing single-request scope.
   "max_tokens": 96,
   "items": [
     {"id": "1291e9ee-eed9-47fd-8c95-7af676093442", "prompt": "Classify a duplicate invoice."},
-    {"id": "1d89cb4e-7ed4-4af0-9408-842d501fc140", "prompt": "Classify a missing SKU."}
+    {"id": "1d89cb4e-7ed4-4af0-9408-842d501fc140", "messages": [
+      {"role": "user", "content": "Classify this missing SKU."},
+      {"role": "assistant", "content": "Is it on the purchase order?"},
+      {"role": "user", "content": "Yes. It is missing from the delivery."}
+    ]}
   ]
 }
 ```
 
-Use the direct model ID and the current limits returned by
+Each item takes either a short `prompt` or the full text `messages` for one
+conversation. Include prior replies and end with the new user message.
+Submitting the group together avoids waiting for concurrent chat requests
+to arrive in the same window. Send the next group after the previous one
+finishes. Use the direct model ID and the current limits returned by
 `GET /v1/trained-models/{training_run_id}`. The API accepts two to eight text
 prompts, subject to both worker batch limits, concurrency and remaining budget.
 Each item uses one slot. The operator acquires all reservations in one

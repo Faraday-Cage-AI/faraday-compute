@@ -236,7 +236,7 @@ def inference_router(service: InferenceService, draining) -> APIRouter:
 
     @router.post("/inference/batches")
     async def complete_batch(body: PromptBatch, request: Request):
-        """Send one operator batch to an idle managed GPU. Provide UUIDs per prompt."""
+        """Send a batch to an idle managed GPU. Each item takes a UUID and prompt or messages."""
         if request.state.principal.get("credential_id"):
             raise HTTPException(403, "Batch submission requires workspace access.")
         forbidden = (
