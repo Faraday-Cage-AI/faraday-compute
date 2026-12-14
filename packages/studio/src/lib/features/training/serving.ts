@@ -64,11 +64,15 @@ export function servingQuoteCost(
     );
 }
 
+// The hard deadline already stops these sessions before an idle timer can fire.
+const hardStopOnly = (seconds: unknown) =>
+    typeof seconds === "number" && seconds >= 1 && seconds <= 10;
+
 const limits = (values: Record<string, unknown>) =>
     JSON.stringify([
         values.serving_seconds,
         values.serving_requests,
-        values.idle_seconds,
+        hardStopOnly(values.serving_seconds) ? 0 : values.idle_seconds,
         Number(values.ready_at ?? 0),
         values.l4_only === true,
     ]);
@@ -176,7 +180,7 @@ export function openSavedServing(
             type: "number",
             notifyOnInput: true,
             label: "Stop after inactivity (seconds)",
-            value: Math.min(idle, limit - 1),
+            value: Math.max(10, Math.min(idle, limit - 1)),
             min: 10,
             max: ceiling,
             step: 1,
@@ -225,10 +229,16 @@ export function openSavedServing(
         values[factsText] = "";
         const seconds = values.serving_seconds;
         const requests = values.serving_requests;
-        const idle = values.idle_seconds;
+        const hardStop = hardStopOnly(seconds);
+        const idle = hardStop ? 0 : values.idle_seconds;
         const readyAt = Number(values.ready_at ?? 0);
         const l4 = values.l4_only === true;
         const key = limits(values);
+        if (readyAt && hardStop) {
+            values[costText] =
+                "Start now or choose a longer session to schedule inference.";
+            return Promise.resolve();
+        }
         if (readyAt && (!idle || readyAt <= Date.now() / 1000)) {
             values[costText] = !idle
                 ? "Set an idle limit for a scheduled start."
@@ -242,7 +252,7 @@ export function openSavedServing(
         if (
             typeof idle !== "number" ||
             !Number.isInteger(idle) ||
-            idle < 10 ||
+            (!hardStop && idle < 10) ||
             idle > ceiling ||
             idle >= Number(seconds)
         ) {
@@ -326,7 +336,11 @@ export function openSavedServing(
             l4_only: { hidden: !!live[existingSession] },
             serving_seconds: { hidden: !!live[existingSession] },
             serving_requests: { hidden: !!live[existingSession] },
-            idle_seconds: { hidden: !!live[existingSession] },
+            idle_seconds: {
+                hidden:
+                    !!live[existingSession] ||
+                    hardStopOnly(live.serving_seconds),
+            },
             serving_scope: { hidden: !!live[existingSession] },
         }),
         onChange: (name) => {

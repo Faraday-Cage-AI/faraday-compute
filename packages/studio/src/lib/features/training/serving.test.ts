@@ -90,6 +90,46 @@ describe("openSavedServing", () => {
         });
         expect(body).not.toHaveProperty("prewarm_at");
     });
+    it.each([1, 10])(
+        "uses the hard deadline alone for a %i second session",
+        async (seconds) => {
+            const h = connectHarness(createHarness());
+            h.studio.managed.catalog = sagemakerCatalog({
+                time_limits: { serving_seconds: seconds },
+            });
+            h.route = async () =>
+                response(
+                    200,
+                    quote({
+                        serving_seconds: seconds,
+                        idle_seconds: undefined,
+                    }),
+                );
+            const { request, values } = open(h);
+            await settle();
+            expect(request.update?.(values).idle_seconds?.hidden).toBe(true);
+            expect(h.calls.at(-1)?.path).toContain("&idle_seconds=0&");
+            expect(request.canSubmit?.(values)).toBe(true);
+            values.ready_at = String(Math.floor(Date.now() / 1000) + 600);
+            await request.onChange?.("ready_at", values);
+            expect(request.canSubmit?.(values)).toBe(false);
+            expect(costText(request, values)).toContain("longer session");
+            values.ready_at = "0";
+            await request.onChange?.("ready_at", values);
+            await runTimer(h.timers, servingQuoteDelay);
+            await settle();
+            h.route = async () => {
+                throw new Error("interrupted");
+            };
+            const submitted = { ...values };
+            delete submitted.idle_seconds;
+            await request.onSubmit(submitted, form);
+            expect(
+                JSON.parse(String(writesOf(h.calls)[0].options.body)),
+            ).toMatchObject({ serving_seconds: seconds, idle_seconds: 0 });
+        },
+    );
+
     it("uses the workspace idle limit and caps the session at the remaining allowance", () => {
         const h = connectHarness(createHarness());
         h.studio.managed.catalog = sagemakerCatalog({
