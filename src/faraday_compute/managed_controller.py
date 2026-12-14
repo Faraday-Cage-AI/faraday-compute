@@ -557,7 +557,13 @@ class ManagedController:
             folder / "control/limits.json",
             encode(
                 limits.model_dump(
-                    mode="json", exclude={"evaluation_batch_size", "inference_batch_size"}
+                    mode="json",
+                    exclude={
+                        "evaluation_batch_size",
+                        "inference_batch_size",
+                        "reuse_batch_prefix",
+                        "serving_attention",
+                    },
                 )
             ),
         )

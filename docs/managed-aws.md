@@ -299,6 +299,34 @@ validated by `managed_sagemaker_models.SageMakerCompute`:
   can impose a lower concurrency limit. Use a new profile with a compatible pinned
   worker image. Existing profiles keep their single-request behavior.
 
+### Reducing repeated work on one model
+
+Two optional operator settings under `compute.aws` apply to new serving
+profiles. Pin a compatible worker image before changing either setting.
+
+- `serving_attention: sdpa` selects PyTorch scaled dot product attention at
+  model load. The default is `eager`. Confirm model support before enabling it.
+- `reuse_batch_prefix: true` processes common instructions once per packed
+  invocation on a full-attention Qwen3 model with standard rotary positions.
+  Set both batch sizes above to 8 to allow eight prompts per inference batch.
+  The worker needs at least four rows, 64 identical starting tokens and 448
+  repeated token positions saved. Keep instructions first and put the variable
+  data last. Keep prompts concise. The worker leaves at least one token per row
+  to seed independent decoding. Short, unrelated or incompatible prompts
+  keep the ordinary generation path.
+
+Only an explicit packed inference or evaluation batch can reuse a prefix.
+Independently queued chat calls never share this state. The worker discards it
+after generation. Each prompt retains its full token counts, request allowance,
+deadline and response. Neither option changes the serving model or lease.
+
+Qualify both settings on the target hardware with identical prompts and
+generation limits. Compare answers, stop reasons, token counts, peak memory
+and elapsed time per correct answer. Floating point differences can affect
+greedy decoding. Count startup and idle time separately when comparing bills.
+
+### Sharing a running model
+
 Clients keep using `POST /v1/chat/completions` with a distinct idempotency key
 for each prompt. The gateway reserves each request independently. Clients can
 [wait for a free slot](inference-access.md#share-a-running-model) before reservation.

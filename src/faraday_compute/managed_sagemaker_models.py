@@ -52,6 +52,8 @@ class SageMakerCompute(StrictModel):
     enable_thinking: bool | None = None
     evaluation_batch_size: int = Field(default=1, ge=1, le=32, strict=True)
     inference_batch_size: int = Field(default=1, ge=1, le=8, strict=True)
+    reuse_batch_prefix: bool = Field(default=False, strict=True)
+    serving_attention: Literal["eager", "sdpa"] = "eager"
     max_artifact_bytes: int = Field(default=4 * 1024**3, strict=True, ge=1024, le=64 * 1024**3)
     use_training_archive: bool = Field(default=False, strict=True)
     session_defaults: SessionDefaults | None = None
@@ -71,6 +73,10 @@ class SageMakerCompute(StrictModel):
             data.pop("evaluation_batch_size", None)
         if self.inference_batch_size == 1:
             data.pop("inference_batch_size", None)
+        if not self.reuse_batch_prefix:
+            data.pop("reuse_batch_prefix", None)
+        if self.serving_attention == "eager":
+            data.pop("serving_attention", None)
         if not self.use_training_archive:
             data.pop("use_training_archive", None)
         if self.session_defaults is None:
