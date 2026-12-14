@@ -341,7 +341,15 @@ Clients keep using `POST /v1/chat/completions` with a distinct idempotency key
 for each prompt. The gateway reserves each request independently. Clients can
 [wait for a free slot](inference-access.md#share-a-running-model) before reservation.
 With batching enabled the worker waits up to 50 ms to combine calls with the
-same output limit on the same model. A full batch starts immediately.
+same output limit on the same model. A full queue starts immediately.
+If prompt lengths vary widely, the worker can split these calls into two groups
+to avoid padding every short prompt to the length of a long document. It runs
+the oldest eligible caller's group first. Remaining calls retain their place,
+deadline and slot. A split must save at least 25% of the padded input positions,
+1,024 positions in total and 16 times the common output limit. This heuristic
+uses token counts only. It leaves explicit packed batches unchanged.
+Measure elapsed time, tail latency and correct responses on the intended workload.
+A second generation can cost more than padding when responses are long.
 Each caller receives only its own response and token counts. Worker wait time counts
 toward the generation deadline. When the session reaches its request limit,
 automatic shutdown waits for pending calls to settle. The separate AWS lease

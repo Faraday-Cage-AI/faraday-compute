@@ -126,3 +126,61 @@ def test_queued_work_does_not_outlive_lease():
         runtime.complete(request("one"))
     assert expired.value.status_code in (503, 504)
     assert not runtime.calls and not runtime.batcher.queue
+
+
+@pytest.mark.parametrize("long_first", [True, False])
+def test_skewed_prompts_keep_oldest_first_and_preserve_order(long_first):
+    lengths = [800, 40, 700, 45, 50, 90, 38, 41]
+    if not long_first:
+        lengths.reverse()
+    group = [
+        SimpleNamespace(inputs={"input_ids": SimpleNamespace(shape=(1, n))}, limit=48)
+        for n in lengths
+    ]
+    selected = InferenceBatcher._group(group)
+    assert selected == [r for r, n in zip(group, lengths, strict=True) if (n >= 700) == long_first]
+    assert selected[0] is group[0]
+
+
+@pytest.mark.parametrize(
+    "lengths,limit",
+    [([48], 48), ([40, 40, 40, 300], 48), ([600] * 7 + [800], 48), ([40] * 7 + [800], 512)],
+)
+def test_minor_skew_or_expensive_decode_keeps_one_batch(lengths, limit):
+    group = [
+        SimpleNamespace(inputs={"input_ids": SimpleNamespace(shape=(1, n))}, limit=limit)
+        for n in lengths
+    ]
+    assert InferenceBatcher._group(group) == group
+
+
+def test_mixed_length_calls_run_once_with_correct_prompts_and_token_counts():
+    runtime = worker(8)
+    runtime.limits.max_input_tokens = 976
+    runtime.context_limit = 984
+    prompts = [str(i) * n for i, n in enumerate([800, 40, 700, 45, 50, 90, 38, 41])]
+    responses = together(runtime, [request(p) for p in prompts])
+    assert responses == [{"text": p, "tokens": len(p)} for p in prompts]
+    assert sorted(runtime.calls) == [2, 6]
+    assert not runtime.batcher.queue and not runtime.batcher.running
+
+
+def test_failure_of_long_prompt_does_not_replay_or_fail_short_group():
+    runtime = worker()
+    runtime.limits.max_input_tokens = 976
+    runtime.context_limit = 984
+    original = runtime._generate
+
+    def fail_long(*args, **kwargs):
+        results = original(*args, **kwargs)
+        if any(row["tokens"] > 700 for row in results):
+            raise RuntimeError("private error")
+        return results
+
+    runtime._generate = fail_long
+    prompts = ["abc", "a" * 800, "def", "jkl"]
+    results = together(runtime, [request(p) for p in prompts])
+    assert results[1] == 503
+    assert [results[i]["text"] for i in (0, 2, 3)] == ["abc", "def", "jkl"]
+    assert sorted(runtime.calls) == [1, 3]
+    assert not runtime.batcher.queue and not runtime.batcher.running
