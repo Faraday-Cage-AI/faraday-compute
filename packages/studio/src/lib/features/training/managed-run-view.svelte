@@ -43,6 +43,8 @@
         stopManagedRun,
         type ManagedActivity,
     } from "./managed.ts";
+    import OrderCheck from "./order-check.svelte";
+    import { orderEndpoint } from "./order-check.ts";
     import MetricsPanel from "./metrics-panel.svelte";
     import { newManagedMetricsView, refreshManagedMetrics } from "./metrics.ts";
     import { openLearningDraft, openManagedRun } from "./open.ts";
@@ -233,6 +235,9 @@
                     </li>
                 {/each}
             </ol>
+            {#if orderEndpoint(run, now)}
+                {#key run.id}<OrderCheck {run} />{/key}
+            {/if}
             {#if actions}
                 <div
                     role="group"

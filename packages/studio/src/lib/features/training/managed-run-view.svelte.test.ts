@@ -298,3 +298,77 @@ it("shows and stops a run older than the newest 100 loaded runs", async () => {
         .element(view.getByRole("button", { name: "Stopping…" }))
         .toBeDisabled();
 });
+
+it("tests a new synthetic order on the serving model, with session and receipt checks", async () => {
+    const h = connectHarness(createHarness());
+    const model = "managed-" + runId;
+    const run: CheckedManagedRun = {
+        ...managedRun("serving"),
+        request: {
+            name: "orders",
+            model: "tiny",
+            source: { kind: "environments", id: "sample" },
+            recipe: { method: "sft_env" },
+        },
+        progress: {
+            training: { steps: 32, evidence_kind: "synthetic" },
+            lease_expires_at: Date.now() / 1000 + 300,
+            endpoint: { model },
+            evaluation: {
+                model,
+                gate_passed: true,
+                passed: 37,
+                total: 37,
+                execution_contract: { engine: "harbor", version: "0.28.0" },
+                dataset_sha256:
+                    "93ae1c9c06fdab804b634078e9d57f87d107fe570b1c051e65dc015478087e67",
+            },
+        },
+    };
+    const messages: string[][] = [];
+    let remaining = 2;
+    const view = await show(h, runId, { [runId]: run }, (url, opt) => {
+        if (url.startsWith("/v1/managed-runs/" + runId + "/serve?"))
+            return Promise.resolve(
+                h.response(200, {
+                    action: "reuse",
+                    run_id: runId,
+                    serving: {
+                        available: true,
+                        model,
+                        session_id: runId,
+                        requests_remaining: remaining,
+                        max_output_tokens: 48,
+                    },
+                }),
+            );
+        if (url !== "/v1/chat/completions") return;
+        const body = JSON.parse(String(opt.body));
+        expect(body.model).toBe(model);
+        const id = new Headers(opt.headers).get("Idempotency-Key");
+        expect(id).toBeTruthy();
+        messages.push(body.messages.map((m: { content: string }) => m.content));
+        const content =
+            messages.length === 1
+                ? '{"tool":"erp.current_order","arguments":{}}'
+                : '{"final":"release"}';
+        return Promise.resolve(
+            h.response(200, {
+                id,
+                model,
+                choices: [{ finish_reason: "stop", message: { content } }],
+                faraday: { id, endpoint: model, status: "completed" },
+            }),
+        );
+    });
+    await view.getByRole("button", { name: "Test hold" }).click();
+    await expect.element(view.getByText(/Incorrect answer/)).toBeVisible();
+    expect(messages.length).toBe(2);
+    expect(messages[0]).toHaveLength(1);
+    expect(messages[0][0]).not.toContain("hold");
+    expect(messages[1][2]).toBe('Recorded tool result: {"status":"hold"}');
+    remaining = 1;
+    await view.getByRole("button", { name: "Test release" }).click();
+    await expect.element(view.getByText(/needs two requests/)).toBeVisible();
+    expect(messages).toHaveLength(2);
+});

@@ -516,3 +516,27 @@ it("the CLI view lists the environment commands", async () => {
         .element(page.getByText(/CLI benchmark --run is synchronous\./))
         .toBeVisible();
 });
+
+it("builds the synthetic order fixture in the active project without requesting compute", async () => {
+    const h = show();
+    h.studio.managed.catalog = {
+        available: true,
+        project: "inventory",
+        models: [],
+        training_options: [{ method: "sft_env", models: ["tiny"] }],
+    };
+    await page.getByRole("button", { name: "Use sample orders" }).click();
+    await expect.poll(() => h.studio.detail?.params?.id).toBe("1mp0rted0001");
+    const imports = h.calls.filter(
+        (c) => c.path === "/v1/environments/imports",
+    );
+    expect(imports).toHaveLength(1);
+    const body = JSON.parse(String(imports[0].options.body));
+    expect(body).toMatchObject({
+        name: "order-status",
+        evidence_kind: "synthetic",
+        policy: { tenant: "synthetic", project: "inventory" },
+    });
+    expect(body.content.trim().split("\n")).toHaveLength(160);
+    expect(requested(h, "/v1/managed-runs", "POST")).toBe(false);
+});

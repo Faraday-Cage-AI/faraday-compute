@@ -32,6 +32,7 @@
         originFilters,
         statusFilters,
     } from "#lib/features/environments/list/list.ts";
+    import { openSampleOrders } from "#lib/features/environments/workflow/sample-orders.ts";
     import WorkerCard from "#lib/features/environments/list/worker-card.svelte";
     import { planTraceEnvironment } from "#lib/features/traces/open.ts";
     import { useStudio } from "#lib/state/context.ts";
@@ -151,6 +152,26 @@
 
 <div class="flex flex-col gap-4">
     <PageHeading title="Environments" {actions} />
+
+    {#if !comparisons && studio.connected && studio.managed.catalog?.available && studio.managed.catalog.project && studio.managed.catalog.training_options?.some((option) => option.method === "sft_env" && option.models.length)}
+        <section
+            aria-label="Order status example"
+            class="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-5 py-4"
+        >
+            <div class="text-sm">
+                <h2 class="font-medium">Train an order lookup model</h2>
+                <p class="mt-1 text-muted-foreground">
+                    160 synthetic orders. Review the cost before starting a GPU.
+                </p>
+            </div>
+            <ActionButton
+                variant="outline"
+                action={() => openSampleOrders(studio)}
+            >
+                Use sample orders
+            </ActionButton>
+        </section>
+    {/if}
 
     {#if environments.errors.length}
         <Alert.Root variant="destructive">

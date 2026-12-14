@@ -40,18 +40,33 @@
             .flatMap(({ method, models }) =>
                 models.map((model) => ({ method, model })),
             )
-            .reverse(),
+            .sort(
+                (a, b) =>
+                    Number(a.method === "grpo_env") -
+                    Number(b.method === "grpo_env"),
+            ),
     );
-    let selected = $state(0);
+    let selected = $state<string>("");
     let quote = $state<Quote | null>(null);
     let epoch = $state(-1);
     let busy = $state(false);
     let issue = $state("");
-    const choice = $derived(choices[selected]);
     const comparison = $derived(
         blocked || studio.managed?.error
             ? undefined
             : workflowChoice(environment, studio.managed?.items ?? []),
+    );
+    const selection = $derived(
+        selected ||
+            (comparison?.pick
+                ? comparison.pick.method +
+                  ":" +
+                  comparison.pick.run.request?.model
+                : ""),
+    );
+    const choice = $derived(
+        choices.find((c) => c.method + ":" + c.model === selection) ??
+            choices[0],
     );
     const disabled = $derived(
         blocked || busy || !!studio.managed?.pending || !studio.connected,
@@ -234,15 +249,20 @@
                 </Button>
             </div>
         {:else}
+            <p class="text-muted-foreground">
+                {environment.counts.train} to train · {environment.counts.dev} for
+                development · {environment.counts.test} for the final test
+            </p>
             <div class="flex flex-wrap gap-2">
                 <select
                     class="min-w-0 flex-1 rounded-md border bg-background px-2 py-1"
                     aria-label="Training method and model"
-                    bind:value={selected}
+                    value={choice?.method + ":" + choice?.model}
+                    onchange={(event) => (selected = event.currentTarget.value)}
                     {disabled}
                 >
-                    {#each choices as c, i (c.method + c.model)}
-                        <option value={i}>
+                    {#each choices as c (c.method + c.model)}
+                        <option value={c.method + ":" + c.model}>
                             {c.method === "grpo_env"
                                 ? "Workflow RL"
                                 : "Supervised"} · {c.model}
