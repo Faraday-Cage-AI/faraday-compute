@@ -6,6 +6,7 @@
     import EmptyState from "#lib/components/studio/empty-state.svelte";
     import FilterInput from "#lib/components/studio/filter-input.svelte";
     import PageHeading from "#lib/components/studio/page-heading.svelte";
+    import UploadTrainer from "#lib/features/data/upload-trainer.svelte";
     import StatusBadge from "#lib/components/studio/status-badge.svelte";
     import { Badge } from "#lib/components/ui/badge/index.js";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -35,6 +36,7 @@
     import { useStudio } from "#lib/state/context.ts";
 
     const studio = useStudio();
+    let uploading = $state(false);
     const projectId = $props.id();
 
     const tab = $derived(
@@ -72,6 +74,11 @@
 </script>
 
 {#snippet actions()}
+    {#if !uploading}
+        <Button variant="default" onclick={() => (uploading = true)}>
+            Upload and train
+        </Button>
+    {/if}
     <ActionButton variant="outline" action={() => loadSampleData(studio)}>
         Load sample
     </ActionButton>
@@ -196,6 +203,11 @@
         description="Import approved sources and build versioned datasets."
         {actions}
     />
+    {#if uploading}
+        {#key studio.epoch}
+            <UploadTrainer close={() => (uploading = false)} />
+        {/key}
+    {/if}
     <Tabs.Root
         bind:value={() => tab, (value) => selectDataTab(studio, value)}
         class="gap-3"

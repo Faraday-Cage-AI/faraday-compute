@@ -277,9 +277,12 @@ export function runFormFields(
             name: "feedback_origin",
             label: "Preference source",
             required: true,
-            value: catalog.synthetic_only ? "synthetic" : "",
+            value:
+                catalog.synthetic_only || catalog.customer_sft_only
+                    ? "synthetic"
+                    : "",
             options: [
-                ...(catalog.synthetic_only
+                ...(catalog.synthetic_only || catalog.customer_sft_only
                     ? []
                     : [
                           { value: "", label: "Choose preference source" },

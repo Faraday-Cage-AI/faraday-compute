@@ -45,6 +45,9 @@ class SageMakerCompute(StrictModel):
     max_training_seconds: int = Field(default=86400, strict=True, ge=60, le=86400)
     max_serving_seconds: int = Field(default=86400, strict=True, ge=60, le=86400)
     synthetic_only: bool = False
+    # An explicit, operator-only opt-in for mixed pilots. Tools and reward
+    # training stay synthetic when the text SFT path is opened to a project.
+    customer_sft_only: bool = Field(default=False, strict=True)
     harbor_workflows: bool = Field(default=False, strict=True)
     enable_thinking: bool | None = None
     evaluation_batch_size: int = Field(default=1, ge=1, le=32, strict=True)
@@ -60,6 +63,8 @@ class SageMakerCompute(StrictModel):
     def preserve_profile_digest(self, handler):
         # Active runs and older worker images depend on the exact serialized profile.
         data = handler(self)
+        if not self.customer_sft_only:
+            data.pop("customer_sft_only", None)
         if not self.harbor_workflows:
             data.pop("harbor_workflows", None)
         if self.evaluation_batch_size == 1:
@@ -89,7 +94,11 @@ class SageMakerCompute(StrictModel):
     def scoped_roles(self):
         if self.session_defaults and self.session_defaults.idle_seconds >= self.max_serving_seconds:
             raise ValueError("The default idle period must be shorter than the serving limit")
-        if self.harbor_workflows and (not self.synthetic_only or self.enable_thinking is not False):
+        if self.customer_sft_only and self.synthetic_only:
+            raise ValueError("A synthetic-only profile cannot accept customer SFT")
+        if self.harbor_workflows and (
+            not (self.synthetic_only or self.customer_sft_only) or self.enable_thinking is not False
+        ):
             raise ValueError("Harbor JSON requires synthetic tasks and thinking disabled")
         pattern = rf"arn:aws:iam::{self.account_id}:role/[A-Za-z0-9_+=,.@/-]+"
         if any(
