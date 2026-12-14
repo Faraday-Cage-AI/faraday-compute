@@ -106,7 +106,8 @@ def dispatch_batch(service, body: PromptBatch, parent=None, *, group=None):
         try:
             # Use the worker's bounded, ID-checked tensor batch protocol. Decode
             # every result before publishing the first one. Never retry a batch.
-            raw = client.evaluate_batch(endpoint, payloads)
+            # WarmBatches can combine independent callers into one invocation.
+            raw = client.evaluate_batch(endpoint, payloads, explicit=group is None)
             replies = []
             for payload, result in zip(payloads, raw, strict=True):
                 choices = result["choices"]

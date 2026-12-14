@@ -4,7 +4,7 @@ import re
 from datetime import date
 from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, model_serializer, model_validator
 
 from .chat_contract import ChatMessage as ChatMessage
 from .chat_contract import ChatRequest as ChatRequest
@@ -40,6 +40,14 @@ class SageMakerDeployment(Contract):
     model_name: Annotated[str, Field(pattern=r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")]
     # Readiness can produce the digest without making an inference request.
     deployment_sha256: Annotated[str | None, Field(pattern=r"^[a-f0-9]{64}$")] = None
+    reuse_batch_prefix: bool = Field(default=False, strict=True)
+
+    @model_serializer(mode="wrap")
+    def preserve_endpoint_digest(self, handler):
+        data = handler(self)
+        if not self.reuse_batch_prefix:
+            data.pop("reuse_batch_prefix", None)
+        return data
 
 
 class BedrockInferenceProfile(Contract):

@@ -441,15 +441,19 @@ class AwsCompleter(HTTPCompleter):
     def request_url(self, target):
         return aws_request_url(target)
 
-    def evaluate_batch(self, target, bodies):
-        """One signed invocation for one managed evaluation or explicit prompt batch."""
+    def evaluate_batch(self, target, bodies, *, explicit=False):
+        """One signed invocation. Only an intentional batch may share a prefix."""
         if target.aws.service != "sagemaker" or not 2 <= len(bodies) <= 32:
             raise ValueError("Use a bounded SageMaker evaluation batch")
         cases = [
             {"id": uuid4().hex, "request": self.payload(target, body["messages"])}
             for body in bodies
         ]
-        data = json.dumps({"cases": cases}, separators=(",", ":")).encode()
+        envelope = {"cases": cases}
+        # Older workers reject unknown fields. Only opt in when pinned by the operator.
+        if explicit and target.aws.deployment.reuse_batch_prefix:
+            envelope["reuse_prefix"] = True
+        data = json.dumps(envelope, separators=(",", ":")).encode()
         if len(data) > 2_097_152:
             raise ValueError("Evaluation batch exceeds the worker body limit")
         request = urllib.request.Request(

@@ -6,6 +6,8 @@ managed controller owns placement, spend reservations, publication and cleanup.
 
 import argparse
 import hmac
+import inspect
+import math
 import os
 import threading
 import time
@@ -38,6 +40,8 @@ class ServingLimits(StrictModel):
     enable_thinking: bool | None = None
     evaluation_batch_size: int = Field(default=1, strict=True, ge=1, le=32)
     inference_batch_size: int = Field(default=1, strict=True, ge=1, le=8)
+    reuse_batch_prefix: bool = Field(default=False, strict=True)
+    serving_attention: Literal["eager", "sdpa"] = "eager"
 
 
 class ServingRequest(ChatRequest):
@@ -104,7 +108,7 @@ class TrainedModel:
             trust_remote_code=False,
             use_safetensors=True,
             use_kernels=False,
-            attn_implementation="eager",
+            attn_implementation=limits.serving_attention,
             dtype=torch.bfloat16
             if torch.cuda.is_available() and torch.cuda.is_bf16_supported()
             else torch.float32,
@@ -167,12 +171,61 @@ class TrainedModel:
             return self.batcher.complete(self, request, maximum)
         return self._generate([request])[0]
 
-    def evaluate_batch(self, requests: list[ServingRequest]):
+    def evaluate_batch(self, requests: list[ServingRequest], *, reuse_prefix=False):
         if not 2 <= len(requests) <= self.limits.evaluation_batch_size:
             raise HTTPException(422, "Batch exceeds the evaluation limit")
-        return self._generate(requests)
+        return self._generate(
+            requests, reuse_prefix=reuse_prefix and self.limits.reuse_batch_prefix
+        )
 
-    def _combine(self, inputs, lengths, pad_id):
+    def _shared_prefix(self, rows, lengths):
+        # One explicit invocation only. Leave a real final token for each row
+        # so generate() always computes its own first next-token distribution.
+        limit = min(lengths) - 1
+        if len(rows) < 4:
+            return 0
+        # Amortize an extra forward pass and KV copy across at least 448 saved tokens.
+        minimum = max(64, math.ceil(448 / (len(rows) - 1)))
+        if limit < minimum:
+            return 0
+        config = self.model.config
+        if (
+            config.model_type != "qwen3"
+            or "cache" not in inspect.signature(self.model.forward).parameters
+            or set(config.layer_types or ()) != {"full_attention"}
+            or (config.rope_parameters or {}).get("rope_type") != "default"
+        ):
+            return 0
+        # Moving padding after the prefix preserves positions under the mask.
+        # Skip custom cache settings and processors that inspect raw token history.
+        allowed = {
+            "bos_token_id",
+            "eos_token_id",
+            "pad_token_id",
+            "transformers_version",
+            "do_sample",
+            "temperature",
+            "top_k",
+            "top_p",
+            "use_cache",
+            "output_attentions",
+            "output_hidden_states",
+            "_from_model_config",
+        }
+        generation = self.model.generation_config
+        if generation.use_cache is False or generation.to_diff_dict().keys() - allowed:
+            return 0
+        if any(
+            set(row) != {"input_ids", "attention_mask"} or not (row["attention_mask"] == 1).all()
+            for row in rows
+        ):
+            return 0
+        ids = self.torch.cat([row["input_ids"][:, :limit] for row in rows])
+        differences = (ids != ids[:1]).any(dim=0).nonzero()
+        prefix = int(differences[0, 0]) if differences.numel() else limit
+        return prefix if prefix >= minimum else 0
+
+    def _combine(self, inputs, lengths, pad_id, prefix=0):
         if len(inputs) == 1:
             return inputs[0]
         width = max(lengths)
@@ -184,14 +237,17 @@ class TrainedModel:
             or any(set(row) != keys for row in inputs)
         ):
             raise HTTPException(422, "This tokenizer cannot batch text requests")
-        # Decoder-only models generate from the last position. Mask all left padding
-        # without changing the tokenizer's global padding configuration.
+
+        # Left-pad only the uncached suffix. Real tokens keep their original
+        # mask-relative positions and the last column always contains a real token.
+        def padded(tokens, n, value):
+            tail = self.torch.nn.functional.pad(tokens[:, prefix:], (width - n, 0), value=value)
+            return self.torch.cat((tokens[:, :prefix], tail), dim=1) if prefix else tail
+
         return {
             key: self.torch.cat(
                 [
-                    self.torch.nn.functional.pad(
-                        row[key], (width - n, 0), value=pad_id if key == "input_ids" else 0
-                    )
+                    padded(row[key], n, pad_id if key == "input_ids" else 0)
                     for row, n in zip(inputs, lengths, strict=True)
                 ]
             )
@@ -202,7 +258,7 @@ class TrainedModel:
         if not 1 <= length <= self.limits.max_input_tokens or length + maximum > self.context_limit:
             raise HTTPException(422, "Prompt and output do not fit; shorten the request")
 
-    def _generate(self, requests, *, prepared=None, deadline=None):
+    def _generate(self, requests, *, prepared=None, deadline=None, reuse_prefix=False):
         self._available()
         if any(r.model != self.limits.model for r in requests):
             raise HTTPException(404, "Model not found")
@@ -229,7 +285,9 @@ class TrainedModel:
             pad = self.tokenizer.pad_token_id
             if pad is None:
                 pad = self.tokenizer.eos_token_id
-            inputs = self._combine(rows, lengths, pad)
+            # Independently queued calls can belong to different callers.
+            prefix = self._shared_prefix(rows, lengths) if reuse_prefix else 0
+            inputs = self._combine(rows, lengths, pad, prefix)
             inputs = {key: value.to(self.model.device) for key, value in inputs.items()}
             self._available()
             if deadline is not None and time.monotonic() >= deadline:
@@ -242,6 +300,14 @@ class TrainedModel:
                 time.monotonic() + self.limits.generation_timeout_seconds,
             )
             with self.torch.inference_mode():
+                if prefix:
+                    cache = self.model.model(
+                        input_ids=inputs["input_ids"][:1, :prefix], use_cache=True, return_dict=True
+                    ).cache
+                    cache.batch_repeat_interleave(len(rows))
+                    inputs["cache"] = cache
+                    if time.monotonic() >= deadline or time.time() >= self.limits.expires_at:
+                        raise HTTPException(504, "Candidate generation deadline reached")
                 generated = self.model.generate(
                     **inputs,
                     max_new_tokens=maximum,

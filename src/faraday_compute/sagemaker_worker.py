@@ -32,6 +32,7 @@ def application(runtime):
 
     class EvaluationBatch(StrictModel):
         cases: list[EvaluationCase] = Field(min_length=2, max_length=32)
+        reuse_prefix: bool = Field(default=False, strict=True)
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(InferenceBodyLimit)
@@ -58,7 +59,9 @@ def application(runtime):
             if isinstance(body, EvaluationBatch):
                 if len({item.id for item in body.cases}) != len(body.cases):
                     raise HTTPException(422, "Duplicate evaluation case")
-                results = runtime.evaluate_batch([item.request for item in body.cases])
+                results = runtime.evaluate_batch(
+                    [item.request for item in body.cases], reuse_prefix=body.reuse_prefix
+                )
                 return {
                     "results": [
                         {"id": item.id, "response": result}

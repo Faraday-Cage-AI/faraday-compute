@@ -147,8 +147,12 @@ def serving_contracts(backend, run, deadline):
     limits["generation_timeout_seconds"] = min(limits["generation_timeout_seconds"], 25)
     if aws.enable_thinking is not None:
         limits["enable_thinking"] = aws.enable_thinking
+    if aws.serving_attention != "eager":
+        limits["serving_attention"] = aws.serving_attention
     if (width := aws.evaluation_width(run)) > 1:
         limits["evaluation_batch_size"] = width
+        if aws.reuse_batch_prefix:
+            limits["reuse_batch_prefix"] = True
     if (width := aws.inference_width(run)) > 1:
         limits["inference_batch_size"] = width
     # Freeze the operator selection at admission, including for a resumed run.

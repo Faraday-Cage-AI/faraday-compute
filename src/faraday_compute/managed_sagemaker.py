@@ -510,6 +510,7 @@ class SageMakerBackend:
                     "endpoint_config_name": name,
                     "model_name": name,
                     "deployment_sha256": digest or run["result"]["deployment_sha256"],
+                    "reuse_batch_prefix": self.aws.reuse_batch_prefix,
                 },
             },
             limits={
@@ -595,7 +596,7 @@ class SageMakerBackend:
 
         def call(body):
             if isinstance(body, list):
-                return complete.evaluate_batch(endpoint, body)
+                return complete.evaluate_batch(endpoint, body, explicit=True)
             result = complete(endpoint, body["messages"])
             return {
                 "worker_metrics": getattr(result, "worker_metrics", None),

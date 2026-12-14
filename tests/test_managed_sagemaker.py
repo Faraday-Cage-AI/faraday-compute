@@ -946,12 +946,18 @@ def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(
     runs, backend, cloud, _ = aws_managed
     aws = backend.aws
     assert "evaluation_batch_size" not in runs.profile.model_dump(mode="json")["compute"]["aws"]
+    assert "reuse_batch_prefix" not in runs.profile.model_dump(mode="json")["compute"]["aws"]
+    assert "serving_attention" not in runs.profile.model_dump(mode="json")["compute"]["aws"]
     aws.evaluation_batch_size = 32
+    aws.reuse_batch_prefix = True
+    aws.serving_attention = "sdpa"
     runs.rates = {
         "training": dict.fromkeys(aws.instance_types, "1.408"),
         "serving": dict.fromkeys(aws.instance_types, "1.408"),
     }
     assert runs.profile.model_dump(mode="json")["compute"]["aws"]["evaluation_batch_size"] == 32
+    assert runs.profile.model_dump(mode="json")["compute"]["aws"]["reuse_batch_prefix"] is True
+    assert runs.profile.model_dump(mode="json")["compute"]["aws"]["serving_attention"] == "sdpa"
     original = backend.completion
     run, _ = evaluating(aws_managed, monkeypatch)
     active = runs.journal.get(run["id"])
@@ -960,11 +966,14 @@ def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(
     contract = next(item for name, item in cloud.calls if name == "create_model")
     env = contract["PrimaryContainer"]["Environment"]
     assert json.loads(env["FARADAY_SERVING_LIMITS"])["evaluation_batch_size"] == width
+    assert json.loads(env["FARADAY_SERVING_LIMITS"])["reuse_batch_prefix"] is True
+    assert json.loads(env["FARADAY_SERVING_LIMITS"])["serving_attention"] == "sdpa"
     mock = backend.completion(active)
     monkeypatch.setattr(backend, "completion", original)
     sizes = []
 
-    def batch(client, endpoint, bodies):
+    def batch(client, endpoint, bodies, *, explicit):
+        assert explicit is True and endpoint.aws.deployment.reuse_batch_prefix
         sizes.append(len(bodies))
         return [
             {
@@ -1929,6 +1938,8 @@ def test_concurrent_iam_calls_keep_separate_holds_and_drain_before_auto_stop(
     env = contract["PrimaryContainer"]["Environment"]
     limits = json.loads(env["FARADAY_SERVING_LIMITS"])
     assert limits["inference_batch_size"] == 3 and "evaluation_batch_size" not in limits
+    assert "reuse_batch_prefix" not in limits
+    assert "serving_attention" not in limits
     assert (
         aws.inference_width(
             {
@@ -2434,7 +2445,7 @@ def packed_model(aws_managed, monkeypatch):
     )
     calls = []
 
-    def stub(self, endpoint, bodies):
+    def stub(self, endpoint, bodies, *, explicit):
         calls.append(bodies)
         return [
             {
@@ -2462,7 +2473,8 @@ def test_packed_session_commits_individual_receipts_and_rejects_overlap(packed_m
     service, batch, calls = packed_model
     stub = AwsCompleter.evaluate_batch
 
-    def inspect(self, endpoint, bodies):
+    def inspect(self, endpoint, bodies, *, explicit):
+        assert explicit is True
         assert len(service.requests()) == 2
         assert all(item["status"] == "pending" for item in service.requests())
         with pytest.raises(InferenceError, match="active requests"):
@@ -2471,7 +2483,7 @@ def test_packed_session_commits_individual_receipts_and_rejects_overlap(packed_m
             )
         with pytest.raises(InferenceError, match="active requests"):
             dispatch_batch(service, batch.model_copy(update={"items": batch.items[2:]}))
-        return stub(self, endpoint, bodies)
+        return stub(self, endpoint, bodies, explicit=explicit)
 
     monkeypatch.setattr(AwsCompleter, "evaluate_batch", inspect)
     small = batch.model_copy(update={"items": batch.items[:2]})
@@ -2501,8 +2513,8 @@ def test_packed_session_never_retries_or_returns_partial_results(
     service, batch, calls = packed_model
     original = AwsCompleter.evaluate_batch
 
-    def broken(self, endpoint, bodies):
-        rows = original(self, endpoint, bodies)
+    def broken(self, endpoint, bodies, *, explicit):
+        rows = original(self, endpoint, bodies, explicit=explicit)
         if failure == "timeout":
             raise TimeoutError("hidden model input")
         if failure == "missing":
