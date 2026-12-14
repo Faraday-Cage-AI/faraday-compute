@@ -5,6 +5,7 @@ import uuid
 from decimal import Decimal
 
 from . import comparison_traces
+from .comparison_protocol import comparison_contract, comparison_session
 from .config import Settings
 from .environment_accounting import project_requests
 from .environment_checks import ComparisonBlocked, issue
@@ -12,11 +13,8 @@ from .environment_data import EnvironmentStore
 from .environment_metrics import measurements
 from .environment_models import EnvironmentBenchmark, EnvironmentSpec
 from .environment_runtime import (
-    NativeReplaySession,
-    ReplaySession,
     act_tool,
     native_action,
-    protocol_metadata,
 )
 from .environment_schedule import batches
 from .inference import InferenceService
@@ -59,6 +57,8 @@ class EnvironmentService:
             )
         if spec.source_ref.startswith("trace-export:"):
             raise Conflict("Include the trace export ID or build from reviewed traces in the inbox")
+        if spec.source_ref.startswith("dataset:"):
+            raise Conflict("Build directly from the approved dataset")
         return self.artifacts.build_environment(spec, content)
 
     def detail(self, identifier):
@@ -89,6 +89,7 @@ class EnvironmentService:
             "group_counts": manifest["group_counts"],
             "tool_names": manifest["tool_names"],
             "metric": manifest["metric"],
+            **({"dataset_id": manifest["dataset_id"]} if manifest.get("dataset_id") else {}),
             "source_eligibility": self.eligibility.inspect(manifest),
         }
 
@@ -98,6 +99,8 @@ class EnvironmentService:
         manifest = self.artifacts.load("environments", identifier)
         self.eligibility.require(manifest)
         engine = execution_contract(self.settings)
+        if spec.protocol == "direct_answer" and manifest["tool_names"]:
+            raise Conflict("Choose a tool protocol for environments with recorded calls")
         tasks = self.artifacts.tasks(identifier, spec.split)[: spec.max_cases]
         schedule = batches(tasks, spec)
         per_model = sum(b["maximum_requests"] for b in schedule if b["model"] == spec.models[0])
@@ -210,7 +213,7 @@ class EnvironmentService:
                 for e in endpoints
             },
             "capture_contracts": capture_contracts,
-            "protocol_contract": protocol_metadata(spec.protocol),
+            "protocol_contract": comparison_contract(spec.protocol),
             "execution_contract": engine,
             "model_contracts": {
                 e["config"]["name"]: {
@@ -280,7 +283,7 @@ class EnvironmentService:
 
     @staticmethod
     def session(task, spec):
-        return NativeReplaySession(task) if spec.protocol == "native_tools" else ReplaySession(task)
+        return comparison_session(task, spec.protocol)
 
     @staticmethod
     def chat_request(name, session, spec):

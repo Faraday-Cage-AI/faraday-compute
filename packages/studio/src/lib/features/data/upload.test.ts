@@ -14,6 +14,28 @@ function clean(text: string, name = "orders.csv") {
 }
 
 describe("reviewed imports", () => {
+    it("pairs corrections without leaking ambiguous, identical or sensitive responses", async () => {
+        const rows = clean(
+            [
+                "id,prompt,chosen,rejected,notes",
+                "1,a,yes,no,private",
+                "2,b,ok,OK,private",
+                "3,c,ok,key@example.com,private",
+                "4,d,ok,no,private",
+                "4,d,ok,other,private",
+                "5,e,ok,,private",
+            ].join("\n"),
+        );
+        const safe = await projectRows(rows.rows);
+        expect(safe).toHaveLength(1);
+        expect(safe[0]).toMatchObject({
+            prompt: "a",
+            answer: "yes",
+            rejected: "no",
+        });
+        expect(JSON.stringify(safe)).not.toMatch(/private|example.com/);
+        expect(rows.skipped).toHaveLength(5);
+    });
     it("preserves numeric JSON identifiers and labels without rounding", () => {
         const example =
             '{"id":9007199254740993,"input":"A","target":99999999999999999}';

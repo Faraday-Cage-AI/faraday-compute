@@ -130,6 +130,56 @@ it("renders untrusted names as text, the compute details and a stop that cannot 
     ]);
 });
 
+it("refreshes a newly finished scorer before offering its GRPO policy", async () => {
+    const dataset = {
+        kind: "datasets",
+        name: "tickets",
+        id: "d".repeat(64),
+        metric: "exact_match",
+    };
+    const h = connectHarness(createHarness(), {
+        artifacts: [dataset] as never,
+    });
+    const run = managedRun("artifact_ready");
+    run.request.recipe.method = "reward";
+    const stale = sagemakerCatalog({
+        models: [
+            { name: "tiny", kind: "causal-lm", methods: ["reward", "grpo"] },
+        ],
+        reward_models: [],
+    });
+    h.studio.managed.catalog = stale;
+    const catalog = {
+        ...stale,
+        reward_models: [
+            {
+                name: "reward-" + runId,
+                run_id: runId,
+                label: "first-run",
+                feedback_origin: "synthetic",
+                dataset: dataset.id,
+                models: ["tiny"],
+            },
+        ],
+    };
+    const view = await show(h, runId, { [runId]: run }, (url) => {
+        if (url === "/v1/managed-runs/catalog")
+            return Promise.resolve(h.response(200, catalog));
+        if (url === "/v1/managed-runs")
+            return Promise.resolve(h.response(200, { items: [run] }));
+    });
+    await view.getByRole("button", { name: "Continue RLHF with GRPO" }).click();
+    await vi.waitFor(() =>
+        expect(h.studio.form?.state?.values).toMatchObject({
+            "recipe.method": "grpo",
+            source: dataset.id,
+            model: "tiny",
+            reward_model: "reward-" + runId,
+        }),
+    );
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
 it("test_serving_performance_and_warm_session_shortcut_use_real_measurements", async () => {
     const h = connectHarness(createHarness());
     h.studio.managed.catalog = sagemakerCatalog();

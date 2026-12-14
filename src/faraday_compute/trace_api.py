@@ -144,6 +144,16 @@ def trace_router(service: TraceService, retention: TraceRetention, environments:
                 503, "Could not preview the environment; check operator storage"
             ) from None
 
+    @router.get("/environments/{identifier}/updates")
+    def environment_updates(identifier: str):
+        """Find compatible approved feedback and preview a new version. No model calls."""
+        try:
+            return environments.updates(identifier)
+        except FileNotFoundError:
+            raise HTTPException(404, "Environment unavailable") from None
+        except (sqlite3.Error, OSError):
+            raise HTTPException(503, "Could not check for new reviews") from None
+
     @router.post("/environments", status_code=201)
     def build_environment(body: TraceEnvironmentBuild, request: Request):
         try:

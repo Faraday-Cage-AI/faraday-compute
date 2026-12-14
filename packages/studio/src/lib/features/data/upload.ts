@@ -3,11 +3,14 @@ import { caseFold } from "unicode-case-folding";
 
 export const independent = "__faraday_independent_questions__";
 export const roles = ["prompt", "answer", "group"] as const;
-export type Mapping = Record<(typeof roles)[number], string>;
+export type Mapping = Record<(typeof roles)[number], string> & {
+    rejected?: string;
+};
 export type Example = {
     row: number;
     prompt: string;
     answer: string;
+    rejected?: string;
     group: string;
 };
 type InputRow = { row: number; data: Record<string, unknown> | null };
@@ -30,6 +33,8 @@ const aliases = {
         "subject",
     ],
     answer: [
+        "chosen",
+        "preferred answer",
         "approved answer",
         "reviewed answer",
         "correct answer",
@@ -44,6 +49,12 @@ const aliases = {
         "output",
         "decision",
         "status",
+    ],
+    rejected: [
+        "rejected",
+        "rejected answer",
+        "rejected response",
+        "incorrect answer",
     ],
     group: [
         "group",
@@ -74,6 +85,7 @@ export function suggest(columns: string[]): Mapping {
         prompt: pick("prompt"),
         answer: pick("answer"),
         group: pick("group"),
+        ...(pick("rejected") ? { rejected: pick("rejected") } : {}),
     };
 }
 
@@ -204,7 +216,9 @@ export function cleanUpload(
                 (role === "group" && mapping.group === independent) ||
                 parsed.columns.includes(mapping[role]),
         ) ||
-        new Set(Object.values(mapping)).size !== 3
+        (mapping.rejected && !parsed.columns.includes(mapping.rejected)) ||
+        new Set(Object.values(mapping).filter(Boolean)).size !==
+            (mapping.rejected ? 4 : 3)
     )
         return null;
     const skipped: { row: number; reason: string }[] = [];
@@ -219,34 +233,48 @@ export function cleanUpload(
             Object.hasOwn(data, name) ? field(data[name]) : "";
         const prompt = read(mapping.prompt),
             answer = read(mapping.answer),
+            rejected = mapping.rejected ? read(mapping.rejected) : undefined,
             group =
                 mapping.group === independent
                     ? key(prompt)
                     : read(mapping.group);
-        if ([prompt, answer, group].some(missing)) {
+        const fields =
+            rejected === undefined
+                ? [prompt, answer]
+                : [prompt, answer, rejected];
+        if ([...fields, group].some(missing)) {
             skip(row, "Missing value");
             continue;
         }
         if (
             prompt.length > 4000 ||
             answer.length > 1000 ||
+            (rejected !== undefined && rejected.length > 1000) ||
             (mapping.group !== independent && group.length > 1000)
         ) {
             skip(row, "Field too long");
             continue;
         }
-        if (
-            [prompt, answer].some((v) => contact.test(v) || sensitive.test(v))
-        ) {
+        if (fields.some((v) => contact.test(v) || sensitive.test(v))) {
             skip(row, "Possible contact or secret");
             continue;
         }
-        if (control.test(prompt) || control.test(answer)) {
+        if (fields.some((v) => control.test(v))) {
             skip(row, "Unsupported character");
             continue;
         }
+        if (rejected !== undefined && key(answer) === key(rejected)) {
+            skip(row, "Answers are identical");
+            continue;
+        }
         const bucket = candidates.get(key(prompt)) ?? [];
-        bucket.push({ row, prompt, answer, group });
+        bucket.push({
+            row,
+            prompt,
+            answer,
+            group,
+            ...(rejected !== undefined ? { rejected } : {}),
+        });
         candidates.set(key(prompt), bucket);
     }
     const rows: Example[] = [];
@@ -254,7 +282,10 @@ export function cleanUpload(
         const first = bucket[0];
         if (
             bucket.some(
-                (r) => r.answer !== first.answer || r.group !== first.group,
+                (r) =>
+                    r.answer !== first.answer ||
+                    r.group !== first.group ||
+                    r.rejected !== first.rejected,
             )
         ) {
             for (const r of bucket) skip(r.row, "Conflicting answer or group");
@@ -315,4 +346,89 @@ export function practiceOrders() {
         "63,,Check status,release,",
     );
     return cases.join("\n");
+}
+
+/** Deliberately synthetic. No user traffic or feedback is captured by this example. */
+export function practiceFeedback() {
+    const teams = ["access", "billing", "data"];
+    const tickets = [
+        [
+            "My invitation expired",
+            "I switched phones and cannot sign in",
+            "My reset email never arrived",
+            "Can you unlock my account?",
+            "Single sign-on fails for our team",
+            "My sign-in code is invalid",
+            "I need an editor role",
+            "Where do I change my password?",
+            "I lost my security key",
+            "Please revoke an old login",
+            "Remove a former teammate from our workspace",
+            "The login link takes me back to the login page",
+            "Our administrator left and we need a new one",
+            "Why does the app keep signing me out?",
+            "My manager approved my permissions but I cannot open the project",
+            "Can I sign in with my new work email?",
+            "A teammate needs read-only permissions",
+            "I need to set up two-factor authentication",
+            "Inviting a new user fails",
+            "I cannot log into the mobile app",
+        ],
+        [
+            "We were charged twice",
+            "Our renewal amount looks wrong",
+            "Can I get a refund?",
+            "Our card was declined",
+            "How do I change the payment method?",
+            "Please resend our receipt",
+            "We need to update our tax number",
+            "What is the annual price?",
+            "When is our next payment due?",
+            "We were billed after cancellation",
+            "The discount was not applied",
+            "I need to change our billing address",
+            "We need a copy of last month's invoice",
+            "Can we pay by bank transfer?",
+            "How much does an extra seat cost?",
+            "Our trial converted to a paid plan",
+            "Please explain the credit on our statement",
+            "Our subscription renewal failed",
+            "Where can I see our outstanding balance?",
+            "There is an unexpected fee on my bill",
+        ],
+        [
+            "The export is missing rows",
+            "The import stops after one page",
+            "The CSV file has extra columns",
+            "My spreadsheet uploaded twice",
+            "A date changed during import",
+            "My records are out of sync",
+            "Some names have garbled characters",
+            "Our file upload failed",
+            "The JSON parser returns an error",
+            "I need to restore deleted records",
+            "Can I download the full table?",
+            "Our most recent rows are missing",
+            "The export contains duplicate entries",
+            "How do I map the column headers?",
+            "My timestamps have the wrong timezone",
+            "Rows with empty fields fail validation",
+            "I need to merge two datasets",
+            "We cannot load this file type",
+            "The imported table has the wrong delimiter",
+            "Can I export all of our records as JSON?",
+        ],
+    ];
+    return JSON.stringify(
+        tickets.flatMap((messages, team) =>
+            messages.map((message, i) => ({
+                id: team * messages.length + i + 1,
+                prompt:
+                    "Route this ticket to access, billing or data. Return the team name only.\n" +
+                    message,
+                chosen: teams[team],
+                rejected: teams[(team + 1 + (i % 2)) % teams.length],
+            })),
+        ),
+    );
 }

@@ -37,6 +37,7 @@ def execution_contract(settings):
         "harbor_model_agent.py",
         "harbor_recorded.py",
         "environment_execution.py",
+        "comparison_protocol.py",
     )
     return {
         "engine": "harbor",

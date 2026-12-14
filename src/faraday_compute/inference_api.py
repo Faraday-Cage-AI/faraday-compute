@@ -245,6 +245,7 @@ def inference_router(service: InferenceService, draining) -> APIRouter:
             "X-Faraday-Provider-Key",
             "X-Faraday-Alias-Digest",
             "X-Faraday-Queue-Seconds",
+            "X-Faraday-Batch-Window-Ms",
             *RUN_KEY_HEADERS.values(),
         )
         if any(key in request.headers for key in forbidden):
@@ -298,6 +299,9 @@ def inference_router(service: InferenceService, draining) -> APIRouter:
         response: Response,
         idempotency_key: Annotated[UUID | None, Header()] = None,
         x_faraday_alias_digest: Annotated[str | None, Header(pattern=r"^[a-f0-9]{64}$")] = None,
+        x_faraday_batch_window_ms: Annotated[
+            int, Header(ge=0, le=25, description="Group queued single prompts on one managed GPU.")
+        ] = 0,
         x_faraday_queue_seconds: Annotated[
             int,
             Header(
@@ -346,6 +350,7 @@ def inference_router(service: InferenceService, draining) -> APIRouter:
             body,
             str(idempotency_key) if idempotency_key else None,
             x_faraday_queue_seconds,
+            window=x_faraday_batch_window_ms,
             parent=TraceContext.from_headers(request.headers),
             application=application,
             expected_alias_digest=x_faraday_alias_digest,

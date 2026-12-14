@@ -7,8 +7,8 @@ from decimal import Decimal
 from functools import wraps
 from threading import RLock
 
+from .comparison_protocol import accept_reply
 from .environment_accounting import failure_code
-from .environment_runtime import parse_action
 from .inference import InferenceError
 from .source_eligibility import SourceBlocked
 from .store import now
@@ -244,16 +244,7 @@ class ComparisonCase:
             )
         message = result["choices"][0]["message"]
         self.finish_reason = result["choices"][0].get("finish_reason")
-        try:
-            if self.finish_reason in {"length", "content_filter", "error"}:
-                raise ValueError("Incomplete model response cannot complete a task")
-            self.session.step(
-                message
-                if execution.spec.protocol == "native_tools"
-                else parse_action(message["content"])
-            )
-        except (ValueError, TypeError, RecursionError):
-            self.session.status = "invalid_action"
+        accept_reply(self.session, execution.spec.protocol, message, self.finish_reason)
         if self.session.status == "running" and self.steps >= len(self.task["calls"]) + 1:
             self.session.status = "step_limit"
         if self.session.status != "running":

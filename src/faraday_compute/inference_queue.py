@@ -8,6 +8,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from starlette.concurrency import run_in_threadpool
 
+from .inference_coalescing import WarmBatches
 from .inference_models import InferenceError
 
 
@@ -27,6 +28,7 @@ class InferenceQueue:
 
     def __init__(self, draining):
         self.draining = draining
+        self.batches = WarmBatches()
         self.waiting: list[_Waiter] = []
         self.next_probe: dict[str, float] = {}
 
@@ -75,7 +77,7 @@ class InferenceQueue:
             if not any(w.endpoint == slot.endpoint for w in self.waiting):
                 self.next_probe.pop(slot.endpoint)
 
-    async def complete(self, service, request, body, identifier, seconds, **options):
+    async def complete(self, service, request, body, identifier, seconds, *, window=0, **options):
         if not seconds:
             result = await run_in_threadpool(service.complete, body, identifier, **options)
             self.notify(result["faraday"]["endpoint"])
@@ -100,6 +102,14 @@ class InferenceQueue:
             if time.monotonic() >= deadline:
                 self.reject("The model is still busy. No model call was made.")
 
+        if window and not alias:
+            check()
+            reply = await self.batches.offer(
+                service, request, body, identifier, window, options, check
+            )
+            if reply is not None:
+                self.notify(target.model)
+                return reply
         while True:
             check()
             if await request.is_disconnected():

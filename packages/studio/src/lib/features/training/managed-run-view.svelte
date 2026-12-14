@@ -39,12 +39,15 @@
         managedRunMessage,
         managedStages,
         managedTrainingSummary,
+        refreshManagedRuns,
         sessionTiming,
         startManagedRunPolling,
         stopManagedRun,
         type ManagedActivity,
     } from "./managed.ts";
     import OrderCheck from "./order-check.svelte";
+    import DatasetComparison from "../data/dataset-comparison.svelte";
+    import { openManagedRunForm } from "./run-form.ts";
     import { orderEndpoint } from "./order-check.ts";
     import MetricsPanel from "./metrics-panel.svelte";
     import { newManagedMetricsView, refreshManagedMetrics } from "./metrics.ts";
@@ -103,6 +106,14 @@
 
     const message = (reason: unknown) =>
         reason instanceof Error ? reason.message : String(reason);
+
+    async function continueWithReward() {
+        // Detail polling can see the artifact before the list has refreshed its catalog.
+        await refreshManagedRuns(studio);
+        if (!current() || studio.form || run?.phase !== "artifact_ready")
+            return;
+        openManagedRunForm(studio, { rewardRunId: id });
+    }
 
     function refreshMetrics(r: ManagedRun) {
         if (r.serving_from) return;
@@ -244,6 +255,11 @@
             {#if orderEndpoint(run, now)}
                 {#key run.id}<OrderCheck {run} />{/key}
             {/if}
+            {#if run.phase === "artifact_ready" && run.request?.recipe.method === "reward"}
+                <ActionButton action={continueWithReward}>
+                    Continue RLHF with GRPO
+                </ActionButton>
+            {/if}
             {#if actions}
                 <div
                     role="group"
@@ -306,6 +322,12 @@
             <section aria-label="Evaluation" class="flex flex-col gap-2">
                 <h3 class="text-sm font-medium">Evaluation</h3>
                 <KeyValues entries={managedEvaluationRows(evaluation)} />
+                {#if run.request?.source?.kind === "datasets"}
+                    <DatasetComparison
+                        dataset={run.request.source.id}
+                        model={progress.endpoint?.model}
+                    />
+                {/if}
             </section>
         {/if}
         {#if cost}

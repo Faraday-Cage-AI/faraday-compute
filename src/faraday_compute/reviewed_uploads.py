@@ -24,6 +24,7 @@ class Example(Contract):
     group: Digest
     prompt: Annotated[str, Field(min_length=1, max_length=4000)]
     answer: Annotated[str, Field(min_length=1, max_length=1000)]
+    rejected: Annotated[str, Field(min_length=1, max_length=1000)] | None = None
 
 
 class ReviewedUpload(Contract):
@@ -40,6 +41,8 @@ class ReviewedUpload(Contract):
     def require_review(self):
         if not self.approved_for_training_and_evaluation:
             raise ValueError("Explicit review is required")
+        if len({item.rejected is not None for item in self.rows}) != 1:
+            raise ValueError("Provide one rejected answer for every preference")
         return self
 
 
@@ -52,7 +55,9 @@ def check_examples(body):
             raise ValueError("Resolve duplicate rows or conflicting answers before saving")
         numbers.add(item.row)
         prompts.add(normalize(item.prompt))
-        for text in (item.prompt, item.answer):
+        if item.rejected is not None and normalize(item.answer) == normalize(item.rejected):
+            raise ValueError(f"Review row {item.row} for identical answers")
+        for text in (item.prompt, item.answer, item.rejected or ""):
             if CONTROL.search(text) or CONTACT.search(text) or MARKER in text or redact(text)[1]:
                 raise ValueError(f"Review row {item.row} for private or unsupported content")
 
@@ -73,6 +78,7 @@ def partition(body):
         snapshot_ids=["0" * 64],
         input_field="prompt",
         target_field="answer",
+        rejected_field="rejected" if body.rows[0].rejected is not None else None,
         metric="json_match" if all(structured(r.answer) for r in body.rows) else "exact_match",
         group_field="group",
     )
@@ -93,8 +99,12 @@ def save_reviewed(body: ReviewedUpload, settings, profile, store):
         raise Conflict("Connect the AWS project before saving this upload")
     if body.evidence_kind == "customer" and aws.synthetic_only:
         raise Conflict("Company uploads are disabled for this synthetic workspace")
-    if not any("sft" in m.methods and m.kind == "causal-lm" for m in profile.models):
-        raise Conflict("No supervised model is configured for this project")
+    paired = body.rows[0].rejected is not None
+    if paired and body.evidence_kind == "customer" and aws.customer_sft_only:
+        raise Conflict("This workspace accepts company examples for supervised training only")
+    methods = {"dpo", "reward"} if paired else {"sft"}
+    if not any(methods.intersection(m.methods) and m.kind == "causal-lm" for m in profile.models):
+        raise Conflict("No compatible training method is configured for these examples")
     check_examples(body)
     spec = partition(body)
     policy = SourcePolicy(
@@ -115,6 +125,7 @@ def save_reviewed(body: ReviewedUpload, settings, profile, store):
                         "group": r.group,
                         "prompt": r.prompt,
                         "answer": r.answer,
+                        **({"rejected": r.rejected} if paired else {}),
                     }
                     for r in body.rows
                 ]
@@ -127,7 +138,7 @@ def save_reviewed(body: ReviewedUpload, settings, profile, store):
                 path=str(path),
                 policy=policy,
                 evidence_kind=body.evidence_kind,
-                include_fields=["group", "prompt", "answer"],
+                include_fields=["group", "prompt", "answer"] + (["rejected"] if paired else []),
                 max_file_bytes=MAX_UPLOAD,
             )
         )
