@@ -1,5 +1,6 @@
 """Batched next-token scoring for one file of column matching tasks."""
 
+from bisect import bisect_left
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import ClassVar
@@ -69,6 +70,29 @@ def _packs(tasks, share, token_limit=_MAX_TOKENS):
         yield pack
 
 
+def _costed_batches(rows, extra_pass_tokens):
+    """Minimize padded positions plus a device-specific cost for each extra pass."""
+    sizes = list(map(len, rows))
+    ordered = sorted(sizes)
+    widest = ordered[-1]
+    # At fixed widths it is always cheapest to place a row in the narrowest
+    # group that fits. Equal lengths can stay together. Try every one- and
+    # two-cut plan over distinct lengths, with at most 256 rows to consider.
+    ends = [(i, n) for i, n in enumerate(ordered[:-1], 1) if n < ordered[i]]
+    best = (len(rows) * widest, 0, ())
+    for j, (count, width) in enumerate(ends):
+        tail = (len(rows) - count) * widest + extra_pass_tokens
+        best = min(best, (count * width + tail, 1, (width,)))
+        for first, narrow in ends[:j]:
+            cost = first * narrow + (count - first) * width + tail + extra_pass_tokens
+            best = min(best, (cost, 2, (narrow, width)))
+    _, _, cuts = best
+    groups = [[] for _ in range(len(cuts) + 1)]
+    for index, n in enumerate(sizes):
+        groups[bisect_left(cuts, n)].append(index)
+    return tuple(sorted(groups, key=len))
+
+
 def _suffix_batches(rows, enabled):
     """Choose at most one split. A short batch runs first to bound cache copies."""
     indexes = range(len(rows))
@@ -105,7 +129,16 @@ class DecoderHeaderScorer:
     reuse_prefix: bool = True
     bucket_by_length: bool = False
     max_batch_tokens: int = _MAX_TOKENS
+    extra_pass_tokens: int | None = None
     _families: ClassVar[tuple[str, ...]] = ("qwen3", "llama")
+
+    def __post_init__(self):
+        if self.extra_pass_tokens is not None and (
+            self.bucket_by_length is not True
+            or type(self.extra_pass_tokens) is not int
+            or not 0 <= self.extra_pass_tokens <= _MAX_TOKENS
+        ):
+            raise ValueError("Use bucket_by_length and a pass cost of 0 to 20480 positions")
 
     def __call__(self, instruction, names, codes):
         return self.score_many((HeaderQuery(instruction, names, codes),))[0]
@@ -217,14 +250,18 @@ class DecoderHeaderScorer:
                 return_dict=True,
                 **opts,
             ).cache
-        groups = _suffix_batches(rows, self.bucket_by_length)
+        groups = (
+            _suffix_batches(rows, self.bucket_by_length)
+            if self.extra_pass_tokens is None
+            else _costed_batches(rows, self.extra_pass_tokens)
+        )
         scores = [None] * len(rows)
         for batch, indices in enumerate(groups):
             subset = [rows[i] for i in indices]
             args = {}
             if cache is not None:
-                # Selection and decoding both mutate the cache. Copy the compact
-                # prefixes once, before expanding them to the smaller batch.
+                # Selection and decoding mutate the cache. Each smaller batch
+                # gets its own copy of the original, unexpanded prefixes.
                 active = cache if batch == len(groups) - 1 else deepcopy(cache)
                 parent = torch.tensor([owners[i] for i in indices], device=device)
                 active.batch_select_indices(parent)

@@ -1,11 +1,17 @@
 """Batched scoring must preserve separate prompts, headers and decisions."""
 
 import string
+from itertools import combinations
 from random import Random
 
 import pytest
 
-from faraday_compute.header_scorer import DecoderHeaderScorer, _packs, _suffix_batches
+from faraday_compute.header_scorer import (
+    DecoderHeaderScorer,
+    _costed_batches,
+    _packs,
+    _suffix_batches,
+)
 from faraday_compute.quantity_batch import ReviewedSelection
 from faraday_compute.quantity_references import QuantityRow
 from faraday_compute.quantity_scoring import (
@@ -177,6 +183,47 @@ def test_suffix_plan_minimizes_padding_across_all_possible_cuts():
             assert cost == original
 
 
+def test_costed_suffix_plan_restores_every_row_and_matches_exhaustive_partitions():
+    rng = Random(591)
+    for _ in range(120):
+        sizes = [rng.randint(1, 16) for _ in range(rng.randint(1, 26))]
+        extra = rng.randint(0, 40)
+        groups = _costed_batches([range(n) for n in sizes], extra)
+        assert 1 <= len(groups) <= 3
+        assert list(map(len, groups)) == sorted(map(len, groups))
+        assert all(group and group == sorted(group) for group in groups)
+        assert sorted(i for group in groups for i in group) == list(range(len(sizes)))
+        work = sum(len(group) * max(sizes[i] for i in group) for group in groups)
+        # Independently try all sorted splits, including those inside runs of equal lengths.
+        costs = []
+        ordered = sorted(sizes)
+        for n in range(3):
+            for split in combinations(range(1, len(sizes)), n):
+                spans = zip((0, *split), (*split, len(sizes)), strict=True)
+                padded = sum(max(ordered[a:b]) * (b - a) for a, b in spans)
+                costs.append((padded + n * extra, n + 1))
+        assert (work + extra * (len(groups) - 1), len(groups)) == min(costs)
+
+
+def test_equal_cost_keeps_fewer_passes_and_full_file_bound():
+    rows = [range(n) for n in (1, 1, 11)]
+    assert _costed_batches(rows, 20) == ([0, 1, 2],)
+    assert _costed_batches(rows, 19) == ([2], [0, 1])
+    assert _costed_batches([range(5)] * 256, 0) == (list(range(256)),)
+    lengths = [23, 13, 16] * 64
+    groups = _costed_batches([range(n) for n in lengths], 128)
+    assert [len(group) for group in groups] == [64, 64, 64]
+    assert [lengths[group[0]] for group in groups] == [13, 16, 23]
+
+
+@pytest.mark.parametrize("cost", [-1, True, False, "128", 1.0, float("nan"), 20481])
+def test_bad_pass_cost_is_rejected_before_tokenization(cost):
+    with pytest.raises(ValueError, match="pass cost"):
+        DecoderHeaderScorer(None, None, bucket_by_length=True, extra_pass_tokens=cost)
+    with pytest.raises(ValueError, match="bucket_by_length"):
+        DecoderHeaderScorer(None, None, extra_pass_tokens=128)
+
+
 @pytest.mark.parametrize("bucket", [False, True])
 @pytest.mark.parametrize("family", ["qwen3", "llama"])
 @pytest.mark.parametrize("reuse", [False, True])
@@ -261,6 +308,26 @@ def test_padded_batches_match_full_decoder_and_never_mix_tasks(
     name = "x" if bucket else "one"
     assert output[0][name] != output[1][name][:3]
     if bucket:
+        costed = DecoderHeaderScorer(model, tok, reuse, bucket, extra_pass_tokens=0)
+        calls.clear()
+        handle = model.model.register_forward_pre_hook(
+            lambda m, a, k: calls.append(tuple(k["input_ids"].shape)), with_kwargs=True
+        )
+        try:
+            three = costed.score_many(tasks)
+        finally:
+            handle.remove()
+        if reuse:
+            # Only the first pack shares these four prefixes. Singleton
+            # groups and the 32-row group start separate packs after it.
+            assert calls[:4] == [(4, 28), (2, 61), (3, 10), (14, 4)]
+            assert len(calls) == 10
+        else:
+            assert len(calls) == 3
+        for baseline, candidate in zip(output, three, strict=True):
+            assert list(candidate) == list(baseline)
+            for key in baseline:
+                assert candidate[key] == pytest.approx(baseline[key], abs=1e-5)
         # Force several smaller batches, without assuming a particular split.
         cap = 180
         limited = DecoderHeaderScorer(model, tok, reuse, bucket, max_batch_tokens=cap)
