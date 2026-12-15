@@ -387,6 +387,13 @@ IDs. It will not start compute or retry interrupted requests. Check each
 receipt before resubmitting failed items. Use a lower parallelism setting for
 latency-sensitive work. The default of four assumes queued work.
 
+For independent prompts with varied lengths, add `--group-by-length`. In
+packed mode, the CLI groups similar lengths only if that reduces estimated
+padding. It returns replies in input order. `prompt_number` counts nonblank
+prompts starting at 1 across the files. If a batch fails, `unsent_prompts`
+lists the numbers never attempted. Keep the default for file-order dispatch.
+The option has no effect if the session only supports individual calls.
+
 If the session is starting, add `--wait-seconds 600` to check every three
 seconds while the current GPU loads and evaluates. The CLI remembers that
 session ID and exits without sending prompts if it changes, access is revoked,
@@ -545,6 +552,10 @@ On **Models**, choose **Run batch** on a ready model, enter one prompt per
 line and review the total request hold. Studio groups a paste into sequential
 calls on the same warm session when both the session and budget report enough
 remaining requests. Ten prompts at width four use three calls (4, 4, 2).
+Studio groups similar lengths within one paste when that reduces padding
+estimated from UTF-8 bytes. Replies stay in input order. If a group fails,
+the receipt and unsent lists identify the original nonblank prompt numbers.
+Batch composition can affect generated text. Check quality on your workload.
 Each prompt has its own hold and receipt. The form allows up to 128 prompts,
 or a single group when capacity details are missing or the width is two.
 If a call cannot be confirmed, Studio keeps earlier replies, shows the IDs
