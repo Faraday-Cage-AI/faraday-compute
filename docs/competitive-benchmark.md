@@ -320,6 +320,52 @@ Smaller blocks may add overhead when there is little reuse. Startup here
 includes the vLLM import and construction. File time excludes queueing.
 Measure provisioning, staging, idle time and the provider bill separately.
 
+## Find quantities in recurring text records
+
+When a source writes short notes with familiar labels, a reviewer can
+mark the numbers needed by a local calculation. Each position counts
+from one and includes numbers you intend to ignore. In this example
+the first number is a reference. The second and third give the order
+quantity and the number already shipped.
+
+```python
+from faraday_compute.quantity_mentions import QuantityMentionIndex, ReviewedMentions
+
+index = QuantityMentionIndex(
+    [
+        ReviewedMentions("Reference 113. Ordered 24. Sent 16.", (2, 3)),
+        ReviewedMentions("Sent 3. Ordered 8. Reference 114.", (2, 1)),
+    ]
+)
+rows = ["Reference 115. Ordered 19. Sent 7.", "Sent 6. Ordered 17. Reference 116."]
+suggestions = index.suggest_many(rows)
+assert all(row is not None for row in suggestions)
+assert [row.values for row in suggestions] == [(19, 7), (17, 6)]
+assert [row.positions for row in suggestions] == [(2, 3), (2, 1)]
+```
+
+The index compares nearby words, word pairs and fragments with reviewed
+examples. It assigns distinct positions jointly and penalizes numbers
+that resemble ignored ones. A batch reuses scores and positions only
+within the call. Each answer copies values from its own record. Use
+`index.suggest(text)` for a single record.
+
+- Keep one private index per authorized source, workflow and version.
+  It retains words from the reviews in memory. It makes no network
+  calls, updates no weights and never approves a suggestion.
+- Provide 1 to 512 reviews with two or three roles in the same order.
+  A file can contain 1 to 1,024 short English records, each up to 2,048
+  ASCII characters. Each record must have 2 to 12 unsigned whole numbers
+  of at most one billion. Remove identifiers and normalize units first.
+  Signed values, dates, fractions and decimals are outside this contract.
+  Validate the source format before submission.
+- A tie or a role without matching evidence returns `None`. A malformed
+  record can raise `ValueError` for the entire file. The score gap
+  compares alternatives and cannot certify correctness. A new meaning
+  for familiar words can silently select the wrong value. Inspect the
+  proposed positions, test on unseen wording, and count missing results
+  as errors. Only use approved inputs for business calculations.
+
 ## Selecting columns on a managed model
 
 When the answer depends only on which columns to read, request their positions
