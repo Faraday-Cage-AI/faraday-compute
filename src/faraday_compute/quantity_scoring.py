@@ -1,6 +1,7 @@
 """Suggest column names for review using one classification per distinct header."""
 
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .header_similarity import HeaderSimilarity
@@ -34,6 +35,18 @@ class FileSuggestions:
 
 
 @dataclass(frozen=True, slots=True)
+class ColumnPages:
+    """A finite stream of pages from one authorized file and workflow.
+
+    Each page is a nonempty list of up to 1,024 rows. Use a generator to
+    avoid keeping past pages alive. The scorer consumes it once, keeping
+    only distinct layouts, and returns suggestions after the final page.
+    """
+
+    pages: Iterable[list[QuantityRow]]
+
+
+@dataclass(frozen=True, slots=True)
 class ColumnTask:
     """One source version with stable name meanings and optional prior reviews.
 
@@ -44,7 +57,7 @@ class ColumnTask:
     """
 
     selection: ReviewedSelection
-    rows: list[QuantityRow]
+    rows: list[QuantityRow] | ColumnPages
     reviewed: tuple[ReviewedLayout, ...] | ReviewedFields = ()
 
 
@@ -107,14 +120,26 @@ def _best(choices, scores):
     return answer, gap
 
 
+def _rows(rows):
+    pages = rows.pages if type(rows) is ColumnPages else (rows,)
+    if not isinstance(pages, Iterable):
+        raise ValueError("Expected an iterable of pages")
+    found = False
+    for page in pages:
+        if type(page) is not list or not 1 <= len(page) <= 1024:
+            raise ValueError("Supply 1 to 1024 rows per file or page")
+        found = True
+        yield from page
+    if not found:
+        raise ValueError("Supply at least one page")
+
+
 def _plan(selection, rows, reviewed=()):
     if type(selection) is not ReviewedSelection or len(selection.targets) not in (2, 3):
         raise ValueError("Supply two or three reviewed targets")
-    if type(rows) is not list or not 1 <= len(rows) <= 1024:
-        raise ValueError("Supply one file of 1 to 1024 rows")
     layouts = {}
     names = set()
-    for row in rows:
+    for row in _rows(rows):
         if type(row) is not QuantityRow or len(row.fields) < len(selection.targets):
             raise ValueError("Missing source columns")
         layout = tuple(sorted(h for h, _ in row.fields))
@@ -188,7 +213,7 @@ def _prompt(selection, *, brief=False):
 
 def suggest_columns(
     selection: ReviewedSelection,
-    rows: list[QuantityRow],
+    rows: list[QuantityRow] | ColumnPages,
     *,
     score_headers,
     reviewed: tuple[ReviewedLayout, ...] | ReviewedFields = (),
@@ -210,7 +235,7 @@ def suggest_columns(
 
 
 def suggest_column_groups(
-    tasks: list[tuple[ReviewedSelection, list[QuantityRow]] | ColumnTask],
+    tasks: list[tuple[ReviewedSelection, list[QuantityRow] | ColumnPages] | ColumnTask],
     *,
     score_batch,
     brief: bool = False,
@@ -247,7 +272,8 @@ def suggest_column_groups(
             if file_scope is not None and file_scope != current:
                 raise ValueError("Field IDs in a batch must share a tenant, source and version")
             file_scope = current
-        row_count += len(rows)
+        # Streaming inputs contribute one retained entry per distinct layout.
+        row_count += len(layouts) if type(rows) is ColumnPages else len(rows)
         name_count += len(names)
         if row_count > 1024 or name_count > 256:
             raise ValueError("Limit the file to 1024 rows and 256 header scores")

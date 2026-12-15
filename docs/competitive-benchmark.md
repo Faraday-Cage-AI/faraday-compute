@@ -497,6 +497,45 @@ counts twice. An invalid task stops the batch. Keep all suggestions in
 review. Set `brief=True` on `suggest_column_groups` to try a shorter
 instruction and measure its accuracy on your own held-out files first.
 
+### Read a large export one page at a time
+
+Wrap a finite page reader in `ColumnPages` when one file arrives in chunks.
+Supply one nonempty list of up to 1,024 parsed `QuantityRow` objects per
+page. Within a task the same name must keep its meaning across every page.
+Keep separate sources, schema versions and tenants in separate calls.
+
+```python
+from itertools import islice
+
+from faraday_compute.quantity_scoring import ColumnPages, suggest_column_groups
+
+
+def pages(parsed_rows):
+    rows = iter(parsed_rows)
+    while page := list(islice(rows, 512)):
+        yield page
+
+
+(suggestions,) = suggest_column_groups(
+    [(selection, ColumnPages(pages(parsed_rows)))],
+    score_batch=scorer.score_many,
+)
+```
+
+Faraday reads the stream once and keeps the distinct header sets. A paged
+task counts once per layout toward the batch's 1,024 entries. The limits of
+64 layouts and 128 names per task and 256 scored names per batch still
+apply across all pages. An empty stream, invalid page or read failure stops
+the call before scoring. Open a fresh reader for a retry.
+
+The model scores each unresolved name once per task. For example, four
+pages with the same six unknown columns need six scores instead of 24.
+The assignment uses all layouts together, so later pages can change the
+suggestions for earlier ones. A file that already fits in one batch gets
+the same deduplication without this wrapper. Keep the source available
+for review and a second pass to apply approved mappings. This local Python
+helper does not change hosted request limits.
+
 ### Use one reviewed layout to narrow the next match
 
 If a source keeps the same column meanings across layouts, pass the
