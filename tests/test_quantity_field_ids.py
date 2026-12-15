@@ -9,7 +9,12 @@ from faraday_compute.quantity_batch import ReviewedSelection
 from faraday_compute.quantity_constraints import ReviewedFields, SourceFields
 from faraday_compute.quantity_layouts import ReviewedLayout
 from faraday_compute.quantity_references import QuantityRow
-from faraday_compute.quantity_scoring import ColumnTask, suggest_column_groups, suggest_columns
+from faraday_compute.quantity_scoring import (
+    ColumnPages,
+    ColumnTask,
+    suggest_column_groups,
+    suggest_columns,
+)
 
 
 def row(*names):
@@ -44,6 +49,9 @@ def test_renamed_headers_and_multiple_aliases_do_not_need_scores():
     assert [x.suggested for x in result.layouts] == [("entry", "exit"), ("started", "finished")]
     assert (result,) == suggest_column_groups(
         [ColumnTask(task, rows, binding)], score_batch=unexpected
+    )
+    assert (result,) == suggest_column_groups(
+        [ColumnTask(task, ColumnPages([[r] for r in rows]), binding)], score_batch=unexpected
     )
     # This remains a suggestion. A binding for the original layout stays exact.
     with pytest.raises(ValueError, match="changed"):
