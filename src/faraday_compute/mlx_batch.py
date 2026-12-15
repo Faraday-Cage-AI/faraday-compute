@@ -79,6 +79,33 @@ def _encode(tokenizer, conversations, maximum, context):
     return result
 
 
+def _cache_factory(model, cache_step):
+    from mlx_lm.models.cache import make_prompt_cache
+
+    if cache_step is None:
+        return lambda: make_prompt_cache(model)
+
+    from mlx_lm.models.cache import KVCache
+
+    original = make_prompt_cache(model)
+    if not original or any(type(layer) is not KVCache or not layer.empty() for layer in original):
+        raise ValueError("Cache sizing requires ordinary empty Qwen3 KV caches")
+    count = len(original)
+
+    # The engine calls merge on the first layer cache in each group. Apply
+    # the same growth interval to each new batched cache, local to this call.
+    class LocalCache(KVCache):
+        step = cache_step
+
+        @classmethod
+        def merge(cls, caches):
+            merged = super().merge(caches)
+            merged.step = cls.step
+            return merged
+
+    return lambda: [LocalCache() for _ in range(count)]
+
+
 def generate_local(
     model,
     tokenizer,
@@ -90,6 +117,7 @@ def generate_local(
     batch_size: int = 48,
     prefill_order: Literal["length", "remaining"] = "length",
     allowed_answers: list[tuple[str, ...] | None] | None = None,
+    cache_step: int | None = None,
 ) -> LocalBatch:
     """Run one bounded call on a loaded MLX-LM Qwen3 model and its HF tokenizer.
 
@@ -99,11 +127,17 @@ def generate_local(
     schedules return rows and timings in the original caller order.
     Supply exact allowed strings per row for greedy constrained decoding, or
     None for ordinary greedy text. A label is a sequence of tokenizer IDs.
+    cache_step sets the KV allocation increment in tokens. It does not
+    truncate history or change the precision of any stored keys or values.
     """
     if any(type(v) is not int for v in (max_tokens, prefill_size, batch_size)) or not (
         1 <= max_tokens <= 256 and 1 <= prefill_size <= batch_size <= 64
     ):
         raise ValueError("Invalid output limit or batch sizes")
+    if cache_step is not None and (
+        type(cache_step) is not int or cache_step not in (16, 32, 64, 128, 256)
+    ):
+        raise ValueError("Expected cache step of 16, 32, 64, 128 or 256 tokens")
     if type(prefill_order) is not str or prefill_order not in ("length", "remaining"):
         raise ValueError("Expected length or remaining prefill order")
     if type(reuse_prefix) is not bool:
@@ -130,7 +164,6 @@ def generate_local(
 
     import mlx.core as mx
     from mlx_lm.generate import BatchGenerator
-    from mlx_lm.models.cache import make_prompt_cache
 
     mx.synchronize()
     start = perf_counter()
@@ -162,12 +195,18 @@ def generate_local(
         options["samplers"] = choice_samplers(
             mx, tokenizer, allowed_answers, order, stops, vocab, max_tokens
         )
+    new_cache = _cache_factory(model, cache_step)
     for width, members in groups:
-        cache = make_prompt_cache(model)
+        cache = new_cache()
         model(mx.array([ids[members[0]][:width]]), cache=cache)
         mx.eval([layer.state for layer in cache])
         for index in members:
             caches[index] = cache
+    if cache_step is not None:
+        # Passing None would create an engine default for an unshared row.
+        for i in order:
+            if caches[i] is None:
+                caches[i] = new_cache()
     generator = BatchGenerator(
         model,
         stop_tokens=[[t] for t in sorted(stops)],
@@ -181,7 +220,7 @@ def generate_local(
         tickets = generator.insert(
             [pending[i] for i in order],
             [max_tokens] * len(ids),
-            caches=[caches[i] for i in order] if groups else None,
+            caches=[caches[i] for i in order] if groups or cache_step is not None else None,
             **options,
         )
         positions = dict(zip(tickets, order, strict=True))
