@@ -28,7 +28,7 @@ function show(synthetic = false, compact = false, stale = false) {
                 models: compact ? ["qwen", "qwen3-06b"] : ["qwen"],
             },
             { method: "dpo", models: ["preference"] },
-            { method: "reward", models: ["reward-base"] },
+            { method: "reward", models: ["reward-base", "other-scorer"] },
         ],
     });
     h.studio.managed.catalog = catalog;
@@ -46,10 +46,31 @@ function show(synthetic = false, compact = false, stale = false) {
     };
     let activeDataset = dataset;
     h.route = async (url, options) => {
-        if (url === "/v1/data/datasets/" + activeDataset.id + "/eval-check") {
+        if (
+            url === "/v1/data/datasets/" + activeDataset.id + "/eval-check" ||
+            url === "/v1/data/datasets/" + activeDataset.id + "/benchmark-plan"
+        ) {
             const id = stale ? "9".repeat(64) : activeDataset.id;
+            const keep = url.endsWith("/benchmark-plan");
+            const benchmark = keep
+                ? JSON.parse(String(options.body)).benchmark
+                : null;
             stale = false;
             return h.response(200, {
+                ...(keep ? { environment_id: "a".repeat(64) } : {}),
+                ...(benchmark
+                    ? {
+                          plan: {
+                              spec: benchmark,
+                              environment_id: "a".repeat(64),
+                              unique_tasks_per_model: 5,
+                              maximum_model_requests: benchmark.prompt_search
+                                  ? 15
+                                  : 5,
+                              approval_digest: "b".repeat(64),
+                          },
+                      }
+                    : {}),
                 dataset_id: id,
                 counts: activeDataset.counts,
                 group_counts: activeDataset.counts,
@@ -121,13 +142,22 @@ function show(synthetic = false, compact = false, stale = false) {
                 short_answers,
                 serving_requests = 32,
             } = JSON.parse(String(options.body));
+            const resolved =
+                method === "auto"
+                    ? model === "reward-base"
+                        ? "reward"
+                        : model === "preference"
+                          ? "dpo"
+                          : "sft"
+                    : method;
             return h.response(200, {
+                recommendation: { method: resolved, adapter: "lora" },
                 request: {
                     id,
                     model,
                     source: { kind: "datasets", id: activeDataset.id },
                     recipe: {
-                        method,
+                        method: resolved,
                         max_steps: short_answers ? 64 : 210,
                         max_length: short_answers ? 512 : 2048,
                     },
@@ -457,4 +487,111 @@ it("removes a leaked label in one click and requires review again", async () => 
     await expect.element(consent).toBeEnabled();
     await expect.element(consent).not.toBeChecked();
     expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("builds a dev benchmark and a LoRA quote without sending either job", async () => {
+    const { h, detail } = show(true);
+    h.studio.endpoints = [endpoint("baseline", {}, { enabled: true })];
+    h.studio.managed.catalog!.auto_recipe = true;
+    await button("Try feedback pairs").click();
+    await page
+        .getByRole("switch", {
+            name: "Build a reusable evaluation environment",
+        })
+        .click();
+    await page
+        .getByRole("switch", { name: "Try to improve the prompt" })
+        .click();
+    await page.getByRole("checkbox").click();
+    await button("Save and build evals").click();
+    await expect.element(button("Review benchmark")).toBeEnabled();
+    const writes = writesOf(h.calls);
+    expect(writes).toHaveLength(3);
+    expect(JSON.parse(String(writes[1].options.body))).toMatchObject({
+        approve_retained_copy: true,
+        benchmark: {
+            split: "dev",
+            protocol: "direct_answer",
+            prompt_search: true,
+            models: ["baseline"],
+            max_requests: 15,
+            max_cases: 5,
+        },
+    });
+    expect(JSON.parse(String(writes[2].options.body))).toMatchObject({
+        method: "auto",
+        model: "preference",
+    });
+    await button("Review benchmark").click();
+    await vi.waitFor(() =>
+        expect(detail).toHaveBeenCalledWith(
+            expect.objectContaining({ view: "environment-preview" }),
+        ),
+    );
+    expect(writesOf(h.calls)).toHaveLength(3);
+});
+
+it("can restore individual exclusions and undo a repair without a network call", async () => {
+    const { h } = show();
+    await pick();
+    await button("Exclude row 2").click();
+    await page.getByText("Why rows were excluded").click();
+    await page
+        .getByLabelText("Filter excluded rows")
+        .selectOptions("Excluded by you");
+    await button("Restore row 2").click();
+    await expect.element(page.getByText("60 ready")).toBeVisible();
+    await button("Edit row 2").click();
+    await button("Apply and recheck").click();
+    await button("Undo edit to row 2").click();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("suggests SFT on sparse feedback and switches to RLHF only for confirmed pairs", async () => {
+    const { h } = show();
+    h.studio.managed.catalog!.auto_recipe = true;
+    const csv =
+        "id,question,answer,rejected\n" +
+        Array.from({ length: 9 }, (_, i) =>
+            [i, "Order " + i, "yes", i < 3 ? "no" : ""].join(","),
+        ).join("\n");
+    await page.getByLabelText(/CSV, TSV/).upload(new File([csv], "mixed.csv"));
+    await expect
+        .element(page.getByText(/Auto · Supervised LoRA/))
+        .toBeVisible();
+    await expect.element(page.getByText("9 ready")).toBeVisible();
+    await page
+        .getByLabelText("Rejected answer · optional")
+        .selectOptions("rejected");
+    await expect.element(page.getByText("3 ready")).toBeVisible();
+    await expect
+        .element(page.getByText(/Auto · Preference LoRA/))
+        .toBeVisible();
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Reviewed feedback");
+    await page
+        .getByRole("switch", { name: "A human reviewed each pair for RLHF" })
+        .click();
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    expect(JSON.parse(String(writesOf(h.calls)[2].options.body))).toMatchObject(
+        {
+            method: "auto",
+            model: "reward-base",
+            feedback_origin: "human",
+            feedback_ref: "Reviewed feedback",
+        },
+    );
+    await page.getByLabelText("Base model").selectOptions("other-scorer");
+    await page
+        .getByRole("checkbox", { name: /A human reviewed each preference/ })
+        .click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    expect(
+        JSON.parse(String(writesOf(h.calls).at(-1)?.options.body)),
+    ).toMatchObject({
+        method: "auto",
+        model: "preference",
+    });
 });

@@ -16,6 +16,7 @@ export interface ComparisonIssue {
 
 /** The comparison choices the benchmark form sends. */
 export interface ComparisonSpec extends BenchmarkSpec {
+    prompt_search?: boolean;
     models?: string[];
     protocol?: string;
     split?: string;
@@ -57,6 +58,12 @@ export interface ModelContract {
 
 /** A preview plan with the fields the review shows. */
 export interface ComparisonPlan extends BenchmarkPlan {
+    batches?: {
+        id: number;
+        variant?: string;
+        prompt_prefix?: string;
+        constant_ceiling?: number;
+    }[];
     spec?: ComparisonSpec;
     worker?: ComparisonWorker | null;
     issues?: ComparisonIssue[];
@@ -93,6 +100,7 @@ export interface ComparisonSummary {
 }
 
 export interface ComparisonCase {
+    batch_id?: number;
     model?: string;
     task_id?: string;
     status?: string;
@@ -167,6 +175,20 @@ export interface RequestCosts {
 
 /** A comparison run as `/v1/environments/reports/{id}` returns it. */
 export interface ComparisonReport extends EnvironmentReport {
+    prompt_search?: {
+        constant_ceiling?: number | null;
+        complete: boolean;
+        selected: string | null;
+        prefix: string | null;
+        reason: "perfect" | "limit" | null;
+        rounds: {
+            variant: string;
+            passed: number;
+            lost: number;
+            accepted: boolean;
+            elapsed_ms: number;
+        }[];
+    };
     id?: string;
     status?: string;
     plan?: ComparisonPlan;

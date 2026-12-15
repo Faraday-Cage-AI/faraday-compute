@@ -456,3 +456,69 @@ it("offers the request's budget review and keeps the way back to the comparison"
     });
     expect(writes(h)).toEqual([]);
 });
+
+it("reviews exact prompt changes and shows the verified choice separately from the baseline", async () => {
+    const { h } = await setup();
+    const configured = plan({
+        spec: {
+            models: ["baseline"],
+            split: "dev",
+            protocol: "direct_answer",
+            prompt_search: true,
+        },
+        maximum_model_requests: 9,
+        batches: [
+            { id: 0, variant: "original", prompt_prefix: "" },
+            {
+                id: 1,
+                variant: "concise",
+                prompt_prefix: "Return only the answer.\n\n",
+            },
+            {
+                id: 2,
+                variant: "format",
+                prompt_prefix: "Reply in the requested format.\n\n",
+            },
+        ],
+    });
+    showEnvironmentPreview(h.studio, "env", configured);
+    const region = () =>
+        dialog().getByRole("region", { name: "Prompt search" });
+    await expect
+        .element(region().getByText("Return only the answer."))
+        .toBeVisible();
+    const record = report("completed", 6, {
+        plan: configured,
+        prompt_search: {
+            complete: true,
+            selected: "concise",
+            prefix: "Return only the answer.\n\n",
+            reason: "perfect",
+            rounds: [
+                {
+                    variant: "original",
+                    passed: 1,
+                    lost: 0,
+                    accepted: true,
+                    elapsed_ms: 2400,
+                },
+                {
+                    variant: "concise",
+                    passed: 3,
+                    lost: 0,
+                    accepted: true,
+                    elapsed_ms: 1200,
+                },
+            ],
+        },
+    });
+    h.route = async (path) =>
+        path === reportPath(runId) ? h.response(200, record) : h.normal(path);
+    openEnvironmentReport(h.studio, runId);
+    await expect.element(region().getByText(/3 \/ 3 passed/)).toBeVisible();
+    await expect.element(region().getByText("Skipped")).toBeVisible();
+    await expect
+        .element(region().getByRole("button", { name: "Copy prompt prefix" }))
+        .toBeVisible();
+    expect(writes(h)).toEqual([]);
+});

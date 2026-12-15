@@ -132,7 +132,7 @@ class Dispatch:
 def run(execution):
     try:
         for batch in execution.report["plan"]["batches"]:
-            if execution.stopped:
+            if execution.stopped or execution.target_met:
                 break
             row, started = execution.begin_batch(batch)
             try:

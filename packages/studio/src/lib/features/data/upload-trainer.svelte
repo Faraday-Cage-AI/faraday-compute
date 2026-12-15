@@ -23,6 +23,7 @@
         independent,
         parseUpload,
         cleanUpload,
+        pairCoverage,
         extraColumns,
         privateHeader,
         type InputRow,
@@ -34,9 +35,18 @@
     } from "./upload.ts";
 
     import EvalSummary from "./eval-summary.svelte";
-    import { checkDataset, type EvalCheck } from "./eval-check.ts";
+    import BenchmarkSetupControl from "./benchmark-setup.svelte";
+    import BenchmarkReady from "./benchmark-ready.svelte";
+    import CleanupIssues from "./cleanup-issues.svelte";
+    import { Switch } from "#lib/components/ui/switch/index.js";
+    import {
+        checkDataset,
+        type EvalCheck,
+        type BenchmarkSetup,
+    } from "./eval-check.ts";
 
     interface Quote {
+        recommendation?: { method: string; adapter: string };
         request: ManagedSubmission & {
             source: { id: string; kind: string };
             model: string;
@@ -75,7 +85,8 @@
     let mask = $state(false);
     let showInput = $state(false);
     let editing = $state.raw<InputRow | null>(null);
-    let skippedLimit = $state(8);
+    let setup = $state<BenchmarkSetup | null>(null);
+    let edits = $state.raw<InputRow[]>([]);
     let reviewingVariants = $state(false);
     let fileName = $state("");
     let name = $state("");
@@ -100,10 +111,37 @@
         !catalog?.customer_sft_only || origin === "synthetic",
     );
     const paired = $derived(!!mapping.rejected);
+    const coverage = $derived(
+        parsed &&
+            allowPairs &&
+            compatible("sft").length > 0 &&
+            (compatible("dpo").length > 0 || compatible("reward").length > 0)
+            ? pairCoverage(parsed, mapping, excluded, { extras, mask })
+            : null,
+    );
     let choice = $state<"dpo" | "reward" | "sft" | "">("");
-    const method = $derived(
-        choice ||
-            (paired ? (compatible("dpo").length ? "dpo" : "reward") : "sft"),
+    const recommended = $derived(
+        !paired
+            ? "sft"
+            : (humanReviewed && compatible("reward").length) ||
+                !compatible("dpo").length
+              ? "reward"
+              : "dpo",
+    );
+    const method = $derived(choice || recommended);
+    const automatic = $derived(!choice && !!catalog?.auto_recipe);
+    const reason = $derived(
+        !paired
+            ? "One approved answer per input"
+            : method === "sft"
+              ? "Uses the approved answer from each pair"
+              : method === "dpo"
+                ? "Approved and rejected answers"
+                : origin === "synthetic"
+                  ? "Synthetic preference pairs"
+                  : humanReviewed
+                    ? "Human-reviewed preference pairs"
+                    : "Requires human review of each pair",
     );
     const models = $derived(compatible(method));
     const methodLabel = {
@@ -154,6 +192,7 @@
     function applyEdit(patch: Record<string, string>) {
         if (!parsed || !editing || busy) return;
         const row = editing.row;
+        edits = [...edits, editing];
         parsed = {
             ...parsed,
             inputs: parsed.inputs.map((r) =>
@@ -171,6 +210,18 @@
             offset = Math.floor(Math.max(0, idx) / pageSize) * pageSize;
         }
     }
+    function undoEdit() {
+        const original = edits.at(-1);
+        if (!parsed || !original || editing || busy) return;
+        parsed = {
+            ...parsed,
+            inputs: parsed.inputs.map((r) =>
+                r.row === original.row ? original : r,
+            ),
+        };
+        edits = edits.slice(0, -1);
+        invalidate();
+    }
     async function useVariants(updated: DataArtifact) {
         if (
             studio.epoch !== epoch ||
@@ -179,6 +230,7 @@
             updated.project !== catalog?.project
         )
             return;
+        setup = null;
         dataset = updated;
         reviewingVariants = false;
         await checkAndQuote();
@@ -237,10 +289,12 @@
         approved = false;
         problem = "";
         offset = 0;
-        skippedLimit = 8;
+        humanReviewed = false;
     }
     function load(content: string, file: string, practice = false) {
         parsed = null;
+        edits = [];
+        setup = null;
         resetFields();
         sample = practice;
         humanReviewed = false;
@@ -272,6 +326,7 @@
                 mapping.rejected = "";
             fileName = file;
             parsed = next;
+            if (coverage?.preferAnswers) mapping.rejected = "";
         } catch (err) {
             problem = message(err);
         }
@@ -298,6 +353,7 @@
     }
     function remove(row: number) {
         excluded = new Set([...excluded, row]);
+        humanReviewed = false;
         approved = false;
         problem = "";
         if (review && offset >= review.rows.length)
@@ -361,6 +417,7 @@
                 );
             dataset = d;
             parsed = null;
+            edits = [];
             studio.dataTab = "datasets";
             await checkAndQuote();
         } catch (err) {
@@ -379,10 +436,12 @@
         try {
             await tick();
             heading?.focus();
-            const [result] = await Promise.all([
-                checkDataset(studio, { dataset: source }),
-                studio.refresh(),
-            ]);
+            const result = await checkDataset(studio, {
+                dataset: source,
+                setup,
+            });
+            if (studio.epoch !== epoch || source.id !== dataset?.id) return;
+            await studio.refresh();
             if (studio.epoch !== epoch || source.id !== dataset?.id) return;
             report = result;
             if (studio.epoch === epoch) await prepare();
@@ -415,7 +474,7 @@
                     id,
                     name: dataset.name,
                     dataset: dataset.id,
-                    method,
+                    method: automatic ? "auto" : method,
                     ...(method === "reward"
                         ? {
                               feedback_origin:
@@ -452,6 +511,9 @@
                         req.recipe.max_length !== 512 ||
                         req.evaluation.max_tokens !== 32 ||
                         req.evaluation.min_score !== 1)) ||
+                (automatic &&
+                    (result.recommendation?.method !== method ||
+                        result.recommendation.adapter !== "lora")) ||
                 req.recipe.method !== method ||
                 req.evaluation.metric !== (dataset.metric ?? "exact_match")
             )
@@ -645,6 +707,19 @@
                         </option>{/each}
                 </select>
             </label>
+            {#if coverage && coverage.pairs < coverage.examples}
+                <p class="mt-1 text-xs text-muted-foreground">
+                    {coverage.examples} approved answers · {coverage.pairs} usable
+                    pairs.
+                    {#if coverage.preferAnswers}
+                        SFT keeps more of your examples. Choose the rejected
+                        answer column to use pairs instead.
+                    {:else}
+                        Choose approved answers only to keep examples without a
+                        usable pair.
+                    {/if}
+                </p>
+            {/if}
         {:else if catalog?.customer_sft_only && origin === "customer"}
             <p class="mt-2 text-sm text-muted-foreground">
                 This workspace permits supervised training only for company
@@ -746,40 +821,27 @@
                 </div>
             {/if}
             {#if review.skipped.length}
-                <details class="mt-2 text-sm">
-                    <summary class="cursor-pointer font-medium">
-                        Why rows were excluded
-                    </summary>
-                    <ul class="mt-2 max-h-60 divide-y overflow-auto">
-                        {#each review.skipped.slice(0, skippedLimit) as r (r.row)}
-                            <li
-                                class="flex min-h-9 items-center justify-between gap-2"
-                            >
-                                <span>Row {r.row} · {r.reason}</span>
-                                {#if !["Excluded by you", "Duplicate question", "Malformed record"].includes(r.reason)}
-                                    <Button
-                                        size="sm"
-                                        variant="link"
-                                        aria-label={"Fix row " + r.row}
-                                        disabled={busy || !!editing}
-                                        onclick={() => editRow(r.row)}
-                                    >
-                                        Fix
-                                    </Button>
-                                {/if}
-                            </li>
-                        {/each}
-                    </ul>
-                    {#if skippedLimit < review.skipped.length}
-                        <Button
-                            size="sm"
-                            variant="link"
-                            onclick={() => (skippedLimit += 25)}
-                        >
-                            Show more excluded rows
-                        </Button>
-                    {/if}
-                </details>
+                <CleanupIssues
+                    skipped={review.skipped}
+                    disabled={busy || !!editing}
+                    fix={editRow}
+                    restore={(row) => {
+                        excluded = new Set(
+                            [...excluded].filter((n) => n !== row),
+                        );
+                        invalidate();
+                    }}
+                />
+            {/if}
+            {#if edits.length}
+                <Button
+                    variant="link"
+                    size="sm"
+                    disabled={busy || !!editing}
+                    onclick={undoEdit}
+                >
+                    Undo edit to row {edits.at(-1)?.row}
+                </Button>
             {/if}
             {#if editing}
                 <RowRepair
@@ -921,6 +983,36 @@
                     </label>
                 </fieldset>
             {/if}
+            {#if !practice && !blocked && !permission}
+                <div
+                    class="mt-4 flex flex-wrap items-center gap-3 rounded-lg bg-muted/40 p-3 text-sm"
+                    aria-label="Suggested training"
+                >
+                    <div class="mr-auto">
+                        <strong class="font-medium">
+                            Auto · {methodLabel[recommended]}
+                        </strong>
+                        <p class="text-xs text-muted-foreground">{reason}</p>
+                    </div>
+                    {#if paired && origin === "customer" && compatible("reward").length}
+                        <label class="flex items-center gap-2">
+                            <Switch
+                                disabled={busy || !!editing}
+                                checked={humanReviewed}
+                                onCheckedChange={(v) => {
+                                    approved = false;
+                                    humanReviewed = v;
+                                }}
+                            />
+                            A human reviewed each pair for RLHF
+                        </label>
+                    {/if}
+                </div>
+                <BenchmarkSetupControl
+                    bind:setup
+                    disabled={busy || !!editing}
+                />
+            {/if}
             <label class="mt-4 flex items-start gap-2 text-sm">
                 <input
                     class="mt-0.5 size-4 shrink-0 accent-primary"
@@ -955,7 +1047,9 @@
                         ? "Checking…"
                         : practice
                           ? "Check sample evals"
-                          : "Save and check evals"}
+                          : setup
+                            ? "Save and build evals"
+                            : "Save and check evals"}
                 </Button>
                 <span class="text-sm text-muted-foreground">
                     {validName
@@ -981,12 +1075,25 @@
             >
                 Retry eval check
             </Button>
+            {#if setup}
+                <Button
+                    variant="ghost"
+                    disabled={!studio.connected || studio.epoch !== epoch}
+                    onclick={() => {
+                        setup = null;
+                        void checkAndQuote();
+                    }}
+                >
+                    Continue with eval check only
+                </Button>
+            {/if}
         {/if}
     {:else if dataset && report}
         <p class="mt-2 text-sm text-muted-foreground">
             {dataset.name} · Dataset saved
         </p>
         <EvalSummary {report} />
+        <BenchmarkReady {report} disabled={busy} />
         {#if dataset.training_variants}
             <p class="mt-1 text-xs text-muted-foreground">
                 {dataset.training_variants.added} synthetic training examples added.
@@ -1008,21 +1115,25 @@
             />
         {/if}
         {#if !reviewingVariants}
+            <p class="mt-4 text-sm text-muted-foreground">{reason}</p>
             {#if paired}
-                <label class="mt-4 block max-w-md text-sm">
+                <label class="mt-2 block max-w-md text-sm">
                     Training method
                     <select
                         class="mt-1 block h-9 w-full rounded-md border bg-background px-2"
-                        value={method}
+                        value={choice}
                         disabled={busy}
                         onchange={(e) => {
                             choice = e.currentTarget.value as
-                                "dpo" | "reward" | "sft";
+                                "dpo" | "reward" | "sft" | "";
                             selected = "";
                             quote = null;
                             void prepare();
                         }}
                     >
+                        <option value="">
+                            Auto · {methodLabel[recommended]}
+                        </option>
                         {#if compatible("dpo").length}<option value="dpo">
                                 Learn from pairs · DPO
                             </option>{/if}
@@ -1045,7 +1156,9 @@
                         onchange={(e) => {
                             quote = null;
                             humanReviewed = e.currentTarget.checked;
-                            if (humanReviewed) void prepare();
+                            if (!choice && !models.includes(selected))
+                                selected = "";
+                            if (humanReviewed || !choice) void prepare();
                         }}
                     />
                     A human reviewed each preference under the recorded approval.
@@ -1186,12 +1299,12 @@
                     {busy ? "Checking budget…" : "Review run"}
                 </Button>
             {/if}
-            <DatasetComparison
-                dataset={dataset.id}
-                expectedDev={report.dev_sha256}
-                disabled={busy}
-                showCheck={false}
-            />
+            {#if !report.environment_id}<DatasetComparison
+                    dataset={dataset.id}
+                    expectedDev={report.dev_sha256}
+                    disabled={busy}
+                    showCheck={false}
+                />{/if}
         {/if}
         {#if studio.managed.pending}<p class="mt-2 text-sm">
                 Check your last submission in Training first.

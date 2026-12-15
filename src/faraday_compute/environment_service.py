@@ -4,7 +4,7 @@ import json
 import uuid
 from decimal import Decimal
 
-from . import comparison_traces
+from . import comparison_traces, prompt_search
 from .comparison_protocol import comparison_contract, comparison_session
 from .config import Settings
 from .environment_accounting import project_requests
@@ -103,6 +103,10 @@ class EnvironmentService:
             raise Conflict("Choose a tool protocol for environments with recorded calls")
         tasks = self.artifacts.tasks(identifier, spec.split)[: spec.max_cases]
         schedule = batches(tasks, spec)
+        if spec.prompt_search:
+            schedule = prompt_search.schedule(
+                schedule[0], manifest["metric"], self.artifacts.tasks(identifier, "train"), tasks
+            )
         per_model = sum(b["maximum_requests"] for b in schedule if b["model"] == spec.models[0])
         maximum = per_model * len(spec.models)
         if maximum > spec.max_requests:
@@ -170,10 +174,10 @@ class EnvironmentService:
                         else action
                     )
                 try:
-                    request = self.chat_request(name, reference, spec)
-                    fits = (
-                        request.input_characters()
+                    fits = all(
+                        self.chat_request(name, reference, spec, prefix).input_characters()
                         <= endpoint["config"]["limits"]["max_input_chars"]
+                        for prefix in {b.get("prompt_prefix", "") for b in schedule}
                     )
                 except ValueError:
                     fits = False
@@ -193,10 +197,15 @@ class EnvironmentService:
             "evidence_kind": manifest["evidence_kind"],
             # Keep existing approvals valid when no personal credentials are requested.
             "spec": spec.model_dump(
-                mode="json", exclude=set() if spec.personal_providers else {"personal_providers"}
+                mode="json",
+                exclude={
+                    k for k in ("personal_providers", "prompt_search") if not getattr(spec, k)
+                },
             ),
             "cases_per_model": sum(
-                len(b["task_ids"]) for b in schedule if b["model"] == spec.models[0]
+                len(b["task_ids"])
+                for b in schedule
+                if b["model"] == spec.models[0] and b["phase"] != "candidate"
             ),
             "unique_tasks_per_model": len(tasks),
             "measured_cases_per_model": len(tasks) * spec.repetitions,
@@ -286,10 +295,15 @@ class EnvironmentService:
         return comparison_session(task, spec.protocol)
 
     @staticmethod
-    def chat_request(name, session, spec):
+    def chat_request(name, session, spec, prefix=""):
+        messages = session.messages
+        if prefix:
+            if not spec.prompt_search or len(messages) != 1 or messages[0]["role"] != "user":
+                raise ValueError("Prompt search requires a single direct input")
+            messages = [{"role": "user", "content": prefix + messages[0]["content"]}]
         return ChatRequest(
             model=name,
-            messages=session.messages,
+            messages=messages,
             tools=[act_tool()] if spec.protocol == "native_tools" else None,
         )
 
@@ -330,7 +344,11 @@ class EnvironmentService:
         report.update(project_requests(self.inference, report, db))
         report["summary"] = self.summarize(report)
         report["execution"] = control
-        report["comparison_metrics"] = measurements(report)
+        if report["plan"]["spec"].get("prompt_search"):
+            report["comparison_metrics"] = prompt_search.baseline_metrics(report)
+            report["prompt_search"] = prompt_search.results(report)
+        else:
+            report["comparison_metrics"] = measurements(report)
         evaluation = self.evaluations.assess(report, db)
         if evaluation is not None:
             report["evaluation"] = evaluation
@@ -371,7 +389,10 @@ class EnvironmentService:
             raise ComparisonBlocked(plan["issues"])
         if prepared and (
             plan["approval_digest"] != prepared["plan"]["approval_digest"]
-            or (provider_keys and self.approval_digest(prepared["plan"]) != plan["approval_digest"])
+            or (
+                (provider_keys or spec.prompt_search)
+                and self.approval_digest(prepared["plan"]) != plan["approval_digest"]
+            )
         ):
             raise ComparisonBlocked([issue("choices_changed")])
         tasks = self.artifacts.tasks(identifier, spec.split)[: spec.max_cases]
@@ -422,6 +443,7 @@ class EnvironmentService:
                         r
                         for r in report["cases"]
                         if r["model"] == name
+                        and r.get("phase") != "candidate"
                         and r["status"]
                         not in ("pending", "running", "awaiting_verification", "interrupted")
                         and (r["status"] != "cancelled" or r["requests"] > 0)

@@ -74,6 +74,7 @@ class DatasetEnvironment(Contract):
 
 class EnvironmentBenchmark(Contract):
     models: list[Name] = Field(min_length=1, max_length=4)
+    prompt_search: StrictBool = False
     split: Literal["dev", "test"] = "dev"
     protocol: Literal["native_tools", "json_actions", "direct_answer"] = "native_tools"
     max_cases: int = Field(default=3, ge=1, le=20)
@@ -90,10 +91,40 @@ class EnvironmentBenchmark(Contract):
 
     @model_validator(mode="after")
     def unique_models(self):
+        if self.prompt_search and (
+            self.protocol != "direct_answer"
+            or self.split != "dev"
+            or len(self.models) != 1
+            or self.repetitions != 1
+            or self.warmup_cases
+            or self.evaluation_policy_id
+        ):
+            raise ValueError(
+                "Improve prompts on one direct-answer development benchmark without "
+                "repeats, warm-ups or final evaluation rules"
+            )
         if len(self.personal_providers) != len(set(self.personal_providers)):
             raise ValueError("Choose each personal provider once")
         if len(self.models) != len(set(self.models)):
             raise ValueError("Choose distinct endpoint names for the benchmark")
+        return self
+
+
+class DatasetBenchmark(Contract):
+    approve_retained_copy: StrictBool
+    expected_dev_sha256: Digest | None = None
+    benchmark: EnvironmentBenchmark | None = None
+
+    @model_validator(mode="after")
+    def dataset_scope(self):
+        if not self.approve_retained_copy:
+            raise ValueError("Approve the separate evaluation copy first")
+        if self.benchmark and (
+            self.benchmark.protocol != "direct_answer"
+            or self.benchmark.split != "dev"
+            or self.benchmark.evaluation_policy_id
+        ):
+            raise ValueError("Build a direct-answer development benchmark first")
         return self
 
 

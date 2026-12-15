@@ -99,6 +99,17 @@ export function comparisonFields(
             max: 20,
             required: true,
         },
+        ...(direct
+            ? [
+                  {
+                      name: "prompt_search",
+                      type: "checkbox" as const,
+                      label: "Try to improve the prompt",
+                      value: previous.prompt_search ?? false,
+                      hint: "One model on development tasks. Try up to two more prompts if the original misses a task.",
+                  },
+              ]
+            : []),
         {
             name: "max_requests",
             label: "Maximum requests across models",
@@ -192,6 +203,17 @@ export function benchmarkRequest(
     if (!models.length || models.length > 4)
         throw new Error("Select one to four endpoints.");
     const spec: ComparisonSpec = { ...values, models };
+    if (!spec.prompt_search) delete spec.prompt_search;
+    else if (
+        models.length !== 1 ||
+        spec.split !== "dev" ||
+        spec.protocol !== "direct_answer" ||
+        (spec.repetitions ?? 1) !== 1 ||
+        spec.warmup_cases
+    )
+        throw new Error(
+            "Use one model, direct answers and development tasks. Turn off repeats and warm-ups to improve the prompt.",
+        );
     const providers = personalProviders(endpoints, models);
     if (providers.length) spec.personal_providers = providers;
     return spec;

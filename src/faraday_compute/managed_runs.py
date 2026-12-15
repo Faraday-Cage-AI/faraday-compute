@@ -161,6 +161,7 @@ class ManagedRuns:
             "customer_sft_only": bool(
                 self.profile.compute.aws and self.profile.compute.aws.customer_sft_only
             ),
+            "auto_recipe": True,
             "synthetic_only": self.profile.compute.backend == "local-qualification"
             or bool(self.profile.compute.aws and self.profile.compute.aws.synthetic_only),
             "profile": self.profile.name,
@@ -393,9 +394,52 @@ class ManagedRuns:
             }
         )
 
+    def _automatic(self, options):
+        """Resolve only from a verified training manifest, never dev/test accuracy."""
+        data = self.drafts.artifacts.load("datasets", options.dataset)
+        self.drafts.eligibility.require(data)
+        paired = "train.dpo.jsonl" in data["files"]
+        aws = self.profile.compute.aws
+        if data["evidence_kind"] == "customer" and aws and aws.customer_sft_only and paired:
+            raise Conflict("Choose approved answers only in this supervised workspace")
+        if options.feedback_origin:
+            if not paired:
+                raise Conflict("Reward training needs approved and rejected answers")
+            if options.feedback_origin == "human" and data["evidence_kind"] != "customer":
+                raise Conflict("Synthetic examples cannot be labeled as human feedback")
+            method = "reward"
+            reason = "reviewed_feedback"
+        elif paired and self._models_for("dpo"):
+            method = "dpo"
+            reason = "preference_pairs"
+        elif paired:
+            if data["evidence_kind"] != "synthetic" or not self._models_for("reward"):
+                raise Conflict("Confirm the feedback source or choose supervised training")
+            method = "reward"
+            reason = "synthetic_pairs"
+        else:
+            method = "sft"
+            reason = "approved_answers"
+        names = self._models_for(method)
+        if not names:
+            raise Conflict("No enabled model supports this training method")
+        fields = options.model_dump(exclude_unset=True)
+        fields.update(id=options.id, method=method, metric=data["spec"]["metric"])
+        if reason == "synthetic_pairs":
+            fields.update(
+                feedback_origin="synthetic", feedback_ref=data["sources"][0]["policy"]["rights_ref"]
+            )
+        if not options.model and not (method == "sft" and aws and aws.session_defaults):
+            fields["model"] = names[0]
+        resolved = ManagedRunOptions.model_validate(fields)
+        return resolved, {"method": method, "reason": reason, "adapter": "lora"}
+
     def prepare(self, options):
         if self.profile is None:
             raise Conflict("Managed compute is not configured")
+        recommendation = None
+        if isinstance(options, ManagedRunOptions) and options.method == "auto":
+            options, recommendation = self._automatic(options)
         request = self._expand(options) if isinstance(options, ManagedRunOptions) else options
         body = request.model_dump(mode="json")
         with self.store.connection() as db:
@@ -412,6 +456,7 @@ class ManagedRuns:
             return {
                 "request": body,
                 "adapter": "lora",
+                **({"recommendation": recommendation} if recommendation else {}),
                 "training_file": source["file"],
                 **({"idle_seconds": idle} if idle else {}),
                 **({"serving_weights": "merged"} if aws and aws.session_defaults and count else {}),

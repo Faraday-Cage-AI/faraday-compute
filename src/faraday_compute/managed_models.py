@@ -56,7 +56,7 @@ class ManagedRunOptions(StrictModel):
     id: UUID = Field(default_factory=uuid4)
     name: Slug
     dataset: Digest
-    method: Literal["sft", "dpo", "reward", "grpo", "sft_env", "grpo_env"]
+    method: Literal["auto", "sft", "dpo", "reward", "grpo", "sft_env", "grpo_env"]
     reward_model: Name | None = None
     feedback_origin: Literal["human", "synthetic"] | None = None
     feedback_ref: str | None = Field(default=None, min_length=1, max_length=1000)
@@ -77,6 +77,10 @@ class ManagedRunOptions(StrictModel):
 
     @model_validator(mode="after")
     def provenance(self):
+        if self.method == "auto":
+            if self.reward_model or (self.feedback_origin is None) != (self.feedback_ref is None):
+                raise ValueError("Include feedback origin and review evidence together")
+            return self
         if self.short_answers and (self.method != "sft" or self.metric != "exact_match"):
             raise ValueError("Short answers require supervised training and exact match")
         check_feedback(self.method, self.reward_model, self.feedback_origin, self.feedback_ref)
