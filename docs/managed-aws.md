@@ -285,6 +285,12 @@ validated by `managed_sagemaker_models.SageMakerCompute`:
   built with batch support before enabling it in a new profile. Start with 4
   and compare scores, token totals, peak GPU memory and elapsed evaluation time
   against the same model and dataset at 1.
+  For text evaluations spanning several batches, the controller selects the
+  reviewed sample first. It groups inputs by UTF-8 byte length when this
+  reduces estimated padding and leaves room for the signed request envelope.
+  Expected answers never influence grouping. This can change the order of
+  dispatch. Tokenizers and shared prefixes differ, so compare measured elapsed
+  time and quality on the actual workload.
   The operator limits batches to 32 prompts and reduces the width until the
   padded input and output bounds fit 8,192 tokens, falling back to single
   requests for longer contexts. The worker counts each prompt against its

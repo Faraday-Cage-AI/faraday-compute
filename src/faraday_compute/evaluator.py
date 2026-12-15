@@ -93,6 +93,34 @@ def completed_answer(result: dict) -> str:
     return answer
 
 
+def _batch_order(cases: list[dict], width: int) -> list[dict]:
+    """Group similarly sized inputs within one already selected, independent evaluation."""
+    if width == 1 or len(cases) <= width:
+        return cases
+    # The controller has no tokenizer. UTF-8 lengths approximate prefill work.
+    # Keep the largest prompts in the last (potentially partial) batch.
+    lengths = [len(c["input"].encode("utf-8", "surrogatepass")) for c in cases]
+    order = sorted(range(len(cases)), key=lengths.__getitem__)
+
+    def padded(sizes):
+        total = 0
+        for offset in range(0, len(sizes), width):
+            group = sizes[offset : offset + width]
+            total += max(group) * len(group)
+        return total
+
+    if padded([lengths[i] for i in order]) >= padded(lengths):
+        return cases
+    # Clustering large or escape-heavy prompts must not turn legal requests
+    # into oversized ones. Leave room for the envelope under the 2 MiB limit.
+    ordered = [cases[i] for i in order]
+    for offset in range(0, len(ordered), width):
+        group = ordered[offset : offset + width]
+        if len(group) > 1 and sum(len(json.dumps(c["input"])) for c in group) > 2_000_000:
+            return cases
+    return ordered
+
+
 def evaluate(
     dataset: Path,
     dataset_sha256: str,
@@ -160,6 +188,7 @@ def evaluate(
     measurements = {}
     complete_usage = True
     evaluation_started = time.perf_counter()
+    cases = _batch_order(cases, batch_size)
     for offset in range(0, len(cases), batch_size):
         group = cases[offset : offset + batch_size]
         if before_request is not None:
