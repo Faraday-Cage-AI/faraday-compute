@@ -938,8 +938,9 @@ def test_direct_archive_rejects_missing_pins_and_truncation(aws_managed, monkeyp
         backend.storage.collect(run, job)
 
 
+@pytest.mark.parametrize("prefix_mode", [True, "aligned"])
 def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(
-    aws_managed, monkeypatch
+    aws_managed, monkeypatch, prefix_mode
 ):
     from faraday_compute.aws_inference import AwsCompleter
 
@@ -949,11 +950,19 @@ def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(
     assert "reuse_batch_prefix" not in runs.profile.model_dump(mode="json")["compute"]["aws"]
     assert "reuse_mixed_prefixes" not in runs.profile.model_dump(mode="json")["compute"]["aws"]
     with pytest.raises(ValueError, match="Mixed prefixes require"):
-        type(aws).model_validate({**aws.model_dump(), "reuse_mixed_prefixes": True})
+        type(aws).model_validate({**aws.model_dump(), "reuse_mixed_prefixes": prefix_mode})
+    for invalid in (1, "yes", "true", "all", None):
+        with pytest.raises(ValueError):
+            type(aws).model_validate(
+                {**aws.model_dump(), "reuse_batch_prefix": True, "reuse_mixed_prefixes": invalid}
+            )
     assert "serving_attention" not in runs.profile.model_dump(mode="json")["compute"]["aws"]
     aws.evaluation_batch_size = 32
     aws.reuse_batch_prefix = True
-    aws.reuse_mixed_prefixes = True
+    aws.reuse_mixed_prefixes = prefix_mode
+    assert runs.profile.model_dump(mode="json")["compute"]["aws"]["reuse_mixed_prefixes"] == (
+        prefix_mode
+    )
     aws.serving_attention = "sdpa"
     runs.rates = {
         "training": dict.fromkeys(aws.instance_types, "1.408"),
@@ -971,7 +980,7 @@ def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(
     env = contract["PrimaryContainer"]["Environment"]
     assert json.loads(env["FARADAY_SERVING_LIMITS"])["evaluation_batch_size"] == width
     assert json.loads(env["FARADAY_SERVING_LIMITS"])["reuse_batch_prefix"] is True
-    assert json.loads(env["FARADAY_SERVING_LIMITS"])["reuse_mixed_prefixes"] is True
+    assert json.loads(env["FARADAY_SERVING_LIMITS"])["reuse_mixed_prefixes"] == prefix_mode
     assert json.loads(env["FARADAY_SERVING_LIMITS"])["serving_attention"] == "sdpa"
     mock = backend.completion(active)
     monkeypatch.setattr(backend, "completion", original)

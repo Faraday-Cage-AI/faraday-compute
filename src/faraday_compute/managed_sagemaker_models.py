@@ -7,7 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field, model_serializer, model_validator
+from pydantic import Field, StrictBool, model_serializer, model_validator
 
 from .inference_capacity import MAX_BATCH_SIZE, batch_width
 from .models import Image, StrictModel
@@ -54,7 +54,7 @@ class SageMakerCompute(StrictModel):
     evaluation_batch_size: int = Field(default=1, ge=1, le=MAX_BATCH_SIZE, strict=True)
     inference_batch_size: int = Field(default=1, ge=1, le=MAX_BATCH_SIZE, strict=True)
     reuse_batch_prefix: bool = Field(default=False, strict=True)
-    reuse_mixed_prefixes: bool = Field(default=False, strict=True)
+    reuse_mixed_prefixes: StrictBool | Literal["aligned"] = False
     serving_attention: Literal["eager", "sdpa"] = "eager"
     max_artifact_bytes: int = Field(default=4 * 1024**3, strict=True, ge=1024, le=64 * 1024**3)
     use_training_archive: bool = Field(default=False, strict=True)
