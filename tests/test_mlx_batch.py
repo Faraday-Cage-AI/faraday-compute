@@ -280,3 +280,56 @@ def test_real_qwen3_cache_matches_independent_decoding():
                 assert actual.text in choices and actual.finish == "stop"
             else:
                 assert actual == individual[1]
+
+    for use_prefix in (True, False):
+        for constraints in (None, menus):
+            kwargs = dict(
+                reuse_prefix=use_prefix, prefill_order="remaining", allowed_answers=constraints
+            )
+            default = generate_local(model, tok, data, **kwargs, **opts)
+            sized = generate_local(model, tok, data, cache_step=32, **kwargs, **opts)
+            assert sized.rows == default.rows
+            assert sized.shared_groups == default.shared_groups
+            assert sized.prefill_tokens == default.prefill_tokens
+
+
+@pytest.mark.parametrize("step", [True, 0, 8, 16.0, -1, "32", 30, 512])
+def test_reject_cache_step(step):
+    with pytest.raises(ValueError, match="cache step"):
+        generate_local(None, None, [], max_tokens=1, cache_step=step)
+
+
+def test_cache_growth_is_local_to_both_single_and_batched_caches():
+    mx = pytest.importorskip("mlx.core")
+    cache = pytest.importorskip("mlx_lm.models.cache")
+    from faraday_compute.mlx_batch import _cache_factory
+
+    model = SimpleNamespace(layers=[None])
+    original = (cache.KVCache.step, cache.BatchKVCache.step)
+    for interval in (32, 64):
+        make = _cache_factory(model, interval)
+        left, right = make()[0], make()[0]
+        data = mx.ones((1, 1, 7, 4))
+        left.update_and_fetch(data, data)
+        assert left.keys.shape[2] == interval
+        assert right.empty()
+        pair = left.merge([left, right])
+        next_data = mx.ones((2, 1, 1, 4))
+        pair.update_and_fetch(next_data, next_data)
+        assert pair.keys.shape[2] == 7 + interval
+        assert pair.size() == 8
+        # Cross the growth boundary. Both the shared history and the
+        # suffix of the independent row must survive the allocation.
+        later = mx.full((2, 1, interval, 4), 2.0)
+        k, v = pair.update_and_fetch(later, later)
+        assert pair.size() == 8 + interval
+        for data in (k, v):
+            assert mx.all(data[0, :, :8] == 1).item()
+            assert mx.all(data[1, :, :7] == 0).item()
+            assert mx.all(data[1, :, 7] == 1).item()
+            assert mx.all(data[:, :, 8:] == 2).item()
+    assert (cache.KVCache.step, cache.BatchKVCache.step) == original
+    assert type(_cache_factory(model, None)()[0]) is cache.KVCache
+    model.make_cache = lambda: [cache.RotatingKVCache(max_size=64)]
+    with pytest.raises(ValueError, match="ordinary empty"):
+        _cache_factory(model, 32)

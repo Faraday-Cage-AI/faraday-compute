@@ -1207,3 +1207,24 @@ largest number of possible next tokens. A malformed or oversized set
 raises an error. Identical sets share read-only tables within the call.
 Requests have independent positions. The model, input tokens, and
 attention caches use the regular vocabulary. This is a local MLX option.
+
+### Limit unused attention cache space on Apple silicon
+
+For short answers, compare the engine default with a smaller allocation
+increment. MLX-LM 0.32.2 grows its standard key and value caches in
+increments of 256 tokens. Pass `cache_step=32` to `generate_local` to
+allocate space in smaller blocks. Valid increments are 16, 32, 64, 128
+and 256 tokens. Omitting this option uses the engine default.
+
+This option applies to individual prompts, shared prefixes and the
+merged batch. It keeps the full context and existing precision, and
+requires ordinary empty Qwen3 KV caches. The setting is scoped to one
+call. Smaller increments may increase copying for longer answers. They
+cannot remove padding needed to align histories of different lengths.
+
+On a dedicated worker, warm up first, then use `mx.synchronize()` and
+`mx.reset_peak_memory()` before each measured call. Read
+`mx.get_peak_memory()` immediately afterwards. Record the model, batch
+sizes and output limit. Alternate the order and compare the same inputs
+with both settings. Check peak memory, elapsed time and every output
+including its finish status. Report a saving only for the tested load.
