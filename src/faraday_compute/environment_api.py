@@ -9,6 +9,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .api_examples import ENVIRONMENT_EXAMPLES
 from .api_schema import json_request
+from .company_example import CompanyExample, company_example, preview
 from .connectors import strict_json
 from .dataset_environment import from_dataset
 from .environment_checks import ComparisonAdmission
@@ -116,6 +117,17 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
         return await run_in_threadpool(
             service.create, spec, body.content, body.trace_export_id, actor
         )
+
+    @router.get("/company-example")
+    def company_preview():
+        """Show a training example from two synthetic snapshots. Makes no model calls."""
+        return preview()
+
+    @router.post("/company-example", status_code=201)
+    def create_company_example(body: CompanyExample):
+        """Create dated retrieval tasks from generated records with local SQL references."""
+        spec, content = company_example(service.tenant, body.project)
+        return service.create(spec, content)
 
     @router.post("/example", status_code=201)
     def create_example():

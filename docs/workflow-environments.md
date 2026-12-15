@@ -6,6 +6,64 @@ FC-32 implements the first recorded-path workflow. Live traffic capture and live
 FC-34 adds native workflow SFT and rejects workflow RL runs with no reward contrast, following Datta's
 8 December request to verify that the post-training path actually works.
 
+## Test answers that change over time
+
+In Studio, open **Environments → Preview example → Create environment**.
+Open **Data, tools and training files → Check recorded paths** to verify
+all 192 cases. This creates no model requests. Use **Compare models** for
+a separate measured run with a reviewed budget and a tool protocol.
+
+The same example is available through the CLI and the authenticated API.
+
+```bash
+uv run faraday env company-example --project inventory
+
+curl -fsS -H "Authorization: Bearer $FARADAY_API_TOKEN" \
+  "$BASE_URL/v1/environments/company-example"
+curl -fsS -H "Authorization: Bearer $FARADAY_API_TOKEN" \
+  -H "Content-Type: application/json" -d '{"project":"inventory"}' \
+  "$BASE_URL/v1/environments/company-example"
+```
+
+The generator uses 24 fictional companies. It accepts only a project
+name. The four tasks count engineers, count employees, count open orders
+and sum units past their ship date. Fixed SQL queries run against dated
+in-memory records. For the example company one engineer leaves and four
+start on December 15. The November answer is 100 and the December answer
+is 103. Each question, recorded tool call, source digest and reference
+answer stays with its snapshot. The grader requires the requested date
+and metric, then the exact number. Reusing an earlier answer can fail
+even when the question is otherwise identical.
+
+All dates for a company stay together. The 128 training cases use 32
+question variants. Development has 24 cases and the test set has 40,
+with four distinct phrasings in each of those partitions. Repeated
+dates test changing facts. They do not provide independent evidence of
+language coverage. Only the training partition feeds the SFT and
+workflow RL files. No employee directory, real orders, customer question
+text or live database connection enters this generator.
+
+This example replays two frozen dates. To add another period, generate
+a new source version and preserve previous records and grades. A
+production connector needs permission to read an as-of snapshot and a
+reviewed definition for each measure. Do not reuse a company answer
+across versions, or let a model execute arbitrary SQL.
+
+### Run a small model locally
+
+With the training extra installed and a trusted local copy of a
+mean-pooling sentence encoder such as all-MiniLM-L6-v2, run
+`uv run --extra training faraday env company-eval /path/to/encoder`.
+The encoder must have safetensors weights and a compatible tokenizer.
+The command generates the synthetic dataset in memory. It uses the
+mean cosine similarity to the training phrasings to select one of
+four measures for each distinct question. It reads the result from
+the requested snapshot each time. Ties, wrong tools and incorrect
+answers count as misses. Model loading, selection and total run times
+are reported separately. The total for each split includes selection
+and replay. This tests a closed set of questions with explicit dates.
+It does not measure general SQL generation or update any weights.
+
 ## Start without cloud setup
 
 Open **Environments** in Studio and choose **Try an example**. It builds 60 synthetic ERP/code

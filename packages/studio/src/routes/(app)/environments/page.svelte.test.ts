@@ -68,6 +68,26 @@ function show({
         environmentWorker: worker,
     });
     h.route = async (url, options) => {
+        if (url === "/v1/environments/company-example") {
+            if (options.method === "POST") {
+                saved = environments([
+                    environment("dated004", "company-snapshots"),
+                ]);
+                return h.response(201, {
+                    id: "dated004",
+                    spec: { name: "company-snapshots" },
+                });
+            }
+            return h.response(200, {
+                question: "How many engineers work at our company?",
+                points: [
+                    { date: "2026-11-15", value: 100 },
+                    { date: "2026-12-15", value: 103 },
+                ],
+                companies: 24,
+                tasks: 192,
+            });
+        }
         if (url === "/v1/environments/example" && options.method === "POST") {
             saved = environments([environment("ex4mple0001", "sample-flow")]);
             return h.response(201, {
@@ -515,6 +535,31 @@ it("the CLI view lists the environment commands", async () => {
     await expect
         .element(page.getByText(/CLI benchmark --run is synchronous\./))
         .toBeVisible();
+});
+
+it("previews the two snapshots before creating dated tasks in the current project", async () => {
+    const h = show();
+    h.studio.managed.catalog = {
+        models: [],
+        available: true,
+        project: "inventory",
+    };
+    const panel = page.getByRole("region", { name: "Dated records" });
+    const path = "/v1/environments/company-example";
+    await panel.getByRole("button", { name: "Preview example" }).click();
+    await expect.element(panel.getByText("100", { exact: true })).toBeVisible();
+    await expect.element(panel.getByText("103", { exact: true })).toBeVisible();
+    expect(requested(h, path, "POST")).toBe(false);
+    await panel.getByRole("button", { name: "Hide example" }).click();
+    await panel.getByRole("button", { name: "Preview example" }).click();
+    await panel.getByRole("button", { name: "Create environment" }).click();
+    await expect.poll(() => h.studio.detail?.params?.id).toBe("dated004");
+    const requests = h.calls.filter((c) => c.path === path);
+    expect(requests).toHaveLength(2);
+    expect(JSON.parse(String(requests[1].options.body))).toEqual({
+        project: "inventory",
+    });
+    expect(requested(h, "/v1/managed-runs", "POST")).toBe(false);
 });
 
 it("builds the synthetic order fixture in the active project without requesting compute", async () => {

@@ -12,6 +12,13 @@ from .environment_runtime import ReplaySession, canonical
 from .source_data import SourceStore, encode, jsonl, normalize, sha
 
 
+def group_partition(spec: EnvironmentSpec, group: str) -> str:
+    bucket = int(sha(encode([spec.split_seed, group]))[:16], 16) / 16**16
+    if bucket < spec.train_fraction:
+        return "train"
+    return "dev" if bucket < spec.train_fraction + spec.dev_fraction else "test"
+
+
 def chat_task(row: dict) -> dict:
     required = {"id", "group", "messages", "tools", "review_ref", "approved"}
     if not required <= set(row) or set(row) - required - {"metric", "reviewed_answer"}:
@@ -176,14 +183,7 @@ class EnvironmentStore(SourceStore):
             prompts.add(normalize(task["input"]))
             original_id = task["id"]
             task["id"] = sha(encode(task))
-            bucket = int(sha(encode([spec.split_seed, task["group"]]))[:16], 16) / 16**16
-            split = (
-                "train"
-                if bucket < spec.train_fraction
-                else "dev"
-                if bucket < spec.train_fraction + spec.dev_fraction
-                else "test"
-            )
+            split = group_partition(spec, task["group"])
             if dataset_splits is not None:
                 # Loaded from the verified dataset's lineage, never a client-supplied split.
                 split = dataset_splits[task["group"]]
