@@ -1,7 +1,101 @@
 """Use explicit same-source reviews to prune impossible column assignments."""
 
+import re
+from dataclasses import dataclass
+
 from .quantity_consistency import _covers
 from .quantity_layouts import ReviewedLayout
+from .quantity_references import QuantityRow
+
+_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9.:_/-]{0,127}")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SourceFields:
+    """Exact header to field IDs from a trusted connector, scoped to one task."""
+
+    tenant: str
+    source: str
+    workflow: str
+    version: str
+    columns: tuple[tuple[str, str], ...]
+
+    def __post_init__(self):
+        if any(type(s) is not str or not _ID.fullmatch(s) for s in self._scope):
+            raise ValueError("Expected a tenant, source, workflow and schema version")
+        if type(self.columns) is not tuple or not 1 <= len(self.columns) <= 128:
+            raise ValueError("Expected IDs for 1 to 128 distinct source names")
+        seen = set()
+        for pair in self.columns:
+            if type(pair) is not tuple or len(pair) != 2:
+                raise ValueError("Expected header and field ID pairs")
+            name, identity = pair
+            QuantityRow(((name, 0),))
+            if type(identity) is not str or not _ID.fullmatch(identity) or name in seen:
+                raise ValueError("Each source name needs one valid field ID")
+            seen.add(name)
+
+    @property
+    def _scope(self):
+        return self.tenant, self.source, self.workflow, self.version
+
+    @property
+    def _file_scope(self):
+        return self.tenant, self.source, self.version
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReviewedFields:
+    """Carry reviewed choices across display name changes in a single schema.
+
+    Both catalogs must come from the authorized source. Names and field IDs
+    are matched exactly. No IDs or source metadata are sent to the model.
+    """
+
+    reviews: tuple[ReviewedLayout, ...]
+    original: SourceFields
+    incoming: SourceFields
+
+    def _roles(self, targets, layouts):
+        if type(self.original) is not SourceFields or type(self.incoming) is not SourceFields:
+            raise ValueError("Expected original and incoming source fields")
+        if self.original._scope != self.incoming._scope:
+            raise ValueError("Field IDs cannot cross tenant, source, workflow or version")
+        original = _reviewed_roles(self.reviews, targets)
+        before = _index(self.original, (r.headers for r in self.reviews))
+        after = _index(self.incoming, layouts)
+        by_id = {}
+        for name, role in original.items():
+            if by_id.setdefault(before[name], role) != role:
+                raise ValueError("Conflicting reviews of the same field ID")
+        roles = {}
+        unknown = set()
+        for name, identity in after.items():
+            if name in before and before[name] != identity:
+                raise ValueError("A reviewed source name changed field ID")
+            if identity in by_id:
+                roles[name] = by_id[identity]
+            elif identity in unknown:
+                # Independent names for the same unknown field could receive
+                # different roles in separate layouts. Require a review first.
+                raise ValueError("Review the aliases of an unknown field ID")
+            else:
+                unknown.add(identity)
+        return roles
+
+
+def _index(fields, layouts):
+    index = dict(fields.columns)
+    names = set()
+    for layout in layouts:
+        names.update(layout)
+        if any(h not in index for h in layout):
+            raise ValueError("Missing field ID for a source name")
+        if len({index[h] for h in layout}) != len(layout):
+            raise ValueError("Repeated field ID in one layout")
+    if names != index.keys():
+        raise ValueError("Unexpected field ID outside the supplied layouts")
+    return index
 
 
 def _reviewed_roles(reviews, targets):
