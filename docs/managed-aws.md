@@ -658,6 +658,24 @@ uv run examples/managed_lora.py benchmark "$TRAINING_RUN_ID" cases.jsonl \
   replies at either width. Token rates use reported counts only. The cost
   per million tokens combines input and output at this workload's actual mix.
 
+##### Compare the cost of passing an evaluation
+
+Studio shows the estimated cost per 1,000 passing cases under **Inference cost**.
+The managed run detail API returns the same figures under `inference_cost.graded`
+when it has a serving rate, elapsed time and consistent case counts.
+
+- `usd_per_1000_passed` divides the estimated GPU cost of the timed evaluation
+  by the number of cases that passed, then multiplies by 1,000. A workflow
+  with multiple tool calls counts once. Time spent on failures is included.
+- `usd_per_1000_passed_with_startup` allocates one recorded endpoint startup
+  to that evaluation. An unknown startup leaves this estimate empty.
+- Both rates are empty when no case passes. The estimated evaluation cost
+  remains visible even when the worker lacks token counts.
+
+These estimates exclude later requests, idle time outside the evaluation
+and training. Compare runs on the same cases and grading rules. Check the
+full session estimate separately to see the cost of keeping capacity idle.
+
 ##### Measure cost per correct lookup on a ready model
 
 Use the same synthetic questions across model sizes. Preview the workload offline

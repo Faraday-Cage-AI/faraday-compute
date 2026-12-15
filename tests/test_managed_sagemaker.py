@@ -1021,6 +1021,9 @@ def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(
     assert result["tokens"] == {"prompt": n * 10, "completion": n * 3}
     cost = runs.get(run["id"])["inference_cost"]
     assert cost["evaluation"]["prompt_tokens"] == n * 10
+    assert cost["graded"]["passed"] == result["passed"]
+    assert cost["graded"]["total"] == n
+    assert cost["graded"]["estimated_usd"] == cost["evaluation"]["estimated_usd"]
     assert "session" not in cost
     assert not runs.inference.requests()
 
