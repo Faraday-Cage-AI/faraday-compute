@@ -142,3 +142,91 @@ def test_limits_checked_before_dispatch(engine, opts):
     with pytest.raises(ValueError):
         generate_packed(engine, [chat("a")], context_limit=33, **opts)
     assert not engine.calls
+
+
+@pytest.fixture
+def loads(engine, monkeypatch):
+    options = []
+
+    def load(**kwargs):
+        options.append(kwargs)
+        return engine
+
+    monkeypatch.setattr(sys.modules["vllm"], "LLM", load, raising=False)
+    return options
+
+
+def test_worker_reuses_engine_without_reusing_file_salt(engine, loads, tmp_path):
+    from faraday_compute.short_file_worker import ShortFileWorker
+
+    worker = ShortFileWorker(tmp_path)
+    files = [worker.run([chat("one"), chat("two"), chat("four")]) for _ in range(2)]
+    assert worker.startup_seconds >= 0
+    assert len(loads) == 1
+    assert loads[0] == dict(
+        model=str(tmp_path.resolve()),
+        tensor_parallel_size=1,
+        trust_remote_code=False,
+        max_model_len=640,
+        max_num_seqs=96,
+        max_num_batched_tokens=8192,
+        enable_prefix_caching=True,
+        block_size=16,
+        language_model_only=True,
+        enforce_eager=True,
+        disable_log_stats=True,
+        gpu_memory_utilization=0.92,
+        seed=1729,
+    )
+    assert len(engine.calls) == 2
+    assert engine.calls[0][0]["cache_salt"] != engine.calls[1][0]["cache_salt"]
+    for run in files:
+        assert run.elapsed_seconds >= 0
+        assert [v.text for v in run.result.rows] == ["one", "two", "four"]
+        assert (run.input_tokens, run.output_tokens) == (10, 6)
+        assert (run.cached_tokens, run.uncached_tokens) == (7, 3)
+
+
+def test_worker_uses_runtime_default_and_preserves_missing_usage(engine, loads, tmp_path):
+    from faraday_compute.short_file_worker import ShortFileWorker
+
+    def missing(rows):
+        del rows[0].num_cached_tokens
+        rows[0].outputs[0].finish_reason = "length"
+        return rows
+
+    engine.mutate = missing
+    worker = ShortFileWorker(tmp_path, small_blocks=False)
+    assert "block_size" not in loads[0]
+    run = worker.run([chat("one"), chat("two")])
+    assert run.result.rows[0].finish == "length"
+    assert run.cached_tokens is None and run.uncached_tokens is None
+
+
+@pytest.mark.parametrize("value", [-1, 4, True, "3"])
+def test_worker_fails_on_impossible_cache_counts(engine, loads, tmp_path, value):
+    from faraday_compute.short_file_worker import ShortFileWorker
+
+    def corrupt(rows):
+        rows[0].num_cached_tokens = value
+        return rows
+
+    engine.mutate = corrupt
+    with pytest.raises(ValueError, match="cache"):
+        ShortFileWorker(tmp_path).run([chat("one")])
+    assert len(engine.calls) == 1
+
+
+def test_worker_only_accepts_local_snapshots(loads, tmp_path, engine):
+    from faraday_compute.short_file_worker import ShortFileWorker
+
+    with pytest.raises(ValueError):
+        ShortFileWorker(tmp_path / "missing")
+    with pytest.raises(ValueError):
+        ShortFileWorker("remote/model")
+    with pytest.raises(ValueError):
+        ShortFileWorker(tmp_path, small_blocks=1)
+    assert not loads
+    with pytest.raises(ValueError, match="context"):
+        ShortFileWorker(tmp_path).run([chat("x" * 609)])
+    assert not engine.calls
