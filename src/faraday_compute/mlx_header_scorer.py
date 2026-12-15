@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from .header_scorer import _HeaderScorer
+from .header_tree import _padded, _tree_batches
 
 
 class _Prefix:
@@ -51,6 +52,48 @@ def _letter_weights(mx, output, letters):
     return weights.astype(mx.float32)
 
 
+def _tree_attention(mx, attention, inputs, offsets, mask):
+    """Apply the Qwen3 projections with an independent rotary position for each token."""
+    batch, width, _ = inputs.shape
+
+    def rotate(states):
+        # MLX RoPE takes one offset per sequence. A length-one sequence per
+        # token lets each branch start where the shared instruction ended.
+        flat = states.reshape(batch * width, states.shape[2], 1, -1)
+        return attention.rope(flat, offset=offsets).reshape(states.shape).transpose(0, 2, 1, 3)
+
+    queries = attention.q_proj(inputs).reshape(batch, width, attention.n_heads, -1)
+    keys = attention.k_proj(inputs).reshape(batch, width, attention.n_kv_heads, -1)
+    values = attention.v_proj(inputs).reshape(batch, width, attention.n_kv_heads, -1)
+    attended = mx.fast.scaled_dot_product_attention(
+        rotate(attention.q_norm(queries)),
+        rotate(attention.k_norm(keys)),
+        values.transpose(0, 2, 1, 3),
+        scale=attention.scale,
+        mask=mask,
+    )
+    return attention.o_proj(attended.transpose(0, 2, 1, 3).reshape(batch, width, -1))
+
+
+def _tree_scores(mx, decoder, trees, head, pad, depth):
+    width = max(len(tree[0]) for tree in trees)
+    ids = mx.array(_padded(trees, width, 0, pad))
+    offsets = mx.array(_padded(trees, width, 1)).reshape(-1)
+    owners = mx.array(_padded(trees, width, 2, -1))
+    # Zero denotes this row's shared instruction. Causality also prevents
+    # real tokens from seeing any right padding.
+    same = owners[:, :, None] == owners[:, None, :]
+    mask = mx.tril(same | (owners[:, None, :] == 0))[:, None]
+    ends = mx.array([i * width + j for i, tree in enumerate(trees) for j in tree[3]])
+    hidden = decoder.embed_tokens(ids)
+    for block in decoder.layers[:depth]:
+        inputs = block.input_layernorm(hidden)
+        hidden = hidden + _tree_attention(mx, block.self_attn, inputs, offsets, mask)
+        hidden = hidden + block.mlp(block.post_attention_layernorm(hidden))
+    last = decoder.norm(hidden.reshape(len(trees) * width, -1)[ends])
+    return (last.astype(mx.float32) @ head.T).tolist()
+
+
 @dataclass(frozen=True, slots=True)
 class MLXHeaderScorer(_HeaderScorer):
     """Score letters with an already loaded, unsharded MLX-LM Qwen3 decoder.
@@ -59,8 +102,13 @@ class MLXHeaderScorer(_HeaderScorer):
     Supports floating point and affine 4-bit and 8-bit weight quantization.
     A fixed decoder_depth is opt-in. It changes predictions and keeps the
     full model resident. Validate on held-out layouts before using it.
+    With tree_attention, score a shared instruction and its isolated
+    continuations in one masked pass. Compare timing and decisions on
+    your device before enabling this in place of the prefix cache.
     Call serially. No model inputs, logits or cache survive in this scorer.
     """
+
+    tree_attention: bool = False
 
     def _compute(self, packs, letters, pad):
         import mlx.core as mx
@@ -73,6 +121,14 @@ class MLXHeaderScorer(_HeaderScorer):
             or getattr(model.args, "sliding_window", None)
         ):
             raise ValueError("Expected an MLX-LM Qwen3 in evaluation mode with full attention")
+        if type(self.tree_attention) is not bool:
+            raise ValueError("Use a boolean tree_attention setting")
+        if self.tree_attention:
+            if not self.reuse_prefix or self.bucket_by_length:
+                raise ValueError("Tree scoring needs prefix reuse and no suffix bucketing")
+            scaling = model.args.rope_scaling or {}
+            if scaling.get("rope_type", scaling.get("type", "default")) != "default":
+                raise ValueError("Tree scoring requires default Qwen3 rotary positions")
         depth = self._depth(model.model)
         output = model.model.embed_tokens if model.args.tie_word_embeddings else model.lm_head
         size = model.args.vocab_size
@@ -86,7 +142,11 @@ class MLXHeaderScorer(_HeaderScorer):
         head = _letter_weights(mx, output, mx.array(letters))
         scores = []
         for pack in packs:
-            scores.extend(self._score_pack(mx, pack, head, pad, depth))
+            if self.tree_attention:
+                for trees in _tree_batches(pack, self.max_batch_tokens):
+                    scores.extend(_tree_scores(mx, model.model, trees, head, pad, depth))
+            else:
+                scores.extend(self._score_pack(mx, pack, head, pad, depth))
         return scores
 
     def _decode(self, ids, cache, depth):

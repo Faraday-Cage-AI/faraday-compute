@@ -717,7 +717,7 @@ correct layouts and elapsed time. These remain suggestions for review.
 
 ### Score a shared instruction and independent columns in one pass
 
-The PyTorch scorer can place a shared prefix and several candidate endings
+The PyTorch and MLX scorers can place a shared prefix and several candidate endings
 in one sequence. A boolean attention mask lets each ending read only the
 prefix and its own tokens up to the current position. Each branch starts
 its position count at the end of the prefix. Different groups stay in
@@ -731,8 +731,12 @@ scorer = DecoderHeaderScorer(model, tokenizer, tree_attention=True)
 suggestions = suggest_column_groups(tasks, score_batch=scorer.score_many, brief=True)
 ```
 
-Use a supported, unquantized Qwen3 or Llama decoder with full SDPA
-attention, prefix reuse and no suffix bucketing. Long groups split at
+On PyTorch, use an unquantized Qwen3 or Llama decoder with full SDPA
+attention. On Apple silicon, use
+`MLXHeaderScorer(model, tokenizer, tree_attention=True)` with a local
+MLX-LM Qwen3 model and default rotary positions. This also works with
+affine 4-bit and 8-bit MLX weights. Leave prefix reuse enabled, suffix
+bucketing disabled and `extra_pass_tokens` unset. Long groups split at
 branch boundaries and repeat their common prefix. Each physical row fits
 within 640 tokens. The padded batch still respects `max_batch_tokens`.
 The dense mask takes space proportional to the square of the row width.

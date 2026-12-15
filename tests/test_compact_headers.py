@@ -132,8 +132,8 @@ def test_mlx_matches_full_vocabulary_with_and_without_prefix_sharing(bits, tied,
     model.eval()
     with pytest.raises(ValueError, match="exceeds"):
         replace(worker, max_batch_tokens=4).score_many(queries)
-    for share in (True, False):
-        scorer = replace(worker, reuse_prefix=share)
+    tree = replace(worker, tree_attention=True, bucket_by_length=False, extra_pass_tokens=None)
+    for scorer in (worker, replace(worker, reuse_prefix=False), tree):
         results = scorer.score_many(queries)
         for query, scores in zip(queries, results, strict=True):
             ids = mx.array([x[0] for x in tok(query.codes)["input_ids"]])
@@ -258,8 +258,9 @@ def test_mlx_depth_runs_only_the_requested_layers(tied):
     if not tied:
         small.lm_head = model.lm_head
     small.eval()
-    for reuse in (True, False):
-        worker = replace(full, decoder_depth=2, reuse_prefix=reuse)
+    partial = replace(full, decoder_depth=2)
+    tree = replace(partial, tree_attention=True, bucket_by_length=False, extra_pass_tokens=None)
+    for worker in (partial, replace(partial, reuse_prefix=False), tree):
         for q, scores in zip(queries, worker.score_many(queries), strict=True):
             ids = mx.array([x[0] for x in tok(q.codes)["input_ids"]])
             for name, row in zip(q.names, worker._encode(q), strict=True):
@@ -268,6 +269,53 @@ def test_mlx_depth_runs_only_the_requested_layers(tied):
     assert model.model.layers is layers and len(layers) == 3
     assert replace(full, decoder_depth=3).score_many(queries) == before
     assert full.score_many(queries) == before
+
+
+def test_mlx_tree_isolates_neighbors_and_resets_positions_after_splitting():
+    mx = pytest.importorskip("mlx.core")
+    pytest.importorskip("mlx_lm")
+    from mlx_lm.models.qwen3 import Model, ModelArgs
+
+    model = Model(
+        ModelArgs(
+            model_type="qwen3",
+            hidden_size=64,
+            num_hidden_layers=2,
+            intermediate_size=128,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            head_dim=16,
+            max_position_embeddings=1024,
+            vocab_size=128,
+            tie_word_embeddings=False,
+            rms_norm_eps=1e-6,
+            rope_theta=10000,
+        )
+    )
+    model.eval()
+    worker = MLXHeaderScorer(model, Tokenizer(), tree_attention=True)
+    labels = ("aa", "aab", *[c * 63 for c in "abcdefghijkl"], "z")
+    tasks = (HeaderQuery("first", labels, "ABC"), *queries)
+    baseline = worker.score_many(tasks)
+    split = replace(worker, max_batch_tokens=360).score_many(tasks)
+    changed = replace(tasks[0], names=("different", *labels[1:]))
+    perturbed = worker.score_many((changed, *tasks[1:]))
+    for i, task in enumerate(tasks):
+        assert list(baseline[i]) == list(split[i]) == list(task.names)
+        ids = mx.array([x[0] for x in worker.tokenizer(task.codes)["input_ids"]])
+        for name, row in zip(task.names, worker._encode(task), strict=True):
+            expected = model(mx.array([row]))[0, -1, ids].tolist()
+            assert baseline[i][name] == pytest.approx(expected, abs=1e-4)
+            assert split[i][name] == pytest.approx(expected, abs=1e-4)
+            if i or name != "aa":
+                assert perturbed[i][name] == pytest.approx(expected, abs=1e-4)
+
+    for options in ({"reuse_prefix": False}, {"bucket_by_length": True}, {"tree_attention": 1}):
+        with pytest.raises(ValueError, match="Tree scoring|tree_attention"):
+            replace(worker, **options).score_many(tasks)
+    model.args.rope_scaling = {"rope_type": "yarn"}
+    with pytest.raises(ValueError, match="rotary"):
+        worker.score_many(tasks)
 
 
 @pytest.mark.parametrize("cls", [DecoderHeaderScorer, MLXHeaderScorer])
