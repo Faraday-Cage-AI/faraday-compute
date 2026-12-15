@@ -7,6 +7,7 @@ covers exactly one customer's file and creates a fresh cache namespace.
 import secrets
 from dataclasses import dataclass
 from time import perf_counter
+from typing import Literal
 
 _MAX_MESSAGES = 20
 
@@ -64,10 +65,13 @@ def generate_packed(
     max_tokens: int = 32,
     context_limit: int,
     enable_thinking: bool = False,
+    batch_order: Literal["prefix", "length"] = "prefix",
 ) -> PackedResult:
-    """Group by the exact token prefix, reuse KV blocks and restore input order.
+    """Group by shared prefix or input token count and restore input order.
 
     Requires the synchronous vLLM LLM interface with cache salt support.
+    Try length ordering for mixed files with little prefix reuse. Measure
+    throughput and check outputs before changing the scheduling policy.
     Every input is evaluated, including duplicate prompts. No retries, tenant
     mixing, answer memoization, truncation, or model fallback. Caller must
     check finish status before using the predictions.
@@ -77,6 +81,8 @@ def generate_packed(
         raise ValueError("Supply 1 to 1024 conversations from one file")
     if type(width) is not int or not 1 <= width <= 512:
         raise ValueError("Invalid scheduling width")
+    if type(batch_order) is not str or batch_order not in ("prefix", "length"):
+        raise ValueError("Expected prefix or length batch order")
     if (
         type(max_tokens) is not int
         or type(context_limit) is not int
@@ -102,7 +108,10 @@ def generate_packed(
     from vllm import SamplingParams
 
     params = SamplingParams(temperature=0, max_tokens=max_tokens)
-    order = sorted(range(len(ids)), key=ids.__getitem__)
+    if batch_order == "length":
+        order = sorted(range(len(ids)), key=lambda i: len(ids[i]))
+    else:
+        order = sorted(range(len(ids)), key=ids.__getitem__)
     salt = secrets.token_hex(32)
     prepared = perf_counter() - started
     batches = []
