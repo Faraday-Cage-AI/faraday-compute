@@ -322,6 +322,39 @@ include processing time and all generated tokens in the cost. Track correct
 answers lost as well as gained. Keep whole-object and free-text grades on
 their original scoring rules.
 
+### Check a flat JSON reply
+
+Use `parse_record` for a caller-declared object. Declare fields before
+generation. Apply the same declaration to all models. The optional reader
+accepts a complete JSON object or a single final Markdown block with a JSON
+or empty language tag. A lead-in before the block can contain prose.
+
+```python
+from faraday_compute.record_completion import parse_record
+from faraday_compute.scalar_completion import ScalarFormat
+
+fields = {
+    "job": "text",
+    "parts": ScalarFormat("integer"),
+    "status": ScalarFormat("choice", ("ready", "pending")),
+    "due": ScalarFormat("date"),
+}
+reply = '{"job":"W-12","parts":"3","status":"Ready","due":"2028-03-06"}'
+result = parse_record(reply, finish="stop", fields=fields)
+assert result == {"job": "W-12", "parts": 3, "status": "ready", "due": "2028-03-06"}
+```
+
+Pass `row.text` and `finish=row.finish` for packed inference. The reader
+preserves nonblank text, checks ISO dates, returns the declared spelling
+for choices and accepts JSON integers or canonical decimal strings of up to
+18 digits. Each value must match in full. Invalid declarations raise
+`ValueError`. Truncated replies, extra or duplicate keys, nested objects,
+booleans, floating point numbers and unsupported values return `None`.
+
+The reader only checks structure. Treat every value as untrusted. Report
+the whole-reply score and the parsed score separately, using each original
+reply once. Count unreadable answers as errors. A change in parsed scores
+can result from formatting alone.
 
 ### Reuse the engine across short files
 
