@@ -1,0 +1,172 @@
+"""Suggest column names for review using one classification per distinct header."""
+
+import math
+from dataclasses import dataclass
+
+from .quantity_batch import ReviewedSelection
+from .quantity_consistency import _covers
+from .quantity_references import QuantityRow
+
+_MAX_OPTIONS = 1024
+_MAX_SEARCH = 100_000
+_TOLERANCE = 1e-6
+
+
+@dataclass(frozen=True, slots=True)
+class SuggestedLayout:
+    """An unapproved selection. Each layout uses a canonical, order-independent header set."""
+
+    headers: tuple[str, ...]
+    suggested: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class FileSuggestions:
+    """The gap is a difference of raw scores, not a calibrated probability."""
+
+    targets: tuple[str, ...]
+    layouts: tuple[SuggestedLayout, ...]
+    names_scored: int
+    score_gap: float | None
+
+
+def _components(layouts):
+    # Disconnected sets of headers have independent solutions. Enumerating their
+    # Cartesian product would exhaust the search budget on simple files.
+    pending = set(layouts)
+    while pending:
+        component = [min(pending)]
+        pending.remove(component[0])
+        for group in component:
+            linked = [x for x in pending if not set(group).isdisjoint(x)]
+            pending.difference_update(linked)
+            component.extend(linked)
+        yield sorted(component)
+
+
+def _best(covers, scores, count):
+    # Each name is counted once per file, including aliases used by many layouts.
+    # Subtracting the "none" logit gives the gain over leaving that name unused.
+    ranks = []
+    for role in range(count):
+        ranked = [
+            (math.fsum(scores[h][role] - scores[h][-1] for h in option), option)
+            for option in covers
+        ]
+        ranked.sort(key=lambda pair: pair[0], reverse=True)
+        ranks.append(ranked)
+    remaining = _MAX_SEARCH
+    best = second = -math.inf
+    answer = None
+
+    def search(chosen, used, total):
+        nonlocal remaining, best, second, answer
+        role = len(chosen)
+        if role == count:
+            if total > best:
+                second, best, answer = best, total, chosen
+            elif total > second:
+                second = total
+            return
+        # Even without conflicts the remaining roles cannot exceed this sum.
+        upper = math.fsum(r[0][0] for r in ranks[role + 1 :])
+        for gain, option in ranks[role]:
+            remaining -= 1
+            if remaining < 0:
+                raise ValueError("Column search limit reached")
+            if total + gain + upper < second - _TOLERANCE:
+                break
+            if not used.isdisjoint(option):
+                continue
+            search(chosen + (option,), used | option, total + gain)
+
+    search((), frozenset(), 0.0)
+    if answer is None:
+        raise ValueError("No consistent column assignment")
+    gap = best - second
+    if gap <= _TOLERANCE:
+        raise ValueError("Ambiguous column assignment")
+    return answer, gap
+
+
+def _plan(selection, rows):
+    if type(selection) is not ReviewedSelection or len(selection.targets) not in (2, 3):
+        raise ValueError("Supply two or three reviewed targets")
+    if type(rows) is not list or not 1 <= len(rows) <= 1024:
+        raise ValueError("Supply one file of 1 to 1024 rows")
+    layouts = {}
+    names = set()
+    for row in rows:
+        if type(row) is not QuantityRow or len(row.fields) < len(selection.targets):
+            raise ValueError("Missing source columns")
+        layout = tuple(sorted(h for h, _ in row.fields))
+        layouts[layout] = None
+        names.update(layout)
+        if len(layouts) > 64 or len(names) > 128:
+            raise ValueError("Limit one file to 64 layouts and 128 distinct headers")
+    plans = []
+    for component in _components(layouts):
+        covers = _covers(component, limit=_MAX_OPTIONS)
+        if covers is None:
+            raise ValueError("Too many candidate column sets")
+        if len(covers) < len(selection.targets):
+            raise ValueError("No consistent column assignment")
+        plans.append((component, covers))
+    return tuple(sorted(names)), tuple(layouts), plans
+
+
+def _prompt(selection):
+    columns = selection.example.fields
+    descriptions = [
+        f"{target} (example: {columns[pos - 1][0]})"
+        for target, pos in zip(selection.targets, selection.positions, strict=True)
+    ]
+    descriptions.append("None of these fields")
+    codes = "ABCD"[: len(descriptions)]
+    choices = "\n".join(f"{code}. {text}" for code, text in zip(codes, descriptions, strict=True))
+    return (
+        "Which field means the same thing as this column? Answer with the letter only.\n" + choices,
+        codes,
+    )
+
+
+def suggest_columns(
+    selection: ReviewedSelection,
+    rows: list[QuantityRow],
+    *,
+    score_headers,
+) -> FileSuggestions:
+    """Score one authorized, order-independent file with stable header meanings.
+
+    The scorer receives (instruction, ordered names, letter codes). It returns a dict
+    of name to next-token logits in code order, ending with "none". Amounts, example
+    amounts and row IDs stay local. Every target must occur exactly once per layout.
+    Ambiguous, infeasible and over-budget searches fail the whole file. The caller
+    reviews suggestions before constructing ReviewedLayout bindings.
+    """
+    names, layouts, plans = _plan(selection, rows)
+    prompt, codes = _prompt(selection)
+    scores = score_headers(prompt, names, codes)
+    if type(scores) is not dict or set(scores) != set(names):
+        raise ValueError("Need exactly one score vector per source name")
+    for vector in scores.values():
+        if (
+            type(vector) not in (list, tuple)
+            or len(vector) != len(codes)
+            or not all(type(x) in (int, float) and -1e6 <= x <= 1e6 for x in vector)
+        ):
+            raise ValueError("Invalid column scores")
+    gap = math.inf
+    by_layout = {}
+    for component, covers in plans:
+        chosen, distance = _best(covers, scores, len(selection.targets))
+        gap = min(gap, distance)
+        for layout in component:
+            selected = tuple(next(name for name in layout if name in group) for group in chosen)
+            by_layout[layout] = SuggestedLayout(layout, selected)
+    return FileSuggestions(
+        selection.targets,
+        tuple(by_layout[k] for k in layouts),
+        len(names),
+        gap if math.isfinite(gap) else None,
+    )
