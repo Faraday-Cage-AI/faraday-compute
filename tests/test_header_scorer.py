@@ -1,10 +1,11 @@
 """Batched scoring must preserve separate prompts, headers and decisions."""
 
 import string
+from random import Random
 
 import pytest
 
-from faraday_compute.header_scorer import DecoderHeaderScorer, _packs
+from faraday_compute.header_scorer import DecoderHeaderScorer, _packs, _suffix_batches
 from faraday_compute.quantity_batch import ReviewedSelection
 from faraday_compute.quantity_references import QuantityRow
 from faraday_compute.quantity_scoring import (
@@ -107,10 +108,44 @@ def test_packing_limits_and_row_order():
             assert all(bool(n) == bool(prefix) for n, _ in pack)
 
 
+def test_suffix_plan_charges_for_extra_forward_and_minimum_saving():
+    def plan(sizes, enabled=True):
+        groups = _suffix_batches([range(n) for n in sizes], enabled)
+        return [list(g) for g in groups]
+
+    assert plan([3, 5, 55]) == [[0, 1, 2]]  # 100 positions
+    assert plan([64] * 24 + [74]) == [list(range(25))]  # 240 positions but below 20%
+    assert plan([2, 50, 2, 2, 2]) == [[1], [0, 2, 3, 4]]  # exactly 192
+    assert plan([3] * 4 + [50]) == [list(range(5))]
+    assert plan([30] * 32) == [list(range(32))]
+    assert plan([1, 500], enabled=False) == [[0, 1]]
+
+
+def test_suffix_plan_minimizes_padding_across_all_possible_cuts():
+    rng = Random(782)
+    for _ in range(100):
+        sizes = [rng.randint(1, 80) for _ in range(rng.randint(1, 256))]
+        groups = _suffix_batches([range(n) for n in sizes], True)
+        assert sorted(i for group in groups for i in group) == list(range(len(sizes)))
+        assert 1 <= len(groups) <= 2 and len(groups[0]) <= len(groups[-1])
+        cost = sum(len(group) * max(sizes[i] for i in group) for group in groups)
+        original = len(sizes) * max(sizes)
+        ordered = sorted(sizes)
+        best = min(
+            i * ordered[i - 1] + (len(ordered) - i) * ordered[-1]
+            for i in range(1, len(ordered) + 1)
+        )
+        if original - best >= 192 and 5 * (original - best) >= original:
+            assert cost == best
+        else:
+            assert cost == original
+
+
+@pytest.mark.parametrize("bucket", [False, True])
 @pytest.mark.parametrize("family", ["qwen3", "llama"])
 @pytest.mark.parametrize("reuse", [False, True])
 def test_padded_batches_match_full_decoder_and_never_mix_tasks(
-    offline_model_kernels, family, reuse
+    offline_model_kernels, family, reuse, bucket
 ):
     import torch
     from transformers import LlamaConfig, LlamaForCausalLM, Qwen3Config, Qwen3ForCausalLM
@@ -152,7 +187,16 @@ def test_padded_batches_match_full_decoder_and_never_mix_tasks(
         HeaderQuery("red", ("one",), "ABCD"),
         HeaderQuery("other", tuple("a" * i + "b" for i in range(1, 34)), "ABC"),
     )
-    worker = DecoderHeaderScorer(model, tok, reuse)
+    # Two tasks share names but have different instructions and output codes.
+    # The long outliers are interleaved and belong to both cache owners.
+    if bucket:
+        headers = ("x", "y" * 60, "dd", "ddd", "w", "t")
+        tasks = (
+            HeaderQuery("one", headers, "ABC"),
+            HeaderQuery("a much longer instruction", tuple(reversed(headers)), "ABCD"),
+            *tasks,
+        )
+    worker = DecoderHeaderScorer(model, tok, reuse, bucket_by_length=bucket)
     calls = []
     handle = model.model.register_forward_pre_hook(
         lambda m, a, k: calls.append(tuple(k["input_ids"].shape)), with_kwargs=True
@@ -161,7 +205,12 @@ def test_padded_batches_match_full_decoder_and_never_mix_tasks(
         output = worker.score_many(tasks)
     finally:
         handle.remove()
-    if reuse:
+    if bucket:
+        if reuse:
+            assert calls[0][0] == 4 and calls[1][0] == 2 and calls[2][0] == 17
+        else:
+            assert len(calls) == 2
+    elif reuse:
         assert calls[0][0] == 2 and calls[1][0] == 7
     with torch.inference_mode():
         for query, result in zip(tasks, output, strict=True):
@@ -173,7 +222,10 @@ def test_padded_batches_match_full_decoder_and_never_mix_tasks(
                     0, -1, ids
                 ]
                 assert result[name] == pytest.approx(expected.tolist(), abs=1e-5)
-    assert output[0]["one"] != output[1]["one"][:3]
+    name = "x" if bucket else "one"
+    assert output[0][name] != output[1][name][:3]
+    with pytest.raises(ValueError, match="boolean"):
+        DecoderHeaderScorer(model, tok, bucket_by_length=1).score_many(tasks)
     if family == "llama":
         with pytest.raises(ValueError, match="evaluation"):
             QwenHeaderScorer(model, tok).score_many(tasks)
