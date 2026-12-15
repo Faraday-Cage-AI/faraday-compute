@@ -15,6 +15,8 @@ from .api_examples import SOURCE_EXAMPLES
 from .api_schema import json_request
 from .config import Settings
 from .connectors import strict_json
+from .dataset_checks import DatasetChecks
+from .environment_service import EnvironmentService
 from .learning_models import Actor, Contract, Name
 from .reviewed_uploads import MAX_UPLOAD, ReviewedUpload, save_reviewed
 from .source_data import SourceStore
@@ -46,12 +48,13 @@ class UploadSource(Contract):
         return value
 
 
-def data_router(settings: Settings) -> APIRouter:
+def data_router(settings: Settings, environments: EnvironmentService) -> APIRouter:
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", settings.tenant):
         raise ValueError("Use a valid tenant identifier")
     router = APIRouter(prefix="/v1/data", tags=["Company data"])
     store = SourceStore(settings.data_dir / settings.tenant / "sources")
     eligibility = SourceEligibility(settings)
+    checks = DatasetChecks(environments)
 
     def describe(manifest: dict) -> dict:
         source = manifest.get("source", {})
@@ -74,6 +77,19 @@ def data_router(settings: Settings) -> APIRouter:
             ),
         }
 
+    async def approved_rows(request: Request) -> ReviewedUpload:
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > MAX_UPLOAD:
+                raise HTTPException(
+                    413, "Use a smaller file. Reviewed payloads are limited to 2 MiB."
+                )
+            raw.extend(chunk)
+        try:
+            return ReviewedUpload.model_validate(strict_json(raw.decode()))
+        except (ValueError, TypeError, RecursionError):
+            raise HTTPException(422, "Check the approved fields, rows and group hashes") from None
+
     @router.post(
         "/reviewed-uploads",
         status_code=201,
@@ -87,21 +103,29 @@ def data_router(settings: Settings) -> APIRouter:
         ),
     )
     async def reviewed_upload(request: Request):
-        raw = bytearray()
-        async for chunk in request.stream():
-            if len(raw) + len(chunk) > MAX_UPLOAD:
-                raise HTTPException(
-                    413, "Use a smaller file. Reviewed payloads are limited to 2 MiB."
-                )
-            raw.extend(chunk)
-        try:
-            body = ReviewedUpload.model_validate(strict_json(raw.decode()))
-        except (ValueError, TypeError, RecursionError):
-            raise HTTPException(422, "Check the approved fields, rows and group hashes") from None
+        body = await approved_rows(request)
         snapshot, dataset = await run_in_threadpool(
             save_reviewed, body, settings, request.app.state.managed_runs.profile, store
         )
         return {"snapshot": describe(snapshot), "dataset": describe(dataset)}
+
+    @router.post(
+        "/reviewed-uploads/practice",
+        summary="Try an evaluation check on synthetic examples without saving a dataset",
+        openapi_extra=json_request(
+            ReviewedUpload,
+            examples={},
+            limit=MAX_UPLOAD,
+            description="Only synthetic examples in project practice. No model calls or GPU.",
+        ),
+    )
+    async def practice_check(request: Request):
+        return await run_in_threadpool(checks.run, await approved_rows(request))
+
+    @router.post("/datasets/{identifier}/eval-check")
+    def eval_check(identifier: str):
+        """Check dev graders without test scoring, model calls or a retained copy."""
+        return checks.run(identifier)
 
     @router.post(
         "/datasets/{identifier}/training-variants/preview",

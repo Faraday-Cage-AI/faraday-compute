@@ -7,7 +7,11 @@ from .source_models import DatasetSpec
 from .store import Conflict
 
 
-def from_dataset(service, identifier):
+def from_dataset(service, identifier, *, destination=None):
+    """Verify in the source workspace. Preflight can use a disposable destination."""
+    destination = destination or service
+    if destination.tenant != service.tenant:
+        raise Conflict("Keep dataset checks in the source workspace")
     store = service.artifacts
     dataset = store.load("datasets", identifier)
     service.eligibility.require(dataset)
@@ -94,4 +98,4 @@ def from_dataset(service, identifier):
                     raise Conflict("A generated task cannot be used for evaluation")
                 task.update(synthetic=True, parent_id=row["parent_id"], recipe=row["recipe"])
         files["lineage.jsonl"] = jsonl(task_lineage)
-    return service.summary(store._write("environments", metadata, files))
+    return destination.summary(destination.artifacts._write("environments", metadata, files))

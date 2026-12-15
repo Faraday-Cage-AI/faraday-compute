@@ -364,7 +364,25 @@ export function cleanUpload(
         }
     }
     skipped.sort((a, b) => a.row - b.row);
+    // Additional fields can leak a renamed copy of the answer into the model input.
+    // Compare the final, retained rows only. Never inspect an unselected column.
+    let copies: string[] = [];
+    if (
+        extras.length &&
+        rows.length >= 3 &&
+        new Set(rows.map((r) => key(r.answer))).size > 1
+    ) {
+        copies = [...extras];
+        for (const row of rows) {
+            const fields: Record<string, string> = JSON.parse(row.prompt);
+            copies = copies.filter(
+                (column) => key(fields[column]) === key(row.answer),
+            );
+            if (!copies.length) break;
+        }
+    }
     return {
+        copies,
         rows,
         skipped,
         contacts,

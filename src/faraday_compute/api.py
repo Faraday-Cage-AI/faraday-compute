@@ -316,7 +316,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     api.include_router(managed_router(managed))
     api.include_router(model_inventory_router(managed))
     api.include_router(training_input_router(service))
-    api.include_router(data_router(settings))
+    api.include_router(data_router(settings, environments))
     api.include_router(decision_router(DecisionService(settings)))
     setup = ClusterSetup(settings)
 

@@ -4,23 +4,63 @@
     import { Button } from "#lib/components/ui/button/index.js";
     import { compareEnvironment } from "../environments/comparisons/actions.ts";
     import { openEnvironment } from "../environments/open.ts";
+    import EvalSummary from "./eval-summary.svelte";
+    import { checkDataset, type EvalCheck } from "./eval-check.ts";
 
     let {
         dataset,
         model,
+        expectedDev,
+        showCheck = true,
         disabled = false,
-    }: { dataset: string; model?: string; disabled?: boolean } = $props();
+    }: {
+        dataset: string;
+        model?: string;
+        expectedDev?: string;
+        disabled?: boolean;
+        showCheck?: boolean;
+    } = $props();
     const studio = useStudio();
     let pending = $state(false);
+    let checking = $state(false);
+    let report = $state.raw<EvalCheck | null>(null);
     let problem = $state("");
     let alive = true;
     onDestroy(() => {
         alive = false;
     });
+    async function check() {
+        if (disabled || pending || checking || !studio.requireConnection())
+            return;
+        const epoch = studio.epoch;
+        const id = dataset;
+        const current = () =>
+            alive &&
+            studio.epoch === epoch &&
+            dataset === id &&
+            studio.connected;
+        report = null;
+        problem = "";
+        checking = true;
+        try {
+            const result = await checkDataset(studio, { dataset: { id } });
+            if (current()) report = result;
+        } catch (err) {
+            if (current())
+                problem =
+                    err instanceof Error ? err.message : "Retry this check.";
+        } finally {
+            checking = false;
+        }
+    }
     async function build(compare: boolean) {
-        if (disabled || pending || !studio.requireConnection()) return;
+        if (disabled || pending || checking || !studio.requireConnection())
+            return;
         const epoch = studio.epoch;
         const source = dataset;
+        const digest =
+            expectedDev ??
+            (report?.dataset_id === source ? report.dev_sha256 : undefined);
         const current = () =>
             alive &&
             epoch === studio.epoch &&
@@ -33,6 +73,7 @@
                 id: string;
                 name: string;
                 dataset_id: string;
+                files?: Record<string, string>;
             }>("/v1/environments/from-dataset", {
                 dataset: source,
                 approve_retained_copy: true,
@@ -40,6 +81,10 @@
             if (!current()) return;
             if (env.dataset_id !== source || !env.id)
                 throw new Error("Check the saved environment in Environments.");
+            if (digest && digest !== env.files?.["dev.tasks.jsonl"])
+                throw new Error(
+                    "The development examples changed. Check this dataset again before comparing models.",
+                );
             await studio.refresh();
             if (!current()) return;
             if (!compare) {
@@ -74,6 +119,22 @@
     class="mt-3 flex flex-col gap-2 border-t pt-3 text-sm"
     aria-label="Use the same examples"
 >
+    {#if showCheck}
+        <div class="flex items-center justify-between gap-2">
+            <span>Verify the grader without model calls.</span>
+            <Button
+                size="sm"
+                variant="outline"
+                disabled={disabled || pending || checking}
+                onclick={check}
+            >
+                {checking ? "Checking…" : "Check evals"}
+            </Button>
+        </div>
+        {#if report?.dataset_id === dataset && !disabled}
+            <EvalSummary {report} />
+        {/if}
+    {/if}
     <h3 class="font-medium">Benchmark on the same split</h3>
     <p class="text-muted-foreground">
         Both actions save a separate copy of the approved tasks. Model calls
@@ -83,7 +144,7 @@
         <Button
             size="sm"
             variant="outline"
-            disabled={disabled || pending}
+            disabled={disabled || pending || checking}
             onclick={() => build(true)}
         >
             {pending ? "Preparing…" : "Compare models"}
@@ -91,7 +152,7 @@
         <Button
             size="sm"
             variant="ghost"
-            disabled={disabled || pending}
+            disabled={disabled || pending || checking}
             onclick={() => build(false)}
         >
             Build environment

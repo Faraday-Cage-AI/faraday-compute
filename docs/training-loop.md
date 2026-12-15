@@ -2,8 +2,12 @@
 
 In **Studio → Training → Upload and train**, choose **Try feedback pairs** for
 60 synthetic support tickets. The example uses three teams and needs no company
-data. Review the rows, confirm the approval and select **Save dataset and review
-cost**. Stop here to explore the quote without starting a paid job.
+data. Review the rows, confirm the approval and select **Save and check evals**.
+Review the grader and the cost quote before starting a paid job.
+
+Without AWS, open **Evaluations → Upload and train → Try a messy sample**.
+Look at the exclusions, approve the synthetic rows and choose **Check sample evals**.
+The workspace removes the temporary files after the check.
 
 ## Use your own examples
 
@@ -34,6 +38,37 @@ rejected response for every row or omit that field throughout. Supply `name`,
 `approved_for_training_and_evaluation: true` and `rows`. See
 [company data](company-data.md) for approval boundaries.
 
+## Check the grader
+
+Studio checks the saved dataset automatically before quoting training, including
+after you approve training variants. Retry a failed check on the same dataset.
+For an existing dataset, open **Data → Datasets**, select it and click **Check evals**.
+
+Use the operator API to run the same check. Send an empty POST with your usual
+authorization header to `/v1/data/datasets/{dataset_id}/eval-check`.
+
+* The server verifies the saved files, permissions and original group assignments.
+  It accepts one independently approved source and up to 1,000 examples. Use the
+  trace workflow for linked inbox data.
+* On every development case the grader must accept the expected answer and
+  reject a different one. It uses a different training answer where possible.
+  The [Harbor worker](harbor.md) also replays up to three development reference
+  cases when enabled. If configured Harbor fails, the check fails.
+* `controls.constant_hits / controls.checked` is the score for always guessing
+  the most frequent training answer. Ties use lexical order. A high score can
+  indicate missing edge cases. This measures the difficulty of the split.
+  No model runs and the final test set stays unscored.
+* The result includes row and group counts, the metric, engine, control totals
+  and `dev_sha256`. Studio verifies that digest when creating a separate package
+  for a paid comparison. The check itself retains no extra package and places
+  no budget hold. The operator permits one check at a time and two requests
+  can wait for up to six seconds. Retry a busy response later.
+
+For temporary practice, send the reviewed projection to
+`POST /v1/data/reviewed-uploads/practice` with project `practice` and evidence
+kind `synthetic`. Its dataset ID is temporary and cannot be used to train.
+Use the normal reviewed upload endpoint for approved company data.
+
 ## Clean a spreadsheet and review synthetic examples
 
 Try **Data → Upload and train → Try stock decisions** in a configured Studio.
@@ -46,7 +81,10 @@ suggested change from *hold* to *ship* matches your policy.
 For your own export, select the primary input and use **Additional input
 fields** for the other columns the model can see at decision time. Exclude
 columns that reveal the outcome. The combined prompt is a JSON object of
-strings, including its column names. Use the same format at inference.
+strings, including its column names. Use the same format at inference. When
+an extra field duplicates every answer across multiple labels, select
+**Remove copied answers** and check the rows again. Review other columns
+for subtler ways the outcome could leak.
 
 - **Mask contact details** replaces common email addresses and supported
   phone numbers with a country prefix in inputs only. Check the results for
