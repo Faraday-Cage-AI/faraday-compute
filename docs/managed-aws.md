@@ -317,26 +317,37 @@ validated by `managed_sagemaker_models.SageMakerCompute`:
 
 ### Reducing repeated work on one model
 
-Two optional operator settings under `compute.aws` apply to new serving
-profiles. Pin a compatible worker image before changing either setting.
+These optional settings under `compute.aws` apply to new serving profiles.
+Pin a compatible worker image before changing them.
 
 - `serving_attention: sdpa` selects PyTorch scaled dot product attention at
   model load. The default is `eager`. Confirm model support before enabling it.
 - `reuse_batch_prefix: true` processes common instructions once per packed
   invocation on a full-attention Qwen3 model with standard rotary positions.
   Set both batch sizes above to 8 to allow eight prompts per inference batch.
-  The worker needs at least four rows, 64 identical starting tokens and 448
-  repeated token positions saved. Keep instructions first and put the variable
-  data last. Keep prompts concise. The worker leaves at least one token per row
-  to seed independent decoding. Short, unrelated or incompatible prompts
-  keep the ordinary generation path.
+- `reuse_mixed_prefixes: true` also allows multiple exact prefixes within
+  one explicit batch. This requires `reuse_batch_prefix: true` and extends
+  support to full-attention Llama models with default or Llama 3 rotary scaling.
+
+Both modes need at least four rows, 64 identical starting tokens and 448
+repeated token positions saved in total. Keep instructions first and put
+variable data last. In mixed mode, the worker selects one prefix length for
+the batch to maximize positions saved. Every row retains at least one
+uncached token. Short, unrelated or incompatible prompts use ordinary generation.
+
+For example, four distinct sets of instructions can each appear twice in an
+eight-row batch. If each pair shares 200 tokens, the worker can skip 800
+repeated positions. It computes the four prefixes together, restores the
+original row order and generates every answer separately in one batch.
+Token savings alone do not predict wall time or cost. The extra prefill
+and cache copy also take time.
 
 Only an explicit packed inference or evaluation batch can reuse a prefix.
 Independently queued chat calls never share this state. The worker discards it
 after generation. Each prompt retains its full token counts, request allowance,
-deadline and response. Neither option changes the serving model or lease.
+deadline and response. The serving model and lease stay the same.
 
-Qualify both settings on the target hardware with identical prompts and
+Qualify each setting on the target hardware with identical prompts and
 generation limits. Compare answers, stop reasons, token counts, peak memory
 and elapsed time per correct answer. Floating point differences can affect
 greedy decoding. Count startup and idle time separately when comparing bills.

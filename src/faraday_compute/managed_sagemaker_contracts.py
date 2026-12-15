@@ -153,6 +153,8 @@ def serving_contracts(backend, run, deadline):
         limits["evaluation_batch_size"] = width
         if aws.reuse_batch_prefix:
             limits["reuse_batch_prefix"] = True
+            if aws.reuse_mixed_prefixes:
+                limits["reuse_mixed_prefixes"] = True
     if (width := aws.inference_width(run)) > 1:
         limits["inference_batch_size"] = width
     # Freeze the operator selection at admission, including for a resumed run.

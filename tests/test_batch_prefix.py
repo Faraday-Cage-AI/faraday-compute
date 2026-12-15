@@ -1,4 +1,4 @@
-"""Exercise Qwen3 prefill and greedy decoding without downloading any weights."""
+"""Exercise mixed Qwen3 and Llama batches without downloading any weights."""
 
 import threading
 import time
@@ -98,9 +98,15 @@ def test_one_shared_prefill_keeps_each_suffix_answer_usage_and_order(
     hook.remove()
 
 
+def test_worker_requires_both_flags_for_mixed_batches():
+    with pytest.raises(ValueError, match="Mixed prefixes require"):
+        ServingLimits(model="pilot", expires_at=1, reuse_mixed_prefixes=True)
+
+
 def test_only_exact_eligible_token_prefixes_in_one_invocation(worker):
     def prefix(rows):
-        return worker._shared_prefix(rows, [r["input_ids"].shape[-1] for r in rows])
+        plan = worker._shared_prefix(rows, [r["input_ids"].shape[-1] for r in rows])
+        return plan.width if plan else 0
 
     rows = [worker._inputs(q) for q in group()]
     assert prefix(rows) == 160
@@ -128,6 +134,7 @@ def test_only_exact_eligible_token_prefixes_in_one_invocation(worker):
 
 def test_independently_queued_requests_do_not_share_a_prefix(worker, monkeypatch):
     worker.limits.reuse_batch_prefix = True
+    worker.limits.reuse_mixed_prefixes = True
     monkeypatch.setattr(worker, "_shared_prefix", lambda *_: pytest.fail("Shared between callers"))
     requests = group()
     rows = [worker._inputs(q) for q in requests]
@@ -169,6 +176,70 @@ def test_failure_during_prefill_consumes_allowance_without_replaying(worker, mon
         worker.evaluate_batch(group(), reuse_prefix=True)
     assert caught.value.status_code == 429 and worker.used == 4
     assert calls == [(1, 160)] and not worker.lock.locked()
+
+
+@pytest.mark.parametrize("variant", ["qwen3", "llama", "llama3"])
+def test_interleaved_prefixes_and_singletons_share_one_decode(worker, variant):
+    if variant != "qwen3":
+        from transformers import LlamaConfig, LlamaForCausalLM
+
+        rope = {"rope_type": "default"}
+        if variant == "llama3":
+            rope = {
+                "rope_type": "llama3",
+                "factor": 8.0,
+                "high_freq_factor": 4.0,
+                "low_freq_factor": 1.0,
+                "original_max_position_embeddings": 128,
+            }
+        config = LlamaConfig(
+            vocab_size=64,
+            hidden_size=32,
+            head_dim=8,
+            intermediate_size=64,
+            num_hidden_layers=2,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            max_position_embeddings=256,
+            pad_token_id=0,
+            eos_token_id=None,
+            attn_implementation=worker.limits.serving_attention,
+            rope_parameters=rope,
+            use_cache=True,
+        )
+        with worker.torch.random.fork_rng(devices=[]):
+            worker.torch.manual_seed(251)
+            worker.model = LlamaForCausalLM(config).eval()
+
+    # One unique row, two repeated groups. The first row's prefix must not
+    # leak into either of the other groups. The second pass changes all suffixes.
+    requests = []
+    for i, prefix in enumerate([7, 2, 7, 3, 2, 7, 2, 2]):
+        text = f"{prefix} " * 160 + f"{i + 11} " * (i + 1)
+        requests.append(ServingRequest(model="pilot", messages=[{"role": "user", "content": text}]))
+    worker.limits.reuse_batch_prefix = True
+    rows = [worker._inputs(q) for q in requests]
+    assert worker._shared_prefix(rows, [r["input_ids"].shape[-1] for r in rows]) is None
+    worker.limits.reuse_mixed_prefixes = True
+    shapes = []
+
+    def inspect_inputs(module, args, kwargs):
+        shapes.append(tuple(kwargs["input_ids"].shape))
+
+    worker.model.model.register_forward_pre_hook(inspect_inputs, with_kwargs=True)
+    for turn in range(2):
+        if turn:
+            for row in requests:
+                row.messages[0].content += "23"
+            requests.reverse()
+        expected = worker.evaluate_batch(requests)
+        shapes.clear()
+        actual = worker.evaluate_batch(requests, reuse_prefix=True)
+        assert shapes[:2] == [(3, 160), (8, 8 + turn)]
+        assert [r["choices"] for r in actual] == [r["choices"] for r in expected]
+        assert [r["usage"] for r in actual] == [r["usage"] for r in expected]
+        assert len({row["id"] for row in actual}) == len(actual)
+    assert worker.used == 32
 
 
 def test_expiry_during_prefill_charges_each_request_and_never_decodes(worker, monkeypatch):

@@ -53,6 +53,7 @@ class SageMakerCompute(StrictModel):
     evaluation_batch_size: int = Field(default=1, ge=1, le=32, strict=True)
     inference_batch_size: int = Field(default=1, ge=1, le=8, strict=True)
     reuse_batch_prefix: bool = Field(default=False, strict=True)
+    reuse_mixed_prefixes: bool = Field(default=False, strict=True)
     serving_attention: Literal["eager", "sdpa"] = "eager"
     max_artifact_bytes: int = Field(default=4 * 1024**3, strict=True, ge=1024, le=64 * 1024**3)
     use_training_archive: bool = Field(default=False, strict=True)
@@ -75,6 +76,8 @@ class SageMakerCompute(StrictModel):
             data.pop("inference_batch_size", None)
         if not self.reuse_batch_prefix:
             data.pop("reuse_batch_prefix", None)
+        if not self.reuse_mixed_prefixes:
+            data.pop("reuse_mixed_prefixes", None)
         if self.serving_attention == "eager":
             data.pop("serving_attention", None)
         if not self.use_training_archive:
@@ -107,6 +110,8 @@ class SageMakerCompute(StrictModel):
 
     @model_validator(mode="after")
     def scoped_roles(self):
+        if self.reuse_mixed_prefixes and not self.reuse_batch_prefix:
+            raise ValueError("Mixed prefixes require reuse_batch_prefix")
         if self.session_defaults and self.session_defaults.idle_seconds >= self.max_serving_seconds:
             raise ValueError("The default idle period must be shorter than the serving limit")
         if self.customer_sft_only and self.synthetic_only:
