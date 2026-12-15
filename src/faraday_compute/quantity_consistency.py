@@ -29,17 +29,17 @@ class ConsistencyCheck:
     changes: tuple[ColumnChange, ...] = ()
 
 
-def _covers(proposals: list[ColumnProposal]) -> list[frozenset[str]] | None:
+def _covers(layouts: list[tuple[str, ...]], *, limit: int) -> list[frozenset[str]] | None:
     """Find sets of aliases that occur exactly once in every layout, with bounded work."""
     # Bit i records that a name appears in layout i. A name must keep its meaning
     # across the whole file, including in layouts where the model omitted it.
     appearances: dict[str, int] = {}
-    for index, proposal in enumerate(proposals):
-        for name in proposal.headers:
+    for index, headers in enumerate(layouts):
+        for name in headers:
             appearances[name] = appearances.get(name, 0) | (1 << index)
 
     found: list[frozenset[str]] = []
-    stack: list[tuple[int, frozenset[str]]] = [((1 << len(proposals)) - 1, frozenset())]
+    stack: list[tuple[int, frozenset[str]]] = [((1 << len(layouts)) - 1, frozenset())]
     visited = 0
     while stack:
         visited += 1
@@ -48,12 +48,12 @@ def _covers(proposals: list[ColumnProposal]) -> list[frozenset[str]] | None:
         remaining, names = stack.pop()
         if not remaining:
             found.append(names)
-            if len(found) > _MAX_COVERS:
+            if len(found) > limit:
                 return None
             continue
         # Always choose the first uncovered layout to avoid counting permutations.
         index = (remaining & -remaining).bit_length() - 1
-        for name in proposals[index].headers:
+        for name in layouts[index]:
             mask = appearances[name]
             if mask & remaining == mask:
                 stack.append((remaining ^ mask, names | {name}))
@@ -103,7 +103,7 @@ def check_column_consistency(proposals: list[ColumnProposal]) -> ConsistencyChec
             roles.setdefault(name, set()).add(assignment.get(name))
     if all(len(possible) == 1 for possible in roles.values()):
         return ConsistencyCheck("consistent")
-    covers = _covers(proposals)
+    covers = _covers([p.headers for p in proposals], limit=_MAX_COVERS)
     if covers is None:
         return ConsistencyCheck("limit")
     votes = [Counter(p.suggested[i] for p in proposals) for i in range(len(targets))]

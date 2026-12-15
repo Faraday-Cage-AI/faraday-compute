@@ -434,3 +434,38 @@ those votes. It preserves the original suggestions and request IDs.
 
 Only an explicit review can establish a binding. Keep raw model accuracy
 separate from the accuracy of checked suggestions and approved results.
+
+### Score a file using a local Qwen3 model
+
+For a file with many repeated names, ask the model what each distinct
+header means once. Use this only when column order and values do not
+determine meaning, each header keeps its meaning, and every layout
+contains exactly one column for each target. Keep each tenant, source,
+schema version and reviewed task in a separate call.
+
+```python
+from faraday_compute.quantity_scoring import suggest_columns
+from faraday_compute.qwen_header_scorer import QwenHeaderScorer
+
+# Reuse the reviewed plan and QuantityRow list from above.
+# Supply a trusted, locally loaded Qwen3 causal LM and matching tokenizer.
+scorer = QwenHeaderScorer(model.eval(), tokenizer)
+result = suggest_columns(plan, rows, score_headers=scorer)
+for layout in result.layouts:
+    print(layout.headers, dict(zip(result.targets, layout.suggested, strict=True)))
+```
+
+The scorer takes headers, target names and the approved example's matching
+names. Amounts stay with the caller. It compares the next-token scores for
+each target and a “none” choice, sharing the prompt prefix within batches
+of up to 32 names. It uses a single device and an unquantized model with
+the Transformers 5.27.1 cache interface. Serialize access to the model.
+Set `reuse_prefix=False` to measure the same method without prefix reuse.
+
+The search chooses a consistent assignment across the file. Its score gap
+measures the difference between two assignments in raw model scores. It
+does not estimate accuracy. The cap is 1,024 rows, 64 layouts, 128 names
+and two or three targets per call. Ties, infeasible assignments and search
+limits raise `ValueError`. Keep the file in review if this happens.
+Verify every mapping against the source before creating a reviewed binding.
+This opt-in helper never changes the source or approves training data.
