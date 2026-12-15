@@ -10,11 +10,14 @@ _FENCE = chr(96) * 3
 
 def _payload(raw: str) -> str | None:
     raw = raw.replace("\r\n", "\n").strip()
-    if _FENCE not in raw:
+    if raw.startswith("{") or _FENCE not in raw:
         return raw
-    if raw.count(_FENCE) != 2 or not raw.endswith(_FENCE):
+    if not raw.endswith(_FENCE):
         return None
-    prefix, block, _ = raw.split(_FENCE)
+    prefix, _, block = raw.removesuffix(_FENCE).partition(_FENCE)
+    # Check wrappers only outside the JSON. Code and tags can be literal field text.
+    if "<think>" in prefix or "</think>" in prefix:
+        return None
     if "{" in prefix or "}" in prefix or prefix.rpartition("\n")[2].strip(" \t"):
         return None
     header, _, body = block.partition("\n")
@@ -54,8 +57,6 @@ def parse_record(
     ):
         raise ValueError("Declare 1 to 128 named text or scalar fields")
     if type(finish) is not str or finish != "stop" or type(text) is not str or len(text) > 16384:
-        return None
-    if "<think>" in text or "</think>" in text:
         return None
     raw = _payload(text)
     if not raw:

@@ -130,3 +130,13 @@ def test_preserve_string_and_normalize_integer_without_markdown_extraction():
     assert choice.match_literal("y") == "Y"
     assert choice.match_literal(True) is None
     assert choice.match_literal("Answer: Y") is None
+
+
+@pytest.mark.parametrize("fenced", [False, True])
+@pytest.mark.parametrize("note", ["Use " + FENCE + " here", "<think>", "</think>", "a { } b"])
+def test_keep_literal_markers_in_text_fields(note, fenced):
+    payload = {"note": note}
+    text = json.dumps(payload)
+    if fenced:
+        text = f"Answer\n{FENCE}json\n{text}\n{FENCE}"
+    assert parse_record(text, fields={"note": "text"}, finish="stop") == payload
