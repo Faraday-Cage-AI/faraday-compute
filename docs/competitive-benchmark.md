@@ -474,6 +474,15 @@ fewest changes to the proposal. When none fit or the closest choices tie,
 `check.suggestion` is `None`. Inspect `check.consistent` and `check.closest`
 to distinguish these cases.
 
+If a recorded decision may have been reversed, pass `guard_decisions=True`.
+For example, two possible limits could produce the same count but different
+inspection decisions. The check withholds a unique suggestion when changing
+one decision would allow an equally close or closer mapping that still
+reproduces every quantity. In that case `check.decision_sensitive` is
+`True`. Verify the source decision before reviewing the columns. Both
+counts still describe the original records. This optional check can
+withhold valid suggestions and cannot detect every recording error.
+
 Different fields can produce the same result. Review column meanings
 before using a mapping, especially when inputs are interchangeable in a
 formula. This check makes no model calls and never creates a

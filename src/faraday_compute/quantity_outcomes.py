@@ -33,6 +33,7 @@ class OutcomeCheck:
     consistent: int
     closest: int
     suggestion: SuggestedLayout | None
+    decision_sensitive: bool = False
 
 
 def check_outcomes(
@@ -40,15 +41,20 @@ def check_outcomes(
     history: list[RecordedOutcome],
     *,
     calculate: Callable[[tuple[int, ...]], tuple[int, bool]],
+    guard_decisions: bool = False,
 ) -> OutcomeCheck:
     """Replay one isolated layout from one authorized source and rule version.
 
     The caller supplies a trusted, pure local function of the ordered values.
     A mapping must reproduce both recorded outputs for every row. Rank those
     mappings by fewest changes to the model's proposal. Return no suggestion
-    on a tie or a contradiction. Never create a reviewed binding or score
-    another model. Keep the history separate from subsequent evaluation rows.
+    on a tie or a contradiction. With guard_decisions, also withhold a unique
+    winner if changing one decision would admit an equally close or closer
+    mapping with the same quantities. Never create a reviewed binding or
+    score another model. Keep history separate from evaluation rows.
     """
+    if type(guard_decisions) is not bool:
+        raise ValueError("guard_decisions must be a boolean")
     if (
         type(proposal) is not SuggestedLayout
         or type(proposal.headers) is not tuple
@@ -81,9 +87,10 @@ def check_outcomes(
         rows.append((values, (entry.quantity, entry.decision)))
 
     consistent = closest = 0
-    best = len(proposed) + 1
+    best = best_alternative = len(proposed) + 1
     suggestion = None
     for columns in permutations(headers, len(proposed)):
+        missed_decision = False
         for values, expected in rows:
             actual = calculate(tuple(values[name] for name in columns))
             if (
@@ -93,11 +100,19 @@ def check_outcomes(
                 or type(actual[1]) is not bool
             ):
                 raise ValueError("The local rule must return an integer and a boolean")
-            if actual != expected:
+            if actual[0] != expected[0]:
                 break
+            if actual[1] != expected[1]:
+                if not guard_decisions or missed_decision:
+                    break
+                missed_decision = True
         else:
-            consistent += 1
             changes = sum(a != b for a, b in zip(proposed, columns, strict=True))
+            # Track alternatives in the same pass, without relaxing the exact counts.
+            if missed_decision:
+                best_alternative = min(best_alternative, changes)
+                continue
+            consistent += 1
             if changes < best:
                 best = changes
                 closest = 1
@@ -105,4 +120,6 @@ def check_outcomes(
             elif changes == best:
                 closest += 1
                 suggestion = None
+    if suggestion is not None and best_alternative <= best:
+        return OutcomeCheck(consistent, closest, None, decision_sensitive=True)
     return OutcomeCheck(consistent, closest, suggestion)

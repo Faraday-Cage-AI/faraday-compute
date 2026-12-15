@@ -47,6 +47,49 @@ def test_three_targets_keep_order_even_when_arithmetic_is_symmetric():
     assert result == OutcomeCheck(2, 1, replace(proposal, suggested=("ordered", "cases", "size")))
 
 
+def threshold(values):
+    return values[0], values[0] > values[1]
+
+
+reading = SuggestedLayout(("received", "limit", "target"), ("received", "limit"))
+sample = RecordedOutcome(QuantityRow((("received", 6), ("limit", 5), ("target", 8))), 6, True)
+follow_up = RecordedOutcome(QuantityRow((("target", 8), ("limit", 5), ("received", 9))), 9, True)
+
+
+@pytest.mark.parametrize("proposed", [("received", "target"), ("limit", "received")])
+def test_one_reversed_decision_admits_a_closer_or_equally_close_alternative(proposed):
+    proposal = replace(reading, suggested=proposed)
+    for history in ([sample, follow_up], [follow_up, sample]):
+        assert check_outcomes(proposal, history, calculate=threshold) == OutcomeCheck(1, 1, reading)
+        result = check_outcomes(proposal, history, calculate=threshold, guard_decisions=True)
+        assert result == OutcomeCheck(1, 1, None, decision_sensitive=True)
+
+
+def test_guard_ignores_worse_alternatives_two_reversals_and_quantity_changes():
+    wrong = replace(reading, suggested=("received", "target"))
+    third = RecordedOutcome(QuantityRow((("received", 7), ("limit", 4), ("target", 9))), 7, True)
+    for proposal, history in (
+        (reading, [sample, follow_up]),
+        (wrong, [sample, third]),
+    ):
+        guarded = check_outcomes(proposal, history, calculate=threshold, guard_decisions=True)
+        assert guarded == OutcomeCheck(1, 1, reading)
+    assert check_outcomes(layout, [first, second], calculate=balance, guard_decisions=True) == (
+        check_outcomes(layout, [first, second], calculate=balance)
+    )
+
+
+def test_guard_preserves_ties_and_conflicts_and_checks_the_flag_before_replay():
+    tied = replace(reading, suggested=("limit", "received"))
+    result = check_outcomes(tied, [follow_up], calculate=threshold, guard_decisions=True)
+    assert result == OutcomeCheck(2, 2, None)
+    conflict = [sample, replace(sample, decision=False)]
+    result = check_outcomes(reading, conflict, calculate=threshold, guard_decisions=True)
+    assert result == OutcomeCheck(0, 0, None)
+    with pytest.raises(ValueError, match="guard_decisions"):
+        check_outcomes(reading, [sample], calculate=lambda _: pytest.fail(), guard_decisions=1)
+
+
 def test_reject_drift_before_running_the_rule_and_bound_work():
     def never(values):
         pytest.fail("The rule received data before validation finished")
