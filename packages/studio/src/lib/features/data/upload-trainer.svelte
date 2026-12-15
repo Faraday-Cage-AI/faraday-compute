@@ -9,6 +9,10 @@
     } from "#lib/features/training/managed.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
     import AfterEvaluation from "#lib/features/training/after-evaluation.svelte";
+    import RecordFields from "./record-fields.svelte";
+    import InputColumns from "./input-columns.svelte";
+    import RowRepair from "./row-repair.svelte";
+    import TrainingVariants from "./training-variants.svelte";
     import DatasetComparison from "./dataset-comparison.svelte";
     import type { ManagedSubmission } from "#lib/features/training/types.ts";
     import type { DataArtifact } from "./types.ts";
@@ -16,8 +20,12 @@
         independent,
         parseUpload,
         cleanUpload,
+        extraColumns,
+        privateHeader,
+        type InputRow,
         practiceOrders,
         practiceFeedback,
+        practiceStock,
         projectRows,
         roles,
         suggest,
@@ -53,13 +61,19 @@
         catalog?.training_options?.find((o) => o.method === method)?.models ??
         [];
     const labels = {
-        prompt: "Question",
+        prompt: "Primary input",
         answer: "Approved answer",
         group: "Group related rows by",
     };
     let parsed = $state.raw<ParsedUpload | null>(null);
     let mapping = $state<Mapping>({ prompt: "", answer: "", group: "" });
     let excluded = $state.raw<Set<number>>(new Set());
+    let extras = $state.raw<string[]>([]);
+    let mask = $state(false);
+    let showInput = $state(false);
+    let editing = $state.raw<InputRow | null>(null);
+    let skippedLimit = $state(8);
+    let reviewingVariants = $state(false);
     let fileName = $state("");
     let name = $state("");
     let origin = $state<"customer" | "synthetic">("customer");
@@ -108,7 +122,70 @@
                   models[0] ||
                   "",
     );
-    const review = $derived(parsed && cleanUpload(parsed, mapping, excluded));
+    const review = $derived(
+        parsed && cleanUpload(parsed, mapping, excluded, { extras, mask }),
+    );
+    const usedColumns = $derived([
+        mapping.prompt,
+        ...extras,
+        mapping.answer,
+        ...(mapping.rejected ? [mapping.rejected] : []),
+        ...(mapping.group === independent ? [] : [mapping.group]),
+    ]);
+    function resetFields() {
+        mask = false;
+        showInput = false;
+        editing = null;
+        extras = [];
+        excluded = new Set();
+        invalidate();
+    }
+    function editRow(n: number) {
+        if (!parsed || busy) return;
+        editing = parsed.inputs.find((r) => r.row === n) ?? null;
+        approved = false;
+    }
+    function applyEdit(patch: Record<string, string>) {
+        if (!parsed || !editing || busy) return;
+        const row = editing.row;
+        parsed = {
+            ...parsed,
+            inputs: parsed.inputs.map((r) =>
+                r.row === row ? { row, data: { ...r.data, ...patch } } : r,
+            ),
+        };
+        editing = null;
+        invalidate();
+        const issue = review?.skipped.find((r) => r.row === row);
+        if (issue)
+            problem =
+                "Row " + row + " is still excluded. " + issue.reason + ".";
+        else {
+            const idx = review?.rows.findIndex((r) => r.row === row) ?? 0;
+            offset = Math.floor(Math.max(0, idx) / pageSize) * pageSize;
+        }
+    }
+    async function useVariants(updated: DataArtifact) {
+        if (
+            studio.epoch !== epoch ||
+            blocked ||
+            permission ||
+            updated.project !== catalog?.project
+        )
+            return;
+        dataset = updated;
+        quote = null;
+        reviewingVariants = false;
+        busy = true;
+        try {
+            await studio.refresh();
+            if (studio.epoch === epoch) await prepare();
+        } catch (err) {
+            problem = message(err);
+        } finally {
+            busy = false;
+        }
+    }
     const permission = $derived(
         !!(parsed || dataset) &&
             origin === "customer" &&
@@ -129,6 +206,7 @@
     );
     const canSave = $derived(
         !!review &&
+            !editing &&
             review.groups >= 3 &&
             !!rights.trim() &&
             !!approver.trim() &&
@@ -142,17 +220,17 @@
         approved = false;
         problem = "";
         offset = 0;
+        skippedLimit = 8;
     }
     function load(content: string, file: string, practice = false) {
         parsed = null;
-        invalidate();
+        resetFields();
         sample = practice;
         humanReviewed = false;
         quick = practice && file === "orders.csv";
         requests = undefined;
         selected = "";
         choice = "";
-        excluded = new Set();
         name = practice
             ? quick
                 ? "order-review"
@@ -165,6 +243,11 @@
         try {
             const next = parseUpload(content, file);
             mapping = suggest(next.columns);
+            if (practice && file === "stock.csv") {
+                name = "stock-decisions";
+                mapping.prompt = "Item";
+                extras = ["Available", "Requested"];
+            }
             if (
                 !allowPairs ||
                 !(compatible("dpo").length || compatible("reward").length)
@@ -327,6 +410,8 @@
     async function start() {
         if (
             !quote ||
+            reviewingVariants ||
+            quote.request.source.id !== dataset?.id ||
             busy ||
             blocked ||
             permission ||
@@ -364,14 +449,18 @@
         <div>
             <p class="text-xs font-medium text-muted-foreground">
                 {dataset
-                    ? "3 of 3 · Review cost"
+                    ? reviewingVariants
+                        ? "3 of 3 · Training data"
+                        : "3 of 3 · Review cost"
                     : parsed
                       ? "2 of 3 · Check your examples"
                       : "1 of 3 · Choose a file"}
             </p>
             <h2 class="mt-1 text-lg font-semibold">
                 {dataset
-                    ? "Review training on AWS"
+                    ? reviewingVariants
+                        ? "Review synthetic examples"
+                        : "Review training on AWS"
                     : parsed
                       ? "Check your examples"
                       : "Train on your own examples"}
@@ -411,6 +500,13 @@
             >
                 Try a messy sample
             </Button>
+            <Button
+                variant="outline"
+                disabled={busy}
+                onclick={() => load(practiceStock(), "stock.csv", true)}
+            >
+                Try stock decisions
+            </Button>
             {#if compatible("dpo").length || compatible("reward").length}
                 <Button
                     variant="outline"
@@ -435,7 +531,7 @@
                 disabled={busy}
                 onclick={() => {
                     parsed = null;
-                    invalidate();
+                    resetFields();
                 }}
             >
                 Change file
@@ -453,8 +549,7 @@
                         value={mapping[role]}
                         onchange={(e) => {
                             mapping[role] = e.currentTarget.value;
-                            excluded = new Set();
-                            invalidate();
+                            resetFields();
                         }}
                     >
                         <option value="">Select column</option>
@@ -463,6 +558,7 @@
                             </option>{/if}
                         {#each parsed.columns as column (column)}<option
                                 value={column}
+                                disabled={privateHeader(column)}
                             >
                                 {column}
                             </option>{/each}
@@ -481,12 +577,14 @@
                         mapping.rejected = e.currentTarget.value;
                         selected = "";
                         choice = "";
-                        excluded = new Set();
-                        invalidate();
+                        resetFields();
                     }}
                 >
                     <option value="">Use approved answers only</option>
-                    {#each parsed.columns as col (col)}<option value={col}>
+                    {#each parsed.columns as col (col)}<option
+                            value={col}
+                            disabled={privateHeader(col)}
+                        >
                             {col}
                         </option>{/each}
                 </select>
@@ -497,6 +595,15 @@
                 data. Rejected answers stay local.
             </p>
         {/if}
+        <InputColumns
+            available={extraColumns(parsed, mapping)}
+            selected={extras}
+            disabled={busy || !!editing}
+            change={(values) => {
+                extras = values;
+                invalidate();
+            }}
+        />
         {#if !review}<p class="mt-3 text-sm">
                 Use one ID per order, ticket or case. If each question stands
                 alone, select “Each question is independent”.
@@ -505,40 +612,104 @@
             <div
                 class="mt-4 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm"
             >
+                {#if extras.length}
+                    <Button
+                        size="sm"
+                        variant="link"
+                        onclick={() => (showInput = !showInput)}
+                    >
+                        {showInput ? "Show fields" : "Show JSON"}
+                    </Button>
+                {/if}
                 <strong>{review.rows.length} ready</strong><span>
                     {review.groups} groups
                 </span><span>{review.skipped.length} excluded</span>
                 <span class="text-muted-foreground">
-                    {parsed.columns.length -
-                        (mapping.group === independent ? 2 : 3) -
-                        Number(paired)} unused columns stay local
+                    {parsed.columns.length - usedColumns.length} unused columns stay
+                    local
                 </span>
             </div>
             <p class="mt-1 text-xs text-muted-foreground">
-                We trim spaces, skip duplicates and set aside conflicts, missing
-                fields and likely secrets. Check for personal details we missed.
-                Group IDs are hashed before upload.
+                Group IDs are hashed. Check the preview for private details
+                before saving.
             </p>
+            {#if review.contacts}
+                <div class="mt-2 flex flex-wrap items-center gap-2 text-sm">
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        aria-pressed={mask}
+                        disabled={busy || !!editing}
+                        onclick={() => {
+                            mask = !mask;
+                            invalidate();
+                        }}
+                    >
+                        {mask ? "Undo contact masking" : "Mask contact details"}
+                    </Button>
+                    <span class="text-xs text-muted-foreground">
+                        {mask
+                            ? review.masked + " ready with masked inputs"
+                            : "Emails or phone numbers in " +
+                              review.contacts +
+                              " input rows"}. Answers stay unchanged.
+                    </span>
+                </div>
+            {/if}
             {#if review.skipped.length}
                 <details class="mt-2 text-sm">
                     <summary class="cursor-pointer font-medium">
                         Why rows were excluded
                     </summary>
-                    <ul class="mt-2 max-h-36 overflow-auto">
-                        {#each review.skipped as r (r.row)}<li>
-                                Row {r.row} · {r.reason}
-                            </li>{/each}
+                    <ul class="mt-2 max-h-60 divide-y overflow-auto">
+                        {#each review.skipped.slice(0, skippedLimit) as r (r.row)}
+                            <li
+                                class="flex min-h-9 items-center justify-between gap-2"
+                            >
+                                <span>Row {r.row} · {r.reason}</span>
+                                {#if !["Excluded by you", "Duplicate question", "Malformed record"].includes(r.reason)}
+                                    <Button
+                                        size="sm"
+                                        variant="link"
+                                        aria-label={"Fix row " + r.row}
+                                        disabled={busy || !!editing}
+                                        onclick={() => editRow(r.row)}
+                                    >
+                                        Fix
+                                    </Button>
+                                {/if}
+                            </li>
+                        {/each}
                     </ul>
+                    {#if skippedLimit < review.skipped.length}
+                        <Button
+                            size="sm"
+                            variant="link"
+                            onclick={() => (skippedLimit += 25)}
+                        >
+                            Show more excluded rows
+                        </Button>
+                    {/if}
                 </details>
+            {/if}
+            {#if editing}
+                <RowRepair
+                    row={editing}
+                    columns={usedColumns}
+                    apply={applyEdit}
+                    cancel={() => (editing = null)}
+                />
             {/if}
             {#if review.rows.length}
                 <div class="mt-3 overflow-auto rounded-lg border">
                     <table class="w-full text-left text-sm">
                         <thead class="bg-muted/60">
                             <tr>
-                                <th class="p-2">Row</th><th>Question</th><th>
-                                    Approved
-                                </th>{#if paired}<th>Rejected</th>{/if}<th>
+                                <th class="p-2">Row</th><th>
+                                    {extras.length ? "Model input" : "Question"}
+                                </th><th> Approved </th>{#if paired}<th>
+                                        Rejected
+                                    </th>{/if}<th>
                                     <span class="sr-only">Action</span>
                                 </th>
                             </tr>
@@ -551,7 +722,11 @@
                                     </td><td
                                         class="max-w-80 py-2 pr-3 wrap-anywhere whitespace-pre-wrap"
                                     >
-                                        {r.prompt}
+                                        {#if extras.length && !showInput}
+                                            <RecordFields input={r.prompt} />
+                                        {:else}
+                                            {r.prompt}
+                                        {/if}
                                     </td><td
                                         class="max-w-52 py-2 pr-3 wrap-anywhere whitespace-pre-wrap"
                                     >
@@ -564,8 +739,17 @@
                                         <Button
                                             variant="ghost"
                                             size="sm"
+                                            aria-label={"Edit row " + r.row}
+                                            disabled={busy || !!editing}
+                                            onclick={() => editRow(r.row)}
+                                        >
+                                            Edit
+                                        </Button>
+                                        <Button
+                                            variant="ghost"
+                                            size="sm"
                                             aria-label={"Exclude row " + r.row}
-                                            disabled={busy}
+                                            disabled={busy || !!editing}
                                             onclick={() => remove(r.row)}
                                         >
                                             Exclude
@@ -651,7 +835,7 @@
                     class="mt-1"
                     type="checkbox"
                     bind:checked={approved}
-                    disabled={busy || permission || blocked}
+                    disabled={busy || permission || blocked || !!editing}
                 />
                 I reviewed the retained rows and approve storage in this workspace,
                 training and evaluation in {catalog?.project ?? "this project"}.
@@ -673,177 +857,203 @@
             {dataset.name} · {dataset.counts?.train} training · {dataset.counts
                 ?.dev} development · {dataset.counts?.test} test
         </p>
-        {#if paired}
-            <label class="mt-4 block max-w-md text-sm">
-                Training method
-                <select
-                    class="mt-1 block h-9 w-full rounded-md border bg-background px-2"
-                    value={method}
-                    disabled={busy}
-                    onchange={(e) => {
-                        choice = e.currentTarget.value as
-                            "dpo" | "reward" | "sft";
-                        selected = "";
-                        quote = null;
-                        void prepare();
-                    }}
-                >
-                    {#if compatible("dpo").length}<option value="dpo">
-                            Learn from pairs · DPO
-                        </option>{/if}
-                    {#if compatible("reward").length}<option value="reward">
-                            Train a reward model · RLHF
-                        </option>{/if}
-                    {#if compatible("sft").length}<option value="sft">
-                            Use approved answers only · SFT
-                        </option>{/if}
-                </select>
-            </label>
-        {/if}
-        {#if method === "reward" && origin === "customer"}
-            <label class="mt-3 flex items-start gap-2 text-sm">
-                <input
-                    type="checkbox"
-                    class="mt-1"
-                    disabled={busy}
-                    checked={humanReviewed}
-                    onchange={(e) => {
-                        quote = null;
-                        humanReviewed = e.currentTarget.checked;
-                        if (humanReviewed) void prepare();
-                    }}
-                />
-                A human reviewed each preference under the recorded approval.
-            </label>
-        {/if}
-        {#if canUseQuick}
-            <label class="mt-4 flex items-start gap-2 text-sm">
-                <input
-                    type="checkbox"
-                    class="mt-1 accent-primary"
-                    aria-label="Short answers"
-                    checked={compact}
-                    disabled={busy}
-                    onchange={(event) => {
-                        quick = event.currentTarget.checked;
-                        quote = null;
-                        void prepare();
-                    }}
-                />
-                <span>
-                    <strong>Short answers · Qwen3 0.6B</strong>
-                    <span class="block text-muted-foreground">
-                        For labels and short replies. Up to 512 tokens per
-                        training example, 32 per reply. Every test must pass.
-                    </span>
-                </span>
-            </label>
-        {/if}
-        <label class="mt-4 block max-w-md text-sm">
-            Base model<select
-                class="mt-1 block h-9 w-full rounded-md border bg-background px-2"
-                value={model}
-                disabled={busy || compact}
-                onchange={(e) => {
-                    selected = e.currentTarget.value;
-                    quote = null;
-                    problem = "";
-                }}
-            >
-                {#each models as m (m)}<option value={m}>{m}</option>{/each}
-            </select>
-        </label>
-        {#if method !== "reward" && catalog?.save_after_evaluation}
-            <AfterEvaluation
-                {requests}
-                disabled={busy}
-                change={(n) => {
-                    requests = n;
-                    quote = null;
-                    void prepare();
-                }}
-            />
-        {/if}
-        {#if quote}
-            <div
-                class="mt-4 grid gap-3 rounded-lg border bg-muted/30 p-4 text-sm sm:grid-cols-2"
-            >
-                <div>
-                    <strong>
-                        {methodLabel[method]} · {quote.request.recipe.max_steps} steps
-                    </strong>
-                    {#if method === "reward"}
-                        <p>
-                            Scores answer pairs. Review the separate GRPO run
-                            after the reward model is ready.
-                        </p>
-                    {:else if quote.request.serving_requests === 0}
-                        <p>
-                            Run the held-out tests and shut down the GPU. Start
-                            inference later from Models if the model passes.
-                        </p>
-                    {:else}
-                        <p>
-                            {dataset.metric === "json_match"
-                                ? "JSON comparison"
-                                : "Exact answers"} on up to {Math.min(
-                                dataset.counts?.test ?? 0,
-                                quote.request.evaluation.max_samples,
-                            )} unseen examples. Inference starts only at {Math.round(
-                                quote.request.evaluation.min_score * 100,
-                            )}% or better.
-                        </p>
-                    {/if}
-                </div>
-                <div>
-                    <strong>Budget hold</strong>
-                    <p>
-                        {managedMoney(quote.compute_hold_usd)} compute{#if method !== "reward" && quote.request.serving_requests}
-                            + {managedMoney(quote.inference_hold_usd)} for {quote
-                                .request.serving_requests} requests.{/if}
-                    </p>
-                    {#if method !== "reward" && !quote.request.serving_requests}
-                        <p>
-                            No inference hold. Startup, evaluation and cleanup
-                            are included.
-                        </p>
-                    {:else if method !== "reward"}
-                        <p>
-                            Stops after {quote.request.serving_seconds / 60} minutes{quote.idle_seconds
-                                ? " or " +
-                                  quote.idle_seconds / 60 +
-                                  " minutes idle"
-                                : ""}.
-                        </p>
-                    {/if}
-                </div>
-            </div>
-            <Button
-                class="mt-4"
+        {#if dataset.training_variants}
+            <p class="mt-1 text-xs text-muted-foreground">
+                {dataset.training_variants.added} synthetic training examples added.
+                Development and test sets are unchanged.
+            </p>
+        {:else if !paired}
+            <TrainingVariants
+                source={dataset}
+                reviewer={approver.trim()}
+                initial={sample && fileName === "stock.csv"
+                    ? "boundary-v1"
+                    : "format-v1"}
                 disabled={blocked ||
                     busy ||
                     permission ||
                     !!studio.managed.pending}
-                onclick={start}
-            >
-                {busy ? "Submitting…" : "Start training on AWS"}
-            </Button>
-        {:else}
-            <Button
-                class="mt-3"
-                disabled={blocked ||
-                    busy ||
-                    (method === "reward" &&
-                        origin === "customer" &&
-                        !humanReviewed) ||
-                    !!studio.managed.pending ||
-                    permission}
-                onclick={prepare}
-            >
-                {busy ? "Checking budget…" : "Review run"}
-            </Button>
+                bind:reviewing={reviewingVariants}
+                useDataset={useVariants}
+            />
         {/if}
-        <DatasetComparison dataset={dataset.id} disabled={busy} />
+        {#if !reviewingVariants}
+            {#if paired}
+                <label class="mt-4 block max-w-md text-sm">
+                    Training method
+                    <select
+                        class="mt-1 block h-9 w-full rounded-md border bg-background px-2"
+                        value={method}
+                        disabled={busy}
+                        onchange={(e) => {
+                            choice = e.currentTarget.value as
+                                "dpo" | "reward" | "sft";
+                            selected = "";
+                            quote = null;
+                            void prepare();
+                        }}
+                    >
+                        {#if compatible("dpo").length}<option value="dpo">
+                                Learn from pairs · DPO
+                            </option>{/if}
+                        {#if compatible("reward").length}<option value="reward">
+                                Train a reward model · RLHF
+                            </option>{/if}
+                        {#if compatible("sft").length}<option value="sft">
+                                Use approved answers only · SFT
+                            </option>{/if}
+                    </select>
+                </label>
+            {/if}
+            {#if method === "reward" && origin === "customer"}
+                <label class="mt-3 flex items-start gap-2 text-sm">
+                    <input
+                        type="checkbox"
+                        class="mt-1"
+                        disabled={busy}
+                        checked={humanReviewed}
+                        onchange={(e) => {
+                            quote = null;
+                            humanReviewed = e.currentTarget.checked;
+                            if (humanReviewed) void prepare();
+                        }}
+                    />
+                    A human reviewed each preference under the recorded approval.
+                </label>
+            {/if}
+            {#if canUseQuick}
+                <label class="mt-4 flex items-start gap-2 text-sm">
+                    <input
+                        type="checkbox"
+                        class="mt-1 accent-primary"
+                        aria-label="Short answers"
+                        checked={compact}
+                        disabled={busy}
+                        onchange={(event) => {
+                            quick = event.currentTarget.checked;
+                            quote = null;
+                            void prepare();
+                        }}
+                    />
+                    <span>
+                        <strong>Short answers · Qwen3 0.6B</strong>
+                        <span class="block text-muted-foreground">
+                            For labels and short replies. Up to 512 tokens per
+                            training example, 32 per reply. Every test must
+                            pass.
+                        </span>
+                    </span>
+                </label>
+            {/if}
+            <label class="mt-4 block max-w-md text-sm">
+                Base model<select
+                    class="mt-1 block h-9 w-full rounded-md border bg-background px-2"
+                    value={model}
+                    disabled={busy || compact}
+                    onchange={(e) => {
+                        selected = e.currentTarget.value;
+                        quote = null;
+                        problem = "";
+                    }}
+                >
+                    {#each models as m (m)}<option value={m}>{m}</option>{/each}
+                </select>
+            </label>
+            {#if method !== "reward" && catalog?.save_after_evaluation}
+                <AfterEvaluation
+                    {requests}
+                    disabled={busy}
+                    change={(n) => {
+                        requests = n;
+                        quote = null;
+                        void prepare();
+                    }}
+                />
+            {/if}
+            {#if quote}
+                <div
+                    class="mt-4 grid gap-3 rounded-lg border bg-muted/30 p-4 text-sm sm:grid-cols-2"
+                >
+                    <div>
+                        <strong>
+                            {methodLabel[method]} · {quote.request.recipe
+                                .max_steps} steps
+                        </strong>
+                        {#if method === "reward"}
+                            <p>
+                                Scores answer pairs. Review the separate GRPO
+                                run after the reward model is ready.
+                            </p>
+                        {:else if quote.request.serving_requests === 0}
+                            <p>
+                                Run the held-out tests and shut down the GPU.
+                                Start inference later from Models if the model
+                                passes.
+                            </p>
+                        {:else}
+                            <p>
+                                {dataset.metric === "json_match"
+                                    ? "JSON comparison"
+                                    : "Exact answers"} on up to {Math.min(
+                                    dataset.counts?.test ?? 0,
+                                    quote.request.evaluation.max_samples,
+                                )} unseen examples. Inference starts only at {Math.round(
+                                    quote.request.evaluation.min_score * 100,
+                                )}% or better.
+                            </p>
+                        {/if}
+                    </div>
+                    <div>
+                        <strong>Budget hold</strong>
+                        <p>
+                            {managedMoney(quote.compute_hold_usd)} compute{#if method !== "reward" && quote.request.serving_requests}
+                                + {managedMoney(quote.inference_hold_usd)} for {quote
+                                    .request.serving_requests} requests.{/if}
+                        </p>
+                        {#if method !== "reward" && !quote.request.serving_requests}
+                            <p>
+                                No inference hold. Startup, evaluation and
+                                cleanup are included.
+                            </p>
+                        {:else if method !== "reward"}
+                            <p>
+                                Stops after {quote.request.serving_seconds / 60} minutes{quote.idle_seconds
+                                    ? " or " +
+                                      quote.idle_seconds / 60 +
+                                      " minutes idle"
+                                    : ""}.
+                            </p>
+                        {/if}
+                    </div>
+                </div>
+                <Button
+                    class="mt-4"
+                    disabled={blocked ||
+                        reviewingVariants ||
+                        busy ||
+                        permission ||
+                        !!studio.managed.pending}
+                    onclick={start}
+                >
+                    {busy ? "Submitting…" : "Start training on AWS"}
+                </Button>
+            {:else}
+                <Button
+                    class="mt-3"
+                    disabled={blocked ||
+                        busy ||
+                        (method === "reward" &&
+                            origin === "customer" &&
+                            !humanReviewed) ||
+                        !!studio.managed.pending ||
+                        permission}
+                    onclick={prepare}
+                >
+                    {busy ? "Checking budget…" : "Review run"}
+                </Button>
+            {/if}
+            <DatasetComparison dataset={dataset.id} disabled={busy} />
+        {/if}
         {#if studio.managed.pending}<p class="mt-2 text-sm">
                 Check your last submission in Training first.
             </p>{/if}

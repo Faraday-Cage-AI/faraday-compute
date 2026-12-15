@@ -13,7 +13,7 @@ export type Example = {
     rejected?: string;
     group: string;
 };
-type InputRow = { row: number; data: Record<string, unknown> | null };
+export type InputRow = { row: number; data: Record<string, unknown> | null };
 export interface ParsedUpload {
     columns: string[];
     inputs: InputRow[];
@@ -195,7 +195,7 @@ const control =
     /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u0085\u2028\u2029]/u;
 const sensitive =
     /(?:\[REDACTED\]|-----BEGIN [A-Z ]*PRIVATE KEY-----|Bearer\s+\S+|(?:password|passwd|api[_-]?key|secret|access[_-]?token)["']?\s*[=:]\s*\S+|\b(?:sk-|gh[pousr]_|AKIA|fc[ti]_|eyJ)[\w.-]{10,})/i;
-const field = (v: unknown) =>
+export const field = (v: unknown) =>
     typeof v === "string"
         ? v.replace(/\r\n?/g, "\n").trim()
         : typeof v === "boolean" ||
@@ -205,11 +205,62 @@ const field = (v: unknown) =>
 const missing = (s: string) => /^(?:null|n\/a|undefined|nan)?$/i.test(s);
 const key = (s: string) => caseFold(s.trim().replace(/\s+/g, " "));
 
+// Bound the local part so a long damaged field can't trigger quadratic scanning.
+// Fail closed if an address isn't one we can fully replace.
+const email =
+    /(?<![^\s<>()[\],;"@:=])[^\s<>()[\],;"@:=]{1,128}@[^\s<>()[\],;"@]{1,128}\.[a-z]{2,}\b/gi;
+// Only replace complete numbers with a known end. A free-form sequence of
+// spaces and digits can swallow the next quantity or the start of a date.
+const phone =
+    /\+(?:1[ .-]?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}|[1-9]\d{9,14})\b(?![.-]\d)/g;
+
+export function maskContact(text: string) {
+    // Never turn a detected credential into a value that can pass the check.
+    if (
+        text.length > 4000 ||
+        (!text.includes("@") && !text.includes("+")) ||
+        sensitive.test(text)
+    )
+        return text;
+    return text.replace(email, "[email]").replace(phone, "[phone]");
+}
+
+export function editableCell(row: InputRow, column: string) {
+    const value =
+        row.data && Object.hasOwn(row.data, column)
+            ? field(row.data[column])
+            : "";
+    return sensitive.test(value) || contact.test(value) || control.test(value)
+        ? ""
+        : value;
+}
+
+export const privateHeader = (name: string) =>
+    /(?:password|passwd|secret|token|authorization|cookie|credential|api.?key)/i.test(
+        name,
+    );
+
+export function extraColumns(parsed: ParsedUpload, mapping: Mapping) {
+    const occupied = new Set(Object.values(mapping));
+    return parsed.columns.filter((c) => !occupied.has(c) && !privateHeader(c));
+}
+
 export function cleanUpload(
     parsed: ParsedUpload,
     mapping: Mapping,
     excluded: ReadonlySet<number>,
+    { extras = [], mask = false }: { extras?: string[]; mask?: boolean } = {},
 ) {
+    const allowed = new Set(extraColumns(parsed, mapping));
+    if (
+        Object.values(mapping).some((c) => c && privateHeader(c)) ||
+        extras.some((c) => !allowed.has(c)) ||
+        extras.length !== new Set(extras).size
+    )
+        return null;
+    const inputCols = [mapping.prompt, ...extras];
+    let contacts = 0;
+    const changed = new Set<number>();
     if (
         !roles.every(
             (role) =>
@@ -231,8 +282,19 @@ export function cleanUpload(
         }
         const read = (name: string) =>
             Object.hasOwn(data, name) ? field(data[name]) : "";
-        const prompt = read(mapping.prompt),
-            answer = read(mapping.answer),
+        const originals = inputCols.map(read);
+        const values = originals.map(maskContact);
+        if (values.some((v, i) => v !== originals[i])) {
+            contacts++;
+            if (mask) changed.add(row);
+        }
+        const inputs = mask ? values : originals;
+        const prompt = extras.length
+            ? JSON.stringify(
+                  Object.fromEntries(inputCols.map((k, i) => [k, inputs[i]])),
+              )
+            : inputs[0];
+        const answer = read(mapping.answer),
             rejected = mapping.rejected ? read(mapping.rejected) : undefined,
             group =
                 mapping.group === independent
@@ -242,7 +304,7 @@ export function cleanUpload(
             rejected === undefined
                 ? [prompt, answer]
                 : [prompt, answer, rejected];
-        if ([...fields, group].some(missing)) {
+        if ([...fields, ...inputs, group].some(missing)) {
             skip(row, "Missing value");
             continue;
         }
@@ -255,11 +317,15 @@ export function cleanUpload(
             skip(row, "Field too long");
             continue;
         }
-        if (fields.some((v) => contact.test(v) || sensitive.test(v))) {
+        if (
+            [...fields, ...inputs].some(
+                (v) => contact.test(v) || sensitive.test(v),
+            )
+        ) {
             skip(row, "Possible contact or secret");
             continue;
         }
-        if (fields.some((v) => control.test(v))) {
+        if ([...fields, ...inputs].some((v) => control.test(v))) {
             skip(row, "Unsupported character");
             continue;
         }
@@ -298,7 +364,13 @@ export function cleanUpload(
         }
     }
     skipped.sort((a, b) => a.row - b.row);
-    return { rows, skipped, groups: new Set(rows.map((r) => r.group)).size };
+    return {
+        rows,
+        skipped,
+        contacts,
+        masked: rows.filter((r) => changed.has(r.row)).length,
+        groups: new Set(rows.map((r) => r.group)).size,
+    };
 }
 
 // Only send grouped aliases and reviewed fields. The raw file stays in this tab.
@@ -431,4 +503,23 @@ export function practiceFeedback() {
             })),
         ),
     );
+}
+
+// A flat file, with no hand-written question or synthetic answer at import time.
+export function practiceStock() {
+    const rows = ["Case ID,Item,Available,Requested,Decision"];
+    for (let n = 1; n <= 60; n++) {
+        const requested = 12 + n * 2;
+        const available = requested + [-4, 0, 5][n % 3];
+        rows.push(
+            [
+                n,
+                "Part " + n,
+                available,
+                requested,
+                available >= requested ? "ship" : "hold",
+            ].join(","),
+        );
+    }
+    return rows.join("\n");
 }

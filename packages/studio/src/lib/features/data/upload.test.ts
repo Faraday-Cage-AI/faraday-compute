@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
     independent,
+    maskContact,
     cleanUpload,
     parseUpload,
     practiceOrders,
@@ -145,5 +146,100 @@ describe("reviewed imports", () => {
             "\uFFFD",
         ])
             expect(() => parseUpload(bad, "data.csv")).toThrow();
+    });
+});
+
+describe("structured and repaired inputs", () => {
+    it("includes only selected fields and screens values before JSON escaping", async () => {
+        const parsed = parseUpload(
+            [
+                "id,question,sku,approved answer,notes,api_key",
+                "1,Confirm,001,yes,private,shh",
+                "2,Confirm,002,no,private,shh",
+                "3,Confirm,,yes,private,shh",
+                "4,Check,password=dummy,yes,private,shh",
+                "5,Review,\u000bA\u0000B,yes,private,shh",
+            ].join("\n"),
+            "parts.csv",
+        );
+        const mapping = suggest(parsed.columns);
+        for (const bad of [
+            "id",
+            "question",
+            "approved answer",
+            "api_key",
+            "not a column",
+        ])
+            expect(
+                cleanUpload(parsed, mapping, new Set(), { extras: [bad] }),
+            ).toBeNull();
+        const review = cleanUpload(parsed, mapping, new Set(), {
+            extras: ["sku"],
+        })!;
+        const safe = await projectRows(review.rows);
+        expect(safe.map((v) => JSON.parse(v.prompt))).toEqual([
+            { question: "Confirm", sku: "001" },
+            { question: "Confirm", sku: "002" },
+        ]);
+        expect(review.skipped.map((r) => r.reason)).toEqual([
+            "Missing value",
+            "Possible contact or secret",
+            "Unsupported character",
+        ]);
+        expect(JSON.stringify(safe)).not.toMatch(
+            /private|shh|notes|password|api_key/,
+        );
+    });
+    it("preserves nearby quantities and refuses credential columns for any role", () => {
+        expect(maskContact("Call +1 (555) 555-1234 8 units")).toBe(
+            "Call [phone] 8 units",
+        );
+        expect(maskContact("Call +442079460000 20.50")).toBe(
+            "Call [phone] 20.50",
+        );
+        const parsed = parseUpload(
+            "id,prompt,answer,api_key\n1,x,y,opaque",
+            "data.csv",
+        );
+        for (const role of ["prompt", "answer", "group", "rejected"]) {
+            expect(
+                cleanUpload(
+                    parsed,
+                    { ...suggest(parsed.columns), [role]: "api_key" },
+                    new Set(),
+                ),
+            ).toBeNull();
+        }
+    });
+    it("only masks input contacts, rechecks collisions and keeps credentials out", () => {
+        const parsed = parseUpload(
+            [
+                "id,question,answer",
+                "1,Ask one@example.invalid about shipping,yes",
+                "2,Ask two@example.invalid about shipping,no",
+                "3,Notify <abc@example.invalid>,wait",
+                "4,Phone +1 (555) 555-1234 for pickup,go",
+                "5,Call back,reply@example.invalid",
+                "6,password=someone@example.invalid,unsafe",
+                "7,Other prompt,wait",
+            ].join("\n"),
+            "data.csv",
+        );
+        const mapping = suggest(parsed.columns);
+        expect(cleanUpload(parsed, mapping, new Set())?.rows).toHaveLength(1);
+        const result = cleanUpload(parsed, mapping, new Set(), { mask: true })!;
+        expect(result.rows.map((r) => r.prompt)).toEqual([
+            "Notify <[email]>",
+            "Phone [phone] for pickup",
+            "Other prompt",
+        ]);
+        expect(result.masked).toBe(2);
+        expect(result.skipped.map((r) => r.reason)).toEqual([
+            "Conflicting answer or group",
+            "Conflicting answer or group",
+            "Possible contact or secret",
+            "Possible contact or secret",
+        ]);
+        expect(JSON.stringify(result)).not.toMatch(/@|555|password/);
     });
 });

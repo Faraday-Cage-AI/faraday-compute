@@ -1,0 +1,398 @@
+<script lang="ts">
+    import { SvelteSet } from "svelte/reactivity";
+    import { onDestroy } from "svelte";
+    import { Button } from "#lib/components/ui/button/index.js";
+    import { useStudio } from "#lib/state/context.ts";
+    import RecordFields from "./record-fields.svelte";
+    import type { DataArtifact } from "./types.ts";
+
+    type Recipe = "format-v1" | "reference-v1" | "boundary-v1";
+    type Preview = {
+        dataset: string;
+        recipe: Recipe;
+        max_additions: number;
+        training_rows: number;
+        rule?: {
+            left: string;
+            right: string;
+            inclusive: boolean;
+            below: string;
+            above: string;
+        };
+        variants: {
+            id: string;
+            source_row: number;
+            original: string;
+            original_answer: string;
+            prompt: string;
+            answer: string;
+        }[];
+    };
+    let {
+        source,
+        initial,
+        reviewer,
+        disabled,
+        reviewing = $bindable(),
+        useDataset,
+    }: {
+        source: DataArtifact;
+        initial: Recipe;
+        reviewer: string;
+        disabled: boolean;
+        reviewing: boolean;
+        useDataset: (dataset: DataArtifact) => Promise<void>;
+    } = $props();
+    const studio = useStudio();
+    const pageSize = 4;
+    let pending = $state(false);
+    let showInput = $state(false);
+    let error = $state("");
+    let recipe = $state<Recipe>("format-v1");
+    let preview = $state.raw<Preview | null>(null);
+    const selected = new SvelteSet<string>();
+    let offset = $state(0);
+    const page = $derived(
+        preview?.variants.slice(offset, offset + pageSize) ?? [],
+    );
+    const capacity = $derived(preview?.max_additions ?? 0);
+    const api = $derived(
+        "/v1/data/datasets/" + source.id + "/training-variants",
+    );
+    let alive = true;
+    onDestroy(() => {
+        alive = false;
+    });
+    function toggle(id: string) {
+        if (selected.has(id)) selected.delete(id);
+        else if (selected.size < capacity) selected.add(id);
+    }
+    async function review(next: Recipe) {
+        if (disabled || pending || !studio.requireConnection()) return;
+        const epoch = studio.epoch,
+            dataset = source.id;
+        pending = reviewing = true;
+        recipe = next;
+        preview = null;
+        selected.clear();
+        offset = 0;
+        error = "";
+        try {
+            const result = await studio.post<Preview>(api + "/preview", {
+                recipe,
+            });
+            if (
+                !alive ||
+                epoch !== studio.epoch ||
+                dataset !== source.id ||
+                !studio.connected
+            )
+                return;
+            if (
+                result.dataset !== dataset ||
+                result.recipe !== recipe ||
+                result.training_rows !== source.counts?.train ||
+                !Array.isArray(result.variants) ||
+                result.max_additions < 0 ||
+                result.variants.length > result.training_rows
+            )
+                throw new Error("Check the source dataset and preview again.");
+            preview = result;
+        } catch (e) {
+            if (alive && epoch === studio.epoch)
+                error =
+                    e instanceof Error
+                        ? e.message
+                        : "Could not preview examples.";
+        } finally {
+            pending = false;
+        }
+    }
+    async function save() {
+        if (
+            !preview ||
+            disabled ||
+            pending ||
+            !selected.size ||
+            !studio.requireConnection()
+        )
+            return;
+        const epoch = studio.epoch,
+            dataset = source.id;
+        pending = true;
+        error = "";
+        try {
+            const { dataset: d } = await studio.post<{ dataset: DataArtifact }>(
+                api,
+                {
+                    recipe,
+                    selected: [...selected],
+                    approved_by: reviewer,
+                    approved_for_training: true,
+                },
+            );
+            if (
+                !alive ||
+                epoch !== studio.epoch ||
+                dataset !== source.id ||
+                !studio.connected
+            )
+                return;
+            if (
+                !d?.id ||
+                d.id === dataset ||
+                d.kind !== "datasets" ||
+                d.project !== source.project ||
+                d.evidence_kind !== source.evidence_kind ||
+                d.training_variants?.source_dataset !== dataset ||
+                d.training_variants.recipe !== recipe ||
+                d.training_variants.added !== selected.size ||
+                d.counts?.train !== preview.training_rows + selected.size ||
+                d.counts.dev !== source.counts?.dev ||
+                d.counts.test !== source.counts?.test ||
+                d.files?.["dev.eval.jsonl"] !==
+                    source.files?.["dev.eval.jsonl"] ||
+                d.files?.["test.eval.jsonl"] !==
+                    source.files?.["test.eval.jsonl"]
+            )
+                throw new Error(
+                    "Check the saved dataset before starting training.",
+                );
+            await useDataset(d);
+        } catch (e) {
+            if (alive && epoch === studio.epoch)
+                error =
+                    e instanceof Error
+                        ? e.message
+                        : "Could not save the examples.";
+        } finally {
+            pending = false;
+        }
+    }
+</script>
+
+<div class="mt-4 min-w-0 rounded-lg border p-3 text-sm">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+            {#if !reviewing}<h3 class="font-medium">
+                    Synthetic examples <span
+                        class="font-normal text-muted-foreground"
+                    >
+                        · Optional
+                    </span>
+                </h3>{/if}
+            <p class="mt-0.5 text-xs text-muted-foreground">
+                Create variations from training rows. Your original data and
+                tests stay unchanged.
+            </p>
+        </div>
+        {#if !reviewing}
+            <Button
+                size="sm"
+                variant="outline"
+                {disabled}
+                onclick={() => review(initial)}
+            >
+                Preview examples
+            </Button>
+        {:else}
+            <Button
+                size="sm"
+                variant="ghost"
+                disabled={pending}
+                onclick={() => {
+                    reviewing = false;
+                    preview = null;
+                    selected.clear();
+                    error = "";
+                }}
+            >
+                Keep original dataset
+            </Button>
+        {/if}
+    </div>
+    {#if reviewing}
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+            <label class="flex flex-wrap items-center gap-2">
+                Change
+                <select
+                    class="h-9 max-w-full rounded-md border bg-background px-2"
+                    value={recipe}
+                    disabled={pending || disabled}
+                    onchange={(e) => review(e.currentTarget.value as Recipe)}
+                >
+                    <option value="format-v1">Input format</option>
+                    <option value="reference-v1">Reference numbers</option>
+                    <option value="boundary-v1">Decision boundaries</option>
+                </select>
+            </label>
+            <span class="text-xs text-muted-foreground">
+                {recipe === "format-v1"
+                    ? "Switch between text and structured records."
+                    : recipe === "reference-v1"
+                      ? "Only use when the ID has no effect on the answer."
+                      : "Check where a change in quantity would flip the decision."}
+            </span>
+        </div>
+        {#if error}<p class="mt-2 text-destructive" role="alert">
+                {error}
+            </p>{/if}
+        {#if !preview && pending}
+            <p class="mt-2" role="status">Checking training rows…</p>
+        {:else if preview && !capacity}
+            <p class="mt-2">This dataset is at the 1,000-example limit.</p>
+        {:else if preview && !page.length}
+            <p class="mt-2">
+                {recipe === "boundary-v1"
+                    ? "No clear comparison between two numeric inputs. We need examples on both sides and at equality."
+                    : "No eligible rows for this change. Try a different option or keep the original."}
+            </p>
+        {:else if preview}
+            {#if preview.rule}
+                {@const rule = preview.rule}
+                <div class="mt-3 rounded-md bg-muted p-3 text-sm wrap-anywhere">
+                    <strong>Proposed rule</strong>
+                    <p class="mt-1">
+                        If <b>
+                            {rule.left}
+                            {rule.inclusive ? "≤" : "<"}
+                            {rule.right}
+                        </b>, use <b>{rule.below}</b>. Otherwise use
+                        <b>{rule.above}</b>.
+                    </p>
+                    <p class="mt-1 text-xs text-muted-foreground">
+                        Matches {preview.training_rows} training rows. Check each
+                        proposed answer against your actual policy.
+                    </p>
+                </div>
+            {/if}
+            <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <p class="text-xs text-muted-foreground">
+                    {preview.variants.length} suggestions · Less frequent answers
+                    first
+                </p>
+                {#if preview.rule}
+                    <Button
+                        size="sm"
+                        variant="link"
+                        onclick={() => (showInput = !showInput)}
+                    >
+                        {showInput ? "Show fields" : "Show JSON"}
+                    </Button>
+                {/if}
+            </div>
+            {#each page as v (v.id)}
+                <label
+                    class="mt-2 flex cursor-pointer gap-3 rounded-md border p-3 has-checked:border-primary"
+                >
+                    <input
+                        type="checkbox"
+                        class="mt-1 shrink-0"
+                        aria-label={"Use variant of row " + v.source_row}
+                        checked={selected.has(v.id)}
+                        disabled={pending ||
+                            disabled ||
+                            (!selected.has(v.id) && selected.size >= capacity)}
+                        onchange={() => toggle(v.id)}
+                    />
+                    <span
+                        class="grid min-w-0 flex-1 gap-2 wrap-anywhere sm:grid-cols-[1fr_minmax(7rem,0.3fr)]"
+                    >
+                        {#if preview.rule && !showInput}
+                            <span
+                                class="flex min-w-0 flex-wrap items-start gap-x-6 gap-y-2"
+                            >
+                                <span class="text-xs text-muted-foreground">
+                                    Row {v.source_row}
+                                </span>
+                                <RecordFields
+                                    original={v.original}
+                                    input={v.prompt}
+                                />
+                            </span>
+                        {:else}
+                            <span class="grid min-w-0 gap-3 sm:grid-cols-2">
+                                <span class="whitespace-pre-wrap">
+                                    <span
+                                        class="mb-1 block text-xs text-muted-foreground"
+                                    >
+                                        Row {v.source_row}
+                                    </span>{v.original}
+                                </span>
+                                <span class="whitespace-pre-wrap">
+                                    <span
+                                        class="mb-1 block text-xs text-muted-foreground"
+                                    >
+                                        New input
+                                    </span>{v.prompt}
+                                </span>
+                            </span>
+                        {/if}
+                        <span class="whitespace-pre-wrap">
+                            <span
+                                class="mb-1 block text-xs text-muted-foreground"
+                            >
+                                {preview.rule ? "Proposed answer" : "Answer"}
+                            </span>{#if preview.rule}<span
+                                    class="text-muted-foreground"
+                                >
+                                    {v.original_answer} →
+                                </span>{/if}<span class="font-semibold">
+                                {v.answer}
+                            </span>
+                        </span>
+                    </span>
+                </label>
+            {/each}
+            <div class="mt-2 flex flex-wrap items-center gap-2">
+                {#if preview.variants.length > pageSize}
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={pending || !offset}
+                        onclick={() => (offset -= pageSize)}
+                    >
+                        Previous
+                    </Button>
+                    <span class="text-xs">
+                        {offset + 1}–{offset + page.length} of {preview.variants
+                            .length}
+                    </span>
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={pending ||
+                            offset + pageSize >= preview.variants.length}
+                        onclick={() => (offset += pageSize)}
+                    >
+                        Next
+                    </Button>
+                {/if}
+                <Button
+                    variant="link"
+                    size="sm"
+                    disabled={pending || disabled || selected.size >= capacity}
+                    onclick={() => {
+                        for (const v of page)
+                            if (!selected.has(v.id)) toggle(v.id);
+                    }}
+                >
+                    Select page
+                </Button>
+                <Button
+                    size="sm"
+                    class="sm:ml-auto"
+                    onclick={save}
+                    disabled={!selected.size || pending || disabled}
+                >
+                    {pending
+                        ? "Saving…"
+                        : "Approve " + selected.size + " for training"}
+                </Button>
+            </div>
+            <p class="mt-1 text-xs text-muted-foreground">
+                Saves a new dataset and recalculates the quote. No GPU starts.
+            </p>
+        {/if}
+    {/if}
+</div>

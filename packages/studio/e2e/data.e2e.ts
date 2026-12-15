@@ -112,3 +112,53 @@ test("import, build and download data", async ({ page }) => {
             .getByRole("button", { name: `Open ${name}` }),
     ).toBeVisible();
 });
+
+test("repair a private table locally before requesting a quote", async ({
+    page,
+}) => {
+    await openConnected(page, "/data");
+    const writes: string[] = [];
+    page.on("request", (r) => {
+        if (
+            r.method() === "POST" &&
+            /\/v1\/(data|managed-runs)\//.test(r.url())
+        )
+            writes.push(r.url());
+    });
+    const button = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+    await button("Upload and train").click();
+    await page.getByLabel(/CSV, TSV/).setInputFiles({
+        name: "stock.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from(
+            [
+                "ID,Question,Units,Decision,Unused",
+                "1,Check,5,yes,private",
+                "2,Check,7,no,private",
+                "3,Ask buyer@example.invalid,2,yes,private",
+                "4,Partial,3,,private",
+            ].join("\n"),
+        ),
+    });
+    await page.getByText("Additional input fields").click();
+    await button("+ Units").click();
+    await button("Mask contact details").click();
+    await page.getByText("Why rows were excluded").click();
+    await button("Fix row 5").click();
+    await page.getByRole("textbox", { name: "Decision" }).fill("check");
+    await button("Apply and recheck").click();
+    await expect(page.getByText("4 ready")).toBeVisible();
+    await expect(
+        page.getByRole("table").filter({ hasText: "[email]" }),
+    ).toBeVisible();
+    await expect(
+        page.getByRole("region", { name: "Upload and train" }),
+    ).not.toContainText("buyer@");
+    expect(writes).toEqual([]);
+    expect(
+        await page.evaluate(
+            () => document.documentElement.scrollWidth <= window.innerWidth,
+        ),
+    ).toBe(true);
+});

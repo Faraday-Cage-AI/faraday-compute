@@ -1,0 +1,225 @@
+"""Generate reviewable input variations from a fixed training partition."""
+
+import re
+from collections import Counter
+from dataclasses import asdict
+from typing import Literal
+
+from pydantic import Field, StrictBool, model_validator
+
+from .connectors import strict_json
+from .decision_boundaries import find_boundary, flat_record
+from .learning_models import Actor, Contract, Digest
+from .reviewed_uploads import CONTACT, CONTROL
+from .source_data import encode, jsonl, normalize, sha
+from .source_models import DatasetSpec
+from .store import Conflict
+from .trace_redaction import MARKER, redact
+
+# Only explicit, isolated numeric references. Never change amounts, dates,
+# arbitrary numbers, alphanumeric part codes or a reference echoed by the answer.
+REFERENCE = re.compile(
+    r"\b(?:order|ticket|case|invoice|claim|po)[ \t]+(?:#|no\.?[ \t]+)?"
+    r"([0-9]{1,12})(?![\w/-]|[.,][0-9])",
+    re.IGNORECASE,
+)
+FIELD = re.compile(r"[\w .-]{1,100}")
+
+
+class VariantRequest(Contract):
+    recipe: Literal["format-v1", "reference-v1", "boundary-v1"]
+
+
+class VariantApproval(VariantRequest):
+    selected: list[Digest] = Field(min_length=1, max_length=1000)
+    approved_by: Actor
+    approved_for_training: StrictBool
+
+    @model_validator(mode="after")
+    def reviewed(self):
+        if not self.approved_for_training or len(set(self.selected)) != len(self.selected):
+            raise ValueError("Approve a distinct selection of training variants")
+        if redact(self.approved_by)[1]:
+            raise ValueError("Remove credentials from the approval")
+        return self
+
+
+def alternate_format(prompt):
+    """Retain every field value. Do not coerce JSON numbers or nested objects."""
+    if prompt.startswith(("{", "[")):
+        values = flat_record(prompt)
+        if (
+            not isinstance(values, dict)
+            or not values
+            or not all(FIELD.fullmatch(k) and isinstance(v, str) for k, v in values.items())
+        ):
+            return None
+        return "\n".join(f"{k} = {encode(v).decode()}" for k, v in reversed(values.items()))
+    return encode({"request": prompt}).decode()
+
+
+def alternate_reference(prompt, answer, digest):
+    match = REFERENCE.search(prompt)
+    if not match or REFERENCE.search(prompt, match.end()):
+        return None
+    number = match.group(1)
+    if number in answer or prompt.count(number) != 1:
+        return None
+    new_number = str(10000000 + int(digest[:12], 16) % 90000000)
+    if new_number in prompt or new_number in answer:
+        return None
+    return prompt[: match.start(1)] + new_number + prompt[match.end(1) :]
+
+
+def _read(store, identifier, settings, profile):
+    parent = store.load("datasets", identifier)
+    if (
+        not parent.get("reviewed_upload")
+        or parent.get("training_variants")
+        or parent.get("trace_source")
+        or len(parent["sources"]) != 1
+        or "train.dpo.jsonl" in parent["files"]
+    ):
+        raise Conflict("Use an original reviewed upload of supervised examples")
+    policy = parent["sources"][0]["policy"]
+    if (
+        not profile
+        or profile.compute.backend != "aws-sagemaker"
+        or not profile.compute.aws
+        or policy["tenant"] != settings.tenant
+        or policy["project"] != profile.project
+        or set(policy["allowed_uses"]) != {"training", "evaluation"}
+        or (profile.compute.aws.synthetic_only and parent["evidence_kind"] != "synthetic")
+        or not any(m.kind == "causal-lm" and "sft" in m.methods for m in profile.models)
+    ):
+        raise Conflict("This workspace cannot train on the source dataset")
+    root = store._folder("datasets", identifier)
+    files = {}
+    for name, digest in parent["files"].items():
+        content = (root / name).read_bytes()
+        if sha(content) != digest:
+            raise Conflict("Dataset changed during review")
+        files[name] = content
+    return parent, files
+
+
+def _rows(data):
+    return [strict_json(line) for line in data.decode().splitlines()]
+
+
+def generate(store, identifier, settings, profile, request: VariantRequest):
+    """Preview without writes, or re-derive the exact variants the reviewer selected."""
+    parent, files = _read(store, identifier, settings, profile)
+    lineage = _rows(files["lineage.jsonl"])
+    spec = DatasetSpec.model_validate(parent["spec"])
+    by_split = {}
+    for row in lineage:
+        if store._split(row["group"], spec) != row["split"]:
+            raise Conflict("Invalid saved partition")
+        by_split.setdefault(row["split"], []).append(row)
+    train = _rows(files["train.sft.jsonl"])
+
+    # Holdout prompts are only used for collision checks. Their answers never
+    # participate in generation, prioritization, or the preview response.
+    def input_key(prompt):
+        record = flat_record(prompt)
+        return normalize(encode(record).decode() if record else prompt)
+
+    seen = {input_key(r["prompt"]) for r in train}
+    for split in ("dev", "test"):
+        seen.update(input_key(r["input"]) for r in _rows(files[f"{split}.eval.jsonl"]))
+    if len(seen) != len(lineage) or len(train) != parent["counts"]["train"]:
+        raise Conflict("Check the saved upload for overlap")
+    frequency = Counter(r["completion"] for r in train)
+    boundary = None
+    if request.recipe == "boundary-v1":
+        boundary = find_boundary(
+            [flat_record(r["prompt"]) for r in train],
+            [r["completion"] for r in train],
+            [r["group"] for r in by_split["train"]],
+        )
+    candidates = {}
+    capacity = 1000 - len(lineage)
+    for seed, source in zip(train, by_split["train"], strict=True):
+        prompt, answer = seed["prompt"], seed["completion"]
+        if request.recipe == "boundary-v1":
+            if not boundary:
+                break
+            changed = boundary.cross(flat_record(prompt), answer)
+            if not changed:
+                continue
+            candidate, answer = changed
+        elif request.recipe == "format-v1":
+            candidate = alternate_format(prompt)
+        else:
+            candidate = alternate_reference(prompt, answer, source["source_sha256"])
+        if (
+            not candidate
+            or len(candidate) > 4000
+            or input_key(candidate) in seen
+            or CONTACT.search(candidate)
+            or CONTROL.search(candidate)
+            or MARKER in candidate
+            or redact(candidate)[1]
+        ):
+            continue
+        seen.add(input_key(candidate))
+        token = sha(encode([identifier, request.recipe, source["id"], candidate, answer]))
+        candidates[token] = (
+            {
+                "id": token,
+                "source_row": int(source["external_id"].removeprefix("row-")),
+                "original": prompt,
+                "original_answer": seed["completion"],
+                "prompt": candidate,
+                "answer": answer,
+            },
+            source,
+        )
+    candidates = dict(
+        sorted(candidates.items(), key=lambda entry: frequency[entry[1][0]["answer"]])
+    )
+    rule = {"rule": asdict(boundary)} if boundary else {}
+    if not isinstance(request, VariantApproval):
+        return {
+            **rule,
+            "dataset": identifier,
+            "recipe": request.recipe,
+            "training_rows": len(train),
+            "max_additions": capacity,
+            "variants": [item for item, _ in candidates.values()],
+        }
+    chosen = set(request.selected)
+    if len(chosen) > capacity:
+        raise Conflict("Keep the dataset within 1,000 examples")
+    if not chosen <= candidates.keys():
+        raise Conflict("The selection changed. Preview these training examples again.")
+    synthetic = []
+    for token, (item, source) in candidates.items():
+        if token not in chosen:
+            continue
+        train.append({"prompt": item["prompt"], "completion": item["answer"]})
+        synthetic.append(
+            {
+                **source,
+                "id": "case-" + token[:40],
+                "parent_id": source["id"],
+                "synthetic": True,
+                "recipe": request.recipe,
+            }
+        )
+    files["train.sft.jsonl"] = jsonl(train)
+    files["train.rl.jsonl"] = jsonl([{"prompt": r["prompt"]} for r in train])
+    files["lineage.jsonl"] = jsonl(
+        by_split["train"] + synthetic + by_split["dev"] + by_split["test"]
+    )
+    metadata = {k: v for k, v in parent.items() if k not in {"id", "files", "reviewed_upload"}}
+    metadata["counts"] = {**parent["counts"], "train": len(train)}
+    metadata["training_variants"] = {
+        **rule,
+        "source_dataset": identifier,
+        "recipe": request.recipe,
+        "added": len(synthetic),
+        "approved_by": request.approved_by,
+    }
+    return store._write("datasets", metadata, files)

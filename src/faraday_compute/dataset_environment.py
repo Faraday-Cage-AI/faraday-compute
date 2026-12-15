@@ -84,4 +84,14 @@ def from_dataset(service, identifier):
     ):
         raise Conflict("Partition verification failed")
     metadata.update(dataset_id=identifier, split_method=dataset["split_method"])
+    if "training_variants" in dataset:
+        metadata["training_variants"] = dataset["training_variants"]
+        generated = {r["id"]: r for r in lineage if r.get("synthetic")}
+        task_lineage = [strict_json(line) for line in files["lineage.jsonl"].decode().splitlines()]
+        for task in task_lineage:
+            if row := generated.get(task["source_id"]):
+                if task["split"] != "train":
+                    raise Conflict("A generated task cannot be used for evaluation")
+                task.update(synthetic=True, parent_id=row["parent_id"], recipe=row["recipe"])
+        files["lineage.jsonl"] = jsonl(task_lineage)
     return service.summary(store._write("environments", metadata, files))

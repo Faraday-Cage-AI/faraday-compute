@@ -138,6 +138,13 @@
                     manifest.source?.evidence_kind}
             />
         </div>
+        {#if manifest.training_variants}
+            <p class="text-sm">
+                {manifest.training_variants.added} synthetic training examples · {manifest
+                    .training_variants.recipe}. See lineage for the original
+                rows.
+            </p>
+        {/if}
         <SourcePermissionNote status={manifest.source_eligibility} />
         <KeyValues>
             <KeyValue label="ID">

@@ -34,6 +34,82 @@ rejected response for every row or omit that field throughout. Supply `name`,
 `approved_for_training_and_evaluation: true` and `rows`. See
 [company data](company-data.md) for approval boundaries.
 
+## Clean a spreadsheet and review synthetic examples
+
+Try **Data → Upload and train → Try stock decisions** in a configured Studio.
+This synthetic file uses an item, available stock and requested quantity to
+predict **ship** or **hold**. Review the examples and save the dataset.
+Open **Preview examples → Decision boundaries**. A case with 7 in stock and
+8 requested might become 8 in stock and 8 requested. Check whether the
+suggested change from *hold* to *ship* matches your policy.
+
+For your own export, select the primary input and use **Additional input
+fields** for the other columns the model can see at decision time. Exclude
+columns that reveal the outcome. The combined prompt is a JSON object of
+strings, including its column names. Use the same format at inference.
+
+- **Mask contact details** replaces common email addresses and supported
+  phone numbers with a country prefix in inputs only. Check the results for
+  missed identifiers and for different cases that now look identical.
+- Fix missing or incorrect values in the browser. Fields flagged as sensitive
+  open blank. Every change reruns the checks and clears the prior approval.
+  Supply an independently verified answer for any missing label.
+- After saving a supervised upload, preview any of the following recipes.
+  Only select changes you can verify. Approving creates a new dataset and
+  refreshes the quote. Starting a job is a separate action.
+
+| Recipe | How to review |
+| --- | --- |
+| Input format (`format-v1`) | Check the same values in a different layout. The answer stays the same. |
+| Reference numbers (`reference-v1`) | Confirm the changed order, case or ticket number has no bearing on the answer. |
+| Decision boundaries (`boundary-v1`) | Check a proposed integer comparison and each changed decision against your actual policy. |
+
+The last recipe needs two short labels, at least three independent training
+groups per label and a consistent set of fields. It proposes a rule only
+when one comparison fits every training example, including ties and cases on
+both sides. An apparent match can be coincidental. If there is no clear rule,
+use original examples or try another recipe.
+
+Generation runs inside the workspace without an external model. Only training
+rows supply examples and labels. Development and test inputs are checked for
+collisions and both evaluation files stay byte-for-byte unchanged. Each
+approved addition keeps its source group, parent row and recipe in
+`lineage.jsonl`. Original plus generated examples share the 1,000-row limit.
+Preference pairs and already augmented datasets cannot be extended this way.
+
+### Use the API
+
+With the operator client and the original supervised upload's dataset ID,
+request a preview. Review the returned `variants` and `max_additions` before
+selecting IDs. Send only explicit selections from that dataset and recipe.
+
+```python
+base = f"/v1/data/datasets/{dataset_id}/training-variants"
+recipe = {"recipe": "boundary-v1"}
+response = client.post(base + "/preview", json=recipe)
+response.raise_for_status()
+preview = response.json()
+```
+
+After review, provide the selected IDs and the reviewer's identifier.
+
+```python
+response = client.post(
+    base,
+    json={
+        **recipe,
+        "selected": reviewed_ids,
+        "approved_by": reviewer,
+        "approved_for_training": True,
+    },
+)
+response.raise_for_status()
+new_dataset_id = response.json()["dataset"]["id"]
+```
+
+Use `new_dataset_id` for the next training estimate. The server regenerates
+each selection and refuses stale or altered IDs.
+
 ## Choose a method and review the quote
 
 | What you have | Start with |
