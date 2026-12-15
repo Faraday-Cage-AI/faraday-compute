@@ -368,6 +368,59 @@ within the call. Each answer copies values from its own record. Use
   proposed positions, test on unseen wording, and count missing results
   as errors. Only use approved inputs for business calculations.
 
+## Use completed work to suggest a result
+
+Start with the fields on a recurring form and the quantity and decision
+saved when each job closed. This example uses a shipment rule. Swapping
+box size and box count has no effect on the answer. Faraday can suggest
+a remaining quantity even when the history cannot tell which field is
+the box count.
+
+```python
+from faraday_compute.quantity_consensus import suggest_outcomes
+from faraday_compute.quantity_outcomes import RecordedOutcome
+from faraday_compute.quantity_references import QuantityRow
+
+
+def record(a, b, c):
+    return QuantityRow((("A", a), ("B", b), ("C", c)))
+
+
+def shipment(values):
+    ordered, boxes, size = values
+    remaining = ordered - boxes * size
+    return remaining, remaining > 0
+
+
+history = [
+    RecordedOutcome(record(20, 2, 10), 0, False),
+    RecordedOutcome(record(29, 3, 7), 8, True),
+]
+batch = suggest_outcomes(history, [record(18, 2, 6)], arity=3, calculate=shipment)
+assert batch.consistent == 2
+assert batch.results == ((6, True),)
+```
+
+The caller parses the rows, supplies a trusted local rule and separates
+each authorized source, unit system and rule version. Every row must
+have the same column names. Their order can change. Use 2 to 1,024
+independent past outcomes and 1 to 1,024 new rows per call. History and
+the new batch each have a 100,000 comparison limit. The rule must return
+an integer and a boolean for every possible selection of two or three
+distinct columns.
+
+At least one selection must reproduce every past result. By default,
+the check also considers every selection that would work after omitting
+any one historical row. A new row gets a suggestion only if all these
+selections agree on both outputs. A contradiction in history withholds
+the entire batch. A missing suggestion is `None`. Count it as a miss
+in evaluation. Keep test outcomes out of history.
+
+Agreement cannot establish that the rule is still correct or that a
+column still has the same meaning. Review suggestions before use and
+test on fresh records. The call makes no model requests, persists
+nothing and never approves a mapping.
+
 ## Selecting columns on a managed model
 
 When the answer depends only on which columns to read, request their positions
