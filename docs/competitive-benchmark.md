@@ -593,3 +593,34 @@ This setting controls the context size per pass. It does not cap GPU
 memory in bytes, total work, or the price of the run. Weights, temporary
 buffers and cache copies also need space. A smaller limit may duplicate
 prefix work and increase latency. Measure on the actual serving device.
+
+### Compare header meanings with a local encoder
+
+For a second source of evidence, supply a local mean-pooling encoder and its
+matching tokenizer. Both models must be in evaluation mode. Use right padding.
+For example, with a pinned copy of all-MiniLM-L6-v2 already loaded locally:
+
+```python
+from faraday_compute.header_similarity import HeaderSimilarity
+
+similarity = HeaderSimilarity(encoder, encoder_tokenizer, weight=10.0)
+suggestions = suggest_column_groups(
+    tasks, score_batch=scorer.score_many, brief=True, similarity=similarity
+)
+```
+
+For each candidate, the encoder compares its name with each target and the
+corresponding approved example name. It embeds those labels together in one
+batch of at most 304 strings. The encoder sees candidate names split into
+words. The decoder and the results retain the original spelling. Each role
+gets its original logit plus the chosen weight times the average of the two
+cosine similarities. The no-match logit stays unchanged. The assignment
+still enforces all existing reviewed constraints. Fully determined tasks skip
+both scorers. No row values, additional examples or network calls are needed.
+
+This option is off by default. The example weight is an experimental setting.
+Use raw decoder logits. Check corrections **and** regressions on independent
+files, including fields with similar wording but different units. Compare the
+same model and device with and without the encoder. Include encoder loading,
+scoring and memory in the cost. Keep requests from different customers
+separate. A suggested mapping still needs review.
