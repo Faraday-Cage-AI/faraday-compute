@@ -23,19 +23,41 @@ def _prefix_length(rows):
     return shortest - 1
 
 
-def _packs(tasks, share):
+def _groups(rows, token_limit):
+    # Even before sharing a prefix, every group must fit when padded to its
+    # longest row. A single long name shouldn't shrink all the other groups.
+    group = []
+    width = 0
+    for row in rows:
+        if len(group) == 32 or (len(group) + 1) * max(width, len(row)) > token_limit:
+            yield group
+            group = []
+            width = 0
+        group.append(row)
+        width = max(width, len(row))
+    if group:
+        yield group
+
+
+def _packs(tasks, share, token_limit=_MAX_TOKENS):
+    # Reject the complete file before the first forward pass, even when the
+    # overlong prompt is in the last task.
+    if type(token_limit) is not int or not 1 <= token_limit <= _MAX_TOKENS:
+        raise ValueError(f"Expected a batch token limit from 1 to {_MAX_TOKENS}")
+    tasks = [list(rows) for rows in tasks]
+    if any(len(row) > token_limit for rows in tasks for row in rows):
+        raise ValueError("A column prompt exceeds the batch token limit")
     # Only the maximum prompt and suffix lengths determine the padded sequence
     # length. Keep individual task prefixes intact when possible.
     pack = []
     count = prefix = suffix = 0
     for rows in tasks:
-        for start in range(0, len(rows), 32):
-            group = rows[start : start + 32]
+        for group in _groups(rows, token_limit):
             n = _prefix_length(group) if share else 0
             width = max(map(len, group)) - n
             length = max(prefix, n) + max(suffix, width)
             size = (count + len(group)) * length
-            if count and (length > 640 or size > _MAX_TOKENS or bool(n) != bool(prefix)):
+            if count and (length > 640 or size > token_limit or bool(n) != bool(prefix)):
                 yield pack
                 pack = []
                 count = prefix = suffix = 0
@@ -74,12 +96,15 @@ class DecoderHeaderScorer:
 
     Supply an unquantized Qwen3 or Llama decoder in eval mode with its matching
     tokenizer. The caller serializes access. No cache survives a batch.
+    The batch limit counts padded positions including expanded prefixes.
+    It does not bound model memory in bytes or total tokens across batches.
     """
 
     model: object
     tokenizer: object
     reuse_prefix: bool = True
     bucket_by_length: bool = False
+    max_batch_tokens: int = _MAX_TOKENS
     _families: ClassVar[tuple[str, ...]] = ("qwen3", "llama")
 
     def __call__(self, instruction, names, codes):
@@ -156,7 +181,7 @@ class DecoderHeaderScorer:
             indices = torch.tensor([x[0] for x in tokens], device=model.device)
             head = output.weight.index_select(0, indices).float()
             scores = []
-            for pack in _packs(encoded, self.reuse_prefix):
+            for pack in _packs(encoded, self.reuse_prefix, self.max_batch_tokens):
                 scores.extend(self._forward(torch, pack, head, pad))
         values = iter(scores)
         return tuple(

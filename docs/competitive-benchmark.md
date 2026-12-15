@@ -568,3 +568,28 @@ can cost more than the padding it saves. Measure peak memory, complete
 file latency and exact decisions on the target device. Different batch
 shapes can change low-precision rounding on close decisions. Keep the
 existing scorer if accuracy or throughput regresses.
+
+### Limit the size of each decoder batch
+
+If a file fits on the device but larger batches create memory pressure,
+set `max_batch_tokens` when creating the scorer. For example, this limits
+the padded context to 4,096 positions in each decoder pass.
+
+```python
+scorer = DecoderHeaderScorer(model, tokenizer, max_batch_tokens=4096)
+```
+
+The default and maximum are 20,480. Use a positive integer large enough
+for the longest single tokenized prompt. The scorer checks the entire file
+before running the decoder. It never truncates or drops an oversized row.
+The existing per-prompt maximum of 640 tokens still applies.
+
+The limit includes expanded prefixes and padding. With 48 rows, a 64-token
+prefix and a longest suffix of 24 tokens, the padded batch would need
+4,224 positions. A limit of 4,096 forces a split. Length grouping can
+further divide a batch but cannot exceed the limit.
+
+This setting controls the context size per pass. It does not cap GPU
+memory in bytes, total work, or the price of the run. Weights, temporary
+buffers and cache copies also need space. A smaller limit may duplicate
+prefix work and increase latency. Measure on the actual serving device.
