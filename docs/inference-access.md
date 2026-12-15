@@ -146,7 +146,7 @@ Workspace operators may send `X-Faraday-Queue-Seconds` from 1 to 15 on
 requires the updated operator. Application credentials still use the chat API.
 
 A waiting batch stays together, occupies that operator identity’s full waiting
-allowance and counts each of its 2–8 rows toward the 32-request process limit.
+allowance and counts each of its 2–32 rows toward the 32-request process limit.
 Only temporary endpoint or budget concurrency conflicts can wait. The operator
 rolls back all item reservations before waiting and checks the original IDs,
 lease, expiry, limits and budget again before admitting the batch. The wait

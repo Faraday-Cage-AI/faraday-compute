@@ -307,13 +307,22 @@ validated by `managed_sagemaker_models.SageMakerCompute`:
   largest group sent. The task score still requires independent verification.
 - Optional `compute.aws.inference_batch_size` controls simultaneous chat calls on
   one SageMaker worker. The default is 1. A value of 4 enables up to four pending
-  calls. The operator caps this at eight, the session request count and 8,192
+  calls. The operator caps this at 32, the session request count and 8,192
   padded tokens across the batch. The inference budget and each application key
   can impose a lower concurrency limit. Use a new profile with a compatible pinned
   worker image. Existing profiles keep their single-request behavior.
   [Queued chat](training-loop.md#reuse-a-warm-session-and-collect-corrections)
   can also group follow-up messages. For groups of eight, set both batch
   limits to at least eight and check the application and budget limits.
+
+  For a file with 24 short prompts, set both batch limits to 24 on a compatible
+  profile. A 288-token input limit and a 32-token output limit reserve 7,680
+  tokens across the file. Check the actual prompt length including chat
+  templates before using these limits. The session and shared budget must
+  allow 24 requests at once. The budget defaults to four. An application also
+  needs enough available requests and an appropriate per-minute limit.
+  Check the reported `max_batch_size` before dispatch. Benchmark with your
+  own examples, including the slowest output, before increasing concurrency.
 
 ### Reducing repeated work on one model
 
@@ -757,7 +766,7 @@ conversation. Include prior replies and end with the new user message.
 Submitting the group together avoids waiting for concurrent chat requests
 to arrive in the same window. Send the next group after the previous one
 finishes. Use the direct model ID and the current limits returned by
-`GET /v1/trained-models/{training_run_id}`. The API accepts two to eight text
+`GET /v1/trained-models/{training_run_id}`. The API accepts 2 to 32 text
 prompts, subject to both worker batch limits, concurrency and remaining budget.
 Each item uses one slot. The operator acquires all reservations in one
 transaction. A failed admission rolls them all back. An admitted group uses

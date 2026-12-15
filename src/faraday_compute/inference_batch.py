@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 from fastapi import HTTPException
 
+from .inference_capacity import MAX_BATCH_SIZE
+
 
 @dataclass(eq=False)
 class _Ticket:
@@ -26,8 +28,8 @@ class InferenceBatcher:
     window_seconds = 0.050
 
     def __init__(self, width):
-        if not 2 <= width <= 8:
-            raise ValueError("Inference batches require two to eight slots")
+        if not 2 <= width <= MAX_BATCH_SIZE:
+            raise ValueError(f"Inference batches require 2 to {MAX_BATCH_SIZE} slots")
         self.width = width
         self.slots = threading.BoundedSemaphore(width)
         self.ready = threading.Condition()

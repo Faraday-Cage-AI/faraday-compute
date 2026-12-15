@@ -11,6 +11,7 @@ from uuid import UUID
 from pydantic import Field, field_validator, model_validator
 
 from .inference_budget import USD, dollars, micro
+from .inference_capacity import MAX_BATCH_SIZE
 from .learning_models import Contract, Digest, Name
 from .portable_runtime import content_digest
 from .store import Conflict, now
@@ -35,7 +36,7 @@ class InferenceCredentialSpec(Contract):
     expires_in_hours: int = Field(default=24, ge=1, le=720, strict=True)
     max_requests: int = Field(default=20, ge=1, le=10000, strict=True)
     requests_per_minute: int = Field(default=10, ge=1, le=1000, strict=True)
-    max_concurrency: int = Field(default=1, ge=1, le=8, strict=True)
+    max_concurrency: int = Field(default=1, ge=1, le=MAX_BATCH_SIZE, strict=True)
     max_input_chars: int = Field(default=16000, ge=1, le=128000, strict=True)
     max_output_tokens: int = Field(default=512, ge=1, le=8192, strict=True)
 

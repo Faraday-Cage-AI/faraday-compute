@@ -5,6 +5,13 @@ import { endpoint, grant } from "./testing/fixtures.ts";
 
 const origin = "https://studio.example";
 
+it("keeps access serial until an operator increases the limit", () => {
+    const cap = grantFields([endpoint()]).find(
+        (f) => f.name === "max_concurrency",
+    );
+    expect(cap).toMatchObject({ min: 1, max: 32, value: 1 });
+});
+
 describe("grantPreview", () => {
     const values = {
         name: "orders-service",

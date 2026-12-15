@@ -8,6 +8,7 @@ from pydantic import Field, model_serializer, model_validator
 
 from .chat_contract import ChatMessage as ChatMessage
 from .chat_contract import ChatRequest as ChatRequest
+from .inference_capacity import MAX_BATCH_SIZE
 from .learning_models import Contract, Name, Target
 from .provider_config import FRONTIER_TEXT_PROVIDERS, provider_url
 from .providers import ProviderSelection
@@ -101,7 +102,7 @@ class AwsIam(Contract):
 
 class InferenceLimits(Contract):
     max_requests: Annotated[int, Field(ge=1, le=10000)] = 20
-    max_concurrency: Annotated[int, Field(ge=1, le=8)] = 1
+    max_concurrency: Annotated[int, Field(ge=1, le=MAX_BATCH_SIZE)] = 1
     max_input_chars: Annotated[int, Field(ge=1, le=128000)] = 16000
     max_output_tokens: Annotated[int, Field(ge=1, le=8192)] = 512
     timeout_seconds: Annotated[int, Field(ge=1, le=120)] = 30
@@ -140,6 +141,8 @@ class InferenceEndpoint(Target):
 
     @model_validator(mode="after")
     def authentication(self):
+        if self.limits.max_concurrency > 8 and not (self.aws and self.aws.service == "sagemaker"):
+            raise ValueError("More than eight concurrent requests require a SageMaker endpoint")
         if self.tool_calling == "native" and self.provider in FRONTIER_TEXT_PROVIDERS:
             raise ValueError(
                 "This frontier preset supports JSON-action workflows; "

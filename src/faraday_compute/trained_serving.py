@@ -25,6 +25,7 @@ from .batch_prefix import PrefixPlan, plan_prefixes
 from .body_limit import InferenceBodyLimit
 from .chat_contract import ChatRequest
 from .inference_batch import InferenceBatcher
+from .inference_capacity import MAX_BATCH_SIZE, MAX_PADDED_TOKENS, batch_width
 from .learning_models import Name
 from .model_snapshot import plain_path
 from .models import StrictModel
@@ -39,8 +40,8 @@ class ServingLimits(StrictModel):
     max_output_tokens: int = Field(default=256, strict=True, ge=1, le=8192)
     generation_timeout_seconds: int = Field(default=30, strict=True, ge=1, le=120)
     enable_thinking: bool | None = None
-    evaluation_batch_size: int = Field(default=1, strict=True, ge=1, le=32)
-    inference_batch_size: int = Field(default=1, strict=True, ge=1, le=8)
+    evaluation_batch_size: int = Field(default=1, strict=True, ge=1, le=MAX_BATCH_SIZE)
+    inference_batch_size: int = Field(default=1, strict=True, ge=1, le=MAX_BATCH_SIZE)
     reuse_batch_prefix: bool = Field(default=False, strict=True)
     reuse_mixed_prefixes: bool = Field(default=False, strict=True)
     serving_attention: Literal["eager", "sdpa"] = "eager"
@@ -75,9 +76,8 @@ class TrainedModel:
         self.limits = limits
         self.lock = threading.Lock()
         self.tokenizer_lock = threading.Lock()
-        width = min(
-            limits.inference_batch_size,
-            8192 // (limits.max_input_tokens + limits.max_output_tokens),
+        width = batch_width(
+            limits.inference_batch_size, limits.max_input_tokens, limits.max_output_tokens
         )
         self.batcher = InferenceBatcher(width) if width > 1 else None
         self.used = 0
@@ -295,7 +295,7 @@ class TrainedModel:
             for length in lengths:
                 self.check_size(length, maximum)
             width = max(lengths)
-            if len(rows) > 1 and len(rows) * (width + maximum) > 8192:
+            if len(rows) > 1 and len(rows) * (width + maximum) > MAX_PADDED_TOKENS:
                 raise HTTPException(422, "Prompt and output do not fit; shorten the request")
             pad = self.tokenizer.pad_token_id
             if pad is None:

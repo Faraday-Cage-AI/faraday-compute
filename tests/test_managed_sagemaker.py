@@ -170,7 +170,7 @@ class Session:
 
 
 @pytest.fixture
-def aws_managed(settings, tmp_path):
+def aws_managed(settings, tmp_path, request):
     settings = __import__("dataclasses").replace(settings, apply_enabled=True)
     base = tmp_path / "base"
     base.mkdir()
@@ -198,7 +198,7 @@ def aws_managed(settings, tmp_path):
             "max_artifact_bytes": 1024 * 1024,
         },
     )
-    inference = create_budget(settings)
+    inference = create_budget(settings, max_concurrency=getattr(request, "param", 4))
     runs = ManagedRuns(settings, ManagedProfile.model_validate(body), inference)
     target = runs.files.model_folder(runs.profile.models[0].model_dump())
     target.parent.mkdir(parents=True)
@@ -210,14 +210,14 @@ def aws_managed(settings, tmp_path):
     source = run_data_demo(settings.data_dir / "example", runs.files.sources, settings.tenant)[
         "dataset"
     ]["id"]
-    request = request_for(
+    job_request = request_for(
         source,
         training_timeout_seconds=600,
         serving_seconds=900,
         max_training_usd="2",
         max_serving_usd="2",
     )
-    yield runs, backend, cloud, request
+    yield runs, backend, cloud, job_request
     inference.close()
 
 
@@ -2420,17 +2420,21 @@ def test_batch_waits_only_for_the_existing_session(outcome):
 
 
 @pytest.fixture
-def packed_model(aws_managed, monkeypatch):
+def packed_model(aws_managed, monkeypatch, request):
     from faraday_compute.aws_inference import AwsCompleter
     from faraday_compute.inference_packed import PromptBatch
 
-    runs, backend, cloud, request = aws_managed
-    backend.aws.evaluation_batch_size = 4
-    backend.aws.inference_batch_size = 4
-    bounded = request.model_copy(
+    width = getattr(request, "param", 4)
+    runs, backend, cloud, job = aws_managed
+    backend.aws.evaluation_batch_size = width
+    backend.aws.inference_batch_size = width
+    bounded = job.model_copy(
         update={
-            "serving_requests": 5,
-            "recipe": request.recipe.model_copy(update={"max_length": 512}),
+            "serving_requests": width + 1,
+            "recipe": job.recipe.model_copy(update={"max_length": 288 if width > 8 else 512}),
+            "evaluation": job.evaluation.model_copy(update={"max_tokens": 32})
+            if width > 8
+            else job.evaluation,
         }
     )
     run, _ = evaluating((runs, backend, cloud, bounded), monkeypatch)
@@ -2898,3 +2902,34 @@ def test_restart_uses_guaranteed_idle_limit_even_when_client_omits_it(stopped_mo
         runs.controller.tick(identifier)
     assert runs.get(identifier)["phase"] == "stopping"
     assert cloud.objects[key]["EndpointStatus"] == "Deleting"
+
+
+@pytest.mark.parametrize(("aws_managed", "packed_model"), [(24, 24), (8, 24)], indirect=True)
+def test_explicit_short_file_respects_shared_budget(aws_managed, packed_model):
+    from faraday_compute.inference_packed import PromptBatch, dispatch_batch
+    from faraday_compute.trained_serving import ServingLimits
+
+    runs, _, cloud, _ = aws_managed
+    service, template, calls = packed_model
+    endpoint = service.endpoint(template.model)
+    assert endpoint["config"]["limits"]["max_concurrency"] == 24
+    contract = next(item for name, item in cloud.calls if name == "create_model")
+    env = contract["PrimaryContainer"]["Environment"]
+    limits = ServingLimits.model_validate_json(env["FARADAY_SERVING_LIMITS"])
+    assert limits.inference_batch_size == limits.evaluation_batch_size == 24
+    items = [{"id": uuid4(), "prompt": f"Record {i}"} for i in range(24)]
+    batch = PromptBatch(model=template.model, max_tokens=28, items=items)
+    if endpoint["budget"]["config"]["max_concurrency"] == 8:
+        with pytest.raises(InferenceError) as error:
+            dispatch_batch(service, batch)
+        assert error.value.code == "budget_busy"
+        assert not calls and not service.requests()
+        assert service.endpoint(template.model)["budget"]["pending"] == 0
+        return
+    result = dispatch_batch(service, batch)
+    assert len(calls) == 1 and len(calls[0]) == 24
+    assert [row["id"] for row in result["items"]] == [str(i["id"]) for i in items]
+    receipts = service.requests()
+    assert len(receipts) == 24
+    assert all(t["batch_size"] == 24 and t["status"] == "completed" for t in receipts)
+    assert runs.inference.endpoint(template.model)["budget"]["pending"] == 0

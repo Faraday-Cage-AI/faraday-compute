@@ -108,7 +108,7 @@ export function modelSessionStatus(
 }
 
 /** The most prompts Studio sends in one batch, whatever the session allows. */
-export const modelBatchLimit = 8;
+export const modelBatchLimit = 32;
 
 /**
  * How many prompts one batch may send to the model's session now: up to
@@ -117,15 +117,24 @@ export const modelBatchLimit = 8;
  */
 export function modelBatchSize(model: TrainedModel, now = Date.now()): number {
     const s = model.serving;
-    const size = s.max_batch_size;
+    const caps = [
+        s.max_batch_size,
+        s.requests_remaining,
+        s.budget_requests_remaining,
+    ];
+    if (caps.some((v) => v != null && !Number.isSafeInteger(v))) return 0;
+    const size = Math.min(
+        s.max_batch_size ?? 0,
+        s.requests_remaining ?? modelBatchLimit,
+        s.budget_requests_remaining ?? modelBatchLimit,
+        modelBatchLimit,
+    );
     return modelSessionRank(model, now) === 0 &&
-        typeof size === "number" &&
-        Number.isInteger(size) &&
         size >= 2 &&
         s.in_flight === 0 &&
         s.session_id &&
         s.model === `managed-${s.session_id}`
-        ? Math.min(size, modelBatchLimit)
+        ? size
         : 0;
 }
 

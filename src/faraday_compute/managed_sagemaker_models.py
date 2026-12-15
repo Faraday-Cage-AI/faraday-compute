@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, model_serializer, model_validator
 
+from .inference_capacity import MAX_BATCH_SIZE, batch_width
 from .models import Image, StrictModel
 
 L4_TYPES = frozenset({"ml.g6.xlarge", "ml.g6.2xlarge"})
@@ -50,8 +51,8 @@ class SageMakerCompute(StrictModel):
     customer_sft_only: bool = Field(default=False, strict=True)
     harbor_workflows: bool = Field(default=False, strict=True)
     enable_thinking: bool | None = None
-    evaluation_batch_size: int = Field(default=1, ge=1, le=32, strict=True)
-    inference_batch_size: int = Field(default=1, ge=1, le=8, strict=True)
+    evaluation_batch_size: int = Field(default=1, ge=1, le=MAX_BATCH_SIZE, strict=True)
+    inference_batch_size: int = Field(default=1, ge=1, le=MAX_BATCH_SIZE, strict=True)
     reuse_batch_prefix: bool = Field(default=False, strict=True)
     reuse_mixed_prefixes: bool = Field(default=False, strict=True)
     serving_attention: Literal["eager", "sdpa"] = "eager"
@@ -104,9 +105,9 @@ class SageMakerCompute(StrictModel):
     @staticmethod
     def _width(run, desired):
         request = run["request"]
-        tokens = request["recipe"]["max_length"] + request["evaluation"]["max_tokens"]
-        # Bound the worst-case padded generation, even if one prompt is unusually long.
-        return max(1, min(desired, 8192 // tokens))
+        return batch_width(
+            desired, request["recipe"]["max_length"], request["evaluation"]["max_tokens"]
+        )
 
     @model_validator(mode="after")
     def scoped_roles(self):

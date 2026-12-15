@@ -195,7 +195,7 @@ X-Faraday-Queue-Seconds: 15
 X-Faraday-Batch-Window-Ms: 8
 ```
 
-The operator can combine up to eight compatible requests for the same caller,
+The operator can combine up to 32 compatible requests for the same caller,
 application, endpoint, window and token cap in one worker call. Each request
 keeps its own system instructions, conversation history and response. Send the
 full history on follow-up turns. Native tool calls use the ordinary queue.

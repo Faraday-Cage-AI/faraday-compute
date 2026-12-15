@@ -50,7 +50,7 @@ export const revocable = (record: Pick<InferenceGrant, "status">) =>
 const limits: [string, string, number, number][] = [
     ["max_requests", "Maximum requests", 20, 10000],
     ["requests_per_minute", "Requests per minute", 10, 1000],
-    ["max_concurrency", "Requests in flight", 1, 8],
+    ["max_concurrency", "Requests in flight", 1, 32],
     ["max_input_chars", "Input character limit", 16000, 128000],
     ["max_output_tokens", "Output token limit", 512, 8192],
 ];
