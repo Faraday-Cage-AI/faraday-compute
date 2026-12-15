@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import time
+from bisect import bisect_right
 from pathlib import Path
 
 
@@ -37,6 +38,7 @@ def replay(
     latency = []
     batches = 0
     start = clock()
+    arrivals = range(n)
     i = 0
     while i < n:
         # The oldest arrival determines when the batch must leave.
@@ -46,10 +48,12 @@ def replay(
         while now < cutoff:
             sleep(cutoff - now)
             now = clock()
-        if (now - due) * 1000 > queue_ms:
+        if now > due + queue_ms / 1000:
             i += 1
             continue
-        end = min(n, i + width, max(i + 1, math.floor((now - start) * rate) + 1))
+        # Compare scheduled times directly. Inverting the schedule can round
+        # an exact arrival down to the previous request, delaying it a batch.
+        end = bisect_right(arrivals, now, i, min(n, i + width), key=lambda j: start + j / rate)
         outputs = list(predict(inputs[i:end]))
         done = clock()
         if len(outputs) != end - i or any(x is None for x in outputs):

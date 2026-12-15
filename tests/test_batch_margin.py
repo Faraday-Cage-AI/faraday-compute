@@ -33,6 +33,24 @@ def test_dynamic_batches_charge_wait_and_idle():
     assert idle["completed_per_s"] == 8
 
 
+def test_decimal_boundary_includes_arrival_at_the_cutoff():
+    clock = Clock()
+    clock.now = 1.0
+    result = replay(
+        range(3),
+        list,
+        rate=10,
+        width=3,
+        wait_ms=200,
+        queue_ms=300,
+        clock=clock,
+        sleep=clock.advance,
+    )
+    assert result["batches"] == 1
+    assert result["outputs"] == [0, 1, 2]
+    assert result["seconds"] == pytest.approx(0.3)
+
+
 def test_slow_model_does_not_throttle_offers():
     clock = Clock()
 
