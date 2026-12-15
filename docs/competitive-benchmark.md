@@ -1158,3 +1158,52 @@ alternate run order. Always grade both sets, including truncated outputs.
 Changes in numerical precision can affect answers, and cache copies or
 padding can cost more time than the work saved. Measure the production
 engine separately before using local results to estimate costs.
+
+### Group the uncached inputs
+
+When some requests share a long document and others are independent, the
+longest full conversation can be the shortest one left to process. With
+`prefill_order="remaining"` the local batch helper orders those remaining
+tokens first, using full length to break ties. The default is still
+`"length"`. Requests keep their original indexes in the output. Measure
+prefill width separately. A smaller width may avoid padding at the cost
+of extra decoding steps. A change in order can affect both peak memory
+and the sampled answers.
+
+### Constrain a known set of answers
+
+Pass a list with one entry per conversation. Give each constrained row
+a tuple of all legal responses and leave open-ended rows as `None`.
+For a two-question file the caller might accept three named departments
+for the first question and free text for the second.
+
+```python
+result = generate_local(
+    model,
+    tokenizer,
+    conversations,
+    max_tokens=32,
+    reuse_prefix=True,
+    prefill_order="remaining",
+    allowed_answers=[("Field service", "Billing", "Returns"), None],
+)
+```
+
+The sampler compares the model's scores for the next legal tokens at
+each step. It can stop at a complete label even if a longer one shares
+that prefix. This is greedy token selection. It does not rank complete
+strings by joint probability. The legal choices must be known before
+inference and include every valid answer, including any permitted
+abstention. Otherwise this mode can force an incorrect answer. The model
+can still choose the wrong member of a valid set. Check accuracy against
+the original references and record the cost of constructing the choices.
+
+Supply 2 to 256 unique, printable strings per constrained row. Each must
+be at most 128 characters, with no surrounding whitespace. Each must
+encode and decode exactly, use no special tokens and leave room for a stop
+token within the output limit. A table can use up to 65,536 slots, counted
+as the number of prefix states including the terminal state times the
+largest number of possible next tokens. A malformed or oversized set
+raises an error. Identical sets share read-only tables within the call.
+Requests have independent positions. The model, input tokens, and
+attention caches use the regular vocabulary. This is a local MLX option.

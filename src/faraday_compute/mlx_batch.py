@@ -2,7 +2,9 @@
 
 from dataclasses import dataclass
 from time import perf_counter
+from typing import Literal
 
+from .mlx_choices import choice_samplers
 from .packed_inference import Prediction, _validate
 
 
@@ -86,16 +88,24 @@ def generate_local(
     reuse_prefix: bool = False,
     prefill_size: int = 8,
     batch_size: int = 48,
+    prefill_order: Literal["length", "remaining"] = "length",
+    allowed_answers: list[tuple[str, ...] | None] | None = None,
 ) -> LocalBatch:
     """Run one bounded call on a loaded MLX-LM Qwen3 model and its HF tokenizer.
 
     Use one trusted model and caller per worker. No prefix, answer or token
     history is retained across calls. Timings include tokenization and assembly.
+    With "remaining", group by the length left after prefix sharing. Both
+    schedules return rows and timings in the original caller order.
+    Supply exact allowed strings per row for greedy constrained decoding, or
+    None for ordinary greedy text. A label is a sequence of tokenizer IDs.
     """
     if any(type(v) is not int for v in (max_tokens, prefill_size, batch_size)) or not (
         1 <= max_tokens <= 256 and 1 <= prefill_size <= batch_size <= 64
     ):
         raise ValueError("Invalid output limit or batch sizes")
+    if type(prefill_order) is not str or prefill_order not in ("length", "remaining"):
+        raise ValueError("Expected length or remaining prefill order")
     if type(reuse_prefix) is not bool:
         raise ValueError("Expected a boolean prefix option")
     if getattr(model, "model_type", None) != "qwen3":
@@ -131,18 +141,33 @@ def generate_local(
     caches = [None] * len(ids)
     for width, members in groups:
         prefix = ids[members[0]][:width]
-        cache = make_prompt_cache(model)
-        model(mx.array([prefix]), cache=cache)
-        mx.eval([layer.state for layer in cache])
         for j, index in enumerate(members):
             if ids[index][:width] != prefix or len(ids[index]) <= width:
                 raise RuntimeError("Invalid token prefix")
             pending[index] = ids[index][width:]
-            caches[index] = cache
             # Count the shared work once against the representative.
             skipped[index] = width if j else 0
 
-    order = sorted(range(len(ids)), key=lambda i: len(ids[i]))
+    # Only the suffix needs prefill. Equal suffix lengths with similar cache
+    # sizes also reduce left padding when the engine merges the key/value caches.
+    order = sorted(
+        range(len(ids)),
+        key=lambda i: (
+            len(pending[i]) if prefill_order == "remaining" else len(ids[i]),
+            len(ids[i]),
+        ),
+    )
+    options = {}
+    if allowed_answers is not None:
+        options["samplers"] = choice_samplers(
+            mx, tokenizer, allowed_answers, order, stops, vocab, max_tokens
+        )
+    for width, members in groups:
+        cache = make_prompt_cache(model)
+        model(mx.array([ids[members[0]][:width]]), cache=cache)
+        mx.eval([layer.state for layer in cache])
+        for index in members:
+            caches[index] = cache
     generator = BatchGenerator(
         model,
         stop_tokens=[[t] for t in sorted(stops)],
@@ -157,6 +182,7 @@ def generate_local(
             [pending[i] for i in order],
             [max_tokens] * len(ids),
             caches=[caches[i] for i in order] if groups else None,
+            **options,
         )
         positions = dict(zip(tickets, order, strict=True))
         while events := generator.next_generated():
@@ -169,9 +195,11 @@ def generate_local(
                     continue
                 if finish not in ("stop", "length") or i in replies:
                     raise RuntimeError("Unexpected generation result")
-                replies[i] = Prediction(
-                    tokenizer.decode(outputs[i]), finish, len(ids[i]), len(outputs[i]), skipped[i]
-                )
+                text = tokenizer.decode(outputs[i])
+                choices = None if allowed_answers is None else allowed_answers[i]
+                if choices is not None and (finish != "stop" or text not in choices):
+                    raise RuntimeError("Generation failed the literal answer constraint")
+                replies[i] = Prediction(text, finish, len(ids[i]), len(outputs[i]), skipped[i])
                 times[i] = perf_counter() - start
     finally:
         generator.close()

@@ -124,6 +124,8 @@ def test_limits(chats):
     "bad",
     [
         dict(reuse_prefix=1),
+        dict(prefill_order="invalid"),
+        dict(prefill_order=False),
         dict(batch_size=65),
         dict(max_tokens=False),
         dict(prefill_size=0),
@@ -208,6 +210,18 @@ def test_mixed_batch_preserves_order_lifetime_and_counts(monkeypatch):
     assert len(created) == 2 and created[0] is not created[1]
     assert len(closed) == 3
 
+    # The independent three-token prompt came first by full length.
+    # After the shared prefix is removed, both other inputs are shorter.
+    mixed = [_chat("1" * 450 + "4"), _chat("222"), _chat("1" * 450 + "3")]
+    result = generate_local(
+        Model(), Tokenizer(), mixed, max_tokens=1, reuse_prefix=True, prefill_order="remaining"
+    )
+    rows, caches = calls[-1]
+    assert rows == [[4], [3], [2, 2, 2]]
+    assert caches[0] is caches[1] is created[-1] and caches[2] is None
+    assert [r.text for r in result.rows] == ["2", "", "3"]
+    assert [r.input_tokens for r in result.rows] == [451, 3, 451]
+
 
 def test_real_qwen3_cache_matches_independent_decoding():
     """Optional MLX integration. Tiny local random model, no files or network."""
@@ -248,3 +262,21 @@ def test_real_qwen3_cache_matches_independent_decoding():
         assert row.finish == other.finish
         assert row.input_tokens == other.input_tokens
         assert row.output_tokens == other.output_tokens
+
+    # Mixed free text and exact labels. Caches, sampling states and the
+    # original order must survive changes to scheduling and differing stops.
+    menus = [("2", "27", "283"), None, ("901", "911"), ("2", "27", "283")]
+    labels = [
+        generate_local(model, tok, [chat], allowed_answers=[menu], **opts).rows[0]
+        for chat, menu in zip(data, menus, strict=True)
+    ]
+    for order in ("length", "remaining"):
+        result = generate_local(
+            model, tok, data, reuse_prefix=True, prefill_order=order, allowed_answers=menus, **opts
+        )
+        for actual, expected, choices in zip(result.rows, labels, menus, strict=True):
+            assert (actual.text, actual.finish) == (expected.text, expected.finish)
+            if choices:
+                assert actual.text in choices and actual.finish == "stop"
+            else:
+                assert actual == individual[1]
