@@ -94,14 +94,19 @@ class ScalarFormat:
         if finish != "stop" or type(text) is not str or len(text) > 16384:
             return None
         text = text.replace("\r\n", "\n").strip()
-        value = self._match(_candidate(text))
+        value = self.match_literal(_candidate(text))
         if value is not None and "\n" in text and not _ANSWER.search(text):
             previous = text.split("\n")[:-1]
-            if any(self._match(_unwrap(line.strip())) not in (None, value) for line in previous):
+            if any(
+                self.match_literal(_unwrap(line.strip())) not in (None, value) for line in previous
+            ):
                 return None
         return value
 
-    def _match(self, value: str) -> str | None:
+    def match_literal(self, value: str) -> str | None:
+        """Check an entire field without extracting prose or stripping Markdown."""
+        if type(value) is not str:
+            return None
         if self.kind == "integer":
             return value if _NUMBER.fullmatch(value) else None
         if self.kind == "date":
