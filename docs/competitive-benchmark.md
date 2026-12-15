@@ -65,6 +65,47 @@ Use whole seconds and an integer mean rate for this schedule. Compare
 misses and p95 together since latency includes only completed calls. A
 longer queue deadline changes the service offered. Record it for each run.
 
+## Count repeated layouts in a structured file
+
+When the model selects fields and a rule performs arithmetic, several rows can
+have identical model inputs. Pass one bounded upload from a single tenant,
+workflow, normalization version and immutable adapter to
+`examples.plan_batch.resolve_slots`. Its callback receives a tuple of distinct
+model inputs in first-seen order. It must return one `SlotPlan` for each.
+Nothing is retained between uploads. Numbers and record IDs stay outside the
+callback. Compute each result using that row's own selected quantities.
+
+For example, these records have the same column order. The example supplies a
+reviewed plan so it works without weights. In a benchmark, replace the callback
+with the batched model that selects the operation and column positions.
+
+```python
+from examples.plan_batch import SlotPlan, resolve_slots
+
+
+def reviewed(inputs):
+    known = {"ordered|shipped": SlotPlan(0, (0, 1))}
+    return [known[text] for text in inputs]
+
+
+records = [("ordered|shipped", (8, 3)), ("ordered|shipped", (10, 9))]
+resolved = resolve_slots(records, reviewed, width=32, arities={0: 2})
+assert [ordered - shipped for _, (ordered, shipped) in resolved] == [5, 1]
+```
+
+Supply the complete input the model consumes, in order. Include units and
+any other information that affects field selection. If a quantity can change
+the chosen operation or fields, this optimization is unsuitable. Use direct
+column lookup when a reviewed mapping already covers the workflow.
+
+Benchmark against the same model processing every row. Report distinct
+layouts, GPU wall time including grouping and reassembly, and exact output
+differences on held-out records. Changing batch shape can affect model
+predictions. A wrong selection can affect every row that shares it. Count
+each row in the error rate. Test varied layouts separately from repeated
+layouts. Under live arrivals, restrict grouping to each available microbatch
+and charge for waiting and missed requests.
+
 ## Test a full Qwen3 checkpoint on one GPU
 
 The fixed batch probe compares two greedy decoders on the same synthetic token
