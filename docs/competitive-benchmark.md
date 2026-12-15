@@ -540,3 +540,31 @@ Supply up to 64 order-independent reviewed layouts with at most 128 distinct
 names per task. Inconsistent reviews fail before scoring. The caller owns
 review storage and scoping. Suggestions always need review before use.
 `ReviewedLayout.apply` still rejects any layout outside its exact binding.
+
+### Stop padding short headers to the longest identifier
+
+When most headers are short and a few are much longer, try length grouping
+on the same checkpoint and tokenizer used for your baseline.
+
+```python
+from faraday_compute.header_scorer import DecoderHeaderScorer
+
+scorer = DecoderHeaderScorer(model, tokenizer, bucket_by_length=True)
+suggestions = suggest_column_groups(tasks, score_batch=scorer.score_many, brief=True)
+```
+
+The scorer keeps each tokenized prompt intact. Within each existing batch,
+it compares every possible length cutoff and splits at most once. A split
+must remove at least 192 padded token positions and at least 20 percent of
+the padded rows' token positions. With prefix reuse enabled this threshold
+applies to suffixes alone. Shared prefixes run once. The smaller batch
+runs first using a temporary copy of the prefix cache before expansion.
+Each row keeps its own task's attention mask, positions and output codes.
+Results return in input order.
+
+Length grouping is off by default. It requires a copyable decoder cache
+when prefix reuse is enabled. A second decoder pass over a smaller batch
+can cost more than the padding it saves. Measure peak memory, complete
+file latency and exact decisions on the target device. Different batch
+shapes can change low-precision rounding on close decisions. Keep the
+existing scorer if accuracy or throughput regresses.

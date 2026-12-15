@@ -1,5 +1,6 @@
 """Batched next-token scoring for one file of column matching tasks."""
 
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -46,6 +47,27 @@ def _packs(tasks, share):
         yield pack
 
 
+def _suffix_batches(rows, enabled):
+    """Choose at most one split. A short batch runs first to bound cache copies."""
+    indexes = range(len(rows))
+    if not enabled:
+        return (indexes,)
+    lengths = list(map(len, rows))
+    widest = max(lengths)
+    total = len(rows) * widest
+    # For a cut at width w, rows wider than w still pay for the widest row.
+    # All shorter rows save exactly (widest - w) model positions apiece.
+    saved, cut = max(
+        (count * (widest - width), width) for count, width in enumerate(sorted(lengths), 1)
+    )
+    if saved < 192 or saved * 5 < total:
+        return (indexes,)
+    groups = ([], [])
+    for i, length in enumerate(lengths):
+        groups[int(length > cut)].append(i)
+    return tuple(sorted(groups, key=len))
+
+
 @dataclass(frozen=True, slots=True)
 class DecoderHeaderScorer:
     """Score several reviewed tasks in one forward batch on one trusted local model.
@@ -57,6 +79,7 @@ class DecoderHeaderScorer:
     model: object
     tokenizer: object
     reuse_prefix: bool = True
+    bucket_by_length: bool = False
     _families: ClassVar[tuple[str, ...]] = ("qwen3", "llama")
 
     def __call__(self, instruction, names, codes):
@@ -102,6 +125,7 @@ class DecoderHeaderScorer:
             model.config.model_type not in self._families
             or model.training
             or type(self.reuse_prefix) is not bool
+            or type(self.bucket_by_length) is not bool
             or getattr(model, "is_quantized", False)
         ):
             raise ValueError(
@@ -144,8 +168,7 @@ class DecoderHeaderScorer:
         decoder = self.model.model
         width = max(n for n, _ in pack)
         rows = [row[n:] for n, group in pack for row in group]
-        span = max(map(len, rows))
-        args = {}
+        cache = mask = None
         if width:
             # One cache row per group. Replicate only its own keys and values
             # to its suffixes, even if two tasks share identical header names.
@@ -156,7 +179,6 @@ class DecoderHeaderScorer:
                 prefixes.append([pad] * (width - n) + group[0][:n])
                 owners.extend([i] * len(group))
                 masks.append([0] * (width - n) + [1] * n)
-            parent = torch.tensor(owners, device=device)
             opts = {}
             if any(n != width for n, _ in pack):
                 # Left padding aligns cache lengths. Mask it on both passes and
@@ -164,24 +186,44 @@ class DecoderHeaderScorer:
                 mask = torch.tensor(masks, device=device)
                 opts["attention_mask"] = mask
                 opts["position_ids"] = (mask.cumsum(1) - 1).clamp_min(0)
-                visible = mask.index_select(0, parent)
-                suffix_mask = visible.new_ones((len(rows), span))
-                args["attention_mask"] = torch.cat((visible, suffix_mask), dim=1)
-                args["position_ids"] = visible.sum(dim=1, keepdim=True) + torch.arange(
-                    span, device=device
-                )
-            state = decoder(
+            cache = decoder(
                 input_ids=torch.tensor(prefixes, device=device),
                 use_cache=True,
                 return_dict=True,
                 **opts,
-            )
-            state.cache.batch_select_indices(parent)
-            args["cache"] = state.cache
+            ).cache
+        groups = _suffix_batches(rows, self.bucket_by_length)
+        scores = [None] * len(rows)
+        for batch, indices in enumerate(groups):
+            subset = [rows[i] for i in indices]
+            args = {}
+            if cache is not None:
+                # Selection and decoding both mutate the cache. Copy the compact
+                # prefixes once, before expanding them to the smaller batch.
+                active = cache if batch == len(groups) - 1 else deepcopy(cache)
+                parent = torch.tensor([owners[i] for i in indices], device=device)
+                active.batch_select_indices(parent)
+                args["cache"] = active
+                if mask is not None:
+                    visible = mask.index_select(0, parent)
+                    span = max(map(len, subset))
+                    suffix_mask = visible.new_ones((len(subset), span))
+                    args["attention_mask"] = torch.cat((visible, suffix_mask), dim=1)
+                    args["position_ids"] = visible.sum(dim=1, keepdim=True) + torch.arange(
+                        span, device=device
+                    )
+            values = self._score_rows(torch, subset, head, pad, args)
+            for index, score in zip(indices, values, strict=True):
+                scores[index] = score
+        return scores
+
+    def _score_rows(self, torch, rows, head, pad, args):
+        device = self.model.device
+        span = max(map(len, rows))
         # The last real token precedes right padding, so the causal decoder
         # cannot see any padded suffix tokens at the positions we score.
         ids = torch.tensor([r + [pad] * (span - len(r)) for r in rows], device=device)
-        state = decoder(input_ids=ids, use_cache=bool(width), return_dict=True, **args)
+        state = self.model.model(input_ids=ids, use_cache="cache" in args, return_dict=True, **args)
         pos = torch.tensor([len(r) - 1 for r in rows], device=device)
         last = state.last_hidden_state[torch.arange(len(rows), device=device), pos]
         return (last.float() @ head.T).cpu().tolist()
