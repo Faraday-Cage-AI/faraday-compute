@@ -569,6 +569,28 @@ file latency and exact decisions on the target device. Different batch
 shapes can change low-precision rounding on close decisions. Keep the
 existing scorer if accuracy or throughput regresses.
 
+### Tune the cost of an extra decoder pass
+
+When the same file mixes short and long names, you can let the scorer
+compare one, two and three groups for each existing batch.
+
+```python
+scorer = DecoderHeaderScorer(model, tokenizer, bucket_by_length=True, extra_pass_tokens=128)
+```
+
+The scorer adds the specified penalty to the number of padded positions
+for each extra suffix pass. Here an extra pass must save more than 128
+positions to beat an otherwise equivalent plan. Ties favor fewer passes.
+The penalty estimates the cost of another forward pass and any cache
+copy on your device. The planner keeps the input and token limit unchanged.
+Actual billing depends on runtime.
+Use an integer from 0 to 20,480. Zero minimizes padded positions alone.
+Leaving the value unset preserves the single split rule above.
+
+Treat 128 as a starting point. Time representative files in both orders
+with weights loaded and check every selection against the original.
+Fewer padded positions can still take longer on a particular GPU.
+
 ### Limit the size of each decoder batch
 
 If a file fits on the device but larger batches create memory pressure,
