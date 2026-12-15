@@ -337,12 +337,17 @@ Pin a compatible worker image before changing them.
 - `reuse_mixed_prefixes: true` also allows multiple exact prefixes within
   one explicit batch. This requires `reuse_batch_prefix: true` and extends
   support to full-attention Llama models with default or Llama 3 rotary scaling.
+- `reuse_mixed_prefixes: aligned` lets each group use a different number of
+  shared tokens. It requires the same settings and a worker image that
+  supports this value. Try it when instructions or examples vary in length.
+  Existing boolean settings keep their original behavior.
 
-Both modes need at least four rows, 64 identical starting tokens and 448
+All modes need at least four rows, 64 identical starting tokens and 448
 repeated token positions saved in total. Keep instructions first and put
-variable data last. In mixed mode, the worker selects one prefix length for
-the batch to maximize positions saved. Every row retains at least one
-uncached token. Short, unrelated or incompatible prompts use ordinary generation.
+variable data last. With `true`, the shortest prompt limits the prefix length
+for every group. With `aligned`, the worker can move some of a shorter
+prompt's existing padding into the cache. It masks those slots during
+generation. Every row retains at least one real uncached token.
 
 For example, four distinct sets of instructions can each appear twice in an
 eight-row batch. If each pair shares 200 tokens, the worker can skip 800
@@ -350,6 +355,15 @@ repeated positions. It computes the four prefixes together, restores the
 original row order and generates every answer separately in one batch.
 Token savings alone do not predict wall time or cost. The extra prefill
 and cache copy also take time.
+
+For example, consider three requests sharing 160 tokens, three sharing 112,
+each followed by six more tokens, and two unrelated prompts of one and
+50 tokens. With a common prefix length the single-token prompt prevents
+reuse. In aligned mode the shorter group uses its 112 real tokens and 48
+masked slots. The first pass processes four rows of 160 positions and the
+second processes eight rows of six. This reduces prompt work from 1,328 to
+688 positions without shortening any input. Only the 544 duplicated real
+tokens count toward the activation threshold.
 
 Only an explicit packed inference or evaluation batch can reuse a prefix.
 Independently queued chat calls never share this state. The worker discards it

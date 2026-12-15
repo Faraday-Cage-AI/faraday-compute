@@ -98,9 +98,18 @@ def test_one_shared_prefill_keeps_each_suffix_answer_usage_and_order(
     hook.remove()
 
 
-def test_worker_requires_both_flags_for_mixed_batches():
+@pytest.mark.parametrize("mode", [True, "aligned"])
+def test_worker_requires_both_flags_for_mixed_batches(mode):
     with pytest.raises(ValueError, match="Mixed prefixes require"):
-        ServingLimits(model="pilot", expires_at=1, reuse_mixed_prefixes=True)
+        ServingLimits(model="pilot", expires_at=1, reuse_mixed_prefixes=mode)
+
+
+@pytest.mark.parametrize("mode", [0, 1, "true", "false", "variable", None])
+def test_invalid_mixed_batch_mode_rejected(mode):
+    with pytest.raises(ValueError):
+        ServingLimits(
+            model="pilot", expires_at=1, reuse_batch_prefix=True, reuse_mixed_prefixes=mode
+        )
 
 
 def test_only_exact_eligible_token_prefixes_in_one_invocation(worker):
@@ -132,9 +141,10 @@ def test_only_exact_eligible_token_prefixes_in_one_invocation(worker):
     assert prefix(rows) == 0
 
 
-def test_independently_queued_requests_do_not_share_a_prefix(worker, monkeypatch):
+@pytest.mark.parametrize("mode", [True, "aligned"])
+def test_independently_queued_requests_do_not_share_a_prefix(worker, monkeypatch, mode):
     worker.limits.reuse_batch_prefix = True
-    worker.limits.reuse_mixed_prefixes = True
+    worker.limits.reuse_mixed_prefixes = mode
     monkeypatch.setattr(worker, "_shared_prefix", lambda *_: pytest.fail("Shared between callers"))
     requests = group()
     rows = [worker._inputs(q) for q in requests]
@@ -178,8 +188,9 @@ def test_failure_during_prefill_consumes_allowance_without_replaying(worker, mon
     assert calls == [(1, 160)] and not worker.lock.locked()
 
 
-@pytest.mark.parametrize("variant", ["qwen3", "llama", "llama3"])
-def test_interleaved_prefixes_and_singletons_share_one_decode(worker, variant):
+@pytest.fixture(params=["qwen3", "llama", "llama3"])
+def mixed_worker(worker, request):
+    variant = request.param
     if variant != "qwen3":
         from transformers import LlamaConfig, LlamaForCausalLM
 
@@ -210,6 +221,11 @@ def test_interleaved_prefixes_and_singletons_share_one_decode(worker, variant):
         with worker.torch.random.fork_rng(devices=[]):
             worker.torch.manual_seed(251)
             worker.model = LlamaForCausalLM(config).eval()
+    return worker
+
+
+def test_interleaved_prefixes_and_singletons_share_one_decode(mixed_worker):
+    worker = mixed_worker
 
     # One unique row, two repeated groups. The first row's prefix must not
     # leak into either of the other groups. The second pass changes all suffixes.
@@ -240,6 +256,50 @@ def test_interleaved_prefixes_and_singletons_share_one_decode(worker, variant):
         assert [r["usage"] for r in actual] == [r["usage"] for r in expected]
         assert len({row["id"] for row in actual}) == len(actual)
     assert worker.used == 32
+
+
+def test_short_prompt_keeps_its_last_token_and_does_not_block_the_long_groups(mixed_worker):
+    worker = mixed_worker
+    worker.limits.reuse_batch_prefix = True
+    worker.limits.reuse_mixed_prefixes = "aligned"
+    # One single-token input, two instructions of different lengths, and an
+    # unrelated singleton. Zero is a valid token as well as the padding ID.
+    prompts = [[0], [7] * 50]
+    for i in range(3):
+        prompts.extend(([2] * 160 + [i + 10] * 6, [3] * 112 + [i + 20] * 6))
+    requests = [
+        ServingRequest(model="pilot", messages=[{"role": "user", "content": " ".join(map(str, p))}])
+        for p in prompts
+    ]
+    shapes = []
+    masks = []
+
+    def capture(_, args, kwargs):
+        shapes.append(tuple(kwargs["input_ids"].shape))
+        if len(shapes) == 2:
+            masks.extend(kwargs["attention_mask"].tolist())
+
+    for turn in range(2):
+        if turn:
+            requests.reverse()
+            prompts.reverse()
+        baseline = worker.evaluate_batch(requests)
+        rows = [worker._inputs(r) for r in requests]
+        lengths = list(map(len, prompts))
+        worker.limits.reuse_mixed_prefixes = True
+        assert worker._shared_prefix(rows, lengths) is None
+        worker.limits.reuse_mixed_prefixes = "aligned"
+        hook = worker.model.model.register_forward_pre_hook(capture, with_kwargs=True)
+        shapes.clear()
+        masks.clear()
+        actual = worker.evaluate_batch(requests, reuse_prefix=True)
+        hook.remove()
+        assert shapes[:2] == [(4, 160), (8, 6)]
+        assert [r["choices"] for r in actual] == [r["choices"] for r in baseline]
+        assert [r["usage"] for r in actual] == [r["usage"] for r in baseline]
+        for row, mask in zip(prompts, masks, strict=True):
+            cut = len(row) - (6 if len(row) > 100 else 1)
+            assert mask == [1] * cut + [0] * (166 - len(row)) + [1] * (len(row) - cut)
 
 
 def test_expiry_during_prefill_charges_each_request_and_never_decodes(worker, monkeypatch):

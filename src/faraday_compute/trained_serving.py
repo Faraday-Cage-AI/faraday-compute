@@ -19,9 +19,9 @@ from uuid import uuid4
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import Field, model_validator
+from pydantic import Field, StrictBool, model_validator
 
-from .batch_prefix import PrefixPlan, plan_prefixes
+from .batch_prefix import PrefixPlan, plan_mixed_prefixes, plan_prefixes
 from .body_limit import InferenceBodyLimit
 from .chat_contract import ChatRequest
 from .inference_batch import InferenceBatcher
@@ -43,7 +43,7 @@ class ServingLimits(StrictModel):
     evaluation_batch_size: int = Field(default=1, strict=True, ge=1, le=MAX_BATCH_SIZE)
     inference_batch_size: int = Field(default=1, strict=True, ge=1, le=MAX_BATCH_SIZE)
     reuse_batch_prefix: bool = Field(default=False, strict=True)
-    reuse_mixed_prefixes: bool = Field(default=False, strict=True)
+    reuse_mixed_prefixes: StrictBool | Literal["aligned"] = False
     serving_attention: Literal["eager", "sdpa"] = "eager"
 
     @model_validator(mode="after")
@@ -189,7 +189,9 @@ class TrainedModel:
     def _shared_prefix(self, rows, lengths):
         # One explicit invocation only. Leave a real final token for each row
         # so generate() always computes its own first next-token distribution.
-        limit = min(lengths) - 1
+        mixed = self.limits.reuse_mixed_prefixes
+        aligned = mixed == "aligned"
+        limit = (max(lengths) if aligned else min(lengths)) - 1
         if len(rows) < 4:
             return None
         # Amortize an extra forward pass and KV copy across at least 448 saved tokens.
@@ -200,7 +202,6 @@ class TrainedModel:
         layers = getattr(config, "layer_types", None)
         rope = (getattr(config, "rope_parameters", None) or {}).get("rope_type")
         qwen = config.model_type == "qwen3" and bool(layers) and rope == "default"
-        mixed = self.limits.reuse_mixed_prefixes
         llama = mixed and config.model_type == "llama" and rope in {"default", "llama3"}
         if (
             not (qwen or llama)
@@ -233,6 +234,8 @@ class TrainedModel:
             for row in rows
         ):
             return None
+        if aligned:
+            return plan_mixed_prefixes([row["input_ids"][0, :-1].tolist() for row in rows])
         ids = self.torch.cat([row["input_ids"][:, :limit] for row in rows])
         if mixed:
             return plan_prefixes(ids.tolist())
@@ -240,7 +243,7 @@ class TrainedModel:
         prefix = int(differences[0, 0]) if differences.numel() else limit
         return PrefixPlan(prefix, (0,), (0,) * len(rows)) if prefix >= minimum else None
 
-    def _combine(self, inputs, lengths, pad_id, prefix=0):
+    def _combine(self, inputs, lengths, pad_id, plan=None):
         if len(inputs) == 1:
             return inputs[0]
         width = max(lengths)
@@ -253,17 +256,20 @@ class TrainedModel:
         ):
             raise HTTPException(422, "This tokenizer cannot batch text requests")
 
-        # Left-pad only the uncached suffix. Real tokens keep their original
-        # mask-relative positions and the last column always contains a real token.
-        def padded(tokens, n, value):
+        # Put all gaps between the real prefix and the real suffix. The causal
+        # prefill can only see trailing padding after its last real token.
+        # Generation masks those slots and uses each row's actual positions.
+        cuts = plan.cuts if plan and plan.cuts else [plan.width if plan else 0] * len(inputs)
+
+        def padded(tokens, n, value, prefix):
             tail = self.torch.nn.functional.pad(tokens[:, prefix:], (width - n, 0), value=value)
             return self.torch.cat((tokens[:, :prefix], tail), dim=1) if prefix else tail
 
         return {
             key: self.torch.cat(
                 [
-                    padded(row[key], n, pad_id if key == "input_ids" else 0)
-                    for row, n in zip(inputs, lengths, strict=True)
+                    padded(row[key], n, pad_id if key == "input_ids" else 0, cut)
+                    for row, n, cut in zip(inputs, lengths, cuts, strict=True)
                 ]
             )
             for key in keys
@@ -302,8 +308,7 @@ class TrainedModel:
                 pad = self.tokenizer.eos_token_id
             # Independently queued calls can belong to different callers.
             plan = self._shared_prefix(rows, lengths) if reuse_prefix else None
-            prefix = plan.width if plan else 0
-            inputs = self._combine(rows, lengths, pad, prefix)
+            inputs = self._combine(rows, lengths, pad, plan)
             inputs = {key: value.to(self.model.device) for key, value in inputs.items()}
             self._available()
             if deadline is not None and time.monotonic() >= deadline:
@@ -317,7 +322,7 @@ class TrainedModel:
             )
             with self.torch.inference_mode():
                 if plan:
-                    ids = inputs["input_ids"][:, :prefix]
+                    ids = inputs["input_ids"][:, : plan.width]
                     if len(plan.sources) == 1:
                         sources = ids[:1]
                     else:
