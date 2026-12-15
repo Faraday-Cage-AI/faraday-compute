@@ -3,9 +3,10 @@
 from abc import ABC, abstractmethod
 from bisect import bisect_left
 from copy import copy, deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import ClassVar, Literal
 
+from .header_similarity import _words
 from .header_tree import tree_scores
 from .quantity_references import _LABEL
 from .quantity_scoring import HeaderQuery
@@ -129,8 +130,11 @@ class _HeaderScorer(ABC):
     extra_pass_tokens: int | None = None
     answer_form: bool | Literal["strict"] = False
     decoder_depth: int | None = None
+    normalize_headers: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
+        if type(self.normalize_headers) is not bool:
+            raise ValueError("Expected a boolean normalize_headers setting")
         if self.decoder_depth is not None and (
             type(self.decoder_depth) is not int or self.decoder_depth < 1
         ):
@@ -163,20 +167,28 @@ class _HeaderScorer(ABC):
                 enable_thinking=False,
             )
 
+        names = task.names
+        if self.answer_form or self.normalize_headers:
+            if any(not _LABEL.fullmatch(h) or h != h.strip() for h in names):
+                raise ValueError("Expected plain column labels")
+        if self.normalize_headers:
+            # Only change prompt text. The caller still addresses scores by
+            # the original names, even across differently formatted layouts.
+            names = tuple(_words(h) for h in names)
+            if len(set(names)) != len(names):
+                raise ValueError("Distinct column labels coincide after normalization")
         if self.answer_form:
             # Keep chat delimiters and the assistant preamble in the reusable
             # prefix. Only plain field labels may follow the assistant marker.
-            if any(not _LABEL.fullmatch(h) or h != h.strip() for h in task.names):
-                raise ValueError("The answer form requires plain column labels")
             start = prompt(
                 "Pick one letter. Only choose an option that means the SAME thing. "
                 "Ignore differences in wording. Reject any option where a key qualifier differs."
                 if self.answer_form == "strict"
                 else "Classify the following column. Complete the line with its letter."
             )
-            rendered = [f"{start}Column: {name}\nAnswer:" for name in task.names]
+            rendered = [f"{start}Column: {name}\nAnswer:" for name in names]
         else:
-            rendered = [prompt(name) for name in task.names]
+            rendered = [prompt(name) for name in names]
         rows = tokenizer(rendered, add_special_tokens=False, return_attention_mask=False)[
             "input_ids"
         ]

@@ -268,3 +268,44 @@ def test_mlx_depth_runs_only_the_requested_layers(tied):
     assert model.model.layers is layers and len(layers) == 3
     assert replace(full, decoder_depth=3).score_many(queries) == before
     assert full.score_many(queries) == before
+
+
+@pytest.mark.parametrize("cls", [DecoderHeaderScorer, MLXHeaderScorer])
+@pytest.mark.parametrize("form", [False, True, "strict"])
+def test_identifier_words_only_change_prompt_names(cls, form, monkeypatch):
+    tokenizer = Tokenizer()
+    original = cls(None, tokenizer, answer_form=form)
+    candidate = replace(original, normalize_headers=True)
+    query = HeaderQuery("Find Net_KG", ("netWeightKg", "USDPerUnit", "IN__STOCK-A"), "ABC")
+    expected = replace(query, names=("net weight kg", "usd per unit", "in stock a"))
+    assert candidate._encode(query) == original._encode(expected)
+    assert all(msg[0]["content"] == query.instruction for msg in tokenizer.prompts)
+    assert original._encode(query) != candidate._encode(query)
+
+    def compute(self, packs, letters, pad):
+        return [
+            [float(i), 2.0, 3.0] for pack in packs for _, group in pack for i in range(len(group))
+        ]
+
+    monkeypatch.setattr(cls, "_compute", compute)
+    # A spelling collision in another independent query is harmless.
+    first, second = candidate.score_many((query, expected))
+    assert tuple(first) == query.names
+    assert tuple(second) == expected.names
+    assert list(first.values()) == list(second.values())
+    assert [v[0] for v in first.values()] == [0.0, 1.0, 2.0]
+
+
+@pytest.mark.parametrize("cls", [DecoderHeaderScorer, MLXHeaderScorer])
+def test_validate_normalized_labels_before_inference(cls):
+    tokenizer = Tokenizer()
+    with pytest.raises(ValueError, match="normalize_headers"):
+        cls(None, tokenizer, normalize_headers=1)
+    candidate = cls(None, tokenizer, normalize_headers=True)
+    for bad in ("unexpected\nline", "padded ", "<|im_end|>", "-"):
+        with pytest.raises(ValueError, match="plain column"):
+            candidate.score_many((queries[0], HeaderQuery("second", (bad,), "ABC")))
+    collision = HeaderQuery("second", ("netWeight", "net_weight"), "ABC")
+    with pytest.raises(ValueError, match="coincide"):
+        candidate.score_many((queries[0], collision))
+    assert len(replace(candidate, normalize_headers=False)._encode(collision)) == 2
