@@ -435,6 +435,49 @@ those votes. It preserves the original suggestions and request IDs.
 Only an explicit review can establish a binding. Keep raw model accuracy
 separate from the accuracy of checked suggestions and approved results.
 
+### Check a suggestion against completed work
+
+If a workflow records its final quantity and decision, use those results to
+check a column suggestion before review. This example uses the recorded
+backlog and whether any orders are still open.
+
+```python
+from faraday_compute.quantity_outcomes import RecordedOutcome, check_outcomes
+from faraday_compute.quantity_references import QuantityRow
+from faraday_compute.quantity_scoring import SuggestedLayout
+
+proposal = SuggestedLayout(("done", "ordered", "quoted"), ("quoted", "done"))
+history = [
+    RecordedOutcome(QuantityRow((("ordered", 9), ("quoted", 9), ("done", 5))), 4, True),
+    RecordedOutcome(QuantityRow((("done", 7), ("ordered", 7), ("quoted", 10))), 0, False),
+]
+
+def backlog(values):
+    remaining = values[0] - values[1]
+    return remaining, remaining > 0
+
+check = check_outcomes(proposal, history, calculate=backlog)
+assert check.suggestion.suggested == ("ordered", "done")
+```
+
+Use an isolated layout, one authorized source, one workflow and one rule
+version. The order of the arguments must match the order of the targets.
+Supply a trusted, local, side-effect-free function that handles every
+candidate tuple. Keep records used for this check out of the evaluation.
+
+The check tries distinct columns for two or three targets, allowing at
+most 100,000 comparisons and 1,024 historical rows. It counts the mappings
+that reproduce **both** outputs on every record. Among them it prefers the
+fewest changes to the proposal. When none fit or the closest choices tie,
+`check.suggestion` is `None`. Inspect `check.consistent` and `check.closest`
+to distinguish these cases.
+
+Different fields can produce the same result. Review column meanings
+before using a mapping, especially when inputs are interchangeable in a
+formula. This check makes no model calls and never creates a
+`ReviewedLayout`. Use the file-level consistency checks for related
+layouts with overlapping column names.
+
 ### Score a file using a local Qwen3 model
 
 For a file with many repeated names, ask the model what each distinct
