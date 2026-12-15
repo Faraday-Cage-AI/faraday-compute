@@ -150,6 +150,24 @@ describe("reviewed imports", () => {
 });
 
 describe("structured and repaired inputs", () => {
+    it("finds extra input columns that copy every retained answer", () => {
+        const parsed = parseUpload(
+            "id,question,answer,Decision,region\n1,One,yes,YES,west\n2,Two,no,no,west\n3,Three,yes,yes,east\n4,Four,yes,no,south",
+            "orders.csv",
+        );
+        const mapping = suggest(parsed.columns);
+        const options = { extras: ["region", "Decision"] };
+        expect(
+            cleanUpload(parsed, mapping, new Set(), options)?.copies,
+        ).toEqual([]);
+        expect(
+            cleanUpload(parsed, mapping, new Set([5]), options)?.copies,
+        ).toEqual(["Decision"]);
+        expect(
+            cleanUpload(parsed, mapping, new Set([5]), { extras: ["region"] })
+                ?.copies,
+        ).toEqual([]);
+    });
     it("includes only selected fields and screens values before JSON escaping", async () => {
         const parsed = parseUpload(
             [

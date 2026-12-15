@@ -1,0 +1,127 @@
+"""Check an approved partition and its grader without training, model calls or a saved copy."""
+
+from collections import Counter
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import BoundedSemaphore
+
+from . import harbor_bridge
+from .config import Settings
+from .dataset_environment import from_dataset
+from .environment_runtime import ReplaySession
+from .environment_service import EnvironmentService
+from .reviewed_uploads import ReviewedUpload, build_reviewed
+from .store import Conflict
+
+
+def grade(task, answer):
+    return ReplaySession(task).step({"final": answer})["reward"]
+
+
+def controls(training, dev):
+    # Pick the constant prediction solely from training. Break ties deterministically.
+    frequencies = Counter(task["expected"] for task in training)
+    ranked = sorted(frequencies, key=lambda answer: (-frequencies[answer], answer))
+    guess = ranked[0]
+    accepted = rejected = hits = 0
+    for task in dev:
+        expected = task["expected"]
+        # Prefer a plausible, different training label. Single-label data needs a sentinel.
+        wrong = next(
+            (label for label in ranked if label != expected),
+            "{}" if expected != "{}" else '{"wrong":true}',
+        )
+        accepted += grade(task, expected) == 1
+        negative = grade(task, wrong)
+        rejected += negative == 0
+        hits += (negative if wrong == guess else grade(task, guess)) == 1
+    return {
+        "checked": len(dev),
+        "correct_accepted": accepted,
+        "wrong_rejected": rejected,
+        "constant_hits": hits,
+        "distinct_train_answers": len(frequencies),
+        "distinct_dev_answers": len({task["expected"] for task in dev}),
+    }
+
+
+def check_grader(scratch, package):
+    identifier = package["id"]
+    train = scratch.artifacts.tasks(identifier, "train")
+    dev = scratch.artifacts.tasks(identifier, "dev")
+    result = controls(train, dev)
+    if result["correct_accepted"] != len(dev) or result["wrong_rejected"] != len(dev):
+        raise Conflict("The grader failed a control. Review the answer format before training.")
+    engine = scratch.settings.workflow_engine
+    harbor = None
+    if engine == "harbor":
+        run = harbor_bridge.reference_check(scratch, identifier, split="dev", max_cases=3)
+        if (
+            run["passed"] is not True
+            or run["checked"] != min(3, len(dev))
+            or any(t["passed"] is not True or t["error"] for t in run["trials"])
+        ):
+            raise Conflict("Harbor failed the reference check. Check the worker and try again.")
+        harbor = {"version": run["harbor_version"], "checked": run["checked"]}
+    return {
+        "dataset_id": package["dataset_id"],
+        "evidence_kind": package["evidence_kind"],
+        "metric": package["metric"],
+        "counts": package["counts"],
+        "group_counts": package["group_counts"],
+        "dev_sha256": package["files"]["dev.tasks.jsonl"],
+        "split": "dev",
+        "controls": result,
+        "model_requests": 0,
+        "engine": engine,
+        "harbor": harbor,
+    }
+
+
+class DatasetChecks:
+    def __init__(self, source: EnvironmentService):
+        self.source = source
+        # One worker and at most two short waits. Keep the rest of the API responsive.
+        self.admission = BoundedSemaphore(3)
+        self.slot = BoundedSemaphore(1)
+
+    def run(self, dataset: str | ReviewedUpload):
+        practice = isinstance(dataset, ReviewedUpload)
+        if practice and (dataset.evidence_kind != "synthetic" or dataset.project != "practice"):
+            raise Conflict("Use synthetic practice examples only")
+        if not self.admission.acquire(blocking=False):
+            raise Conflict("Another dataset check is running. Retry in a moment.")
+        try:
+            if not self.slot.acquire(timeout=6):
+                raise Conflict("Another dataset check is running. Retry in a moment.")
+            try:
+                return self._check(dataset)
+            finally:
+                self.slot.release()
+        finally:
+            self.admission.release()
+
+    def _check(self, dataset):
+        with TemporaryDirectory(prefix="faraday-eval-check-") as folder:
+            scratch = EnvironmentService(
+                Settings(
+                    data_dir=Path(folder),
+                    tenant=self.source.tenant,
+                    workflow_engine=self.source.settings.workflow_engine,
+                )
+            )
+            try:
+                practice = isinstance(dataset, ReviewedUpload)
+                if practice:
+                    _, built = build_reviewed(dataset, scratch.settings, scratch.artifacts)
+                    package = from_dataset(scratch, built["id"])
+                else:
+                    package = from_dataset(self.source, dataset, destination=scratch)
+                result = check_grader(scratch, package)
+                if not practice:
+                    # Recheck the original, including all file hashes, after the worker exits.
+                    current = self.source.artifacts.load("datasets", dataset)
+                    self.source.eligibility.require(current)
+                return {**result, "practice": practice}
+            finally:
+                scratch.inference.close()

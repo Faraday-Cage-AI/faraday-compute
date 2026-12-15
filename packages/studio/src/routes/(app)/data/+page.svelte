@@ -74,11 +74,9 @@
 </script>
 
 {#snippet actions()}
-    {#if !uploading}
-        <Button variant="default" onclick={() => (uploading = true)}>
-            Upload and train
-        </Button>
-    {/if}
+    <Button variant="default" onclick={() => (uploading = true)}>
+        Upload and train
+    </Button>
     <ActionButton variant="outline" action={() => loadSampleData(studio)}>
         Load sample
     </ActionButton>
@@ -197,17 +195,17 @@
     </Card.Root>
 {/snippet}
 
-<div class="flex flex-col gap-4">
+{#if uploading}
+    {#key studio.epoch}
+        <UploadTrainer close={() => (uploading = false)} />
+    {/key}
+{/if}
+<div class={uploading ? "hidden" : "flex flex-col gap-4"}>
     <PageHeading
         title="Data"
         description="Import approved sources and build versioned datasets."
         {actions}
     />
-    {#if uploading}
-        {#key studio.epoch}
-            <UploadTrainer close={() => (uploading = false)} />
-        {/key}
-    {/if}
     <Tabs.Root
         bind:value={() => tab, (value) => selectDataTab(studio, value)}
         class="gap-3"

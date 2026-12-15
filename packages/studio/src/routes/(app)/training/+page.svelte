@@ -98,11 +98,9 @@
 </script>
 
 {#snippet actions()}
-    {#if !uploading}
-        <Button variant="outline" onclick={() => (uploading = true)}>
-            Upload and train
-        </Button>
-    {/if}
+    <Button variant="outline" onclick={() => (uploading = true)}>
+        Upload and train
+    </Button>
     {#if createRun}
         <ActionButton
             disabled={Boolean(managed.pending)}
@@ -199,17 +197,17 @@
     {/if}
 {/snippet}
 
-<div class="flex flex-col gap-4">
+{#if uploading}
+    {#key studio.epoch}
+        <UploadTrainer close={() => (uploading = false)} />
+    {/key}
+{/if}
+<div class={uploading ? "hidden" : "flex flex-col gap-4"}>
     <PageHeading
         title="Training"
         description="Train a model on prepared data, check its evaluation and serve it."
         {actions}
     />
-    {#if uploading}
-        {#key studio.epoch}
-            <UploadTrainer close={() => (uploading = false)} />
-        {/key}
-    {/if}
     <Tabs.Root
         bind:value={() => managed.tab, (value) => selectTab(value)}
         class="gap-3"

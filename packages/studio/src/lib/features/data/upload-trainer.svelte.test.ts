@@ -14,7 +14,7 @@ import { endpoint } from "../environments/comparisons/testing/fixtures.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
-function show(synthetic = false, compact = false) {
+function show(synthetic = false, compact = false, stale = false) {
     const h = connectHarness(createHarness());
     const close = vi.fn();
     const catalog = sagemakerCatalog({
@@ -46,6 +46,31 @@ function show(synthetic = false, compact = false) {
     };
     let activeDataset = dataset;
     h.route = async (url, options) => {
+        if (url === "/v1/data/datasets/" + activeDataset.id + "/eval-check") {
+            const id = stale ? "9".repeat(64) : activeDataset.id;
+            stale = false;
+            return h.response(200, {
+                dataset_id: id,
+                counts: activeDataset.counts,
+                group_counts: activeDataset.counts,
+                metric: "exact_match",
+                evidence_kind: activeDataset.evidence_kind,
+                dev_sha256: "e".repeat(64),
+                split: "dev",
+                practice: false,
+                model_requests: 0,
+                engine: "harbor",
+                harbor: { version: "0.28.0", checked: 3 },
+                controls: {
+                    checked: 10,
+                    correct_accepted: 10,
+                    wrong_rejected: 10,
+                    constant_hits: 7,
+                    distinct_train_answers: 2,
+                    distinct_dev_answers: 2,
+                },
+            });
+        }
         if (url === "/v1/data/reviewed-uploads")
             return h.response(201, { dataset });
         if (
@@ -86,6 +111,7 @@ function show(synthetic = false, compact = false) {
                 id: "b".repeat(64),
                 dataset_id: dataset.id,
                 name: dataset.name,
+                files: { "dev.tasks.jsonl": "e".repeat(64) },
             });
         if (url === "/v1/managed-runs/prepare") {
             const {
@@ -153,14 +179,15 @@ it("projects only approved examples and asks separately before paying for AWS", 
     await consent.click();
     await button("Exclude row 2").click();
     await expect.element(consent).not.toBeChecked();
-    await expect.element(button("Save dataset and review cost")).toBeDisabled();
+    await expect.element(button("Save and check evals")).toBeDisabled();
     expect(writesOf(h.calls)).toHaveLength(0);
     await consent.click();
-    await button("Save dataset and review cost").click();
+    await button("Save and check evals").click();
     await expect.element(button("Start training on AWS")).toBeEnabled();
     const posts = writesOf(h.calls);
     expect(posts.map((p) => p.path)).toEqual([
         "/v1/data/reviewed-uploads",
+        "/v1/data/datasets/" + "d".repeat(64) + "/eval-check",
         "/v1/managed-runs/prepare",
     ]);
     const data = String(posts[0].options.body);
@@ -171,7 +198,7 @@ it("projects only approved examples and asks separately before paying for AWS", 
     await button("Start training on AWS").click();
     await vi.waitFor(() => expect(detail).toHaveBeenCalledOnce());
     expect(close).toHaveBeenCalledOnce();
-    expect(writesOf(h.calls)).toHaveLength(3);
+    expect(writesOf(h.calls)).toHaveLength(4);
 });
 it("keeps a real file on device in synthetic-only workspaces", async () => {
     const { h } = show(true);
@@ -190,24 +217,24 @@ it("keeps short answers optional for company files and replaces the quote before
     await page.getByLabelText("Reviewer").fill("Reviewer");
     await page.getByLabelText("Approval reference").fill("Approved policy");
     await page.getByRole("checkbox").click();
-    await button("Save dataset and review cost").click();
+    await button("Save and check evals").click();
     const quick = page.getByRole("checkbox", { name: "Short answers" });
     await expect.element(quick).not.toBeChecked();
     await expect.element(button("Start training on AWS")).toBeEnabled();
     await quick.click();
     await expect.element(button("Start training on AWS")).toBeEnabled();
     const posts = writesOf(h.calls);
-    expect(posts).toHaveLength(3);
+    expect(posts).toHaveLength(4);
     expect(
-        JSON.parse(String(posts[1].options.body)).short_answers,
+        JSON.parse(String(posts[2].options.body)).short_answers,
     ).toBeUndefined();
-    expect(JSON.parse(String(posts[2].options.body))).toMatchObject({
+    expect(JSON.parse(String(posts[3].options.body))).toMatchObject({
         model: "qwen3-06b",
         short_answers: true,
         max_steps: 64,
     });
     await button("Start training on AWS").click();
-    const launch = JSON.parse(String(writesOf(h.calls)[3].options.body));
+    const launch = JSON.parse(String(writesOf(h.calls)[4].options.body));
     expect(launch).toMatchObject({
         model: "qwen3-06b",
         recipe: { max_steps: 64, max_length: 512 },
@@ -219,14 +246,14 @@ it("quotes the compact preset for the synthetic practice file without spending",
     const { h } = show(true, true);
     await button("Try a messy sample").click();
     await page.getByRole("checkbox").click();
-    await button("Save dataset and review cost").click();
+    await button("Save and check evals").click();
     await expect
         .element(page.getByRole("checkbox", { name: "Short answers" }))
         .toBeChecked();
     await expect.element(button("Start training on AWS")).toBeEnabled();
     const posts = writesOf(h.calls);
-    expect(posts).toHaveLength(2);
-    expect(JSON.parse(String(posts[1].options.body))).toMatchObject({
+    expect(posts).toHaveLength(3);
+    expect(JSON.parse(String(posts[2].options.body))).toMatchObject({
         model: "qwen3-06b",
         short_answers: true,
         max_steps: 64,
@@ -237,8 +264,9 @@ it("re-quotes each GPU stop choice and submits exactly the reviewed limit", asyn
     const { h } = show(true);
     await button("Try feedback pairs").click();
     await page.getByRole("checkbox").click();
-    await button("Save dataset and review cost").click();
+    await button("Save and check evals").click();
     const choice = page.getByLabelText("After evaluation");
+    await expect.element(choice).toBeEnabled();
     await choice.selectOptions("4");
     await expect.element(page.getByText(/for 4 requests/)).toBeVisible();
     await expect.element(choice).toHaveValue("4");
@@ -258,10 +286,12 @@ it("uses pairs for DPO and prices the reward step separately before RLHF", async
     await button("Try feedback pairs").click();
     await expect.element(page.getByText("60 ready")).toBeVisible();
     await page.getByRole("checkbox").click();
-    await button("Save dataset and review cost").click();
+    await button("Save and check evals").click();
     await expect.element(button("Start training on AWS")).toBeEnabled();
     const writes = () =>
-        writesOf(h.calls).map((c) => JSON.parse(String(c.options.body)));
+        writesOf(h.calls)
+            .filter((c) => !c.path.endsWith("/eval-check"))
+            .map((c) => JSON.parse(String(c.options.body)));
     expect(writes()[0].rows[0]).toMatchObject({
         answer: "access",
         rejected: "billing",
@@ -330,7 +360,7 @@ it("repairs a missing answer and combines fields without sending the raw export"
     await expect.element(page.getByText("4 ready")).toBeVisible();
     expect(writesOf(h.calls)).toHaveLength(0);
     await consent.click();
-    await button("Save dataset and review cost").click();
+    await button("Save and check evals").click();
     await expect.element(button("Start training on AWS")).toBeEnabled();
     const payload = String(writesOf(h.calls)[0].options.body);
     expect(payload).not.toMatch(/do-not-send|buyer@|internal.csv|Notes/);
@@ -345,7 +375,7 @@ it("reviews generated inputs and replaces the original quote before launch", asy
     const { h } = show(true);
     await button("Try a messy sample").click();
     await page.getByRole("checkbox").click();
-    await button("Save dataset and review cost").click();
+    await button("Save and check evals").click();
     await button("Preview examples").click();
     await expect
         .element(button("Start training on AWS"))
@@ -358,23 +388,73 @@ it("reviews generated inputs and replaces the original quote before launch", asy
     const posts = writesOf(h.calls);
     expect(posts.map((p) => p.path)).toEqual([
         "/v1/data/reviewed-uploads",
+        "/v1/data/datasets/" + "d".repeat(64) + "/eval-check",
         "/v1/managed-runs/prepare",
         "/v1/data/datasets/" + "d".repeat(64) + "/training-variants/preview",
         "/v1/data/datasets/" + "d".repeat(64) + "/training-variants",
+        "/v1/data/datasets/" + "f".repeat(64) + "/eval-check",
         "/v1/managed-runs/prepare",
     ]);
-    expect(JSON.parse(String(posts[3].options.body))).toEqual({
+    expect(JSON.parse(String(posts[4].options.body))).toEqual({
         selected: ["e".repeat(64)],
         recipe: "format-v1",
         approved_by: expect.any(String),
         approved_for_training: true,
     });
-    expect(JSON.parse(String(posts[4].options.body)).dataset).toBe(
+    expect(JSON.parse(String(posts[6].options.body)).dataset).toBe(
         "f".repeat(64),
     );
     await button("Start training on AWS").click();
-    await vi.waitFor(() => expect(writesOf(h.calls)).toHaveLength(6));
+    await vi.waitFor(() => expect(writesOf(h.calls)).toHaveLength(8));
     expect(
-        JSON.parse(String(writesOf(h.calls)[5].options.body)).source.id,
+        JSON.parse(String(writesOf(h.calls)[7].options.body)).source.id,
     ).toBe("f".repeat(64));
+});
+
+it("blocks stale checks and retries the exact dataset without resaving or spending", async () => {
+    const { h } = show(true, false, true);
+    await button("Try a messy sample").click();
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent(/different dataset/);
+    expect(writesOf(h.calls)).toHaveLength(2);
+    await expect
+        .element(button("Start training on AWS"))
+        .not.toBeInTheDocument();
+    await button("Retry eval check").click();
+    await expect.element(page.getByText(/7 of 10/)).toBeVisible();
+    await page.getByText("How this was checked").click();
+    await expect
+        .element(page.getByText(/Harbor 0.28.0 replayed 3/))
+        .toBeVisible();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const path = "/v1/data/datasets/" + "d".repeat(64) + "/eval-check";
+    expect(writesOf(h.calls).map((c) => c.path)).toEqual([
+        "/v1/data/reviewed-uploads",
+        path,
+        path,
+        "/v1/managed-runs/prepare",
+    ]);
+});
+
+it("removes a leaked label in one click and requires review again", async () => {
+    const { h } = show();
+    const raw =
+        "id,question,answer,Outcome\n1,Open,yes,YES\n2,Closed,no,no\n3,Ready,yes,yes";
+    await page
+        .getByLabelText(/CSV, TSV/)
+        .upload(new File([raw], "examples.csv"));
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Practice");
+    const consent = page.getByRole("checkbox");
+    await consent.click();
+    await page.getByText("Additional input fields").click();
+    await button("+ Outcome").click();
+    await expect.element(consent).toBeDisabled();
+    await button("Remove copied answers").click();
+    await expect.element(consent).toBeEnabled();
+    await expect.element(consent).not.toBeChecked();
+    expect(writesOf(h.calls)).toHaveLength(0);
 });

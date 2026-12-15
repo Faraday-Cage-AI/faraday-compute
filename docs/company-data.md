@@ -134,7 +134,7 @@ artifact, re-evaluate, and qualify the customer-VPC path. See [platform prioriti
 
 ## From a spreadsheet to an AWS run
 
-Studio's **Upload and train** action is available in Data and Training. Use a workspace
+Studio's **Upload and train** action is available in Data, Training and Evaluations. Use a workspace
 dedicated to the organization. Operators in the same workspace can inspect stored data.
 The browser parses flat records and displays exclusions locally. The authenticated
 `POST /v1/data/reviewed-uploads` endpoint receives a projected dataset, never a workbook.
@@ -146,7 +146,8 @@ Do not put personal information in prompts or answers. Include at least three gr
 
 The response contains a snapshot and dataset summary. Structured JSON answers use JSON
 comparison. Other answers use exact matching, best suited to short classifications.
-Use the dataset ID with `POST /v1/managed-runs/prepare` (method `sft`, dataset metric),
+Studio checks the saved partition with [a temporary grader run](training-loop.md#check-the-grader).
+Use the same dataset ID with `POST /v1/managed-runs/prepare` (method `sft`, dataset metric),
 then explicitly submit the quoted request to `POST /v1/managed-runs`. Generation limits
 and the quality gate still apply. A tiny test split is useful for plumbing checks only.
 

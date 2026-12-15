@@ -1,5 +1,8 @@
 <script lang="ts">
-    import { untrack } from "svelte";
+    import CheckIcon from "@lucide/svelte/icons/check";
+    import LoaderIcon from "@lucide/svelte/icons/loader-circle";
+    import UploadStart from "./upload-start.svelte";
+    import { tick, untrack } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { Input } from "#lib/components/ui/input/index.js";
     import { useStudio } from "#lib/state/context.ts";
@@ -23,15 +26,15 @@
         extraColumns,
         privateHeader,
         type InputRow,
-        practiceOrders,
-        practiceFeedback,
-        practiceStock,
         projectRows,
         roles,
         suggest,
         type Mapping,
         type ParsedUpload,
     } from "./upload.ts";
+
+    import EvalSummary from "./eval-summary.svelte";
+    import { checkDataset, type EvalCheck } from "./eval-check.ts";
 
     interface Quote {
         request: ManagedSubmission & {
@@ -80,6 +83,9 @@
     let sample = $state(false);
     let approver = $state(untrack(() => studio.session?.email ?? ""));
     let rights = $state("");
+    let approvalScope = $state("");
+    let heading: HTMLHeadingElement;
+    let report = $state.raw<EvalCheck | null>(null);
     let approved = $state(false);
     let busy = $state(false);
     let problem = $state("");
@@ -174,17 +180,8 @@
         )
             return;
         dataset = updated;
-        quote = null;
         reviewingVariants = false;
-        busy = true;
-        try {
-            await studio.refresh();
-            if (studio.epoch === epoch) await prepare();
-        } catch (err) {
-            problem = message(err);
-        } finally {
-            busy = false;
-        }
+        await checkAndQuote();
     }
     const permission = $derived(
         !!(parsed || dataset) &&
@@ -204,19 +201,39 @@
     const validName = $derived(
         name.length <= 20 && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(name),
     );
+    const practice = $derived(
+        sample &&
+            origin === "synthetic" &&
+            blocked &&
+            studio.connected &&
+            epoch === studio.epoch &&
+            !catalog?.project &&
+            !studio.managed.error,
+    );
+    const scope = $derived(practice ? "practice" : "save/" + catalog?.project);
+    const checked = $derived(
+        !!dataset &&
+            !!report &&
+            !report.practice &&
+            report.dataset_id === dataset.id,
+    );
     const canSave = $derived(
         !!review &&
             !editing &&
             review.groups >= 3 &&
+            !review.copies.length &&
             !!rights.trim() &&
             !!approver.trim() &&
             approved &&
+            approvalScope === scope &&
             !permission &&
-            !blocked &&
+            (!blocked || practice) &&
             !busy,
     );
-    const pageSize = 6;
+    const step = $derived(dataset || report?.practice ? 3 : parsed ? 2 : 1);
+    const pageSize = 4;
     function invalidate() {
+        report = null;
         approved = false;
         problem = "";
         offset = 0;
@@ -265,7 +282,8 @@
             : "Check the workspace connection and try again.";
     }
     async function pick(e: Event & { currentTarget: HTMLInputElement }) {
-        const file = e.currentTarget.files?.[0];
+        const input = e.currentTarget;
+        const file = input.files?.[0];
         if (!file) return;
         busy = true;
         try {
@@ -274,6 +292,7 @@
         } catch (err) {
             problem = message(err);
         } finally {
+            input.value = "";
             busy = false;
         }
     }
@@ -285,31 +304,45 @@
             offset = Math.max(0, offset - pageSize);
     }
     async function save() {
-        if (!canSave || !review || dataset || !catalog) return;
+        if (!canSave || !review || dataset || !validName) return;
         problem = "";
         busy = true;
-        const project = catalog.project;
+        const project = practice ? "practice" : catalog?.project;
+        const target = scope;
         try {
             const rows = await projectRows(review.rows);
             if (
-                blocked ||
+                (blocked && !practice) ||
                 permission ||
-                catalog.project !== project ||
-                epoch !== studio.epoch
+                scope !== target ||
+                !project ||
+                epoch !== studio.epoch ||
+                !approved
             )
                 return;
+            const payload = {
+                name: name.trim(),
+                project,
+                evidence_kind: origin,
+                approved_by: approver.trim(),
+                principals: [approver.trim()],
+                rights_ref: rights.trim(),
+                approved_for_training_and_evaluation: approved,
+                rows,
+            };
+            if (practice) {
+                const result = await checkDataset(studio, {
+                    practice: payload,
+                });
+                if (epoch !== studio.epoch || !practice) return;
+                report = result;
+                await tick();
+                heading?.focus();
+                return;
+            }
             const result = await studio.post<{ dataset: DataArtifact }>(
                 "/v1/data/reviewed-uploads",
-                {
-                    name: name.trim(),
-                    project,
-                    evidence_kind: origin,
-                    approved_by: approver.trim(),
-                    principals: [approver.trim()],
-                    rights_ref: rights.trim(),
-                    approved_for_training_and_evaluation: approved,
-                    rows,
-                },
+                payload,
             );
             if (studio.epoch !== epoch) return;
             const d = result.dataset;
@@ -329,10 +362,32 @@
             dataset = d;
             parsed = null;
             studio.dataTab = "datasets";
-            await studio.refresh();
-            if (epoch === studio.epoch) await prepare();
+            await checkAndQuote();
         } catch (err) {
             problem = message(err);
+        } finally {
+            busy = false;
+        }
+    }
+    async function checkAndQuote() {
+        if (!dataset || studio.epoch !== epoch || !studio.connected) return;
+        const source = dataset;
+        busy = true;
+        problem = "";
+        report = null;
+        quote = null;
+        try {
+            await tick();
+            heading?.focus();
+            const [result] = await Promise.all([
+                checkDataset(studio, { dataset: source }),
+                studio.refresh(),
+            ]);
+            if (studio.epoch !== epoch || source.id !== dataset?.id) return;
+            report = result;
+            if (studio.epoch === epoch) await prepare();
+        } catch (err) {
+            if (studio.epoch === epoch) problem = message(err);
         } finally {
             busy = false;
         }
@@ -340,6 +395,7 @@
     async function prepare() {
         if (
             !dataset ||
+            !checked ||
             blocked ||
             permission ||
             studio.managed.pending ||
@@ -410,6 +466,7 @@
     async function start() {
         if (
             !quote ||
+            !checked ||
             reviewingVariants ||
             quote.request.source.id !== dataset?.id ||
             busy ||
@@ -442,82 +499,81 @@
 </script>
 
 <section
-    class="rounded-xl border bg-card p-5 shadow-xs"
+    class="mx-auto w-full max-w-5xl min-w-0 rounded-xl border bg-card p-4 shadow-xs sm:p-6"
     aria-label="Upload and train"
 >
-    <div class="flex flex-wrap items-center justify-between gap-2">
-        <div>
-            <p class="text-xs font-medium text-muted-foreground">
-                {dataset
-                    ? reviewingVariants
-                        ? "3 of 3 · Training data"
-                        : "3 of 3 · Review cost"
-                    : parsed
-                      ? "2 of 3 · Check your examples"
-                      : "1 of 3 · Choose a file"}
-            </p>
-            <h2 class="mt-1 text-lg font-semibold">
-                {dataset
-                    ? reviewingVariants
-                        ? "Review synthetic examples"
-                        : "Review training on AWS"
-                    : parsed
-                      ? "Check your examples"
-                      : "Train on your own examples"}
-            </h2>
-        </div>
+    <div class="mb-5 flex items-center justify-between gap-2 border-b pb-4">
+        <ol
+            class="flex items-center gap-2 text-xs font-medium sm:gap-3 sm:text-sm"
+            aria-label="Training steps"
+        >
+            {#each ["Upload", "Clean", practice ? "Evals" : "Evals & cost"] as label, i (i)}
+                <li
+                    class={[
+                        "flex items-center gap-1.5 sm:gap-2",
+                        step < i + 1 ? "text-muted-foreground" : "text-primary",
+                    ]}
+                    aria-current={step === i + 1 ? "step" : undefined}
+                >
+                    {#if i > 0}<span
+                            aria-hidden="true"
+                            class="mr-1 hidden h-px w-8 bg-border sm:inline-block"
+                        ></span>{/if}
+                    <span
+                        class={[
+                            "grid size-5 shrink-0 place-content-center rounded-full text-xs sm:size-6",
+                            step === i + 1
+                                ? "bg-primary text-primary-foreground"
+                                : step > i + 1
+                                  ? "bg-primary/10"
+                                  : "bg-muted",
+                        ]}
+                    >
+                        {#if step > i + 1}<CheckIcon
+                                class="size-3.5"
+                                strokeWidth={2.5}
+                            />{:else}{i + 1}{/if}
+                    </span>
+                    {label}
+                </li>
+            {/each}
+        </ol>
         <Button variant="ghost" size="sm" disabled={busy} onclick={close}>
             Close
         </Button>
     </div>
-    {#if !parsed && !dataset}
-        <p class="mt-1 text-sm text-muted-foreground">
-            Map an input to an approved answer. Add a rejected answer to learn
-            from corrections. Unused columns stay in your browser.
+    <h2
+        class="scroll-mt-24 text-xl font-semibold tracking-tight outline-none sm:text-2xl"
+        tabindex="-1"
+        bind:this={heading}
+    >
+        {report?.practice
+            ? "Sample evaluation"
+            : dataset
+              ? reviewingVariants
+                  ? "Review synthetic examples"
+                  : checked
+                    ? "Review training on AWS"
+                    : "Check your evals"
+              : parsed
+                ? "Check your examples"
+                : "Train on your own examples"}
+    </h2>
+    {#if report?.practice}
+        <p class="mt-2 text-sm text-muted-foreground">
+            Synthetic examples · Nothing saved · No GPU used
         </p>
-        <div
-            class="mt-4 flex flex-wrap items-center gap-3 rounded-lg border border-dashed bg-muted/30 p-4"
-        >
-            <div class="min-w-0 flex-1 basis-64">
-                <label
-                    class="mb-2 block text-sm font-medium"
-                    for="training-export"
-                >
-                    CSV, TSV, JSON or JSONL · 1 MiB · 1,000 rows
-                </label>
-                <Input
-                    id="training-export"
-                    type="file"
-                    accept=".csv,.tsv,.json,.jsonl,.ndjson"
-                    onchange={pick}
-                    disabled={busy}
-                />
-            </div>
-            <Button
-                variant="outline"
-                disabled={busy}
-                onclick={() => load(practiceOrders(), "orders.csv", true)}
-            >
-                Try a messy sample
-            </Button>
-            <Button
-                variant="outline"
-                disabled={busy}
-                onclick={() => load(practiceStock(), "stock.csv", true)}
-            >
-                Try stock decisions
-            </Button>
-            {#if compatible("dpo").length || compatible("reward").length}
-                <Button
-                    variant="outline"
-                    disabled={busy}
-                    onclick={() =>
-                        load(practiceFeedback(), "routing.json", true)}
-                >
-                    Try feedback pairs
-                </Button>
-            {/if}
-        </div>
+        <EvalSummary {report} />
+        <Button variant="outline" onclick={invalidate}>Back to examples</Button>
+    {:else if !parsed && !dataset}
+        <UploadStart
+            {busy}
+            {pick}
+            {load}
+            feedback={!!(
+                compatible("dpo").length || compatible("reward").length
+            )}
+        />
     {:else if parsed}
         <div class="mt-3 flex flex-wrap items-center gap-3 text-sm">
             <strong class="max-w-full truncate">{fileName}</strong><span>
@@ -609,8 +665,35 @@
                 alone, select “Each question is independent”.
             </p>
         {:else}
+            {#if review.copies.length}
+                <div
+                    class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm"
+                    role="alert"
+                >
+                    <p class="min-w-0 flex-1 basis-64 wrap-anywhere">
+                        <strong>{review.copies.join(", ")}</strong> repeats the approved
+                        answer on every retained row. Remove it from the inputs so
+                        the model can’t copy the answer.
+                    </p>
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy || !!editing}
+                        onclick={() => {
+                            if (!review) return;
+                            const copied = review.copies;
+                            extras = extras.filter(
+                                (column) => !copied.includes(column),
+                            );
+                            invalidate();
+                        }}
+                    >
+                        Remove copied answers
+                    </Button>
+                </div>
+            {/if}
             <div
-                class="mt-4 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm"
+                class="mt-4 flex flex-wrap items-baseline gap-x-4 gap-y-1 rounded-lg bg-muted/60 px-3 py-2 text-sm tabular-nums"
             >
                 {#if extras.length}
                     <Button
@@ -621,17 +704,21 @@
                         {showInput ? "Show fields" : "Show JSON"}
                     </Button>
                 {/if}
-                <strong>{review.rows.length} ready</strong><span>
+                <strong class="text-emerald-800 dark:text-emerald-300">
+                    {review.rows.length} ready
+                </strong><span>
                     {review.groups} groups
-                </span><span>{review.skipped.length} excluded</span>
+                </span><span class="font-medium">
+                    {review.skipped.length} excluded
+                </span>
                 <span class="text-muted-foreground">
                     {parsed.columns.length - usedColumns.length} unused columns stay
                     local
                 </span>
             </div>
             <p class="mt-1 text-xs text-muted-foreground">
-                Group IDs are hashed. Check the preview for private details
-                before saving.
+                Group IDs are hashed. Check for private details before
+                continuing.
             </p>
             {#if review.contacts}
                 <div class="mt-2 flex flex-wrap items-center gap-2 text-sm">
@@ -652,7 +739,9 @@
                             ? review.masked + " ready with masked inputs"
                             : "Emails or phone numbers in " +
                               review.contacts +
-                              " input rows"}. Answers stay unchanged.
+                              (review.contacts === 1
+                                  ? " input row"
+                                  : " input rows")}. Answers stay unchanged.
                     </span>
                 </div>
             {/if}
@@ -799,64 +888,105 @@
                     Add at least three independent groups to separate training,
                     development and test examples.
                 </p>{/if}
-            <fieldset
-                class="mt-4 grid min-w-0 gap-3 sm:grid-cols-3"
-                disabled={busy}
-            >
-                <label class="text-sm">
-                    Dataset name<Input
-                        class="mt-1"
-                        bind:value={name}
-                        maxlength={20}
-                        oninput={() => (approved = false)}
-                    />
-                </label>
-                <label class="text-sm">
-                    Reviewer<Input
-                        class="mt-1"
-                        bind:value={approver}
-                        placeholder="Name or work email"
-                        maxlength={160}
-                        oninput={() => (approved = false)}
-                    />
-                </label>
-                <label class="text-sm">
-                    Approval reference<Input
-                        class="mt-1"
-                        bind:value={rights}
-                        maxlength={300}
-                        placeholder="Policy or ticket"
-                        oninput={() => (approved = false)}
-                    />
-                </label>
-            </fieldset>
+            {#if !practice}
+                <fieldset
+                    class="mt-4 grid min-w-0 gap-3 sm:grid-cols-3"
+                    disabled={busy}
+                >
+                    <label class="text-sm">
+                        Dataset name<Input
+                            class="mt-1"
+                            bind:value={name}
+                            maxlength={20}
+                            oninput={() => (approved = false)}
+                        />
+                    </label>
+                    <label class="text-sm">
+                        Reviewer<Input
+                            class="mt-1"
+                            bind:value={approver}
+                            placeholder="Name or work email"
+                            maxlength={160}
+                            oninput={() => (approved = false)}
+                        />
+                    </label>
+                    <label class="text-sm">
+                        Approval reference<Input
+                            class="mt-1"
+                            bind:value={rights}
+                            maxlength={300}
+                            placeholder="Policy or ticket"
+                            oninput={() => (approved = false)}
+                        />
+                    </label>
+                </fieldset>
+            {/if}
             <label class="mt-4 flex items-start gap-2 text-sm">
                 <input
-                    class="mt-1"
+                    class="mt-0.5 size-4 shrink-0 accent-primary"
                     type="checkbox"
-                    bind:checked={approved}
-                    disabled={busy || permission || blocked || !!editing}
+                    checked={approved && approvalScope === scope}
+                    onchange={(e) => {
+                        approved = e.currentTarget.checked;
+                        approvalScope = scope;
+                    }}
+                    disabled={busy ||
+                        !!review.copies.length ||
+                        permission ||
+                        (blocked && !practice) ||
+                        !!editing}
                 />
-                I reviewed the retained rows and approve storage in this workspace,
-                training and evaluation in {catalog?.project ?? "this project"}.
-                Workspace operators can see the saved examples.
+                {#if practice}
+                    I approve sending these synthetic rows to this workspace for
+                    a temporary evaluation check.
+                {:else}
+                    I reviewed the retained rows and approve storage in this
+                    workspace, training and evaluation in {catalog?.project ??
+                        "this project"}. Workspace operators can see the saved
+                    examples.
+                {/if}
             </label>
             <div class="mt-4 flex flex-wrap items-center gap-3">
                 <Button disabled={!canSave || !validName} onclick={save}>
-                    {busy ? "Preparing…" : "Save dataset and review cost"}
+                    {#if busy}<LoaderIcon
+                            class="size-4 motion-safe:animate-spin"
+                        />{/if}
+                    {busy
+                        ? "Checking…"
+                        : practice
+                          ? "Check sample evals"
+                          : "Save and check evals"}
                 </Button>
                 <span class="text-sm text-muted-foreground">
                     {validName
-                        ? "No GPU starts yet."
+                        ? "No model calls or GPU charges."
                         : "Start with a lowercase letter. Use up to 20 letters, digits and single hyphens."}
                 </span>
             </div>
         {/if}
-    {:else if dataset}
-        <p class="mt-2 text-sm">
-            {dataset.name} · {dataset.counts?.train} training · {dataset.counts
-                ?.dev} development · {dataset.counts?.test} test
+    {:else if dataset && (!checked || !report)}
+        <p class="mt-2 text-sm text-muted-foreground">
+            {dataset.name} · Dataset saved
         </p>
+        {#if busy}
+            <p class="mt-3 flex items-center gap-2 text-sm" role="status">
+                <LoaderIcon class="size-4 motion-safe:animate-spin" />Checking
+                groups and grading development examples…
+            </p>
+        {:else}
+            <Button
+                class="mt-3"
+                disabled={!studio.connected || studio.epoch !== epoch}
+                onclick={checkAndQuote}
+            >
+                Retry eval check
+            </Button>
+        {/if}
+    {:else if dataset && report}
+        <p class="mt-2 text-sm text-muted-foreground">
+            {dataset.name} · Dataset saved
+        </p>
+        <EvalSummary {report} />
         {#if dataset.training_variants}
             <p class="mt-1 text-xs text-muted-foreground">
                 {dataset.training_variants.added} synthetic training examples added.
@@ -956,7 +1086,9 @@
                         problem = "";
                     }}
                 >
-                    {#each models as m (m)}<option value={m}>{m}</option>{/each}
+                    {#each models as m (m)}<option value={m}>
+                            {m}
+                        </option>{/each}
                 </select>
             </label>
             {#if method !== "reward" && catalog?.save_after_evaluation}
@@ -1007,8 +1139,10 @@
                         <strong>Budget hold</strong>
                         <p>
                             {managedMoney(quote.compute_hold_usd)} compute{#if method !== "reward" && quote.request.serving_requests}
-                                + {managedMoney(quote.inference_hold_usd)} for {quote
-                                    .request.serving_requests} requests.{/if}
+                                + {managedMoney(quote.inference_hold_usd)}
+                                {"for " +
+                                    quote.request.serving_requests +
+                                    " requests."}{/if}
                         </p>
                         {#if method !== "reward" && !quote.request.serving_requests}
                             <p>
@@ -1052,7 +1186,12 @@
                     {busy ? "Checking budget…" : "Review run"}
                 </Button>
             {/if}
-            <DatasetComparison dataset={dataset.id} disabled={busy} />
+            <DatasetComparison
+                dataset={dataset.id}
+                expectedDev={report.dev_sha256}
+                disabled={busy}
+                showCheck={false}
+            />
         {/if}
         {#if studio.managed.pending}<p class="mt-2 text-sm">
                 Check your last submission in Training first.
@@ -1062,8 +1201,12 @@
             This workspace is limited to synthetic examples. Your company file
             stays in your browser.
         </p>
-    {:else if blocked}<p class="mt-3 text-sm" role="status">
-            Connect an AWS workspace with supervised training to save and train.
+    {:else if blocked && !practice && !report?.practice}<p
+            class="mt-5 text-xs text-muted-foreground"
+            role="status"
+        >
+            Connect AWS to save a dataset and train.
+            {#if studio.connected && !catalog?.project}Samples work without AWS.{/if}
         </p>{/if}
     {#if problem}<p class="mt-3 text-sm text-destructive" role="alert">
             {problem}

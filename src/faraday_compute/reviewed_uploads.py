@@ -9,7 +9,7 @@ from pydantic import Field, StrictBool, model_validator
 
 from .connectors import strict_json
 from .learning_models import Actor, Contract, Digest, Name
-from .source_data import SourceStore, jsonl, normalize
+from .source_data import SourceStore, encode, jsonl, normalize
 from .source_models import DatasetSpec, SourcePolicy, SourceSpec
 from .store import Conflict
 from .trace_redaction import MARKER, redact
@@ -55,7 +55,14 @@ def check_examples(body):
             raise ValueError("Resolve duplicate rows or conflicting answers before saving")
         numbers.add(item.row)
         prompts.add(normalize(item.prompt))
-        if item.rejected is not None and normalize(item.answer) == normalize(item.rejected):
+        if item.rejected is not None and (
+            normalize(item.answer) == normalize(item.rejected)
+            or (
+                structured(item.answer)
+                and structured(item.rejected)
+                and encode(strict_json(item.answer)) == encode(strict_json(item.rejected))
+            )
+        ):
             raise ValueError(f"Review row {item.row} for identical answers")
         for text in (item.prompt, item.answer, item.rejected or ""):
             if CONTROL.search(text) or CONTACT.search(text) or MARKER in text or redact(text)[1]:
@@ -105,11 +112,17 @@ def save_reviewed(body: ReviewedUpload, settings, profile, store):
     methods = {"dpo", "reward"} if paired else {"sft"}
     if not any(methods.intersection(m.methods) and m.kind == "causal-lm" for m in profile.models):
         raise Conflict("No compatible training method is configured for these examples")
+    return build_reviewed(body, settings, store)
+
+
+def build_reviewed(body: ReviewedUpload, settings, store):
+    """Build in an authorized workspace or temporary practice directory."""
     check_examples(body)
     spec = partition(body)
+    paired = body.rows[0].rejected is not None
     policy = SourcePolicy(
         tenant=settings.tenant,
-        project=profile.project,
+        project=body.project,
         principals=body.principals,
         approved_by=body.approved_by,
         rights_ref=body.rights_ref,

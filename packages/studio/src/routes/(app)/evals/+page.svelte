@@ -16,6 +16,7 @@
     import { matchingWorkflowReports } from "#lib/features/environments/list/list.ts";
     import LoadPanel from "#lib/features/evaluations/load-panel.svelte";
     import QualityCostPanel from "#lib/features/evaluations/quality-cost-panel.svelte";
+    import UploadTrainer from "#lib/features/data/upload-trainer.svelte";
     import { openReleaseCheck } from "#lib/features/evaluations/release-check.ts";
     import ReportTable from "#lib/features/evaluations/report-table.svelte";
     import { openNewPlan } from "#lib/features/plans/new-plan.ts";
@@ -27,6 +28,7 @@
     import { cn } from "#lib/utils.js";
 
     const studio = useStudio();
+    let uploading = $state(false);
 
     const tab = $derived(
         (["workflows", "models", "plans"] as const).find(
@@ -60,6 +62,9 @@
 </script>
 
 {#snippet actions()}
+    <Button variant="outline" onclick={() => (uploading = true)}>
+        Upload and train
+    </Button>
     {#if tab === "plans"}
         <ActionButton
             action={() => openNewPlan(studio, { kind: "evaluation" })}
@@ -100,7 +105,12 @@
     </Card.Root>
 {/snippet}
 
-<div class="flex flex-col gap-4">
+{#if uploading}
+    {#key studio.epoch}
+        <UploadTrainer close={() => (uploading = false)} />
+    {/key}
+{/if}
+<div class={uploading ? "hidden" : "flex flex-col gap-4"}>
     <PageHeading title="Evaluations" {actions} />
 
     <Tabs.Root

@@ -83,6 +83,10 @@ test("import, build and download data", async ({ page }) => {
 
     const detail = page.getByRole("dialog", { name });
     await expect(detail.getByText(/^\d+ \/ \d+ \/ \d+$/)).toBeVisible();
+    await detail.getByRole("button", { name: "Check evals" }).click();
+    await expect(detail.getByText("Grader checked")).toBeVisible({
+        timeout: 15000,
+    });
     await expect(
         detail.getByRole("button", { name: source, exact: true }),
     ).toBeVisible();
@@ -161,4 +165,48 @@ test("repair a private table locally before requesting a quote", async ({
             () => document.documentElement.scrollWidth <= window.innerWidth,
         ),
     ).toBe(true);
+});
+
+test("a messy file goes from Evaluations to a temporary grader check without AWS", async ({
+    page,
+}) => {
+    await openConnected(page, "/evals");
+    const writes: string[] = [];
+    page.on("request", (r) => {
+        if (r.method() === "POST") writes.push(new URL(r.url()).pathname);
+    });
+    const button = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+    await button("Upload and train").click();
+    await button("Try a messy sample").click();
+    await expect(page.getByText("60 ready")).toBeVisible();
+    await expect(page.getByText("5 excluded")).toBeVisible();
+    await expect(button("Check sample evals")).toBeDisabled();
+    await page.getByRole("checkbox", { name: /I approve sending/ }).check();
+    const request = page.waitForRequest((r) =>
+        r.url().endsWith("/reviewed-uploads/practice"),
+    );
+    await button("Check sample evals").click();
+    const body = (await request).postDataJSON();
+    expect(body.rows).toHaveLength(60);
+    expect(JSON.stringify(body)).not.toMatch(/buyer@|Customer email|omit/);
+    const check = page.getByRole("region", { name: "Evaluation checks" });
+    await expect(check.getByText("Grader checked")).toBeVisible({
+        timeout: 15000,
+    });
+    await check.getByText("How this was checked").click();
+    await expect(check).toContainText("Final test answers were never scored");
+    await expect(button("Start training on AWS")).toHaveCount(0);
+    expect(writes).toEqual(["/v1/data/reviewed-uploads/practice"]);
+    expect(
+        await page.evaluate(
+            () => document.documentElement.scrollWidth <= window.innerWidth,
+        ),
+    ).toBe(true);
+    await button("Back to examples").click();
+    await expect(button("Check sample evals")).toBeDisabled();
+    await button("Close").click();
+    await expect(
+        page.getByRole("tab", { name: /Workflow runs/ }),
+    ).toBeVisible();
 });
