@@ -47,6 +47,16 @@ def test_only_the_name_is_inserted_into_the_answer_form(cls):
     ]
     start = "short | " + prompt[1]["content"] + "!"
     assert rows == tok([f"{start}Column: {n}\nAnswer:" for n in names])["input_ids"]
+    strict = replace(worker, answer_form="strict")
+    strict_rows = strict._encode(query)
+    assert len(tok.prompts) == 2
+    text = tok.prompts[-1][1]["content"]
+    assert "key qualifier differs" in text
+    assert strict_rows == tok([f"short | {text}!Column: {n}\nAnswer:" for n in names])["input_ids"]
+    with pytest.raises(ValueError, match="plain column"):
+        strict._encode(replace(query, names=("a\nB",)))
+    with pytest.raises(ValueError, match="answer_form"):
+        replace(worker, answer_form="unknown")
     default = cls(None, tok)
     assert default._encode(query) == tok([f"short | {n}!" for n in names])["input_ids"]
     with pytest.raises(ValueError, match="boolean"):
