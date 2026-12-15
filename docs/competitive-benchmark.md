@@ -685,6 +685,42 @@ model input and can change which columns it picks. Compare both settings
 on unseen files from your source before choosing one. Keep each workflow
 on one setting. The default stays off. Suggestions still require review.
 
+For labels whose meaning depends on qualifiers such as units or approval
+status, try `answer_form="strict"`. It asks the model to accept synonyms
+and reject an option with a different qualifier. It uses the same label
+validation and still returns a suggestion. Measure any loss on unfamiliar
+layouts separately from speed. Keep the original chat prompt as a control.
+
+### Score a shared instruction and independent columns in one pass
+
+The PyTorch scorer can place a shared prefix and several candidate endings
+in one sequence. A boolean attention mask lets each ending read only the
+prefix and its own tokens up to the current position. Each branch starts
+its position count at the end of the prefix. Different groups stay in
+separate rows. The default scorer keeps its original cache behavior.
+
+```python
+from faraday_compute.header_scorer import DecoderHeaderScorer
+from faraday_compute.quantity_scoring import suggest_column_groups
+
+scorer = DecoderHeaderScorer(model, tokenizer, tree_attention=True)
+suggestions = suggest_column_groups(tasks, score_batch=scorer.score_many, brief=True)
+```
+
+Use a supported, unquantized Qwen3 or Llama decoder with full SDPA
+attention, prefix reuse and no suffix bucketing. Long groups split at
+branch boundaries and repeat their common prefix. Each physical row fits
+within 640 tokens. The padded batch still respects `max_batch_tokens`.
+The dense mask takes space proportional to the square of the row width.
+Measure actual peak memory for the backend and workload.
+
+For a paired test, leave the prompt, dtype, model and layer count unchanged.
+Time a full file through host retrieval after synchronization. Compare each
+selected column on the same inputs. The mask can change which attention
+kernel runs and small numerical differences can change close decisions.
+Test new prompts or lower precision in separate runs. Never pack data
+from different tenants, sources or schema versions together.
+
 ### Compare a fixed number of decoder layers
 
 The PyTorch and MLX column scorers accept an optional `decoder_depth`.

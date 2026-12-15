@@ -4,8 +4,9 @@ from abc import ABC, abstractmethod
 from bisect import bisect_left
 from copy import copy, deepcopy
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import ClassVar, Literal
 
+from .header_tree import tree_scores
 from .quantity_references import _LABEL
 from .quantity_scoring import HeaderQuery
 
@@ -126,7 +127,7 @@ class _HeaderScorer(ABC):
     bucket_by_length: bool = False
     max_batch_tokens: int = _MAX_TOKENS
     extra_pass_tokens: int | None = None
-    answer_form: bool = False
+    answer_form: bool | Literal["strict"] = False
     decoder_depth: int | None = None
 
     def __post_init__(self):
@@ -134,8 +135,10 @@ class _HeaderScorer(ABC):
             type(self.decoder_depth) is not int or self.decoder_depth < 1
         ):
             raise ValueError("Use a positive integer for decoder_depth")
-        if type(self.answer_form) is not bool:
-            raise ValueError("Expected a boolean answer_form setting")
+        if type(self.answer_form) is not bool and not (
+            type(self.answer_form) is str and self.answer_form == "strict"
+        ):
+            raise ValueError("Expected a boolean answer_form setting or 'strict'")
         if self.extra_pass_tokens is not None and (
             self.bucket_by_length is not True
             or type(self.extra_pass_tokens) is not int
@@ -165,7 +168,12 @@ class _HeaderScorer(ABC):
             # prefix. Only plain field labels may follow the assistant marker.
             if any(not _LABEL.fullmatch(h) or h != h.strip() for h in task.names):
                 raise ValueError("The answer form requires plain column labels")
-            start = prompt("Classify the following column. Complete the line with its letter.")
+            start = prompt(
+                "Pick one letter. Only choose an option that means the SAME thing. "
+                "Ignore differences in wording. Reject any option where a key qualifier differs."
+                if self.answer_form == "strict"
+                else "Classify the following column. Complete the line with its letter."
+            )
             rendered = [f"{start}Column: {name}\nAnswer:" for name in task.names]
         else:
             rendered = [prompt(name) for name in task.names]
@@ -240,8 +248,13 @@ class DecoderHeaderScorer(_HeaderScorer):
     tokenizer. The caller serializes access. No cache survives a batch.
     The batch limit counts padded positions including expanded prefixes.
     It does not bound model memory in bytes or total tokens across batches.
+
+    With tree_attention, use full SDPA attention to score the shared prefix
+    and the isolated branches in one pass. This replaces suffix bucketing.
+    The 4D mask can change kernel selection and floating-point results.
     """
 
+    tree_attention: bool = False
     _families: ClassVar[tuple[str, ...]] = ("qwen3", "llama")
 
     def _decoder(self):
@@ -274,6 +287,18 @@ class DecoderHeaderScorer(_HeaderScorer):
             raise ValueError(
                 "Use a compatible unquantized model in evaluation mode and a boolean cache setting"
             )
+        if type(self.tree_attention) is not bool:
+            raise ValueError("Use a boolean tree_attention setting")
+        if self.tree_attention and (
+            not self.reuse_prefix
+            or self.bucket_by_length
+            or getattr(model.config, "_attn_implementation", None) != "sdpa"
+            or getattr(model.config, "sliding_window", None)
+            or any(
+                t != "full_attention" for t in (getattr(model.config, "layer_types", None) or ())
+            )
+        ):
+            raise ValueError("Tree scoring needs full SDPA, prefix reuse and no suffix bucketing")
         decoder = self._decoder()
         output = model.get_output_embeddings()
         if output.bias is not None or output.weight.device != model.device:
@@ -285,7 +310,12 @@ class DecoderHeaderScorer(_HeaderScorer):
             head = output.weight.index_select(0, indices).float()
             scores = []
             for pack in packs:
-                scores.extend(self._forward(torch, decoder, pack, head, pad))
+                if self.tree_attention:
+                    scores.extend(
+                        tree_scores(torch, decoder, pack, head, pad, self.max_batch_tokens)
+                    )
+                else:
+                    scores.extend(self._forward(torch, decoder, pack, head, pad))
         return scores
 
     def _forward(self, torch, decoder, pack, head, pad):
