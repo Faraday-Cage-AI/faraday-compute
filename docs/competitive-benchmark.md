@@ -691,6 +691,30 @@ and reject an option with a different qualifier. It uses the same label
 validation and still returns a suggestion. Measure any loss on unfamiliar
 layouts separately from speed. Keep the original chat prompt as a control.
 
+### Test identifiers with word boundaries
+
+For a file with mixed naming conventions, try the same option on a PyTorch
+or MLX scorer. For example, the prompt will show `netWeightKg` as
+`net weight kg` and `PARTS_USED` as `parts used`. The instruction,
+reviewed example and original lookup keys stay unchanged.
+
+```python
+from dataclasses import replace
+
+candidate = replace(scorer, normalize_headers=True)
+results = suggest_column_groups(tasks, score_batch=candidate.score_many, brief=True)
+```
+
+`normalize_headers` defaults to false. It accepts the same plain labels as
+`QuantityRow`. If two names in one query turn into the same text, the
+scorer rejects the file before running the model. Review the ambiguous
+names in the source. Separate queries can still use the same label.
+
+Lowercasing can remove useful distinctions such as case-sensitive units.
+Compare the original and normalized prompts on a separate file, holding
+the model and `answer_form` constant. Measure both the number of completely
+correct layouts and elapsed time. These remain suggestions for review.
+
 ### Score a shared instruction and independent columns in one pass
 
 The PyTorch scorer can place a shared prefix and several candidate endings
