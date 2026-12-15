@@ -392,6 +392,38 @@ it("uses loaded assumptions without a request", async () => {
     expect(h.calls).toEqual([]);
 });
 
+it("shows the share and rate of correct answers in each measured batch", async () => {
+    const result = loadTestResult({
+        status: "completed",
+        batches: [
+            {
+                target: "small",
+                arm: "baseline",
+                phase: "measured",
+                case_ids: ["a", "b", "c"],
+                complete: true,
+                accepted_per_second: 4,
+                completed_per_second: 6,
+                summary: {
+                    completed: 3,
+                    passed: 2,
+                    errors: 1,
+                    latency_ms: { p50: 50, p95: 110 },
+                },
+            },
+        ],
+    });
+    const h = harness({
+        "GET /v1/learning/load-tests/10ad000001ee": () =>
+            h.response(200, result),
+    });
+    openLoadTest(h.studio, "10ad000001ee");
+    mount(h, LoadTestView);
+    await expect.element(page.getByText("66.7%")).toBeVisible();
+    await expect.element(page.getByText("4.0 passed")).toBeVisible();
+    await expect.element(page.getByText("50.0 / 110.0")).toBeVisible();
+});
+
 it("shows an unfinished load test's batches and downloads its results", async () => {
     const h = harness({
         "GET /v1/learning/load-tests/10ad000001ee": () =>

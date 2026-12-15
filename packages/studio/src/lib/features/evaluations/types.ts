@@ -59,11 +59,12 @@ export interface LoadBatch {
     case_ids?: string[];
     complete?: boolean;
     completed_per_second?: number | null;
+    accepted_per_second?: number | null;
     summary?: {
         completed?: number;
         passed?: number;
         errors?: number;
-        latency_ms?: { p95?: number | null };
+        latency_ms?: { p50?: number | null; p95?: number | null };
     };
     [key: string]: unknown;
 }
