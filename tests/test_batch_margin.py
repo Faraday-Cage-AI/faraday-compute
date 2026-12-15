@@ -1,3 +1,4 @@
+import math
 import runpy
 from pathlib import Path
 
@@ -68,6 +69,63 @@ def test_slow_model_does_not_throttle_offers():
 def test_short_response_invalidates_run():
     with pytest.raises(ValueError, match="one output"):
         probe(lambda batch: [], Clock(), width=2, wait_ms=0, queue_ms=3)
+
+
+def test_bursts_count_idle_gaps_and_recover_each_second():
+    clock = Clock()
+
+    def slow(batch):
+        clock.advance(0.25)
+        return batch
+
+    def run(peak):
+        return replay(
+            range(8),
+            slow,
+            rate=4,
+            peak_rate=peak,
+            width=1,
+            wait_ms=0,
+            queue_ms=80,
+            clock=clock,
+            sleep=clock.advance,
+        )
+
+    steady = run(None)
+    assert steady["missed"] == 0 and run(4) == steady
+    burst = run(16)
+    assert burst["outputs"] == [0, None, None, 3, 4, None, None, 7]
+    assert burst["seconds"] == steady["seconds"] == 2
+    assert burst["completed_per_s"] == 2
+    assert burst["peak_per_s"] == 16
+    assert burst["p95_ms"] == 312.5
+
+
+def test_burst_batch_cap_and_wait_include_every_scheduled_arrival():
+    clock = Clock()
+    calls = []
+
+    def batch(group):
+        calls.append((clock.now, list(group)))
+        return group
+
+    result = probe(batch, clock, peak_rate=16, width=3, wait_ms=250, queue_ms=300)
+    assert calls == [(0.125, [0, 1, 2]), (0.3125, [3, 4, 5]), (0.625, [6, 7])]
+    assert result["p95_ms"] == 250
+    assert result["seconds"] == 1
+    assert result["outputs"] == list(range(8))
+
+
+@pytest.mark.parametrize("peak", [0, 7, True, math.inf, math.nan])
+def test_burst_rejects_invalid_rates(peak):
+    with pytest.raises(ValueError, match="Peak rate"):
+        probe(list, Clock(), peak_rate=peak, width=1, wait_ms=0, queue_ms=100)
+
+
+@pytest.mark.parametrize("rate", [3, 2.5])
+def test_burst_requires_whole_seconds(rate):
+    with pytest.raises(ValueError, match="complete seconds"):
+        replay(range(8), list, rate=rate, peak_rate=16, width=1, wait_ms=0, queue_ms=100)
 
 
 def window(correct, cost):

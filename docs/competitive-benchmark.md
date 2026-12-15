@@ -50,6 +50,21 @@ with nulls for missed requests. Synchronize the accelerator before returning.
 This measures local service time. Time the hosted endpoint separately for
 customer latency. Repeated load cases cannot count as independent quality data.
 
+Run the same inputs twice to check whether the queue can handle bursts.
+With 7,200 records, both passes cover at least 60 seconds. The second pass
+sends 120 offers in the first quarter of each second. The remaining 750 ms
+still count toward cost. Final batches get the full wait if they cannot fill.
+
+```python
+for peak in (120, 480):
+    run = replay(records, predict, rate=120, peak_rate=peak, width=24, wait_ms=42, queue_ms=75)
+    print(peak, run["missed"], run["p95_ms"], run["seconds"])
+```
+
+Use whole seconds and an integer mean rate for this schedule. Compare
+misses and p95 together since latency includes only completed calls. A
+longer queue deadline changes the service offered. Record it for each run.
+
 ## Compare five candidates on one useful workflow
 
 Start with one approved ERP exception or code-review task. These are proposed examples, not
