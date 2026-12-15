@@ -430,6 +430,14 @@ it("shows the evaluation inside the full session estimate with measured token co
             ...managedRun("stopped"),
             inference_cost: {
                 startup_estimated_usd: "0.11478916",
+                graded: {
+                    passed: 2,
+                    total: 4,
+                    errors: 0,
+                    estimated_usd: "0.00139675",
+                    usd_per_1000_passed: "0.69837387",
+                    usd_per_1000_passed_with_startup: "58.09295164",
+                },
                 delivery: {
                     requests: 2,
                     completed: 2,
@@ -455,10 +463,45 @@ it("shows the evaluation inside the full session estimate with measured token co
     await expect.element(region).toHaveTextContent("252 / 20");
     await expect.element(region).toHaveTextContent("303 / 24");
     await expect.element(region).toHaveTextContent("446.69");
+    await expect.element(region).toHaveTextContent("2 of 4 cases passed");
+    await expect
+        .element(region)
+        .toHaveTextContent("$0.698374 per 1,000 passing cases");
+    await expect
+        .element(region)
+        .toHaveTextContent(
+            "$58.092952 per 1,000 if this evaluation covers startup",
+        );
     await expect
         .element(region)
         .toHaveTextContent("$73.03426 per 1,000 completed requests");
     await expect.element(region).toHaveTextContent("2 of 2 requests completed");
+});
+
+it("keeps a failed evaluation visible without dividing by zero", async () => {
+    const h = connectHarness(createHarness());
+    const view = await show(h, runId, {
+        [runId]: {
+            ...managedRun("stopped"),
+            inference_cost: {
+                graded: {
+                    passed: 0,
+                    total: 4,
+                    errors: 1,
+                    estimated_usd: "0.00139675",
+                    usd_per_1000_passed: null,
+                    usd_per_1000_passed_with_startup: null,
+                },
+            },
+        },
+    });
+    const region = view.getByRole("region", { name: "Inference cost" });
+    await expect.element(region).toHaveTextContent("0 of 4 cases passed");
+    await expect.element(region).toHaveTextContent("1 error");
+    await expect
+        .element(region)
+        .toHaveTextContent("Evaluation cost about $0.001397");
+    await expect.element(region).not.toHaveTextContent("per 1,000");
 });
 
 it("shows failed requests without quoting a cost per delivery", async () => {

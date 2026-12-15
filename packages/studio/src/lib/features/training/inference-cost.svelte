@@ -13,6 +13,36 @@
 
 <section aria-label="Inference cost" class="flex flex-col gap-2">
     <h3 class="text-sm font-medium">Inference cost</h3>
+    {#if cost.graded}
+        {@const grade = cost.graded}
+        <div class="flex flex-col gap-1 text-sm tabular-nums">
+            <p>
+                {grade.passed.toLocaleString()} of {grade.total.toLocaleString()}
+                cases passed
+                {#if grade.errors}
+                    · {grade.errors.toLocaleString()}
+                    {grade.errors === 1 ? "error" : "errors"}
+                {/if}
+            </p>
+            {#if grade.usd_per_1000_passed != null}
+                <strong class="font-medium">
+                    {managedMoney(grade.usd_per_1000_passed)} per 1,000 passing cases
+                </strong>
+                <p class="text-xs text-muted-foreground">
+                    {#if grade.usd_per_1000_passed_with_startup != null}
+                        {managedMoney(grade.usd_per_1000_passed_with_startup)} per
+                        1,000 if this evaluation covers startup.
+                    {/if}
+                    Estimates include failed attempts and exclude later traffic.
+                </p>
+            {:else}
+                <p class="text-xs text-muted-foreground">
+                    Evaluation cost about {managedMoney(grade.estimated_usd)}.
+                    No cases passed.
+                </p>
+            {/if}
+        </div>
+    {/if}
     {#if cost.delivery}
         {@const delivery = cost.delivery}
         <div class="text-sm tabular-nums">

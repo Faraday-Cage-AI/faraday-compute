@@ -76,6 +76,55 @@ def test_cost_does_not_invent_missing_rates_or_tokens(inference, session):
         assert inference_economics(db, session) is None
 
 
+def test_graded_cost_uses_passed_cases_and_includes_failed_time(inference, session):
+    evaluation = session["progress"]["evaluation"]
+    evaluation.update(total=4, passed=2, errors=1, model_requests=12, usage_incomplete=True)
+    with inference.store.connection() as db:
+        receipt(db, evaluation["model"], 1, 300)
+        costs = inference_economics(db, session)
+        assert "evaluation" not in costs
+        assert costs["graded"] == {
+            "total": 4,
+            "passed": 2,
+            "errors": 1,
+            "estimated_usd": "0.00139675",
+            "usd_per_1000_passed": "0.69837387",
+            "usd_per_1000_passed_with_startup": "58.09295164",
+        }
+        # Before cleanup only the timed evaluation and recorded startup are known.
+        del session["compute_estimates"]["serving"]["seconds"]
+        del session["progress"]["endpoint_startup_ms"]
+        current = inference_economics(db, session)["graded"]
+        assert current["usd_per_1000_passed"] == "0.69837387"
+        assert current["usd_per_1000_passed_with_startup"] is None
+        session["progress"]["endpoint_startup_ms"] = 0
+        current = inference_economics(db, session)["graded"]
+        assert current["usd_per_1000_passed_with_startup"] == "0.69837387"
+        evaluation["passed"] = 0
+        zero = inference_economics(db, session)["graded"]
+        assert zero["estimated_usd"] == "0.00139675"
+        assert zero["usd_per_1000_passed"] is None
+        assert zero["usd_per_1000_passed_with_startup"] is None
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"passed": True},
+        {"passed": -1},
+        {"passed": 2, "errors": 1},
+        {"total": 0},
+        {"evaluation_elapsed_ms": 0},
+        {"evaluation_elapsed_ms": float("nan")},
+        {"evaluation_elapsed_ms": False},
+    ],
+)
+def test_no_graded_rate_from_inconsistent_measurements(inference, session, patch):
+    session["progress"]["evaluation"].update({"total": 2, "passed": 1, **patch})
+    with inference.store.connection() as db:
+        assert "graded" not in inference_economics(db, session)
+
+
 def test_request_cost_includes_failed_time_without_counting_failures_or_evals(inference, session):
     endpoint = session["progress"]["evaluation"]["model"]
     session["progress"]["evaluation"]["usage_incomplete"] = True
