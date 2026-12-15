@@ -71,9 +71,9 @@
                     <Table.Head>Model / arm</Table.Head>
                     <Table.Head>Round</Table.Head>
                     <Table.Head>Requests</Table.Head>
-                    <Table.Head>Passed / errors</Table.Head>
-                    <Table.Head>p95 ms</Table.Head>
-                    <Table.Head>Completed / sec</Table.Head>
+                    <Table.Head>Accuracy</Table.Head>
+                    <Table.Head>p50 / p95 ms</Table.Head>
+                    <Table.Head>Per second</Table.Head>
                 </Table.Row>
             </Table.Header>
             <Table.Body>
@@ -94,12 +94,24 @@
                         <Table.Cell data-label="Requests">
                             {row.requests}
                         </Table.Cell>
-                        <Table.Cell data-label="Passed / errors">
-                            {row.outcomes}
+                        <Table.Cell data-label="Accuracy">
+                            <div class="flex flex-col tabular-nums">
+                                <span>{row.accuracy}</span>
+                                <small class="text-xs text-muted-foreground">
+                                    Passed / errors · {row.outcomes}
+                                </small>
+                            </div>
                         </Table.Cell>
-                        <Table.Cell data-label="p95 ms">{row.p95}</Table.Cell>
-                        <Table.Cell data-label="Completed / sec">
-                            {row.throughput}
+                        <Table.Cell data-label="p50 / p95 ms">
+                            {row.p50} / {row.p95}
+                        </Table.Cell>
+                        <Table.Cell data-label="Per second">
+                            <div class="flex flex-col tabular-nums">
+                                <span>{row.passedRate} passed</span>
+                                <small class="text-xs text-muted-foreground">
+                                    <span>{row.throughput}</span> completed
+                                </small>
+                            </div>
                         </Table.Cell>
                     </Table.Row>
                 {/each}
@@ -183,10 +195,10 @@
             </Collapsible.Content>
         </Collapsible.Root>
         <p class="text-xs text-muted-foreground">
-            Latency covers the client request and grading. Throughput includes
-            scheduling and local journaling overhead; it is not a production
-            capacity claim. Repeated cases are not independent quality samples.
-            Use a separate quality comparison before release.
+            Accuracy counts errors as misses. Only complete batches show
+            accuracy and passes per second. Latency includes grading. Rates
+            include scheduling and logging. Repeat runs reuse cases. Check
+            quality on separate examples before release.
         </p>
         <div class="flex flex-wrap gap-2">
             <ActionButton variant="outline" action={load}>

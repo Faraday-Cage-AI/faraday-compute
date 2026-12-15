@@ -116,12 +116,32 @@ export function measured(value: unknown): string {
 /** What one load test batch row shows. */
 export function batchRow(batch: LoadBatch) {
     const s = batch.summary ?? {};
+    const count = batch.case_ids?.length ?? 0;
+    // An interrupted batch can finish only the easiest requests.
+    const accuracy =
+        batch.complete === true &&
+        count > 0 &&
+        s.completed === count &&
+        typeof s.passed === "number" &&
+        Number.isInteger(s.passed) &&
+        s.passed >= 0 &&
+        s.passed <= count &&
+        (s.errors === undefined ||
+            (Number.isInteger(s.errors) &&
+                s.errors >= 0 &&
+                s.passed + s.errors <= count))
+            ? s.passed / count
+            : null;
     return {
         target: text(batch.target),
         arm: labelStatus(batch.arm),
         repetition: text(batch.repetition),
         requests: `${text(s.completed) || 0} / ${(batch.case_ids ?? []).length}${batch.complete ? "" : " · partial"}`,
         outcomes: `${text(s.passed) || 0} / ${text(s.errors) || 0}`,
+        accuracy: accuracy === null ? "Unknown" : percent(accuracy),
+        passedRate:
+            accuracy === null ? "Unknown" : measured(batch.accepted_per_second),
+        p50: measured(s.latency_ms?.p50),
         p95: measured(s.latency_ms?.p95),
         throughput: measured(batch.completed_per_second),
     };

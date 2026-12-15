@@ -142,9 +142,51 @@ it("shows partial batches and unknown measurements", () => {
         repetition: "2",
         requests: "2 / 3 · partial",
         outcomes: "1 / 1",
+        accuracy: "Unknown",
+        passedRate: "Unknown",
+        p50: "Unknown",
         p95: "12.3",
         throughput: "Unknown",
     });
+});
+
+it("counts errors as misses and uses the measured pass rate", () => {
+    const batch = {
+        case_ids: ["a", "b", "c"],
+        complete: true,
+        accepted_per_second: 2.43,
+        completed_per_second: 3.68,
+        summary: {
+            completed: 3,
+            passed: 2,
+            errors: 1,
+            latency_ms: { p50: 105.76, p95: 212 },
+        },
+    };
+    expect(batchRow(batch)).toMatchObject({
+        accuracy: "66.7%",
+        passedRate: "2.4",
+        throughput: "3.7",
+        p50: "105.8",
+        p95: "212.0",
+    });
+    for (const summary of [
+        { completed: 2, passed: 2 },
+        { completed: 3 },
+        { completed: 3, passed: 4 },
+    ]) {
+        expect(batchRow({ ...batch, summary })).toMatchObject({
+            accuracy: "Unknown",
+            passedRate: "Unknown",
+        });
+    }
+    expect(
+        batchRow({
+            ...batch,
+            summary: { completed: 3, passed: 0 },
+            accepted_per_second: 0,
+        }),
+    ).toMatchObject({ accuracy: "0.0%", passedRate: "0.0" });
 });
 
 it("shows scorecard rows with an unknown cost", () => {
