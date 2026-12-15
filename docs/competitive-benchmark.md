@@ -65,6 +65,48 @@ Use whole seconds and an integer mean rate for this schedule. Compare
 misses and p95 together since latency includes only completed calls. A
 longer queue deadline changes the service offered. Record it for each run.
 
+## Test a full Qwen3 checkpoint on one GPU
+
+The fixed batch probe compares two greedy decoders on the same synthetic token
+IDs. It measures raw generation capacity. Run it from the repository root on a
+BF16 CUDA device with the training dependencies installed. It takes a local,
+unmerged base snapshot in Transformers safetensors format and its reviewed
+Faraday SHA-256 digest. The command does not provision an instance.
+
+```sh
+HF_HUB_OFFLINE=1 python -m examples.benchmark_fixed_batch "$MODEL_DIRECTORY" \
+  --digest "$MODEL_SHA256" --hourly "$HOST_USD_PER_HOUR" \
+  --control 8 --width 16 --requests 192 --prompt 1024 --output 256
+```
+
+Use equal widths first to isolate memory reuse and graph capture. Then
+increase `--width` to measure their combined effect with larger batches.
+Choose request counts divisible by both widths. Each path sees the same
+rows in order. Each run always produces the specified number of output tokens,
+including any tokens after EOS. The fixed decoder prefills in groups of four
+by default. It writes keys and values into a bounded buffer and replays the
+single-token step on the original CUDA stream. There is no reuse of answers.
+Keep the model immutable and the probe local to one isolated benchmark.
+
+Allow memory for weights, workspaces and both KV buffers. The BF16 KV bytes
+are `4 × layers × KV heads × head dimension × width × (prompt + output)`.
+Reduce width after a memory error and record unavailable sizes.
+
+The JSON includes setup, batch latencies, time to first token, throughput,
+per-million token costs and token agreement. Costs use the timed warm window,
+including prefill, and exclude setup, warm-up, networking and extra idle time.
+P95 is the nearest rank over batches. With fewer than 20 batches it is the
+slowest batch. Small samples do not establish service latency.
+
+The command exits with status 1 on any token difference. A changed batch
+shape or attention kernel can change greedy choices. Run a separate held-out
+task evaluation before changing a serving configuration, even on exact replay.
+This example leaves hosted decoding and inference API defaults unchanged.
+
+On a CUDA worker with training dependencies, run
+`python -m pytest -q tests/test_fixed_batch_cuda.py` to check capture and replay
+against an uncached tiny model. CPU-only machines skip this GPU test.
+
 ## Compare five candidates on one useful workflow
 
 Start with one approved ERP exception or code-review task. These are proposed examples, not
