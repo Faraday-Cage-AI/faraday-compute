@@ -1,4 +1,4 @@
-"""Offline fixed-rate model probe and paired gross margin calculation. No provider calls."""
+"""Offline steady and burst traffic probe with a paired margin check. No provider calls."""
 
 import argparse
 import json
@@ -20,6 +20,7 @@ def replay(
     width,
     wait_ms,
     queue_ms,
+    peak_rate=None,
     clock=time.perf_counter,
     sleep=time.sleep,
 ):
@@ -27,6 +28,7 @@ def replay(
 
     Every input has a scheduled arrival, including arrivals during a model call.
     None denotes a missed request. A batch failure invalidates the run.
+    Optional peak_rate concentrates each second's offers at its start.
     """
     if not inputs or type(width) is not int or width < 1 or not positive(rate):
         raise ValueError("Provide inputs, positive rate and positive integer width")
@@ -34,6 +36,18 @@ def replay(
         raise ValueError("Wait must be nonnegative and shorter than the queue deadline")
 
     n = len(inputs)
+    if peak_rate is not None:
+        if not positive(peak_rate) or peak_rate < rate:
+            raise ValueError("Peak rate must be finite and at least the mean rate")
+        if type(rate) is not int or n % rate:
+            raise ValueError("Burst tests need an integer mean rate and complete seconds")
+
+    def arrival(index):
+        if peak_rate is None or peak_rate == rate:
+            return start + index / rate
+        second, offset = divmod(index, rate)
+        return start + second + offset / peak_rate
+
     results = [None] * n
     latency = []
     batches = 0
@@ -42,8 +56,10 @@ def replay(
     i = 0
     while i < n:
         # The oldest arrival determines when the batch must leave.
-        due = start + i / rate
-        cutoff = min(due + wait_ms / 1000, start + (i + width - 1) / rate)
+        due = arrival(i)
+        cutoff = due + wait_ms / 1000
+        if i + width <= n:
+            cutoff = min(cutoff, arrival(i + width - 1))
         now = clock()
         while now < cutoff:
             sleep(cutoff - now)
@@ -53,13 +69,13 @@ def replay(
             continue
         # Compare scheduled times directly. Inverting the schedule can round
         # an exact arrival down to the previous request, delaying it a batch.
-        end = bisect_right(arrivals, now, i, min(n, i + width), key=lambda j: start + j / rate)
+        end = bisect_right(arrivals, now, i, min(n, i + width), key=arrival)
         outputs = list(predict(inputs[i:end]))
         done = clock()
         if len(outputs) != end - i or any(x is None for x in outputs):
             raise ValueError("Predictor must return one output per input")
         results[i:end] = outputs
-        latency.extend((done - (start + j / rate)) * 1000 for j in range(i, end))
+        latency.extend((done - arrival(j)) * 1000 for j in range(i, end))
         batches += 1
         i = end
     # Even an idle device costs money for the entire offered interval.
@@ -72,6 +88,8 @@ def replay(
         "batches": batches,
         "seconds": seconds,
         "offered_per_s": rate,
+        "peak_per_s": rate if peak_rate is None else peak_rate,
+        "queue_ms": queue_ms,
         "completed_per_s": len(latency) / seconds,
         "p50_ms": latency[math.ceil(len(latency) * 0.50) - 1] if latency else None,
         "p95_ms": latency[math.ceil(len(latency) * 0.95) - 1] if latency else None,
