@@ -1228,3 +1228,32 @@ On a dedicated worker, warm up first, then use `mx.synchronize()` and
 sizes and output limit. Alternate the order and compare the same inputs
 with both settings. Check peak memory, elapsed time and every output
 including its finish status. Report a saving only for the tested load.
+
+### Require a signed integer without a list of candidates
+
+Use this only when an integer is the declared response type. For a batch
+of three conversations, the following settings request a number, open
+text and a choice respectively.
+
+```python
+run = generate_local(
+    model,
+    tokenizer,
+    conversations,
+    max_tokens=28,
+    allowed_answers=["integer", None, ("yes", "no")],
+)
+```
+
+The integer decoder follows the canonical format of
+`ScalarFormat("integer")`. It allows zero or a nonzero decimal integer
+with an optional minus sign and up to 18 digits. It rejects leading
+zeros, negative zero, spaces and explanations. Each sign and digit
+must be a single, reversible token. Leave at least 20 tokens for a
+possible sign, all 18 digits and a stop token.
+
+The sampler chooses among legal next tokens and never evaluates code.
+A well-formed integer can still be incorrect. Keep open text for tasks
+where abstention, explanations or other types are valid. Check every
+answer against an independent reference before using scores to decide
+whether to change an endpoint.

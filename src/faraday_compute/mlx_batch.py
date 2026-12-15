@@ -6,6 +6,9 @@ from typing import Literal
 
 from .mlx_choices import choice_samplers
 from .packed_inference import Prediction, _validate
+from .scalar_completion import ScalarFormat
+
+_INTEGER = ScalarFormat("integer")
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,7 +119,7 @@ def generate_local(
     prefill_size: int = 8,
     batch_size: int = 48,
     prefill_order: Literal["length", "remaining"] = "length",
-    allowed_answers: list[tuple[str, ...] | None] | None = None,
+    allowed_answers: list[tuple[str, ...] | Literal["integer"] | None] | None = None,
     cache_step: int | None = None,
 ) -> LocalBatch:
     """Run one bounded call on a loaded MLX-LM Qwen3 model and its HF tokenizer.
@@ -126,7 +129,8 @@ def generate_local(
     With "remaining", group by the length left after prefix sharing. Both
     schedules return rows and timings in the original caller order.
     Supply exact allowed strings per row for greedy constrained decoding, or
-    None for ordinary greedy text. A label is a sequence of tokenizer IDs.
+    "integer" to restrict a row to a signed integer of up to 18 digits.
+    Pass None for ordinary greedy text. Labels are sequences of token IDs.
     cache_step sets the KV allocation increment in tokens. It does not
     truncate history or change the precision of any stored keys or values.
     """
@@ -236,7 +240,10 @@ def generate_local(
                     raise RuntimeError("Unexpected generation result")
                 text = tokenizer.decode(outputs[i])
                 choices = None if allowed_answers is None else allowed_answers[i]
-                if choices is not None and (finish != "stop" or text not in choices):
+                if choices == "integer":
+                    if finish != "stop" or _INTEGER.match_literal(text) is None:
+                        raise RuntimeError("Generation failed the integer answer constraint")
+                elif choices is not None and (finish != "stop" or text not in choices):
                     raise RuntimeError("Generation failed the literal answer constraint")
                 replies[i] = Prediction(text, finish, len(ids[i]), len(outputs[i]), skipped[i])
                 times[i] = perf_counter() - start
