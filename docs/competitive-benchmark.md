@@ -421,6 +421,22 @@ column still has the same meaning. Review suggestions before use and
 test on fresh records. The call makes no model requests, persists
 nothing and never approves a mapping.
 
+## Reuse a batch of extracted values
+
+For a single uniform file, `suggest_from_samples` in
+`faraday_compute.quantity_samples` proposes a column assignment using
+the ordered values extracted from a sample. Pass the full list of
+`QuantityRow` objects, a dictionary of zero-based row indices to
+extracted tuples and `arity=2` or `arity=3`. Include failed attempts
+with `None`. Each role needs a strict majority. Equal numbers can
+support multiple fields. When the sample is ambiguous, an optional
+`valid` function checks a known invariant on every row of the file.
+For example, `valid=lambda v: v[0] >= v[1]` can check that completed
+repairs never exceed the total count. Use this only if the source
+guarantees it. A tie or an invalid winner withholds the proposal.
+Review the column names before applying them. A sample can be
+systematically wrong even when its votes are unanimous.
+
 ## Selecting columns on a managed model
 
 When the answer depends only on which columns to read, request their positions
