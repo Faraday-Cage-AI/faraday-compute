@@ -541,6 +541,41 @@ names per task. Inconsistent reviews fail before scoring. The caller owns
 review storage and scoping. Suggestions always need review before use.
 `ReviewedLayout.apply` still rejects any layout outside its exact binding.
 
+### Reuse a review after display names change
+
+When your connector provides stable field IDs, attach its original and
+incoming catalogs. Faraday can then reuse approved choices and exclusions
+even if someone renames columns or changes their order. This example uses
+`selection` and `review` from the previous section.
+
+```python
+from faraday_compute.quantity_constraints import ReviewedFields, SourceFields
+
+scope = dict(tenant="demo", source="gate", workflow="traffic", version="v1")
+before = SourceFields(**scope, columns=(("new", "f1"), ("left", "f2"), ("site", "f3")))
+after = SourceFields(**scope, columns=(("exit", "f2"), ("entry", "f1"), ("depot", "f3")))
+history = ReviewedFields(reviews=(review,), original=before, incoming=after)
+rows = [QuantityRow((("exit", 2), ("entry", 7), ("depot", 3)))]
+task = ColumnTask(selection, rows, reviewed=history)
+(result,) = suggest_column_groups([task], score_batch=scorer.score_many)
+assert result.names_scored == 0
+assert result.layouts[0].suggested == ("entry", "exit")
+```
+
+Use the scoped IDs from a trusted connector that guarantees stable meaning.
+Never derive them by comparing labels, positions or values. Each catalog
+must cover exactly its side's distinct column names, including omitted
+fields. Supply a new ID for a genuinely new field. A missing ID, two
+columns with the same ID in one layout, changed ID for a reviewed name or
+conflicting role stops the batch. Multiple names for an unreviewed ID
+require a review before reuse.
+
+The caller authorizes the source and binds reviews to the correct tenant,
+source, workflow and version. When an ID changes meaning, start a new
+version and collect a new review. Only unresolved names need scores. The
+model sees the usual task and example labels. It does not receive catalog
+metadata or values. The result still needs approval before use.
+
 ### Stop padding short headers to the longest identifier
 
 When most headers are short and a few are much longer, try length grouping

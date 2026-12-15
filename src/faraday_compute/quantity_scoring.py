@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from .header_similarity import HeaderSimilarity
 from .quantity_batch import ReviewedSelection
 from .quantity_consistency import _covers
-from .quantity_constraints import _constrain, _reviewed_roles
+from .quantity_constraints import ReviewedFields, _constrain, _reviewed_roles
 from .quantity_layouts import ReviewedLayout
 from .quantity_references import QuantityRow
 
@@ -40,11 +40,12 @@ class ColumnTask:
     Only attach reviews from the same authorized source, workflow and version.
     Each reviewed layout supplies one name per target. All other names in
     that layout are excluded from those targets throughout this task.
+    For renamed fields supply ReviewedFields with trusted, stable source IDs.
     """
 
     selection: ReviewedSelection
     rows: list[QuantityRow]
-    reviewed: tuple[ReviewedLayout, ...] = ()
+    reviewed: tuple[ReviewedLayout, ...] | ReviewedFields = ()
 
 
 def _components(layouts):
@@ -121,7 +122,11 @@ def _plan(selection, rows, reviewed=()):
         names.update(layout)
         if len(layouts) > 64 or len(names) > 128:
             raise ValueError("Limit one file to 64 layouts and 128 distinct headers")
-    roles = _reviewed_roles(reviewed, selection.targets)
+    roles = (
+        reviewed._roles(selection.targets, layouts)
+        if type(reviewed) is ReviewedFields
+        else _reviewed_roles(reviewed, selection.targets)
+    )
     plans = []
     needed = set()
     count = len(selection.targets)
@@ -186,7 +191,7 @@ def suggest_columns(
     rows: list[QuantityRow],
     *,
     score_headers,
-    reviewed: tuple[ReviewedLayout, ...] = (),
+    reviewed: tuple[ReviewedLayout, ...] | ReviewedFields = (),
 ) -> FileSuggestions:
     """Score one authorized, order-independent file with stable header meanings.
 
@@ -228,6 +233,7 @@ def suggest_column_groups(
         raise ValueError("Expected a local HeaderSimilarity configuration")
     prepared = []
     queries = []
+    file_scope = None
     row_count = name_count = 0
     for task in tasks:
         if type(task) is tuple and len(task) == 2:
@@ -236,6 +242,11 @@ def suggest_column_groups(
             raise ValueError("Expected a reviewed selection and rows for each task")
         selection, rows = task.selection, task.rows
         names, layouts, plans = _plan(selection, rows, task.reviewed)
+        if type(task.reviewed) is ReviewedFields:
+            current = task.reviewed.incoming._file_scope
+            if file_scope is not None and file_scope != current:
+                raise ValueError("Field IDs in a batch must share a tenant, source and version")
+            file_scope = current
         row_count += len(rows)
         name_count += len(names)
         if row_count > 1024 or name_count > 256:
