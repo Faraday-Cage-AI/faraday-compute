@@ -73,6 +73,24 @@ def test_token_order_cache_scope_and_output_accounting(engine):
     assert not salts.intersection(t["cache_salt"] for t in engine.calls[-1])
 
 
+def test_length_groups_use_encoded_lengths_and_restore_order(engine):
+    # The tokenizer maps é to two bytes. Equal lengths preserve arrival order.
+    prompts = ["abc", "z", "é", "a", "a", "aa", "longer"]
+    inputs = [chat(s) for s in prompts]
+    run = generate_packed(engine, inputs, width=3, context_limit=38, batch_order="length")
+    assert [r.text for r in run.rows] == prompts
+    assert [[bytes(r["prompt_token_ids"]).decode() for r in b] for b in engine.calls] == [
+        ["z", "a", "a"],
+        ["é", "aa", "abc"],
+        ["longer"],
+    ]
+    assert len(run.batch_seconds) == 3
+    salts = {r["cache_salt"] for batch in engine.calls for r in batch}
+    assert len(salts) == 1 and all(salts)
+    generate_packed(engine, [chat("a")], context_limit=38, batch_order="length")
+    assert engine.calls[-1][0]["cache_salt"] not in salts
+
+
 @pytest.mark.parametrize("issue", ["extra", "missing", "order", "incomplete", "error", "multiple"])
 def test_malformed_predictions_are_rejected(engine, issue):
     def mutate(rows):
@@ -132,6 +150,9 @@ def test_invalid_file_makes_no_calls(engine, bad):
         {"width": 0},
         {"width": 513},
         {"width": True},
+        {"batch_order": "unsupported"},
+        {"batch_order": None},
+        {"batch_order": []},
         {"enable_thinking": 0},
         {"max_tokens": 0},
         {"max_tokens": 33},

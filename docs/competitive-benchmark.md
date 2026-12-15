@@ -274,6 +274,15 @@ for row in result.rows:
     print(row.input_tokens, row.output_tokens, row.cached_tokens)
 ```
 
+For a file with mixed prompt sizes, try `batch_order="length"` in the same
+call. This groups short prompts together using the model's input token
+counts. Equal lengths retain arrival order. Both settings return one result
+per input in the original order and use the same cache isolation. Prefix
+ordering remains the default for repeated instructions. Compare the time
+to finish the full file and the number of correct answers on the same
+inputs. Changing batch composition can affect model outputs. The grouping
+only applies within one submitted file and never waits for more requests.
+
 Test the context limit and width against the exact model and workload. Use
 a model whose chat template accepts the thinking flag. Inputs are bounded
 to 1–1,024 text conversations. Supply the engine and its optional vLLM
