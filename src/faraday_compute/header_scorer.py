@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 from bisect import bisect_left
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -127,8 +127,13 @@ class _HeaderScorer(ABC):
     max_batch_tokens: int = _MAX_TOKENS
     extra_pass_tokens: int | None = None
     answer_form: bool = False
+    decoder_depth: int | None = None
 
     def __post_init__(self):
+        if self.decoder_depth is not None and (
+            type(self.decoder_depth) is not int or self.decoder_depth < 1
+        ):
+            raise ValueError("Use a positive integer for decoder_depth")
         if type(self.answer_form) is not bool:
             raise ValueError("Expected a boolean answer_form setting")
         if self.extra_pass_tokens is not None and (
@@ -207,6 +212,14 @@ class _HeaderScorer(ABC):
             {name: next(values)[: len(task.codes)] for name in task.names} for task in tasks
         )
 
+    def _depth(self, decoder):
+        count = len(decoder.layers)
+        if self.decoder_depth is None:
+            return count
+        if self.decoder_depth > count:
+            raise ValueError("decoder_depth exceeds the available layers")
+        return self.decoder_depth
+
     def _batches(self, rows):
         if self.extra_pass_tokens is None:
             return _suffix_batches(rows, self.bucket_by_length)
@@ -221,6 +234,8 @@ class _HeaderScorer(ABC):
 class DecoderHeaderScorer(_HeaderScorer):
     """Score several reviewed tasks in one forward batch on one trusted local model.
 
+    Set decoder_depth only after validating a fixed earlier exit on held-out
+    layouts. Fewer layers change the predictions and leave all weights resident.
     Supply an unquantized Qwen3 or Llama decoder in eval mode with its matching
     tokenizer. The caller serializes access. No cache survives a batch.
     The batch limit counts padded positions including expanded prefixes.
@@ -228,6 +243,24 @@ class DecoderHeaderScorer(_HeaderScorer):
     """
 
     _families: ClassVar[tuple[str, ...]] = ("qwen3", "llama")
+
+    def _decoder(self):
+        decoder = self.model.model
+        if self.decoder_depth is None:
+            return decoder
+        depth = self._depth(decoder)
+        if depth == len(decoder.layers):
+            return decoder
+        # A shallow copy alone shares the nn.Module child registry. Clone
+        # that mapping before replacing the stack. The read-only blocks,
+        # final norm and embeddings continue to use their original weights.
+        view = copy(decoder)
+        view._modules = {**decoder._modules, "layers": decoder.layers[:depth]}
+        view.config = copy(decoder.config)
+        view.config.num_hidden_layers = depth
+        if getattr(view.config, "layer_types", None) is not None:
+            view.config.layer_types = decoder.config.layer_types[:depth]
+        return view
 
     def _compute(self, packs, letters, pad):
         import torch
@@ -241,6 +274,7 @@ class DecoderHeaderScorer(_HeaderScorer):
             raise ValueError(
                 "Use a compatible unquantized model in evaluation mode and a boolean cache setting"
             )
+        decoder = self._decoder()
         output = model.get_output_embeddings()
         if output.bias is not None or output.weight.device != model.device:
             raise ValueError("Use an unsharded model with a bias-free output layer")
@@ -251,12 +285,11 @@ class DecoderHeaderScorer(_HeaderScorer):
             head = output.weight.index_select(0, indices).float()
             scores = []
             for pack in packs:
-                scores.extend(self._forward(torch, pack, head, pad))
+                scores.extend(self._forward(torch, decoder, pack, head, pad))
         return scores
 
-    def _forward(self, torch, pack, head, pad):
+    def _forward(self, torch, decoder, pack, head, pad):
         device = self.model.device
-        decoder = self.model.model
         width = max(n for n, _ in pack)
         rows = [row[n:] for n, group in pack for row in group]
         cache = mask = None
@@ -303,18 +336,18 @@ class DecoderHeaderScorer(_HeaderScorer):
                     args["position_ids"] = visible.sum(dim=1, keepdim=True) + torch.arange(
                         span, device=device
                     )
-            values = self._score_rows(torch, subset, head, pad, args)
+            values = self._score_rows(torch, decoder, subset, head, pad, args)
             for index, score in zip(indices, values, strict=True):
                 scores[index] = score
         return scores
 
-    def _score_rows(self, torch, rows, head, pad, args):
+    def _score_rows(self, torch, decoder, rows, head, pad, args):
         device = self.model.device
         span = max(map(len, rows))
         # The last real token precedes right padding, so the causal decoder
         # cannot see any padded suffix tokens at the positions we score.
         ids = torch.tensor([r + [pad] * (span - len(r)) for r in rows], device=device)
-        state = self.model.model(input_ids=ids, use_cache="cache" in args, return_dict=True, **args)
+        state = decoder(input_ids=ids, use_cache="cache" in args, return_dict=True, **args)
         pos = torch.tensor([len(r) - 1 for r in rows], device=device)
         last = state.last_hidden_state[torch.arange(len(rows), device=device), pos]
         return (last.float() @ head.T).cpu().tolist()

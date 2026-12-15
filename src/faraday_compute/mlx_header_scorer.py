@@ -57,6 +57,8 @@ class MLXHeaderScorer(_HeaderScorer):
 
     Supply a model in eval mode and the checkpoint's Transformers tokenizer.
     Supports floating point and affine 4-bit and 8-bit weight quantization.
+    A fixed decoder_depth is opt-in. It changes predictions and keeps the
+    full model resident. Validate on held-out layouts before using it.
     Call serially. No model inputs, logits or cache survive in this scorer.
     """
 
@@ -71,6 +73,7 @@ class MLXHeaderScorer(_HeaderScorer):
             or getattr(model.args, "sliding_window", None)
         ):
             raise ValueError("Expected an MLX-LM Qwen3 in evaluation mode with full attention")
+        depth = self._depth(model.model)
         output = model.model.embed_tokens if model.args.tie_word_embeddings else model.lm_head
         size = model.args.vocab_size
         # Check every pack before using any IDs as MLX array indices.
@@ -83,18 +86,32 @@ class MLXHeaderScorer(_HeaderScorer):
         head = _letter_weights(mx, output, mx.array(letters))
         scores = []
         for pack in packs:
-            scores.extend(self._score_pack(mx, pack, head, pad))
+            scores.extend(self._score_pack(mx, pack, head, pad, depth))
         return scores
 
-    def _score_pack(self, mx, pack, head, pad):
+    def _decode(self, ids, cache, depth):
         decoder = self.model.model
+        if depth == len(decoder.layers):
+            return decoder(ids, cache=cache)
+        from mlx_lm.models.base import create_attention_mask
+
+        # Give both the prefix and the suffix the same fixed layer count.
+        # Avoid changing the shared decoder or relying on zip truncation.
+        h = decoder.embed_tokens(ids)
+        active = cache if cache is not None else [None] * depth
+        mask = create_attention_mask(h, active[0])
+        for block, kv in zip(decoder.layers[:depth], active, strict=True):
+            h = block(h, mask, kv)
+        return decoder.norm(h)
+
+    def _score_pack(self, mx, pack, head, pad, depth):
         width = max(n for n, _ in pack)
         rows = [r[n:] for n, group in pack for r in group]
         if width:
             padding = mx.array([width - n for n, _ in pack])
             prefixes = [[pad] * (width - n) + group[0][:n] for n, group in pack]
-            cache = [_Prefix(padding) for _ in decoder.layers]
-            decoder(mx.array(prefixes), cache=cache)
+            cache = [_Prefix(padding) for _ in range(depth)]
+            self._decode(mx.array(prefixes), cache, depth)
             mx.eval([c.kv for c in cache])
             owners = [i for i, (_, group) in enumerate(pack) for _ in group]
 
@@ -108,7 +125,7 @@ class MLXHeaderScorer(_HeaderScorer):
             group = [rows[i] for i in indices]
             span = max(map(len, group))
             ids = mx.array([r + [pad] * (span - len(r)) for r in group])
-            hidden = decoder(ids, cache=active)
+            hidden = self._decode(ids, active, depth)
             last = mx.array([len(r) - 1 for r in group])
             state = hidden[mx.arange(len(group)), last].astype(mx.float32)
             for i, logits in zip(indices, (state @ head.T).tolist(), strict=True):
