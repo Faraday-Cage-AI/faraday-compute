@@ -57,9 +57,7 @@ still count toward cost. Final batches get the full wait if they cannot fill.
 
 ```python
 for peak in (120, 480):
-    run = replay(
-        records, predict, rate=120, peak_rate=peak, width=24, wait_ms=42, queue_ms=75
-    )
+    run = replay(records, predict, rate=120, peak_rate=peak, width=24, wait_ms=42, queue_ms=75)
     print(peak, run["missed"], run["p95_ms"], run["seconds"])
 ```
 
