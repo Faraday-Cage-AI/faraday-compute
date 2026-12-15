@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
     batchDetailParams,
+    batchOrder,
     batchPrompts,
     batchReplies,
     batchSubmitLabel,
@@ -12,6 +13,22 @@ import { modelBatchSize, modelSessionAction } from "./session.ts";
 import { trainedModel } from "./testing/fixtures.ts";
 
 const session = "b".repeat(32);
+
+it("only regroups a paste if it reduces estimated padding for the actual sizes", () => {
+    expect(batchOrder(["a", "b", "c", "d", "e"], [3, 2])).toEqual([
+        0, 1, 2, 3, 4,
+    ]);
+    expect(batchOrder(["long", "a", "long"], [3])).toEqual([0, 1, 2]);
+    expect(batchOrder(["界", "bb", "界", "a", "a"], [3, 2])).toEqual([
+        0, 1, 2, 3, 4,
+    ]);
+    expect(batchOrder(["界", "bb", "a", "界", "a"], [3, 2])).toEqual([
+        2, 4, 1, 0, 3,
+    ]);
+    expect(batchOrder(["aaaa", "aaaa", "x", "x"], [2, 2])).toEqual([
+        0, 1, 2, 3,
+    ]);
+});
 
 function batchModel() {
     const m = trainedModel();

@@ -2618,7 +2618,8 @@ def test_packed_api_uses_only_direct_model_and_item_ids(packed_model, history):
 
 
 @pytest.mark.parametrize("failure", [False, True])
-def test_cli_packs_only_advertised_capacity_and_stops_after_uncertain_result(failure):
+@pytest.mark.parametrize("grouped", [False, True])
+def test_cli_packs_only_advertised_capacity_and_stops_after_uncertain_result(failure, grouped):
     import httpx
 
     batch = runpy.run_path("examples/managed_lora.py")["warm_batch"]
@@ -2661,11 +2662,29 @@ def test_cli_packs_only_advertised_capacity_and_stops_after_uncertain_result(fai
     ) as cli:
         with pytest.raises(ValueError, match="Too few"):
             batch(cli, uuid4(), ["x"] * 8, 4, 96)
-        result = batch(cli, uuid4(), ["x"] * 7, 4, 96)
+        with pytest.raises(ValueError, match="packed"):
+            batch(cli, uuid4(), ["one", "two"], 4, 96, separate=True, group_by_length=True)
+        prompts = ["z" * 80, "x", "c" * 50, "y", "e" * 50, "x", "g" * 80]
+        result = batch(cli, uuid4(), prompts, 4, 96, group_by_length=grouped)
     assert result["mode"] == "packed" and result["parallel"] == 3
     assert len(calls) == (1 if failure else 3) and result["unsent"] == (4 if failure else 0)
     assert all(("error" in item) == failure for item in result["items"])
     assert len({item["id"] for item in result["items"]}) == (3 if failure else 7)
+    assert [item["prompt"] for item in calls[0]["items"]] == (
+        ["x", "y", "x"] if grouped else prompts[:3]
+    )
+    if grouped:
+        assert result["unsent_prompts"] == ([1, 3, 5, 7] if failure else [])
+        numbers = [item["prompt_number"] for item in result["items"]]
+        assert numbers == ([2, 4, 6] if failure else list(range(1, 8)))
+        ids = [item["id"] for item in calls[0]["items"]]
+        assert [r["id"] for r in result["items"] if r["prompt_number"] in {2, 4, 6}] == ids
+        if not failure:
+            assert calls[-1]["messages"][0]["content"] == prompts[-1]
+            assert result["items"][0]["id"] == calls[1]["items"][2]["id"]
+    else:
+        assert "unsent_prompts" not in result
+        assert all("prompt_number" not in item for item in result["items"])
 
 
 @pytest.mark.parametrize("method", ["grpo_env", "sft_env"])

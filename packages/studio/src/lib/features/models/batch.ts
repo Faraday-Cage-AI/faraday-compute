@@ -18,6 +18,9 @@ export type BatchView =
     | {
           kind: "receipts";
           ids: string[];
+          /** Original nonblank prompt numbers for uncertain and unsent groups. */
+          checkNumbers?: number[];
+          unsentNumbers?: number[];
           replies?: BatchReply[];
           unsent?: number;
       };
@@ -62,6 +65,28 @@ export function batchSizes(count: number, width: number): number[] {
         count -= n;
     }
     return sizes;
+}
+
+/** Group one approved paste only. A browser can estimate padding from UTF-8
+ * lengths, but cannot predict token counts or the duration of generation.
+ */
+export function batchOrder(prompts: string[], sizes: number[]): number[] {
+    const original = prompts.map((_, i) => i);
+    if (sizes.length < 2) return original;
+    const encoder = new TextEncoder();
+    const bytes = prompts.map((text) => encoder.encode(text).length);
+    const grouped = original.slice().sort((a, b) => bytes[a] - bytes[b]);
+    function padded(order: number[]) {
+        let offset = 0;
+        let total = 0;
+        for (const size of sizes) {
+            const rows = order.slice(offset, offset + size);
+            total += size * Math.max(...rows.map((index) => bytes[index]));
+            offset += size;
+        }
+        return total;
+    }
+    return padded(grouped) < padded(original) ? grouped : original;
 }
 
 /** Whether the complete paste fits the reviewed allowance. */
@@ -112,7 +137,7 @@ export function batchReplies(
     result: unknown,
     model: string,
     items: readonly { id: string }[],
-    offset = 0,
+    positions?: readonly number[],
 ): BatchView & { kind: "results" } {
     const r = result as { model?: unknown; items?: unknown } | null;
     if (
@@ -136,7 +161,7 @@ export function batchReplies(
             choice?.finish_reason === "length" ? " · Output limit reached" : "";
         return {
             id: items[index].id,
-            label: `Reply ${offset + index + 1}${ended}`,
+            label: `Reply ${(positions?.[index] ?? index) + 1}${ended}`,
             text,
         };
     });
@@ -150,6 +175,12 @@ export function batchDetailParams(view: BatchView): Record<string, string> {
         : {
               kind: "receipts",
               ids: JSON.stringify(view.ids),
+              ...(view.checkNumbers
+                  ? { checkNumbers: JSON.stringify(view.checkNumbers) }
+                  : {}),
+              ...(view.unsentNumbers
+                  ? { unsentNumbers: JSON.stringify(view.unsentNumbers) }
+                  : {}),
               ...(view.replies?.length
                   ? { replies: JSON.stringify(view.replies) }
                   : {}),
@@ -158,6 +189,17 @@ export function batchDetailParams(view: BatchView): Record<string, string> {
 }
 
 const isString = (value: unknown): value is string => typeof value === "string";
+
+function numbers(value: string | undefined, length: number) {
+    if (!value) return;
+    const rows: unknown = JSON.parse(value);
+    if (
+        Array.isArray(rows) &&
+        rows.length === length &&
+        rows.every((row) => Number.isSafeInteger(row) && row > 0 && row <= 128)
+    )
+        return rows as number[];
+}
 
 /** Reads `batchDetailParams` back. Unreadable params show as receipts without ids. */
 export function batchView(
@@ -184,9 +226,13 @@ export function batchView(
                     params.replies &&
                     batchView({ kind: "results", replies: params.replies });
                 const unsent = Number(params.unsent);
+                const checkNumbers = numbers(params.checkNumbers, ids.length);
+                const unsentNumbers = numbers(params.unsentNumbers, unsent);
                 return {
                     kind: "receipts",
                     ids,
+                    ...(checkNumbers ? { checkNumbers } : {}),
+                    ...(unsentNumbers ? { unsentNumbers } : {}),
                     ...(prior && prior.kind === "results"
                         ? { replies: prior.replies }
                         : {}),

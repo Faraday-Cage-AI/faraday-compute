@@ -708,8 +708,13 @@ it("shows the receipt ids once when a batch cannot be confirmed, and sends nothi
     expect(writesOf(h.calls)).toHaveLength(1);
 });
 
-for (const failSecond of [false, true]) {
-    it(`packs ten prompts into one warm session and ${failSecond ? "stops on an uncertain batch" : "keeps reply order"}`, async () => {
+for (const [failSecond, mixed] of [
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+]) {
+    it(`packs ten prompts into one warm session and ${failSecond ? "stops on an uncertain batch" : "keeps reply order"} (mixed lengths ${mixed})`, async () => {
         const m = batchModel();
         m.serving.budget_requests_remaining = 10;
         m.serving.requests_remaining = 15;
@@ -732,7 +737,9 @@ for (const failSecond of [false, true]) {
                         model: body.model,
                         choices: [
                             {
-                                message: { content: "Result " + item.prompt },
+                                message: {
+                                    content: "Result " + item.prompt,
+                                },
                                 finish_reason: "stop",
                             },
                         ],
@@ -742,9 +749,15 @@ for (const failSecond of [false, true]) {
         });
         await page.getByRole("button", { name: "Run batch owned-a" }).click();
         const dialog = page.getByRole("dialog", { name: "Run batch" });
-        const submit = dialog.getByRole("button", { name: /^Run (batch|\d)/ });
+        const submit = dialog.getByRole("button", {
+            name: /^Run (batch|\d)/,
+        });
         const input = dialog.getByRole("textbox", { name: "Prompts" });
         const lines = Array.from({ length: 10 }, (_, i) => "row-" + (i + 1));
+        if (mixed) {
+            for (const i of [0, 4]) lines[i] += "x".repeat(200);
+            for (const i of [2, 6, 7, 8]) lines[i] += "y".repeat(50);
+        }
         await input.fill([...lines, "over budget"].join("\n"));
         await expect.element(submit).toBeDisabled();
         await input.fill(lines.join("\n"));
@@ -766,14 +779,37 @@ for (const failSecond of [false, true]) {
             ),
         ).toBe(true);
         const rows = bodies.flatMap((b) => b.items);
+        const indices = mixed
+            ? [1, 3, 5, 9, 2, 6, 7, 8, 0, 4]
+            : lines.map((_, i) => i);
         expect(rows.map((v) => v.prompt)).toEqual(
-            lines.slice(0, failSecond ? 8 : 10),
+            indices.slice(0, failSecond ? 8 : 10).map((i) => lines[i]),
         );
-        expect(new Set(rows.map((v) => v.id)).size).toBe(rows.length);
+        const confirmed = failSecond
+            ? indices.slice(0, 4).sort((a, b) => a - b)
+            : lines.map((_, i) => i);
         await expect
             .element(detail.getByText("Result row-4", { exact: true }))
             .toBeVisible();
+        const sections = Array.from(
+            detail.element().querySelectorAll("section:has(pre)"),
+        );
+        expect(
+            sections.map((el) => el.querySelector("pre")?.textContent),
+        ).toEqual(confirmed.map((i) => "Result " + lines[i]));
+        expect(
+            sections.map((el) => el.querySelector("h3")?.textContent),
+        ).toEqual(confirmed.map((i) => "Reply " + (i + 1)));
+        expect(new Set(rows.map((v) => v.id)).size).toBe(rows.length);
         if (failSecond) {
+            if (mixed) {
+                await expect
+                    .element(detail.getByText("Unsent prompts · 1, 5"))
+                    .toBeVisible();
+                await expect
+                    .element(detail.getByText("Prompt 3 ·", { exact: false }))
+                    .toBeVisible();
+            }
             await expect
                 .element(
                     detail.getByText("4 confirmed · 4 to check · 2 unsent"),

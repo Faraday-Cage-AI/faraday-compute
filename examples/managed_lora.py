@@ -235,6 +235,7 @@ def warm_batch(
     seconds=900,
     idle_seconds=0,
     min_start_prompts=None,
+    group_by_length=False,
 ):
     """Reuse a ready session. Only an explicit cap can authorize one cold start."""
     if not prompts or any(not isinstance(x, str) or not x.strip() for x in prompts):
@@ -243,6 +244,10 @@ def warm_batch(
         raise ValueError("Invalid parallelism or output limit")
     if separate and parallel > 4:
         raise SessionError("Use at most four individual chat requests at once.")
+    if group_by_length:
+        if separate or parallel < 2:
+            raise SessionError("Grouping by length requires packed batches of two or more.")
+        from faraday_compute.evaluator import prompt_order
     if min_start_prompts is not None:
         if type(min_start_prompts) is not int or not 1 <= min_start_prompts <= 9999:
             raise SessionError("Choose a cold start minimum from 1 to 9999 prompts.")
@@ -294,17 +299,24 @@ def warm_batch(
     packed = 1 if separate else min(width, session.get("max_batch_size", 1))
     if packed >= 2:
         width = packed
+        order = prompt_order(prompts, width) if group_by_length else range(len(prompts))
         results = []
         for i in range(0, len(prompts), width):
-            group = prompts[i : i + width]
+            positions = order[i : i + width]
+            group = [prompts[pos] for pos in positions]
             rows = (
                 packed_group(client, session["model"], group, max_tokens)
                 if len(group) > 1
                 else [ask(group[0])]
             )
+            if group_by_length:
+                for pos, row in zip(positions, rows, strict=True):
+                    row["prompt_number"] = pos + 1
             results.extend(rows)
             if any("error" in row for row in rows):
                 break
+        if group_by_length:
+            results.sort(key=lambda row: row["prompt_number"])
     else:
         # Increasing packed width must never fan out more independent chat requests.
         width = min(width, 4)
@@ -316,6 +328,11 @@ def warm_batch(
         "new_compute_hold_usd": str(hold),
         "mode": "packed" if packed >= 2 else "individual",
         "unsent": len(prompts) - len(results),
+        **(
+            {"unsent_prompts": sorted(i + 1 for i in order[len(results) :])}
+            if group_by_length and packed >= 2
+            else {}
+        ),
         "parallel": width,
         "lookup_ms": round((ready - start) * 1000, 2),
         "batch_ms": round((time.perf_counter() - ready) * 1000, 2),
@@ -689,6 +706,7 @@ def execute(client, args):
             seconds=args.seconds,
             idle_seconds=0 if idle is None else idle,
             min_start_prompts=args.min_start_prompts,
+            group_by_length=args.group_by_length,
         )
     if args.action == "catalog":
         return checked(client.get(RUNS + "/catalog"))
@@ -759,6 +777,11 @@ def main():
     )
     batch.add_argument(
         "--separate", action="store_true", help="Use individual chat calls instead of one GPU batch"
+    )
+    batch.add_argument(
+        "--group-by-length",
+        action="store_true",
+        help="Group independent prompts to reduce GPU padding. Return replies in input order.",
     )
     batch.add_argument("--max-tokens", type=int, default=96)
     batch.add_argument(

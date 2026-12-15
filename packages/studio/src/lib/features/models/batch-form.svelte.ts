@@ -3,6 +3,7 @@ import type { Studio } from "#lib/state/studio.svelte.ts";
 import type { FormRequest } from "#lib/state/types.ts";
 import {
     batchDetailParams,
+    batchOrder,
     batchPrompts,
     batchReplies,
     batchSubmitLabel,
@@ -96,7 +97,7 @@ export async function openModelBatch(
                 placeholder: "Enter one prompt per line",
                 hint:
                     max > width
-                        ? `2 to ${max} prompts, one per line. Up to ${width} per batch. Each reply has its own receipt.`
+                        ? `2 to ${max} prompts, one per line. Groups of up to ${width} can run by length. Replies and receipts stay in input order.`
                         : `2 to ${max} prompts, one per line. Each reply has its own receipt.`,
             },
             {
@@ -161,15 +162,19 @@ export async function openModelBatch(
             }));
             progress.sent = true;
             progress.total = items.length;
-            const replies: BatchReply[] = [];
+            const order = batchOrder(prompts, sizes);
+            const confirmed: (BatchReply | undefined)[] = [];
+            const replies = () =>
+                confirmed.filter((reply) => reply !== undefined);
             // Every POST uses the original session ID. The server rechecks the
             // budget, source, lease and destination for each group.
             for (const size of sizes) {
                 if (!active()) return;
-                const group = items.slice(
-                    replies.length,
-                    replies.length + size,
+                const positions = order.slice(
+                    progress.completed,
+                    progress.completed + size,
                 );
+                const group = positions.map((i) => items[i]);
                 try {
                     const result = await studio.api("/v1/inference/batches", {
                         method: "POST",
@@ -184,25 +189,35 @@ export async function openModelBatch(
                         result,
                         sessionModel,
                         group,
-                        replies.length,
+                        positions,
                     );
-                    replies.push(...chunk.replies);
-                    progress.completed = replies.length;
+                    chunk.replies.forEach((reply, index) => {
+                        confirmed[positions[index]] = reply;
+                    });
+                    progress.completed += group.length;
                 } catch {
                     if (!active()) return;
                     studio.modelInventory.loaded = false;
+                    const remaining = order.slice(progress.completed + size);
                     showBatch(studio, model, items, {
                         kind: "receipts",
-                        replies,
+                        replies: replies(),
                         ids: group.map((item) => item.id),
-                        unsent: items.length - replies.length - group.length,
+                        checkNumbers: positions.map((i) => i + 1),
+                        unsent: remaining.length,
+                        unsentNumbers: remaining
+                            .map((i) => i + 1)
+                            .sort((a, b) => a - b),
                     });
                     return;
                 }
             }
             if (!active()) return;
             studio.modelInventory.loaded = false;
-            showBatch(studio, model, items, { kind: "results", replies });
+            showBatch(studio, model, items, {
+                kind: "results",
+                replies: replies(),
+            });
         },
     };
     studio.openForm(request);

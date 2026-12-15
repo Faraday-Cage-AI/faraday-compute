@@ -25,10 +25,16 @@
             </p>
         {/if}
         <ul class="flex flex-col gap-1 font-mono text-xs">
-            {#each view.ids as id (id)}
-                <li>{id}</li>
+            {#each view.ids as id, i (id)}
+                <li>
+                    {#if view.checkNumbers}Prompt {view.checkNumbers[i]} ·
+                    {/if}<span>{id}</span>
+                </li>
             {/each}
         </ul>
+        {#if view.unsentNumbers?.length}
+            <p>Unsent prompts · {view.unsentNumbers.join(", ")}</p>
+        {/if}
     </div>
 {/if}
 {#if view.replies?.length}
