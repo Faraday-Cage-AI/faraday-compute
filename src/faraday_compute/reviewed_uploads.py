@@ -143,4 +143,4 @@ def save_reviewed(body: ReviewedUpload, settings, profile, store):
             )
         )
     spec.snapshot_ids = [snapshot["id"]]
-    return snapshot, store.build(spec)
+    return snapshot, store.build(spec, reviewed_upload=True)

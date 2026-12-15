@@ -22,6 +22,7 @@ from .source_demo import run_data_demo
 from .source_eligibility import SourceEligibility
 from .source_models import DatasetSpec, SourceSpec
 from .source_preview import preview_source
+from .training_variants import VariantApproval, VariantRequest, generate
 
 
 class UploadSource(Contract):
@@ -61,6 +62,16 @@ def data_router(settings: Settings) -> APIRouter:
             "source_kind": source.get("kind"),
             "metric": manifest.get("spec", {}).get("metric"),
             "group_counts": manifest.get("group_counts"),
+            **(
+                {
+                    "training_variants": {
+                        key: manifest["training_variants"][key]
+                        for key in ("added", "recipe", "source_dataset")
+                    }
+                }
+                if "training_variants" in manifest
+                else {}
+            ),
         }
 
     @router.post(
@@ -91,6 +102,24 @@ def data_router(settings: Settings) -> APIRouter:
             save_reviewed, body, settings, request.app.state.managed_runs.profile, store
         )
         return {"snapshot": describe(snapshot), "dataset": describe(dataset)}
+
+    @router.post(
+        "/datasets/{identifier}/training-variants/preview",
+        summary="Preview synthetic inputs from approved SFT training rows without writing data",
+    )
+    def preview_variants(identifier: str, body: VariantRequest, request: Request):
+        return generate(store, identifier, settings, request.app.state.managed_runs.profile, body)
+
+    @router.post(
+        "/datasets/{identifier}/training-variants",
+        status_code=201,
+        summary="Save reviewed training variants in a new dataset with unchanged holdouts",
+    )
+    def apply_variants(identifier: str, body: VariantApproval, request: Request):
+        dataset = generate(
+            store, identifier, settings, request.app.state.managed_runs.profile, body
+        )
+        return {"dataset": describe(dataset)}
 
     @router.get("/workspace")
     def workspace():

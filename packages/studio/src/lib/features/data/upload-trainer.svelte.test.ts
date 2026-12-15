@@ -44,9 +44,43 @@ function show(synthetic = false, compact = false) {
         name: "company-examples",
         counts: { train: 37, dev: 10, test: 12 },
     };
+    let activeDataset = dataset;
     h.route = async (url, options) => {
         if (url === "/v1/data/reviewed-uploads")
             return h.response(201, { dataset });
+        if (
+            url ===
+            "/v1/data/datasets/" + dataset.id + "/training-variants/preview"
+        )
+            return h.response(200, {
+                dataset: dataset.id,
+                recipe: JSON.parse(String(options.body)).recipe,
+                training_rows: 37,
+                max_additions: 941,
+                variants: [
+                    {
+                        id: "e".repeat(64),
+                        source_row: 2,
+                        original: "Order 1 has an active hold.",
+                        prompt: '{"request":"Order 1 has an active hold."}',
+                        answer: "hold",
+                    },
+                ],
+            });
+        if (url === "/v1/data/datasets/" + dataset.id + "/training-variants") {
+            const child = {
+                ...dataset,
+                id: "f".repeat(64),
+                counts: { ...dataset.counts, train: 38 },
+                training_variants: {
+                    source_dataset: dataset.id,
+                    recipe: "format-v1",
+                    added: 1,
+                },
+            };
+            activeDataset = child;
+            return h.response(201, { dataset: child });
+        }
         if (url === "/v1/environments/from-dataset")
             return h.response(201, {
                 id: "b".repeat(64),
@@ -65,7 +99,7 @@ function show(synthetic = false, compact = false) {
                 request: {
                     id,
                     model,
-                    source: { kind: "datasets", id: dataset.id },
+                    source: { kind: "datasets", id: activeDataset.id },
                     recipe: {
                         method,
                         max_steps: short_answers ? 64 : 210,
@@ -262,4 +296,85 @@ it("uses pairs for DPO and prices the reward step separately before RLHF", async
         approve_retained_copy: true,
     });
     expect(writes()).toHaveLength(4);
+});
+
+it("repairs a missing answer and combines fields without sending the raw export", async () => {
+    const { h } = show();
+    const raw = [
+        "ID,Question,SKU,Approved answer,Notes",
+        "1,Restock,001,yes,do-not-send",
+        "2,Restock,002,no,do-not-send",
+        "3,Partial,003,,do-not-send",
+        "4,Email buyer@example.invalid,004,manual,do-not-send",
+    ].join("\n");
+    await page
+        .getByLabelText(/CSV, TSV/)
+        .upload(new File([raw], "internal.csv"));
+    await page.getByText("Additional input fields").click();
+    await button("+ SKU").click();
+    await expect.element(page.getByText("2 ready")).toBeVisible();
+    await button("Mask contact details").click();
+    await expect.element(page.getByText("3 ready")).toBeVisible();
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Policy");
+    const consent = page.getByRole("checkbox");
+    await consent.click();
+    await page.getByText("Why rows were excluded").click();
+    await button("Fix row 4").click();
+    await expect.element(consent).not.toBeChecked();
+    await expect.element(consent).toBeDisabled();
+    await page
+        .getByRole("textbox", { name: "Approved answer" })
+        .fill("pending");
+    await button("Apply and recheck").click();
+    await expect.element(page.getByText("4 ready")).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await consent.click();
+    await button("Save dataset and review cost").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const payload = String(writesOf(h.calls)[0].options.body);
+    expect(payload).not.toMatch(/do-not-send|buyer@|internal.csv|Notes/);
+    expect(JSON.parse(payload).rows[2]).toMatchObject({
+        prompt: '{"Question":"Partial","SKU":"003"}',
+        answer: "pending",
+    });
+    expect(payload).toContain("[email]");
+});
+
+it("reviews generated inputs and replaces the original quote before launch", async () => {
+    const { h } = show(true);
+    await button("Try a messy sample").click();
+    await page.getByRole("checkbox").click();
+    await button("Save dataset and review cost").click();
+    await button("Preview examples").click();
+    await expect
+        .element(button("Start training on AWS"))
+        .not.toBeInTheDocument();
+    await expect.element(button("Approve 0 for training")).toBeDisabled();
+    await page.getByRole("checkbox", { name: "Use variant of row 2" }).click();
+    await button("Approve 1 for training").click();
+    await expect.element(page.getByText(/1 synthetic training/)).toBeVisible();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const posts = writesOf(h.calls);
+    expect(posts.map((p) => p.path)).toEqual([
+        "/v1/data/reviewed-uploads",
+        "/v1/managed-runs/prepare",
+        "/v1/data/datasets/" + "d".repeat(64) + "/training-variants/preview",
+        "/v1/data/datasets/" + "d".repeat(64) + "/training-variants",
+        "/v1/managed-runs/prepare",
+    ]);
+    expect(JSON.parse(String(posts[3].options.body))).toEqual({
+        selected: ["e".repeat(64)],
+        recipe: "format-v1",
+        approved_by: expect.any(String),
+        approved_for_training: true,
+    });
+    expect(JSON.parse(String(posts[4].options.body)).dataset).toBe(
+        "f".repeat(64),
+    );
+    await button("Start training on AWS").click();
+    await vi.waitFor(() => expect(writesOf(h.calls)).toHaveLength(6));
+    expect(
+        JSON.parse(String(writesOf(h.calls)[5].options.body)).source.id,
+    ).toBe("f".repeat(64));
 });

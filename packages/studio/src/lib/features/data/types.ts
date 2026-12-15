@@ -17,8 +17,15 @@ export interface ConsoleLists {
 /** The Data page tabs, by `studio.dataTab` value. */
 export type DataTab = "snapshots" | "datasets";
 
+interface TrainingVariants {
+    added: number;
+    source_dataset: string;
+    recipe: string;
+}
+
 /** A source snapshot or dataset as `GET /v1/data/workspace` lists it. */
 export interface DataArtifact {
+    training_variants?: TrainingVariants;
     id: string;
     kind: string;
     name?: string;
@@ -54,6 +61,7 @@ export interface ManifestSource {
 
 /** What `GET /v1/data/artifacts/{kind}/{id}` returns once the server verified it. */
 export interface ArtifactManifest {
+    training_variants?: TrainingVariants;
     id: string;
     kind: string;
     /** SHA-256 by file name, besides manifest.json. */

@@ -1,6 +1,7 @@
 # Faraday Compute
 
-[Walk through upload, training, comparison and inference](docs/training-loop.md).
+[Walk through upload, training, comparison and inference](docs/training-loop.md)
+or [clean a spreadsheet and review synthetic examples](docs/training-loop.md#clean-a-spreadsheet-and-review-synthetic-examples).
 
 Train a LoRA adapter from examples (SFT) or preference pairs (DPO), test it on held-out
 cases and call a passing model through the inference API. Start in **Studio → Training**

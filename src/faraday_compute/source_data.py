@@ -157,7 +157,7 @@ class SourceStore:
             {"records.jsonl": jsonl(records)},
         )
 
-    def build(self, spec: DatasetSpec) -> dict:
+    def build(self, spec: DatasetSpec, *, reviewed_upload: bool = False) -> dict:
         cases, sources, groups, prompts = [], [], {}, {}
         total, boundary, principals, evidence_kind = 0, None, None, None
         for identifier in spec.snapshot_ids:
@@ -245,6 +245,7 @@ class SourceStore:
             {
                 "spec": spec.model_dump(mode="json"),
                 "sources": sources,
+                **({"reviewed_upload": True} if reviewed_upload else {}),
                 "policy": {
                     "tenant": boundary[0],
                     "project": boundary[1],
