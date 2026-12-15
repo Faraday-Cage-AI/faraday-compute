@@ -2933,3 +2933,57 @@ def test_explicit_short_file_respects_shared_budget(aws_managed, packed_model):
     assert len(receipts) == 24
     assert all(t["batch_size"] == 24 and t["status"] == "completed" for t in receipts)
     assert runs.inference.endpoint(template.model)["budget"]["pending"] == 0
+
+
+@pytest.mark.parametrize("packed_model", [32], indirect=True)
+def test_quantity_selection_uses_managed_batch_and_single_routes(packed_model, monkeypatch):
+    import threading
+
+    from faraday_compute.aws_inference import AwsCompleter
+    from faraday_compute.inference_api import inference_router
+    from faraday_compute.quantity_batch import ReviewedSelection, select_quantities
+    from faraday_compute.quantity_references import QuantityRow
+
+    service, batch, calls = packed_model
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def operator(request, call_next):
+        request.state.principal = {"method": "operator"}
+        return await call_next(request)
+
+    app.include_router(inference_router(service, threading.Event()))
+    stub = AwsCompleter.evaluate_batch
+
+    def respond(self, target, bodies, *, explicit):
+        assert explicit
+        replies = stub(self, target, bodies, explicit=explicit)
+        for reply, body in zip(replies, bodies, strict=True):
+            text = body["messages"][-1]["content"]
+            reply["choices"][0]["message"]["content"] = (
+                "[2,1]" if text.startswith("[shipped]") else "[1,2]"
+            )
+        return replies
+
+    def single(self, target, messages, **kwargs):
+        response = respond(self, target, [{"messages": messages}], explicit=True)
+        return self.parse_reply(target, messages, response[0])
+
+    monkeypatch.setattr(AwsCompleter, "evaluate_batch", respond)
+    monkeypatch.setattr(AwsCompleter, "__call__", single)
+    rows = [
+        QuantityRow((("ordered", 9001), ("shipped", 9002))),
+        QuantityRow((("shipped", 9003), ("ordered", 9004))),
+        QuantityRow((("ordered", 9005), ("shipped", 9006), ("returned", 9007))),
+        QuantityRow((("ordered", 9008), ("shipped", 9009))),
+    ]
+    plan = ReviewedSelection(("ordered", "shipped"), rows[0], (1, 2))
+    with TestClient(app) as client:
+        values = select_quantities(client, batch.model, plan, rows, width=2)
+    assert [v.values for v in values] == [(9001, 9002), (9004, 9003), (9005, 9006), (9008, 9009)]
+    assert [len(c) for c in calls] == [2, 1]
+    assert not any(
+        str(n) in str(b["messages"]) for c in calls for b in c for n in range(9001, 9010)
+    )
+    assert {v.request_id for v in values} == {r["id"] for r in service.requests()}
+    assert len(service.requests()) == 3

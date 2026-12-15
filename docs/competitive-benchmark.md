@@ -253,3 +253,73 @@ Primary price references, checked 7 December 2026: [Together](https://www.togeth
 [Fireworks](https://fireworks.ai/pricing), [Baseten](https://www.baseten.co/pricing/),
 [Bedrock](https://aws.amazon.com/bedrock/pricing/). Capture the actual configuration's prices at
 run time; this repository does not maintain a verified live price catalog.
+
+## Running a single file with a loaded model
+
+For a private offline worker with a preloaded vLLM engine, pass conversations
+from one authorized file to `generate_packed`. The helper formats the chat with
+the model tokenizer, sorts by token prefix, shares cached prefill within the
+call and restores the original order. Repeated rows still get separate
+generations. Each call uses a fresh cache salt. Use a runtime that honors
+per-request cache salts, and keep normal workload isolation in place.
+
+```python
+from faraday_compute.packed_inference import generate_packed
+
+# engine is a synchronous vLLM LLM with prefix caching enabled.
+result = generate_packed(engine, conversations, context_limit=640, width=128, max_tokens=32)
+for row in result.rows:
+    if row.finish != "stop":
+        raise ValueError("Review the incomplete file")
+    print(row.input_tokens, row.output_tokens, row.cached_tokens)
+```
+
+Test the context limit and width against the exact model and workload. Use
+a model whose chat template accepts the thinking flag. Inputs are bounded
+to 1–1,024 text conversations. Supply the engine and its optional vLLM
+dependency separately. The synchronous helper performs no admission control
+or billing. Keep managed HTTP limits and per-tenant policy in the serving
+layer. A process with capacity for 128 short rows can have much less headroom
+on long conversations.
+
+## Selecting columns on a managed model
+
+When the answer depends only on which columns to read, request their positions
+and copy the values locally. Headers and target names still go to the model.
+Only use reviewed labels, a reviewed example and a single authorized file.
+If a mapping is already known, apply it in code without a model request.
+
+```python
+from faraday_compute.quantity_batch import ReviewedSelection, select_quantities
+from faraday_compute.quantity_references import QuantityRow
+
+rows = [
+    QuantityRow((("shipped", 700), ("ordered", 950))),
+    QuantityRow((("shipped", 122), ("ordered", 199))),
+]
+plan = ReviewedSelection(("ordered", "shipped"), rows[0], (2, 1))
+# client is an authenticated HTTP client with the Faraday base URL.
+# model_id is the pinned managed endpoint ID from the workspace.
+selected = select_quantities(client, model_id, plan, rows, width=2)
+# Expected after verifying the mapping: (950, 700), (199, 122).
+```
+
+The helper sends one request per distinct ordered label list. Set
+`canonical_order=True` only for validated exports where order has no meaning.
+All rows sharing a mapping share its request ID and any semantic error.
+Check the field mapping before using the results. Syntactically valid model
+answers can select the wrong fields. Skip this approach for free text,
+value-dependent selection, units that vary by row or positional semantics.
+
+Use the default width of one unless the endpoint allows explicit batches
+of 2–32. For multiple groups, the final singleton uses the chat route.
+Each request allows 32 generated tokens. Incomplete or malformed selections
+fail the call, including out-of-range and duplicate positions. Earlier
+requests may already have been billed. There is no automatic retry or
+provider fallback.
+
+Measure time for a complete file, exact answers, p50/p95 at the same batch
+size, load time, paid idle time and total worker charges separately. Match
+the provider's prompt and any local transformations in comparative tests.
+A small number of repeated schemas can make one wrong answer affect many
+rows. Measure accuracy on new schemas before broadening the rollout.
