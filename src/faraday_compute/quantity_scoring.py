@@ -5,6 +5,8 @@ from dataclasses import dataclass
 
 from .quantity_batch import ReviewedSelection
 from .quantity_consistency import _covers
+from .quantity_constraints import _constrain, _reviewed_roles
+from .quantity_layouts import ReviewedLayout
 from .quantity_references import QuantityRow
 
 _MAX_OPTIONS = 1024
@@ -30,6 +32,20 @@ class FileSuggestions:
     score_gap: float | None
 
 
+@dataclass(frozen=True, slots=True)
+class ColumnTask:
+    """One source version with stable name meanings and optional prior reviews.
+
+    Only attach reviews from the same authorized source, workflow and version.
+    Each reviewed layout supplies one name per target. All other names in
+    that layout are excluded from those targets throughout this task.
+    """
+
+    selection: ReviewedSelection
+    rows: list[QuantityRow]
+    reviewed: tuple[ReviewedLayout, ...] = ()
+
+
 def _components(layouts):
     # Disconnected sets of headers have independent solutions. Enumerating their
     # Cartesian product would exhaust the search budget on simple files.
@@ -44,13 +60,13 @@ def _components(layouts):
         yield sorted(component)
 
 
-def _best(covers, scores, count):
+def _best(choices, scores):
     # Each name is counted once per file, including aliases used by many layouts.
     # Subtracting the "none" logit gives the gain over leaving that name unused.
     ranks = []
-    for role in range(count):
+    for role, covers in enumerate(choices):
         ranked = [
-            (math.fsum(scores[h][role] - scores[h][-1] for h in option), option)
+            (math.fsum(scores[h][role] - scores[h][-1] for h in option if h in scores), option)
             for option in covers
         ]
         ranked.sort(key=lambda pair: pair[0], reverse=True)
@@ -62,7 +78,7 @@ def _best(covers, scores, count):
     def search(chosen, used, total):
         nonlocal remaining, best, second, answer
         role = len(chosen)
-        if role == count:
+        if role == len(choices):
             if total > best:
                 second, best, answer = best, total, chosen
             elif total > second:
@@ -89,7 +105,7 @@ def _best(covers, scores, count):
     return answer, gap
 
 
-def _plan(selection, rows):
+def _plan(selection, rows, reviewed=()):
     if type(selection) is not ReviewedSelection or len(selection.targets) not in (2, 3):
         raise ValueError("Supply two or three reviewed targets")
     if type(rows) is not list or not 1 <= len(rows) <= 1024:
@@ -104,15 +120,25 @@ def _plan(selection, rows):
         names.update(layout)
         if len(layouts) > 64 or len(names) > 128:
             raise ValueError("Limit one file to 64 layouts and 128 distinct headers")
+    roles = _reviewed_roles(reviewed, selection.targets)
     plans = []
+    needed = set()
+    count = len(selection.targets)
     for component in _components(layouts):
+        component_names = set().union(*component)
+        if not component_names.isdisjoint(roles):
+            choices, uncertain = _constrain(component, roles, count, _MAX_OPTIONS)
+            plans.append((component, choices))
+            needed.update(uncertain)
+            continue
         covers = _covers(component, limit=_MAX_OPTIONS)
         if covers is None:
             raise ValueError("Too many candidate column sets")
-        if len(covers) < len(selection.targets):
+        if len(covers) < count:
             raise ValueError("No consistent column assignment")
-        plans.append((component, covers))
-    return tuple(sorted(names)), tuple(layouts), plans
+        plans.append((component, [covers] * count))
+        needed.update(component_names)
+    return tuple(sorted(needed)), tuple(layouts), plans
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +185,7 @@ def suggest_columns(
     rows: list[QuantityRow],
     *,
     score_headers,
+    reviewed: tuple[ReviewedLayout, ...] = (),
 ) -> FileSuggestions:
     """Score one authorized, order-independent file with stable header meanings.
 
@@ -166,16 +193,18 @@ def suggest_columns(
     of name to next-token logits in code order, ending with "none". Amounts, example
     amounts and row IDs stay local. Every target must occur exactly once per layout.
     Ambiguous, infeasible and over-budget searches fail the whole file. The caller
-    reviews suggestions before constructing ReviewedLayout bindings.
+    reviews suggestions before constructing ReviewedLayout bindings. If
+    supplied, order-independent reviews constrain the task as in ColumnTask.
+    A completely determined mapping needs no scoring call.
     """
-    names, layouts, plans = _plan(selection, rows)
+    names, layouts, plans = _plan(selection, rows, reviewed)
     prompt, codes = _prompt(selection)
-    scores = score_headers(prompt, names, codes)
+    scores = score_headers(prompt, names, codes) if names else {}
     return _resolve(selection, names, layouts, plans, codes, scores)
 
 
 def suggest_column_groups(
-    tasks: list[tuple[ReviewedSelection, list[QuantityRow]]],
+    tasks: list[tuple[ReviewedSelection, list[QuantityRow]] | ColumnTask],
     *,
     score_batch,
     brief: bool = False,
@@ -186,6 +215,8 @@ def suggest_column_groups(
     task has its own instruction, reviewed example, scores and constraints.
     Never combine tenants, sources or schema versions. A failure in any
     task invalidates the entire batch. No result is a reviewed binding.
+    Each ColumnTask keeps its own reviews. Only tasks that still require
+    scores are sent to score_batch, in their original relative order.
     """
     if type(brief) is not bool or type(tasks) is not list or not 1 <= len(tasks) <= 8:
         raise ValueError("Supply one to eight tasks and a boolean prompt setting")
@@ -193,21 +224,25 @@ def suggest_column_groups(
     queries = []
     row_count = name_count = 0
     for task in tasks:
-        if type(task) is not tuple or len(task) != 2:
+        if type(task) is tuple and len(task) == 2:
+            task = ColumnTask(*task)
+        if type(task) is not ColumnTask:
             raise ValueError("Expected a reviewed selection and rows for each task")
-        selection, rows = task
-        names, layouts, plans = _plan(selection, rows)
+        selection, rows = task.selection, task.rows
+        names, layouts, plans = _plan(selection, rows, task.reviewed)
         row_count += len(rows)
         name_count += len(names)
         if row_count > 1024 or name_count > 256:
             raise ValueError("Limit the file to 1024 rows and 256 header scores")
         instruction, codes = _prompt(selection, brief=brief)
-        queries.append(HeaderQuery(instruction, names, codes))
+        if names:
+            queries.append(HeaderQuery(instruction, names, codes))
         prepared.append((selection, names, layouts, plans, codes))
-    results = score_batch(tuple(queries))
+    results = score_batch(tuple(queries)) if queries else ()
     if type(results) not in (list, tuple) or len(results) != len(queries):
         raise ValueError("Expected one set of header scores per task")
-    return tuple(_resolve(*plan, scores) for plan, scores in zip(prepared, results, strict=True))
+    remaining = iter(results)
+    return tuple(_resolve(*plan, next(remaining) if plan[1] else {}) for plan in prepared)
 
 
 def _resolve(selection, names, layouts, plans, codes, scores):
@@ -222,8 +257,8 @@ def _resolve(selection, names, layouts, plans, codes, scores):
             raise ValueError("Invalid column scores")
     gap = math.inf
     by_layout = {}
-    for component, covers in plans:
-        chosen, distance = _best(covers, scores, len(selection.targets))
+    for component, choices in plans:
+        chosen, distance = _best(choices, scores)
         gap = min(gap, distance)
         for layout in component:
             selected = tuple(next(name for name in layout if name in group) for group in chosen)
