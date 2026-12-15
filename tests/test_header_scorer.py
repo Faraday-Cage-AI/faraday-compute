@@ -108,6 +108,42 @@ def test_packing_limits_and_row_order():
             assert all(bool(n) == bool(prefix) for n, _ in pack)
 
 
+@pytest.mark.parametrize("limit", [None, True, 0, -1, 2.5, 32 * 640 + 1, "4096"])
+def test_reject_invalid_batch_limits(limit):
+    with pytest.raises(ValueError, match="batch token limit"):
+        list(_packs([[[1]]], True, limit))
+
+
+def test_reject_an_oversized_final_row_before_yielding_any_work():
+    tasks = ([[[1], [2]]] * 3) + [[[1, 2, 3]]]
+    with pytest.raises(ValueError, match="prompt exceeds"):
+        next(_packs(iter(tasks), False, 2))
+
+
+def test_each_pack_including_expanded_cached_positions_respects_limit():
+    rng = Random(218)
+    for _ in range(90):
+        limit = rng.randint(1, 32 * 640)
+        longest = min(640, limit)
+        rows = []
+        for i in range(rng.randint(1, 6)):
+            prefix = [i] * rng.randrange(longest)
+            group = [
+                prefix + [j] * rng.randint(1, longest - len(prefix))
+                for j in range(rng.randint(1, 40))
+            ]
+            rows.append(group)
+        for share in (False, True):
+            packed = list(_packs(map(iter, rows), share, limit))
+            assert [r for p in packed for n, g in p for r in g] == sum(rows, [])
+            for p in packed:
+                width = max(n for n, _ in p)
+                suffix = max(len(r) - n for n, g in p for r in g)
+                assert (width + suffix) * sum(len(g) for n, g in p) <= limit
+                assert width + suffix <= 640
+                assert all(1 <= len(g) <= 32 for n, g in p)
+
+
 def test_suffix_plan_charges_for_extra_forward_and_minimum_saving():
     def plan(sizes, enabled=True):
         groups = _suffix_batches([range(n) for n in sizes], enabled)
@@ -224,6 +260,31 @@ def test_padded_batches_match_full_decoder_and_never_mix_tasks(
                 assert result[name] == pytest.approx(expected.tolist(), abs=1e-5)
     name = "x" if bucket else "one"
     assert output[0][name] != output[1][name][:3]
+    if bucket:
+        # Force several smaller batches, without assuming a particular split.
+        cap = 180
+        limited = DecoderHeaderScorer(model, tok, reuse, bucket, max_batch_tokens=cap)
+        calls.clear()
+
+        def record(m, a, kw):
+            size, width = kw["input_ids"].shape
+            previous = kw["cache"].get_seq_length() if "cache" in kw else 0
+            calls.append(size * (width + previous))
+
+        handle = model.model.register_forward_pre_hook(record, with_kwargs=True)
+        try:
+            split = limited.score_many(tasks)
+            assert len(calls) > 3 and max(calls) <= cap
+            for first, second in zip(output, split, strict=True):
+                assert list(first) == list(second)
+                for key, values in first.items():
+                    assert second[key] == pytest.approx(values, abs=1e-5)
+            calls.clear()
+            with pytest.raises(ValueError, match="exceeds"):
+                limited.score_many(tasks + (HeaderQuery("x" * cap, ("late",), "ABC"),))
+            assert not calls
+        finally:
+            handle.remove()
     with pytest.raises(ValueError, match="boolean"):
         DecoderHeaderScorer(model, tok, bucket_by_length=1).score_many(tasks)
     if family == "llama":
