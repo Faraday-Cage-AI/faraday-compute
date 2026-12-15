@@ -1,10 +1,12 @@
 """Batched next-token scoring for one file of column matching tasks."""
 
+from abc import ABC, abstractmethod
 from bisect import bisect_left
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import ClassVar
 
+from .quantity_references import _LABEL
 from .quantity_scoring import HeaderQuery
 
 # Preserve the original 32 x 640 token memory bound for every forward pass.
@@ -115,14 +117,8 @@ def _suffix_batches(rows, enabled):
 
 
 @dataclass(frozen=True, slots=True)
-class DecoderHeaderScorer:
-    """Score several reviewed tasks in one forward batch on one trusted local model.
-
-    Supply an unquantized Qwen3 or Llama decoder in eval mode with its matching
-    tokenizer. The caller serializes access. No cache survives a batch.
-    The batch limit counts padded positions including expanded prefixes.
-    It does not bound model memory in bytes or total tokens across batches.
-    """
+class _HeaderScorer(ABC):
+    """Common prompt construction and batch limits for letter scoring."""
 
     model: object
     tokenizer: object
@@ -130,9 +126,11 @@ class DecoderHeaderScorer:
     bucket_by_length: bool = False
     max_batch_tokens: int = _MAX_TOKENS
     extra_pass_tokens: int | None = None
-    _families: ClassVar[tuple[str, ...]] = ("qwen3", "llama")
+    answer_form: bool = False
 
     def __post_init__(self):
+        if type(self.answer_form) is not bool:
+            raise ValueError("Expected a boolean answer_form setting")
         if self.extra_pass_tokens is not None and (
             self.bucket_by_length is not True
             or type(self.extra_pass_tokens) is not int
@@ -145,18 +143,27 @@ class DecoderHeaderScorer:
 
     def _encode(self, task):
         tokenizer = self.tokenizer
-        rendered = [
-            tokenizer.apply_chat_template(
+
+        def prompt(content):
+            return tokenizer.apply_chat_template(
                 [
                     {"role": "system", "content": task.instruction},
-                    {"role": "user", "content": name},
+                    {"role": "user", "content": content},
                 ],
                 tokenize=False,
                 add_generation_prompt=True,
                 enable_thinking=False,
             )
-            for name in task.names
-        ]
+
+        if self.answer_form:
+            # Keep chat delimiters and the assistant preamble in the reusable
+            # prefix. Only plain field labels may follow the assistant marker.
+            if any(not _LABEL.fullmatch(h) or h != h.strip() for h in task.names):
+                raise ValueError("The answer form requires plain column labels")
+            start = prompt("Classify the following column. Complete the line with its letter.")
+            rendered = [f"{start}Column: {name}\nAnswer:" for name in task.names]
+        else:
+            rendered = [prompt(name) for name in task.names]
         rows = tokenizer(rendered, add_special_tokens=False, return_attention_mask=False)[
             "input_ids"
         ]
@@ -169,8 +176,6 @@ class DecoderHeaderScorer:
         return rows
 
     def score_many(self, tasks: tuple[HeaderQuery, ...]) -> tuple[dict, ...]:
-        import torch
-
         if (
             type(tasks) is not tuple
             or not 1 <= len(tasks) <= _MAX_TASKS
@@ -178,17 +183,8 @@ class DecoderHeaderScorer:
             or sum(len(q.names) for q in tasks) > _MAX_NAMES
         ):
             raise ValueError("Expected up to eight tasks and 256 header scores")
-        model = self.model
-        if (
-            model.config.model_type not in self._families
-            or model.training
-            or type(self.reuse_prefix) is not bool
-            or type(self.bucket_by_length) is not bool
-            or getattr(model, "is_quantized", False)
-        ):
-            raise ValueError(
-                "Use a compatible unquantized model in evaluation mode and a boolean cache setting"
-            )
+        if type(self.reuse_prefix) is not bool or type(self.bucket_by_length) is not bool:
+            raise ValueError("Use a boolean cache setting and a boolean length setting")
         pad = self.tokenizer.pad_token_id
         if pad is None:
             pad = getattr(self.tokenizer, "eos_token_id", None)
@@ -204,22 +200,59 @@ class DecoderHeaderScorer:
             or len({x[0] for x in tokens}) != len(codes)
         ):
             raise ValueError("Each letter must encode to a distinct single token")
-        output = model.get_output_embeddings()
-        if output.bias is not None or output.weight.device != model.device:
-            raise ValueError("Use an unsharded model with a bias-free output layer")
         encoded = [self._encode(task) for task in tasks]
-        with torch.inference_mode():
-            # Project only the letter logits. Avoid allocating a full vocabulary
-            # for every prompt position, including padding.
-            indices = torch.tensor([x[0] for x in tokens], device=model.device)
-            head = output.weight.index_select(0, indices).float()
-            scores = []
-            for pack in _packs(encoded, self.reuse_prefix, self.max_batch_tokens):
-                scores.extend(self._forward(torch, pack, head, pad))
-        values = iter(scores)
+        packs = _packs(encoded, self.reuse_prefix, self.max_batch_tokens)
+        values = iter(self._compute(packs, [row[0] for row in tokens], pad))
         return tuple(
             {name: next(values)[: len(task.codes)] for name in task.names} for task in tasks
         )
+
+    def _batches(self, rows):
+        if self.extra_pass_tokens is None:
+            return _suffix_batches(rows, self.bucket_by_length)
+        return _costed_batches(rows, self.extra_pass_tokens)
+
+    @abstractmethod
+    def _compute(self, packs, letters, pad):
+        """Return the per-column logits in input order."""
+
+
+@dataclass(frozen=True, slots=True)
+class DecoderHeaderScorer(_HeaderScorer):
+    """Score several reviewed tasks in one forward batch on one trusted local model.
+
+    Supply an unquantized Qwen3 or Llama decoder in eval mode with its matching
+    tokenizer. The caller serializes access. No cache survives a batch.
+    The batch limit counts padded positions including expanded prefixes.
+    It does not bound model memory in bytes or total tokens across batches.
+    """
+
+    _families: ClassVar[tuple[str, ...]] = ("qwen3", "llama")
+
+    def _compute(self, packs, letters, pad):
+        import torch
+
+        model = self.model
+        if (
+            model.config.model_type not in self._families
+            or model.training
+            or getattr(model, "is_quantized", False)
+        ):
+            raise ValueError(
+                "Use a compatible unquantized model in evaluation mode and a boolean cache setting"
+            )
+        output = model.get_output_embeddings()
+        if output.bias is not None or output.weight.device != model.device:
+            raise ValueError("Use an unsharded model with a bias-free output layer")
+        with torch.inference_mode():
+            # Project only the letter logits. Avoid allocating a full vocabulary
+            # for every prompt position, including padding.
+            indices = torch.tensor(letters, device=model.device)
+            head = output.weight.index_select(0, indices).float()
+            scores = []
+            for pack in packs:
+                scores.extend(self._forward(torch, pack, head, pad))
+        return scores
 
     def _forward(self, torch, pack, head, pad):
         device = self.model.device
@@ -250,11 +283,7 @@ class DecoderHeaderScorer:
                 return_dict=True,
                 **opts,
             ).cache
-        groups = (
-            _suffix_batches(rows, self.bucket_by_length)
-            if self.extra_pass_tokens is None
-            else _costed_batches(rows, self.extra_pass_tokens)
-        )
+        groups = self._batches(rows)
         scores = [None] * len(rows)
         for batch, indices in enumerate(groups):
             subset = [rows[i] for i in indices]

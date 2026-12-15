@@ -665,6 +665,60 @@ Treat 128 as a starting point. Time representative files in both orders
 with weights loaded and check every selection against the original.
 Fewer padded positions can still take longer on a particular GPU.
 
+### Test a shorter prompt for each column
+
+Set `answer_form=True` to put the repeated chat instructions in a shared
+prefix. With the standard prompt, each column name is a user message.
+The answer form instead starts an assistant response with the column name
+and asks the model to finish a single line with a letter. This can reduce
+the number of positions the decoder processes per name.
+
+```python
+from faraday_compute.header_scorer import DecoderHeaderScorer
+
+scorer = DecoderHeaderScorer(model, tokenizer, answer_form=True)
+results = suggest_column_groups(tasks, score_batch=scorer.score_many, brief=True)
+```
+
+The form accepts the plain labels allowed by `QuantityRow`. It changes the
+model input and can change which columns it picks. Compare both settings
+on unseen files from your source before choosing one. Keep each workflow
+on one setting. The default stays off. Suggestions still require review.
+
+### Run the same check locally on Apple silicon
+
+Use a local Qwen3 checkpoint with MLX-LM to compare layouts without renting
+a GPU. This path uses the same scoring API, prompt settings and limits.
+The optional dependencies used in testing were MLX 0.32.5 and MLX-LM 0.32.2
+with Python 3.12. Install these in your local inference environment only.
+Load a trusted, verified directory of safetensors and its matching
+Transformers tokenizer. Use one model per worker and serialize calls.
+
+```python
+from pathlib import Path
+
+from mlx_lm.utils import load_model
+from transformers import AutoTokenizer
+
+from faraday_compute.mlx_header_scorer import MLXHeaderScorer
+from faraday_compute.quantity_scoring import suggest_column_groups
+
+directory = Path("models/qwen3")
+model, _ = load_model(directory, lazy=False, strict=True, trust_remote_code=False)
+model.eval()
+tokenizer = AutoTokenizer.from_pretrained(directory, local_files_only=True, trust_remote_code=False)
+scorer = MLXHeaderScorer(model, tokenizer, bucket_by_length=True, extra_pass_tokens=128)
+suggestions = suggest_column_groups(tasks, score_batch=scorer.score_many, brief=True)
+```
+
+Use full attention on a single device. Floating-point and affine 4-bit or
+8-bit checkpoints are supported. For a quantized output layer the scorer
+unpacks just the rows for the possible letters. Prefixes belong to one
+task and expire at the end of the call. Lower precision may reduce memory
+and still take longer. Compare whole-file accuracy first, then measure
+latency and memory on the intended hardware. Apple GPU times cannot be
+used to price a CUDA deployment.
+
 ### Limit the size of each decoder batch
 
 If a file fits on the device but larger batches create memory pressure,
