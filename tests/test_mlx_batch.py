@@ -207,3 +207,44 @@ def test_mixed_batch_preserves_order_lifetime_and_counts(monkeypatch):
             assert caches is None and rows == [[2], [1] * 450 + [4], [1] * 450 + [3]]
     assert len(created) == 2 and created[0] is not created[1]
     assert len(closed) == 3
+
+
+def test_real_qwen3_cache_matches_independent_decoding():
+    """Optional MLX integration. Tiny local random model, no files or network."""
+    mx = pytest.importorskip("mlx.core")
+    qwen = pytest.importorskip("mlx_lm.models.qwen3")
+    mx.random.seed(411)
+    model = qwen.Model(
+        qwen.ModelArgs(
+            model_type="qwen3",
+            hidden_size=64,
+            num_hidden_layers=2,
+            intermediate_size=128,
+            num_attention_heads=2,
+            rms_norm_eps=1e-6,
+            vocab_size=96,
+            num_key_value_heads=1,
+            max_position_embeddings=1024,
+            head_dim=32,
+            tie_word_embeddings=False,
+            rope_theta=10000.0,
+        )
+    )
+    model.eval()
+    tok = Tokenizer()
+    data = [_chat("1" * 450 + "7"), _chat("45"), _chat("1" * 450 + "32"), _chat("1" * 450 + "5")]
+    opts = dict(max_tokens=6, prefill_size=2, batch_size=4)
+    individual = [generate_local(model, tok, [chat], **opts).rows[0] for chat in data]
+    reference = generate_local(model, tok, data, **opts)
+    assert list(reference.rows) == individual
+    shared = generate_local(model, tok, data, reuse_prefix=True, **opts)
+    assert shared.shared_groups == 1
+    assert shared.prefill_tokens == reference.prefill_tokens - 900
+    assert shared.rows[1] == individual[1]
+    assert max(row.output_tokens for row in individual) >= 3
+    for i, row in enumerate(shared.rows):
+        other = individual[i]
+        assert row.text == other.text
+        assert row.finish == other.finish
+        assert row.input_tokens == other.input_tokens
+        assert row.output_tokens == other.output_tokens
