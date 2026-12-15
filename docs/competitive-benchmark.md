@@ -7,6 +7,49 @@ its LoRA candidate and Bedrock reference models. The LoRA candidate regressed. T
 does not establish a competitive hosting result: equivalent host configurations,
 representative whole workflows and invoice reconciliation remain unfinished.
 
+## Check whether a discounted price covers serving costs
+
+`examples/batch_margin.py` is an offline check for paired inference windows.
+It makes no network calls. Run it with two JSON files, candidate first.
+
+```sh
+python examples/batch_margin.py faraday.json reference.json \
+  --discount 0.20 --margin 0.50 --max-p95-ms 1000 --extra-per-1k 0.003
+```
+
+Both files need these fields.
+
+| Field | Meaning |
+| --- | --- |
+| `case_hashes` | Ordered SHA-256 hex digests of each canonical input, expected answer and grading rule together. Use the same serialization for both runs. |
+| `outcomes` | One grade per offer in the same order. True means correct, false means wrong and null means missed. |
+| `cost_usd` | Total window cost including paid setup, idle time, failed attempts, retries and minimum billing increments. Include other direct costs here or separately below. |
+| `p95_ms` | End-to-end p95 in milliseconds including queue time. |
+| `measured` | True only for verified real runs with observed costs. Set false for projections and unconfirmed bills. |
+| `held_out` | True only for cases reserved before development and excluded from calibration and tuning. |
+
+The example assumes a 20% customer discount and a 50% gross margin target.
+The optional extra cost is in dollars per 1,000 **offered** records on the candidate.
+Include hosting, storage, networking, review costs and any setup or training share
+once. The check prices 1,000 **correct** results. It compares that price to the
+reference cost for 1,000 correct results. A positive margin on GPU time alone
+does not establish a service margin. The caller must document costs and verify
+the declarations, data separation, load and scoring method independently.
+
+The process returns zero only for at least 100 distinct matched cases, no
+omissions, measured held-out windows, at least 95% accuracy, more correct answers
+than the reference, cost at most one fifth of the reference, and both the margin
+and latency targets. This describes one window. Repeat on multiple workloads
+and report uncertainty before making a general claim.
+
+For a local synchronous predictor, import `replay` from the example. Set
+`rate` in requests per second, `width` as the maximum batch, `wait_ms` for
+batch formation and `queue_ms` as the latest start allowed after arrival.
+It accounts for arrivals while the device is busy and returns outputs in order
+with nulls for missed requests. Synchronize the accelerator before returning.
+This measures local service time. Time the hosted endpoint separately for
+customer latency. Repeated load cases cannot count as independent quality data.
+
 ## Compare five candidates on one useful workflow
 
 Start with one approved ERP exception or code-review task. These are proposed examples, not
