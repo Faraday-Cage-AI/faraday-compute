@@ -55,6 +55,31 @@ def test_reviews_can_differ_in_order_and_indexes_stay_isolated():
         QuantityMentionIndex([*examples, conflict])
 
 
+@pytest.mark.parametrize("separator", [". ", "\n", "; ", "|", "~"])
+def test_number_at_start_of_field_ignores_previous_field(separator):
+    index = QuantityMentionIndex(
+        [
+            ReviewedMentions(
+                "We counted 200 items. 4 issues were permitted. "
+                "9 shipments failed inspection. 3 issues were overturned.",
+                (3, 4, 2),
+            )
+        ]
+    )
+    record = separator.join(
+        [
+            "We counted 409 items",
+            "8 issues were overturned",
+            "5 deliveries were retested",
+            "25 shipments failed inspection",
+            "3 issues were permitted",
+        ]
+    )
+    suggestion = index.suggest(record)
+    assert suggestion.positions == (4, 2, 5)
+    assert suggestion.values == (25, 8, 3)
+
+
 def test_unsupported_or_tied_matches_are_misses():
     index = QuantityMentionIndex([ReviewedMentions("Sent 4. Need 6.", (2, 1))])
     assert index.suggest("XYZ 3. ABC 4.") is None

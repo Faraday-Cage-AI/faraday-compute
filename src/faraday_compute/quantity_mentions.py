@@ -6,7 +6,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from itertools import permutations
 
-_TOKEN = re.compile(r"[A-Za-z]+|[0-9]+|[@+]")
+_TOKEN = re.compile(r"[A-Za-z]+|[0-9]+|[@+]|[;|~\r\n]|(?<!\.)\.(?!\.)")
 _UNSUPPORTED = re.compile(
     r"[^\x20-\x7e\t\r\n]|[A-Za-z_./$%+\-]\d|\d[A-Za-z_/$%+\-]|\d[.,:]\d|[-+]\s+\d"
 )
@@ -37,7 +37,9 @@ def _parse(text):
         or _UNSUPPORTED.search(text)
     ):
         raise ValueError("Expected a short ASCII record with unsigned whole numbers")
-    tokens = _TOKEN.findall(text.lower())
+    # A number can start a new field or sentence. Keep each word window
+    # inside it, ignoring runs of dots used to align labels and values.
+    tokens = ["" if term in ";|~\r\n." else term for term in _TOKEN.findall(text.lower())]
     indices = [i for i, t in enumerate(tokens) if t.isdigit()]
     if not 2 <= len(indices) <= 12:
         raise ValueError("Expected 2 to 12 numbers in the record")
@@ -47,7 +49,7 @@ def _parse(text):
             raise ValueError("Quantity exceeds one billion")
         values.append(int(tokens[i]))
         tokens[i] = ""
-    # Stop at the next number. Amounts never become matching features.
+    # Numbers and field boundaries both stop the window.
     contexts = []
     for i in indices:
         left = tuple(reversed(tokens[max(0, i - 4) : i]))

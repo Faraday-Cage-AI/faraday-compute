@@ -345,7 +345,9 @@ assert [row.positions for row in suggestions] == [(2, 3), (2, 1)]
 ```
 
 The index compares nearby words, word pairs and fragments with reviewed
-examples. It assigns distinct positions jointly and penalizes numbers
+examples. A number, single period, line break, semicolon, vertical bar or
+tilde stops the search in that direction. It assigns distinct positions
+jointly and penalizes numbers
 that resemble ignored ones. A batch reuses scores and positions only
 within the call. Each answer copies values from its own record. Use
 `index.suggest(text)` for a single record.
