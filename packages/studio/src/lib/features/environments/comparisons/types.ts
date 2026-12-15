@@ -58,7 +58,12 @@ export interface ModelContract {
 
 /** A preview plan with the fields the review shows. */
 export interface ComparisonPlan extends BenchmarkPlan {
-    batches?: { id: number; variant?: string; prompt_prefix?: string }[];
+    batches?: {
+        id: number;
+        variant?: string;
+        prompt_prefix?: string;
+        constant_ceiling?: number;
+    }[];
     spec?: ComparisonSpec;
     worker?: ComparisonWorker | null;
     issues?: ComparisonIssue[];
@@ -171,6 +176,7 @@ export interface RequestCosts {
 /** A comparison run as `/v1/environments/reports/{id}` returns it. */
 export interface ComparisonReport extends EnvironmentReport {
     prompt_search?: {
+        constant_ceiling?: number | null;
         complete: boolean;
         selected: string | null;
         prefix: string | null;

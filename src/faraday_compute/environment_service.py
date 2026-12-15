@@ -104,7 +104,9 @@ class EnvironmentService:
         tasks = self.artifacts.tasks(identifier, spec.split)[: spec.max_cases]
         schedule = batches(tasks, spec)
         if spec.prompt_search:
-            schedule = prompt_search.schedule(schedule[0], manifest["metric"])
+            schedule = prompt_search.schedule(
+                schedule[0], manifest["metric"], self.artifacts.tasks(identifier, "train"), tasks
+            )
         per_model = sum(b["maximum_requests"] for b in schedule if b["model"] == spec.models[0])
         maximum = per_model * len(spec.models)
         if maximum > spec.max_requests:

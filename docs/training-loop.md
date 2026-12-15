@@ -115,10 +115,16 @@ environment, plan = response.json()["environment_id"], response.json()["plan"]
 ```
 
 With **Try to improve the prompt**, one approval covers the original and up
-to two fixed instruction prefixes. A single endpoint sees the same development
+to two instruction prefixes. When every training example uses a single
+lowercase or uppercase word and there are at least three examples, the
+prefixes specify that format. A single endpoint sees the same development
 inputs each round. No example answers go into the prefix. The search stops
 early on a perfect round. An alternative must pass every previously passing
-task and at least one more. Ties retain the previous choice. The report's
+task and at least one more. Ties retain the previous choice. The selected
+prompt must also beat the best possible score for repeating one answer on
+these development cases. This is a diagnostic using answer frequencies on the
+selected slice. It is separate from the earlier training-only constant guess.
+If no prompt qualifies, the report recommends none. The report's
 `prompt_search` contains the rounds and the suggested prefix to copy. The
 comparison metrics cover the original prompt. Request accounting includes all
 attempts. A stopped or incomplete run recommends nothing.

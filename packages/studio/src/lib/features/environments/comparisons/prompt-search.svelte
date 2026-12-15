@@ -21,13 +21,18 @@
     <div>
         <h3 class="font-medium">
             {result?.complete
-                ? result.selected === "original"
-                    ? "Keep the original prompt"
-                    : "Suggested prompt"
+                ? !result.selected
+                    ? "No prompt recommended"
+                    : result.selected === "original"
+                      ? "Keep the original prompt"
+                      : "Suggested prompt"
                 : "Try to improve the prompt"}
         </h3>
         <p class="text-xs text-muted-foreground">
-            {#if result?.complete}
+            {#if result?.complete && !result.selected}
+                No prompt beat a constant answer while keeping every prior pass.
+                Review the misses or add more varied tasks.
+            {:else if result?.complete}
                 {result.reason === "perfect"
                     ? "All selected development tasks passed. Search stopped."
                     : "All three prompts checked."} Your model is unchanged.
@@ -38,6 +43,12 @@
                 it fixes a miss and keeps every prior pass.
             {/if}
         </p>
+        {#if plan.batches?.[0]?.constant_ceiling !== undefined}
+            <p class="mt-1 text-xs text-muted-foreground">
+                Best possible score for one repeated answer · {plan.batches[0]
+                    .constant_ceiling} / {plan.unique_tasks_per_model}
+            </p>
+        {/if}
     </div>
     <ol class="space-y-2">
         {#each plan.batches ?? [] as b (b.id)}

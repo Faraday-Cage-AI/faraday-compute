@@ -6,18 +6,26 @@ import pytest
 from test_environment_runs import finished
 from test_environments import benchmark as benchmark
 from test_environments import environment as environment
+from test_reviewed_uploads import upload
 from test_source_api import client_for
 
-from faraday_compute import dataset_checks
+from faraday_compute import dataset_checks, prompt_search
 from faraday_compute.environment_models import EnvironmentBenchmark
 from faraday_compute.portability import Completion
+from faraday_compute.reviewed_uploads import ReviewedUpload, build_reviewed
 
 
 @pytest.fixture
 def setup(benchmark):
     service, _, calls, _ = benchmark
     with client_for(service.settings) as client:
-        dataset = client.post("/v1/data/demo").json()["dataset"]["id"]
+        data = {**upload(), "evidence_kind": "synthetic"}
+        for index, row in enumerate(data["rows"]):
+            row["answer"] = f"unique answer {index}"
+        _, built = build_reviewed(
+            ReviewedUpload.model_validate(data), service.settings, service.artifacts
+        )
+        dataset = built["id"]
         url = f"/v1/data/datasets/{dataset}/benchmark-plan"
         body = {
             "approve_retained_copy": True,
@@ -115,7 +123,8 @@ def test_plan_reuses_verified_environment_and_requires_approval_of_all_calls(set
         ([{0, 1, 2}], "original", "perfect"),
         ([{0}, {0, 1, 2}], "concise", "perfect"),
         ([{0}, {1, 2}, {0, 2}], "format", "limit"),
-        ([{0}, {1, 2}, {0}], "original", "limit"),
+        ([{0}, {1, 2}, {0}], None, "limit"),
+        ([set(), {1}, {0}], None, "limit"),
         ([{0}, None], None, None),
     ],
 )
@@ -160,7 +169,7 @@ def test_worker_improves_without_regressions_and_keeps_all_costs(
     report = finished(service, run_id)
     search = report["prompt_search"]
     assert search["selected"] == expected and search["reason"] == reason
-    assert len(calls) == len(report["request_attempts"]) == (len(scores) * 3 if expected else 4)
+    assert len(calls) == len(report["request_attempts"]) == (len(scores) * 3 if reason else 4)
     assert report["summary"][0]["passed"] == len(scores[0])
     assert not any(t["input"] in str(report) or t["expected"] in str(report) for t in dev)
     if expected:
@@ -173,6 +182,30 @@ def test_worker_improves_without_regressions_and_keeps_all_costs(
         assert report["request_costs"]["held_usd"] == f"{len(calls) / 10:.6f}"
         if len(scores) == 3:
             assert search["rounds"][1]["lost"] == 1 and not search["rounds"][1]["accepted"]
+    elif reason:
+        assert search["complete"] and search["prefix"] is None and search["constant_ceiling"] == 1
     else:
         assert report["status"] == "stopped" and not search["complete"] and search["prefix"] is None
     assert client.get(f"/v1/environments/reports/{run_id}").json()["prompt_search"] == search
+
+
+def test_format_uses_only_training_shape_and_ceiling_matches_json_semantics():
+    def labels(*values, metric="exact_match"):
+        return [{"expected": value, "metric": metric} for value in values]
+
+    assert prompt_search.response_shape(labels("yes", "no", "yes")) == "one lowercase word"
+    assert prompt_search.response_shape(labels("YES", "NO", "YES")) == "one uppercase word"
+    assert prompt_search.response_shape(labels("YES", "no", "yes")) is None
+    assert prompt_search.response_shape(labels("yes", "no")) is None
+    dev = labels("ship", "ship", "ship", "hold", "hold")
+    assert prompt_search.constant_ceiling(dev) == 3
+    json_tasks = labels(
+        '{"a":true,"b":2}', '{"b":2, "a":true}', '{"a":1,"b":2}', metric="json_match"
+    )
+    assert prompt_search.constant_ceiling(json_tasks) == 2
+    batches = prompt_search.schedule(
+        {"model": "one"}, "exact_match", labels("canary", "other", "canary"), dev
+    )
+    assert all(b["constant_ceiling"] == 3 for b in batches)
+    assert "lowercase" in batches[1]["prompt_prefix"]
+    assert all(label not in str(batches) for label in ["canary", "other", "ship", "hold"])
