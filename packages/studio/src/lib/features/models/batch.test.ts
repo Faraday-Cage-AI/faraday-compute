@@ -105,6 +105,17 @@ it("test_batch_form_limits_and_receipts_are_bound_to_one_session", () => {
 
     m.serving.max_batch_size = 20;
     expect(modelBatchSize(m)).toBe(8);
+    m.serving.requests_remaining = 100;
+    m.serving.max_batch_size = 24;
+    expect(modelBatchSize(m)).toBe(24);
+    expect(batchSizes(24, modelBatchSize(m))).toEqual([24]);
+    m.serving.max_batch_size = 64;
+    expect(modelBatchSize(m)).toBe(32);
+    m.serving.budget_requests_remaining = 7;
+    expect(modelBatchSize(m)).toBe(7);
+    m.serving.budget_requests_remaining = 1;
+    expect(modelBatchSize(m)).toBe(0);
+    m.serving.budget_requests_remaining = 24;
     m.serving.in_flight = 1;
     expect(modelSessionAction(m, null)).toEqual({ kind: "try", batch: 0 });
     m.serving.in_flight = 0;
@@ -124,7 +135,7 @@ it("packs a paste in the fewest calls and never leaves a singleton", () => {
     expect(batchSizes(9, 4)).toEqual([4, 3, 2]);
     expect(batchSizes(3, 2)).toEqual([]);
     expect(batchSizes(129, 4)).toEqual([]);
-    for (let width = 3; width <= 8; width++) {
+    for (let width = 3; width <= 32; width++) {
         for (let count = 2; count <= 128; count++) {
             const sizes = batchSizes(count, width);
             expect(sizes).toHaveLength(Math.ceil(count / width));

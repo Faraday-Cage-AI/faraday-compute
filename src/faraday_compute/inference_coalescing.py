@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from fastapi import HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
+from .inference_capacity import MAX_BATCH_SIZE
 from .inference_credentials import InferenceCredentialError
 from .inference_models import ChatRequest, InferenceError
 from .inference_packed import dispatch_conversations
@@ -96,7 +97,7 @@ class WarmBatches:
             limit = spec.max_concurrency
         else:
             profile = service.endpoint(body.model)
-            limit = 8
+            limit = MAX_BATCH_SIZE
         if profile["budget"]:
             limit = min(limit, profile["budget"]["config"]["max_concurrency"])
         return min(limit, profile["config"]["limits"]["max_concurrency"])

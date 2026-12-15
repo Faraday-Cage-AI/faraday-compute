@@ -168,7 +168,7 @@ to preserve their live source-permission link.
 - **Models:** list trained models with their method, evaluation result and inference status.
   Search runs on the server, and models ready for requests sort first. While a session starts
   or serves, its row refreshes every few seconds if the tab is visible and no form or detail is
-  open. **Try model** opens Inference without sending a prompt. **Run batch** sends 2 to 8
+  open. **Try model** opens Inference without sending a prompt. **Run batch** sends 2 to 32
   prompts, up to the session's limit, once in one request to an idle ready session and shows
   each reply with its receipt ID. **View session** opens a session that is still starting.
   **Start inference** serves saved weights that passed evaluation, on connected SageMaker

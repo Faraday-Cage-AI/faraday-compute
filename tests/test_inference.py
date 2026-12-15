@@ -675,3 +675,9 @@ def test_one_reply_key_is_bound_and_not_persisted(connected, wire, settings, pro
     assert all(
         key.encode() not in p.read_bytes() for p in settings.data_dir.rglob("*") if p.is_file()
     )
+
+
+def test_wide_batches_do_not_expand_external_provider_concurrency(wire):
+    assert config(wire, limits={"max_concurrency": 8}).limits.max_concurrency == 8
+    with pytest.raises(ValueError, match="SageMaker endpoint"):
+        config(wire, limits={"max_concurrency": 9})

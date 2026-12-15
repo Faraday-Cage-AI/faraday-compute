@@ -23,6 +23,7 @@ def application(runtime):
     from pydantic import Field
 
     from .body_limit import InferenceBodyLimit
+    from .inference_capacity import MAX_BATCH_SIZE
     from .models import StrictModel
     from .trained_serving import ServingRequest
 
@@ -31,7 +32,7 @@ def application(runtime):
         request: ServingRequest
 
     class EvaluationBatch(StrictModel):
-        cases: list[EvaluationCase] = Field(min_length=2, max_length=32)
+        cases: list[EvaluationCase] = Field(min_length=2, max_length=MAX_BATCH_SIZE)
         reuse_prefix: bool = Field(default=False, strict=True)
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)

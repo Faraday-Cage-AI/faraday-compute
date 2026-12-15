@@ -184,3 +184,21 @@ def test_failure_of_long_prompt_does_not_replay_or_fail_short_group():
     assert [results[i]["text"] for i in (0, 2, 3)] == ["abc", "def", "jkl"]
     assert sorted(runtime.calls) == [1, 3]
     assert not runtime.batcher.queue and not runtime.batcher.running
+
+
+def test_short_file_capacity_preserves_token_bound_and_caller_order():
+    from faraday_compute.inference_capacity import batch_width
+
+    assert batch_width(32, 224, 32) == 32
+    assert batch_width(32, 288, 32) == 25
+    assert batch_width(24, 288, 32) == 24
+    assert batch_width(32, 1024, 512) == 5
+    assert batch_width(32, 8192, 512) == 1
+    with pytest.raises(ValueError):
+        InferenceBatcher(33)
+    runtime = worker(24)
+    runtime.batcher.window_seconds = 2
+    texts = [f"Record {i}" for i in range(24)]
+    result = together(runtime, [request(s) for s in texts])
+    assert [r["text"] for r in result] == texts
+    assert runtime.calls == [24]

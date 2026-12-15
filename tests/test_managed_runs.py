@@ -49,7 +49,7 @@ def profile(settings, **changes):
     )
 
 
-def create_budget(settings):
+def create_budget(settings, *, max_concurrency=4):
     inference = InferenceService(settings)
     inference.budgets.create(
         InferenceBudget(
@@ -58,6 +58,7 @@ def create_budget(settings):
             max_usd="10",
             reserve_per_request_usd="0.01",
             approval_ref="Synthetic qualification",
+            max_concurrency=max_concurrency,
         )
     )
     return inference

@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .aws_inference import AwsCompleter, AwsFailure
+from .inference_capacity import MAX_BATCH_SIZE
 from .inference_models import ChatMessage, ChatRequest, InferenceEndpoint, InferenceError
 from .inference_recovery import RunnerActive
 from .portability import CompletionSettings
@@ -28,7 +29,7 @@ class Conversation(BaseModel):
 class PromptBatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     model: str = Field(pattern=r"^managed-[a-f0-9]{32}$")
-    items: list[Prompt | Conversation] = Field(min_length=2, max_length=8)
+    items: list[Prompt | Conversation] = Field(min_length=2, max_length=MAX_BATCH_SIZE)
     max_tokens: int = Field(strict=True, ge=1, le=8192)
 
     @model_validator(mode="after")
@@ -65,7 +66,7 @@ def dispatch_conversations(
     service, ids, rows: list[ChatRequest], *, parent=None, group=None, admission_check=None
 ):
     """Send independent text histories together, preserving each caller's original request."""
-    if not 2 <= len(rows) <= 8 or len(ids) != len(rows) or len(set(ids)) != len(ids):
+    if not 2 <= len(rows) <= MAX_BATCH_SIZE or len(ids) != len(rows) or len(set(ids)) != len(ids):
         raise InferenceError(422, "Use a distinct request ID per conversation")
     first = rows[0]
     if not first.max_tokens or any(
