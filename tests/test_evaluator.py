@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from faraday_compute.evaluator import evaluate, load_cases, score_answer
+from faraday_compute.evaluator import _batch_order, evaluate, load_cases, score_answer
 
 
 @pytest.mark.parametrize(
@@ -35,6 +35,62 @@ def test_dataset_mismatch_is_rejected_before_requests(tmp_path):
     path, _ = dataset(tmp_path)
     with pytest.raises(ValueError, match="SHA-256"):
         load_cases(path, "0" * 64, 100, "exact_match")
+
+
+def test_mixed_lengths_keep_selection_answers_and_guard_per_batch(tmp_path):
+    path = tmp_path / "mixed.jsonl"
+    prompts = ["x" * 200, "ab", "z" * 80, "cd", "d" * 120, "e"]
+    cases = [
+        {"id": str(i), "input": text, "expected": f"answer {i}"} for i, text in enumerate(prompts)
+    ]
+    path.write_text("\n".join(map(json.dumps, cases)))
+    calls = []
+    guards = []
+
+    def complete(body):
+        batch = body if isinstance(body, list) else [body]
+        indexes = [prompts.index(b["messages"][0]["content"]) for b in batch]
+        calls.append(indexes)
+        answers = [
+            {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": f"answer {i}"},
+                    }
+                ],
+                "usage": {"prompt_tokens": i + 1, "completion_tokens": 1},
+            }
+            for i in indexes
+        ]
+        return answers if isinstance(body, list) else answers[0]
+
+    result = evaluate(
+        path,
+        hashlib.sha256(path.read_bytes()).hexdigest(),
+        "https://test",
+        "model",
+        "",
+        max_samples=5,
+        batch_size=2,
+        before_request=lambda: guards.append(len(calls)),
+        completion=complete,
+    )
+    assert calls == [[1, 3], [2, 4], [0]]
+    assert guards == [0, 1, 2]
+    assert result["gate_passed"] and result["passed"] == 5
+    assert result["tokens"] == {"prompt": 15, "completion": 5}
+
+
+def test_preserve_order_for_single_calls_no_gain_or_oversized_json():
+    mixed = [{"input": text} for text in ("xxxx", "a", "yy", "b")]
+    assert _batch_order(mixed, 1) == mixed
+    assert _batch_order(mixed, 4) == mixed
+    same_work = [mixed[i] for i in (0, 2, 1, 3)]
+    assert _batch_order(same_work, 2) == same_work
+    # Each large string fits by itself but two escaped strings exceed the envelope.
+    large = [{"input": text} for text in ("🧪" * 90_000, "a", "🌎" * 90_000, "b")]
+    assert _batch_order(large, 2) == large
 
 
 @pytest.mark.parametrize("failure", [None, "timeout", "partial", "truncated"])
