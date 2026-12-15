@@ -291,6 +291,38 @@ or billing. Keep managed HTTP limits and per-tenant policy in the serving
 layer. A process with capacity for 128 short rows can have much less headroom
 on long conversations.
 
+### Read a scalar from a completed reply
+
+Use `ScalarFormat` when the application needs an integer, an ISO calendar date,
+or one of a known set of labels. Declare the type and all allowed labels before
+generation. The parser runs locally and makes no model calls.
+
+```python
+from faraday_compute.scalar_completion import ScalarFormat
+
+format_for_route = ScalarFormat("choice", ("north", "south", "east", "west"))
+prediction = format_for_route.parse("**Answer: South**", finish="stop")
+assert prediction == "south"
+
+quantity = ScalarFormat("integer")
+assert quantity.parse("Final answer: 83", finish="stop") == "83"
+assert quantity.parse("83", finish="length") is None
+```
+
+Pass `row.text` and `finish=row.finish` for a packed prediction. The result is a
+string or `None`. The parser accepts whole values, an explicit answer line or
+a separate final paragraph. It recognizes a limited set of Markdown wrappers
+and returns choices with their declared spelling. Reject invalid dates,
+unfinished answers and multiple answer markers. The parser cannot check
+whether the model calculated the right value. Treat the result as untrusted.
+
+Keep the original reply and parsed value separate during evaluation. Compare
+each against the same frozen reference, count missing values as misses and
+include processing time and all generated tokens in the cost. Track correct
+answers lost as well as gained. Keep whole-object and free-text grades on
+their original scoring rules.
+
+
 ### Reuse the engine across short files
 
 When many rows share a short instruction or example, the cache block size
