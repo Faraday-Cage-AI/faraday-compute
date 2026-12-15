@@ -496,3 +496,47 @@ tasks, 1,024 rows and 256 names across the batch. A name used in two tasks
 counts twice. An invalid task stops the batch. Keep all suggestions in
 review. Set `brief=True` on `suggest_column_groups` to try a shorter
 instruction and measure its accuracy on your own held-out files first.
+
+### Use one reviewed layout to narrow the next match
+
+If a source keeps the same column meanings across layouts, pass the
+operator's reviewed names along with the next file. Every reviewed name
+is a constraint. A column omitted from the selection is excluded from all
+targets in that task. Only reuse reviews with the same authorized tenant,
+workflow, source, version and ordered targets. A change of meaning needs a
+new review, even if the spelling stays the same.
+
+```python
+from faraday_compute.quantity_batch import ReviewedSelection
+from faraday_compute.quantity_layouts import ReviewedLayout
+from faraday_compute.quantity_references import QuantityRow
+from faraday_compute.quantity_scoring import ColumnTask, suggest_column_groups
+
+selection = ReviewedSelection(
+    ("arrivals", "departures"),
+    QuantityRow((("incoming", 0), ("outgoing", 0))),
+    (1, 2),
+)
+review = ReviewedLayout(
+    selection.targets,
+    ("new", "left", "site"),
+    ("new", "left"),
+    canonical_order=True,
+)
+rows = [QuantityRow((("site", 3), ("new", 7), ("departed", 2)))]
+task = ColumnTask(selection, rows, reviewed=(review,))
+(result,) = suggest_column_groups([task], score_batch=scorer.score_many)
+assert result.names_scored == 0
+assert result.layouts[0].suggested == ("new", "departed")
+```
+
+Here the review fixes “new” as arrivals and excludes “site”. Departures
+has only one possible column. No model call is made. If there are several
+possibilities, only names whose roles can change need scores. The scorer
+still receives the target descriptions and example names. For one task
+use `suggest_columns(selection, rows, score_headers=scorer, reviewed=(review,))`.
+
+Supply up to 64 order-independent reviewed layouts with at most 128 distinct
+names per task. Inconsistent reviews fail before scoring. The caller owns
+review storage and scoping. Suggestions always need review before use.
+`ReviewedLayout.apply` still rejects any layout outside its exact binding.
