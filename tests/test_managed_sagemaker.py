@@ -947,9 +947,13 @@ def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(
     aws = backend.aws
     assert "evaluation_batch_size" not in runs.profile.model_dump(mode="json")["compute"]["aws"]
     assert "reuse_batch_prefix" not in runs.profile.model_dump(mode="json")["compute"]["aws"]
+    assert "reuse_mixed_prefixes" not in runs.profile.model_dump(mode="json")["compute"]["aws"]
+    with pytest.raises(ValueError, match="Mixed prefixes require"):
+        type(aws).model_validate({**aws.model_dump(), "reuse_mixed_prefixes": True})
     assert "serving_attention" not in runs.profile.model_dump(mode="json")["compute"]["aws"]
     aws.evaluation_batch_size = 32
     aws.reuse_batch_prefix = True
+    aws.reuse_mixed_prefixes = True
     aws.serving_attention = "sdpa"
     runs.rates = {
         "training": dict.fromkeys(aws.instance_types, "1.408"),
@@ -967,6 +971,7 @@ def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(
     env = contract["PrimaryContainer"]["Environment"]
     assert json.loads(env["FARADAY_SERVING_LIMITS"])["evaluation_batch_size"] == width
     assert json.loads(env["FARADAY_SERVING_LIMITS"])["reuse_batch_prefix"] is True
+    assert json.loads(env["FARADAY_SERVING_LIMITS"])["reuse_mixed_prefixes"] is True
     assert json.loads(env["FARADAY_SERVING_LIMITS"])["serving_attention"] == "sdpa"
     mock = backend.completion(active)
     monkeypatch.setattr(backend, "completion", original)
@@ -1939,6 +1944,7 @@ def test_concurrent_iam_calls_keep_separate_holds_and_drain_before_auto_stop(
     limits = json.loads(env["FARADAY_SERVING_LIMITS"])
     assert limits["inference_batch_size"] == 3 and "evaluation_batch_size" not in limits
     assert "reuse_batch_prefix" not in limits
+    assert "reuse_mixed_prefixes" not in limits
     assert "serving_attention" not in limits
     assert (
         aws.inference_width(

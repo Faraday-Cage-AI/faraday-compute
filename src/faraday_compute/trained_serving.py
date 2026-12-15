@@ -21,6 +21,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import Field, model_validator
 
+from .batch_prefix import PrefixPlan, plan_prefixes
 from .body_limit import InferenceBodyLimit
 from .chat_contract import ChatRequest
 from .inference_batch import InferenceBatcher
@@ -41,7 +42,14 @@ class ServingLimits(StrictModel):
     evaluation_batch_size: int = Field(default=1, strict=True, ge=1, le=32)
     inference_batch_size: int = Field(default=1, strict=True, ge=1, le=8)
     reuse_batch_prefix: bool = Field(default=False, strict=True)
+    reuse_mixed_prefixes: bool = Field(default=False, strict=True)
     serving_attention: Literal["eager", "sdpa"] = "eager"
+
+    @model_validator(mode="after")
+    def prefix_policy(self):
+        if self.reuse_mixed_prefixes and not self.reuse_batch_prefix:
+            raise ValueError("Mixed prefixes require reuse_batch_prefix")
+        return self
 
 
 class ServingRequest(ChatRequest):
@@ -183,19 +191,24 @@ class TrainedModel:
         # so generate() always computes its own first next-token distribution.
         limit = min(lengths) - 1
         if len(rows) < 4:
-            return 0
+            return None
         # Amortize an extra forward pass and KV copy across at least 448 saved tokens.
         minimum = max(64, math.ceil(448 / (len(rows) - 1)))
         if limit < minimum:
-            return 0
+            return None
         config = self.model.config
+        layers = getattr(config, "layer_types", None)
+        rope = (getattr(config, "rope_parameters", None) or {}).get("rope_type")
+        qwen = config.model_type == "qwen3" and bool(layers) and rope == "default"
+        mixed = self.limits.reuse_mixed_prefixes
+        llama = mixed and config.model_type == "llama" and rope in {"default", "llama3"}
         if (
-            config.model_type != "qwen3"
+            not (qwen or llama)
             or "cache" not in inspect.signature(self.model.forward).parameters
-            or set(config.layer_types or ()) != {"full_attention"}
-            or (config.rope_parameters or {}).get("rope_type") != "default"
+            or (layers is not None and set(layers) != {"full_attention"})
+            or getattr(config, "sliding_window", None) is not None
         ):
-            return 0
+            return None
         # Moving padding after the prefix preserves positions under the mask.
         # Skip custom cache settings and processors that inspect raw token history.
         allowed = {
@@ -214,16 +227,18 @@ class TrainedModel:
         }
         generation = self.model.generation_config
         if generation.use_cache is False or generation.to_diff_dict().keys() - allowed:
-            return 0
+            return None
         if any(
             set(row) != {"input_ids", "attention_mask"} or not (row["attention_mask"] == 1).all()
             for row in rows
         ):
-            return 0
+            return None
         ids = self.torch.cat([row["input_ids"][:, :limit] for row in rows])
+        if mixed:
+            return plan_prefixes(ids.tolist())
         differences = (ids != ids[:1]).any(dim=0).nonzero()
         prefix = int(differences[0, 0]) if differences.numel() else limit
-        return prefix if prefix >= minimum else 0
+        return PrefixPlan(prefix, (0,), (0,) * len(rows)) if prefix >= minimum else None
 
     def _combine(self, inputs, lengths, pad_id, prefix=0):
         if len(inputs) == 1:
@@ -286,7 +301,8 @@ class TrainedModel:
             if pad is None:
                 pad = self.tokenizer.eos_token_id
             # Independently queued calls can belong to different callers.
-            prefix = self._shared_prefix(rows, lengths) if reuse_prefix else 0
+            plan = self._shared_prefix(rows, lengths) if reuse_prefix else None
+            prefix = plan.width if plan else 0
             inputs = self._combine(rows, lengths, pad, prefix)
             inputs = {key: value.to(self.model.device) for key, value in inputs.items()}
             self._available()
@@ -300,11 +316,23 @@ class TrainedModel:
                 time.monotonic() + self.limits.generation_timeout_seconds,
             )
             with self.torch.inference_mode():
-                if prefix:
+                if plan:
+                    ids = inputs["input_ids"][:, :prefix]
+                    if len(plan.sources) == 1:
+                        sources = ids[:1]
+                    else:
+                        indices = self.torch.tensor(plan.sources, device=ids.device)
+                        sources = ids.index_select(0, indices)
                     cache = self.model.model(
-                        input_ids=inputs["input_ids"][:1, :prefix], use_cache=True, return_dict=True
+                        input_ids=sources, use_cache=True, return_dict=True
                     ).cache
-                    cache.batch_repeat_interleave(len(rows))
+                    if len(plan.sources) == 1:
+                        cache.batch_repeat_interleave(len(rows))
+                    else:
+                        # Restore original order, including singleton prefixes.
+                        cache.batch_select_indices(
+                            self.torch.tensor(plan.owners, device=ids.device)
+                        )
                     inputs["cache"] = cache
                     if time.monotonic() >= deadline or time.time() >= self.limits.expires_at:
                         raise HTTPException(504, "Candidate generation deadline reached")

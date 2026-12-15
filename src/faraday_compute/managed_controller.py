@@ -562,6 +562,7 @@ class ManagedController:
                         "evaluation_batch_size",
                         "inference_batch_size",
                         "reuse_batch_prefix",
+                        "reuse_mixed_prefixes",
                         "serving_attention",
                     },
                 )
