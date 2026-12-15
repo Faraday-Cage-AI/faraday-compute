@@ -94,12 +94,15 @@ preview = response.json()
 After review, provide the selected IDs and the reviewer's identifier.
 
 ```python
-response = client.post(base, json={
-    **recipe,
-    "selected": reviewed_ids,
-    "approved_by": reviewer,
-    "approved_for_training": True,
-})
+response = client.post(
+    base,
+    json={
+        **recipe,
+        "selected": reviewed_ids,
+        "approved_by": reviewer,
+        "approved_for_training": True,
+    },
+)
 response.raise_for_status()
 new_dataset_id = response.json()["dataset"]["id"]
 ```
