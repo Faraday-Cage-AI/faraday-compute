@@ -1115,3 +1115,46 @@ files, including fields with similar wording but different units. Compare the
 same model and device with and without the encoder. Include encoder loading,
 scoring and memory in the cost. Keep requests from different customers
 separate. A suggested mapping still needs review.
+
+### Measure repeated inputs on a local Apple GPU
+
+Use a loaded Qwen3 text model and its matching Hugging Face tokenizer.
+The optional helper uses MLX and MLX-LM on Apple silicon. The tested versions
+are MLX 0.32.5 and MLX-LM 0.32.2. Keep one trusted model and caller per
+worker. Pass only conversations from one authorized file in a call.
+
+```python
+from faraday_compute.mlx_batch import generate_local
+
+settings = dict(max_tokens=28, prefill_size=32, batch_size=64)
+baseline = generate_local(model, tokenizer, conversations, **settings)
+shared = generate_local(model, tokenizer, conversations, reuse_prefix=True, **settings)
+for run in (baseline, shared):
+    print(run.elapsed_seconds, run.prefill_tokens, run.shared_groups)
+for a, b in zip(baseline.rows, shared.rows, strict=True):
+    if a.finish != "stop" or b.finish != "stop" or a.text != b.text:
+        print("Check this pair against its reference")
+```
+
+The helper renders complete chats with thinking disabled and uses greedy
+decoding. It accepts 1 to 64 chats and up to 256 generated tokens per chat.
+The total input plus reserved output limit is 32,768 tokens. This bound
+does not guarantee that a particular model or batch fits in GPU memory.
+
+With sharing enabled, the planner sorts by input token IDs. It selects
+disjoint spans that save the most repeated prompt tokens, breaking ties
+in favor of fewer caches. Each selected group needs at least 64 identical
+leading tokens and 448 repeated positions. The last input token stays
+with each request. The generator receives rows in full-input length order
+in both modes and returns predictions in the original order. Every row
+is decoded. Keys and values stay within that call.
+
+`prefill_tokens` counts logical prompt positions after sharing, excluding
+padding. The representative row pays for the prefix once. Each other
+member records the number of saved positions in `cached_tokens`. Neither
+count is a bill. Wall time includes tokenization, prefix work and generation.
+Completion times start with the entire batch. Warm the model first and
+alternate run order. Always grade both sets, including truncated outputs.
+Changes in numerical precision can affect answers, and cache copies or
+padding can cost more time than the work saved. Measure the production
+engine separately before using local results to estimate costs.

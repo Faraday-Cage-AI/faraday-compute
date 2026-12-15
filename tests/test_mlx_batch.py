@@ -1,0 +1,209 @@
+import sys
+from itertools import product
+from random import Random
+from types import SimpleNamespace
+
+import pytest
+
+from faraday_compute.mlx_batch import _encode, _prefix_groups, generate_local
+
+
+def test_exact_shared_work_thresholds_and_last_input_token():
+    assert not _prefix_groups([[2] * 64] * 20)
+    assert not _prefix_groups([[2] * 65] * 7)
+    assert not _prefix_groups([[2] * 448] * 2)
+    assert _prefix_groups([[2] * 449] * 2) == [(448, [0, 1])]
+    assert _prefix_groups([[2] * 65] * 8) == [(64, list(range(8)))]
+    assert not _prefix_groups([[0], [0] * 500, [0] * 447 + [1] * 53])
+
+
+def test_disjoint_groups_with_different_prefixes_under_one_shorter_match():
+    a = [1] * 200
+    b = a + [2] * 300
+    c = a + [3] * 300
+    rows = [b + [8], c + [0], [1, 2], c + [9], b + [1], a + [4]]
+    assert _prefix_groups(rows) == [(500, [1, 3]), (500, [4, 0])]
+
+
+def _brute_force(rows):
+    ordered = sorted(rows)
+    best = 0, 0
+    for cuts in product([False, True], repeat=len(rows) - 1):
+        start = saved = groups = 0
+        for i, cut in enumerate((*cuts, True)):
+            if not cut:
+                continue
+            block = ordered[start : i + 1]
+            start = i + 1
+            # Enumerate all legal partitions, including singleton rows.
+            if len(block) == 1:
+                continue
+            width = 0
+            for column in zip(*(r[:-1] for r in block), strict=False):
+                if len(set(column)) > 1:
+                    break
+                width += 1
+            work = width * (len(block) - 1)
+            if width < 64 or work < 448:
+                break
+            saved += work
+            groups += 1
+        else:
+            best = max(best, (saved, -groups))
+    return best
+
+
+def test_against_exhaustive_partitions():
+    rng = Random(8923)
+    for _ in range(65):
+        rows = [
+            [2] * rng.choice((0, 64, 64, 64))
+            + [rng.randrange(2)] * 245
+            + [rng.randrange(3)] * 200
+            + [rng.randrange(5)]
+            for _ in range(rng.randint(3, 8))
+        ]
+        groups = _prefix_groups(rows)
+        seen = set()
+        saved = 0
+        for width, members in groups:
+            for i in members:
+                assert i not in seen
+                assert width < len(rows[i])
+                assert rows[i][:width] == rows[members[0]][:width]
+                seen.add(i)
+            saved += width * (len(members) - 1)
+        assert (saved, -len(groups)) == _brute_force(rows)
+
+
+class Tokenizer:
+    eos_token_id = 19
+
+    def convert_tokens_to_ids(self, token):
+        return {"<|im_end|>": 19, "<|endoftext|>": 20}[token]
+
+    def apply_chat_template(self, chat, **options):
+        assert options == dict(tokenize=False, add_generation_prompt=True, enable_thinking=False)
+        return chat[-1]["content"]
+
+    def encode(self, text, *, add_special_tokens):
+        assert not add_special_tokens
+        return [int(c) for c in text]
+
+    def decode(self, ids):
+        return "".join(map(str, ids))
+
+
+def _chat(text):
+    return [{"role": "user", "content": text}]
+
+
+MODEL = SimpleNamespace(
+    model_type="qwen3", args=SimpleNamespace(max_position_embeddings=2048, vocab_size=32)
+)
+
+
+@pytest.mark.parametrize(
+    "chats",
+    [
+        [],
+        [_chat("1")] * 65,
+        [[]],
+        [_chat(" ")],
+        [_chat("1") * 2],
+        [_chat("111")],
+        [_chat("1" * 511)] * 64,
+    ],
+)
+def test_limits(chats):
+    with pytest.raises(ValueError):
+        _encode(Tokenizer(), chats, 2, 1024 if len(chats) == 64 else 4)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        dict(reuse_prefix=1),
+        dict(batch_size=65),
+        dict(max_tokens=False),
+        dict(prefill_size=0),
+        dict(prefill_size=20, batch_size=19),
+    ],
+)
+def test_fail_before_loading_gpu_modules(bad):
+    with pytest.raises(ValueError):
+        generate_local(MODEL, Tokenizer(), [_chat("10")], **{"max_tokens": 2, **bad})
+
+
+def test_incompatible_model_or_tokenizer():
+    tok = Tokenizer()
+    for model in (None, SimpleNamespace(model_type="qwen3")):
+        with pytest.raises(ValueError):
+            generate_local(model, tok, [_chat("1")], max_tokens=1)
+    tok.unk_token_id = 20
+    with pytest.raises(ValueError):
+        generate_local(MODEL, tok, [_chat("1")], max_tokens=1)
+
+
+def test_mixed_batch_preserves_order_lifetime_and_counts(monkeypatch):
+    calls = []
+    closed = []
+    created = []
+
+    class Generator:
+        def __init__(self, model, **kw):
+            assert kw["stop_tokens"] == [[19], [20]]
+
+        def insert(self, rows, caps, caches):
+            assert caps == [1] * 3
+            calls.append((rows, caches))
+            self.events = [
+                SimpleNamespace(uid=11, token=19, finish_reason="stop"),
+                SimpleNamespace(uid=10, token=3, finish_reason="length"),
+                SimpleNamespace(uid=9, token=2, finish_reason="length"),
+            ]
+            return [9, 10, 11]
+
+        def next_generated(self):
+            batch, self.events = self.events, []
+            return batch
+
+        def close(self):
+            closed.append(True)
+
+    class Model:
+        model_type = MODEL.model_type
+        args = MODEL.args
+
+        def __call__(self, prompt, *, cache):
+            assert prompt == [[1] * 450]
+            created.append(cache)
+
+    mx = SimpleNamespace(synchronize=lambda: None, array=lambda x: x, eval=lambda x: None)
+    cache_module = SimpleNamespace(make_prompt_cache=lambda m: [SimpleNamespace(state=[])])
+    for key, value in {
+        "mlx": SimpleNamespace(core=mx),
+        "mlx.core": mx,
+        "mlx_lm": SimpleNamespace(),
+        "mlx_lm.generate": SimpleNamespace(BatchGenerator=Generator),
+        "mlx_lm.models.cache": cache_module,
+    }.items():
+        monkeypatch.setitem(sys.modules, key, value)
+    data = [_chat("1" * 450 + "4"), _chat("2"), _chat("1" * 450 + "3")]
+    for share in (False, True, True):
+        batch = generate_local(Model(), Tokenizer(), data, max_tokens=1, reuse_prefix=share)
+        assert [r.text for r in batch.rows] == ["3", "2", ""]
+        assert [r.finish for r in batch.rows] == ["length", "length", "stop"]
+        assert [r.output_tokens for r in batch.rows] == [1, 1, 0]
+        assert [r.input_tokens for r in batch.rows] == [451, 1, 451]
+        assert [r.cached_tokens for r in batch.rows] == [450 if share else 0, 0, 0]
+        assert batch.prefill_tokens == (453 if share else 903)
+        assert batch.shared_groups == int(share)
+        rows, caches = calls[-1]
+        if share:
+            assert rows == [[2], [4], [3]]
+            assert caches[0] is None and caches[1] is caches[2] is created[-1]
+        else:
+            assert caches is None and rows == [[2], [1] * 450 + [4], [1] * 450 + [3]]
+    assert len(created) == 2 and created[0] is not created[1]
+    assert len(closed) == 3
