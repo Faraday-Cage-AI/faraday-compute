@@ -3,6 +3,7 @@
 import math
 from dataclasses import dataclass
 
+from .header_similarity import HeaderSimilarity
 from .quantity_batch import ReviewedSelection
 from .quantity_consistency import _covers
 from .quantity_constraints import _constrain, _reviewed_roles
@@ -208,6 +209,7 @@ def suggest_column_groups(
     *,
     score_batch,
     brief: bool = False,
+    similarity: HeaderSimilarity | None = None,
 ) -> tuple[FileSuggestions, ...]:
     """Score related tasks from a single authorized file, in input order.
 
@@ -217,9 +219,13 @@ def suggest_column_groups(
     task invalidates the entire batch. No result is a reviewed binding.
     Each ColumnTask keeps its own reviews. Only tasks that still require
     scores are sent to score_batch, in their original relative order.
+    An optional local encoder scores those same candidates against target
+    names and approved example names before assignment.
     """
     if type(brief) is not bool or type(tasks) is not list or not 1 <= len(tasks) <= 8:
         raise ValueError("Supply one to eight tasks and a boolean prompt setting")
+    if similarity is not None and type(similarity) is not HeaderSimilarity:
+        raise ValueError("Expected a local HeaderSimilarity configuration")
     prepared = []
     queries = []
     row_count = name_count = 0
@@ -241,11 +247,20 @@ def suggest_column_groups(
     results = score_batch(tuple(queries)) if queries else ()
     if type(results) not in (list, tuple) or len(results) != len(queries):
         raise ValueError("Expected one set of header scores per task")
+    if queries and similarity is not None:
+        for query, scores in zip(queries, results, strict=True):
+            _validate_scores(query.names, query.codes, scores)
+        groups = []
+        for selection, names, *_ in prepared:
+            if names:
+                examples = tuple(selection.example.fields[p - 1][0] for p in selection.positions)
+                groups.append((selection.targets, examples, names))
+        results = similarity._adjust(groups, results)
     remaining = iter(results)
     return tuple(_resolve(*plan, next(remaining) if plan[1] else {}) for plan in prepared)
 
 
-def _resolve(selection, names, layouts, plans, codes, scores):
+def _validate_scores(names, codes, scores):
     if type(scores) is not dict or set(scores) != set(names):
         raise ValueError("Need exactly one score vector per source name")
     for vector in scores.values():
@@ -255,6 +270,10 @@ def _resolve(selection, names, layouts, plans, codes, scores):
             or not all(type(x) in (int, float) and -1e6 <= x <= 1e6 for x in vector)
         ):
             raise ValueError("Invalid column scores")
+
+
+def _resolve(selection, names, layouts, plans, codes, scores):
+    _validate_scores(names, codes, scores)
     gap = math.inf
     by_layout = {}
     for component, choices in plans:
