@@ -391,6 +391,40 @@ export function cleanUpload(
     };
 }
 
+/** Only suggest preferences when usable pairs cover at least half the usable
+ * examples and leave enough independent groups to split. Recompute after mapping. */
+export function pairCoverage(
+    parsed: ParsedUpload,
+    mapping: Mapping,
+    excluded: ReadonlySet<number>,
+    options: { extras?: string[]; mask?: boolean } = {},
+) {
+    const column = mapping.rejected || suggest(parsed.columns).rejected;
+    if (!column || options.extras?.includes(column)) return null;
+    const paired = cleanUpload(
+        parsed,
+        { ...mapping, rejected: column },
+        excluded,
+        options,
+    );
+    const supervised = cleanUpload(
+        parsed,
+        { ...mapping, rejected: "" },
+        excluded,
+        options,
+    );
+    if (!paired || !supervised) return null;
+    return {
+        column,
+        pairs: paired.rows.length,
+        examples: supervised.rows.length,
+        preferAnswers:
+            supervised.groups >= 3 &&
+            (paired.groups < 3 ||
+                paired.rows.length * 2 < supervised.rows.length),
+    };
+}
+
 // Only send grouped aliases and reviewed fields. The raw file stays in this tab.
 export async function projectRows(rows: Example[]) {
     const aliases = new Map<string, Promise<string>>();

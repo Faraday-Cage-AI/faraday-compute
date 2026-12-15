@@ -86,6 +86,7 @@ export interface ManagedCatalog {
     inference_allowance?: ManagedInferenceAllowance | null;
     /** Only synthetic preferences may train a reward model. */
     synthetic_only?: boolean;
+    auto_recipe?: boolean;
     customer_sft_only?: boolean;
     /** Trained reward models. Without it, reward models are listed in `models`. */
     reward_models?: ManagedRewardModel[];

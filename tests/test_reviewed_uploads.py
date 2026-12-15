@@ -5,7 +5,7 @@ from hashlib import sha256
 from uuid import uuid4
 
 import pytest
-from test_managed_sagemaker import aws_managed  # noqa: F401
+from test_managed_sagemaker import aws_managed as aws_managed
 from test_source_api import client_for
 
 from faraday_compute.managed_models import ManagedProfile, ManagedRunOptions
@@ -44,7 +44,7 @@ def configure(runs, *, company):
     runs.profile = ManagedProfile.model_validate(profile)
 
 
-def test_upload_corrections_to_dpo_reward_and_direct_tasks(settings, aws_managed):  # noqa: F811
+def test_upload_corrections_to_dpo_reward_and_direct_tasks(settings, aws_managed):
     runs, _, cloud, _ = aws_managed
     body = upload()
     for row in body["rows"]:
@@ -98,7 +98,7 @@ def test_upload_corrections_to_dpo_reward_and_direct_tasks(settings, aws_managed
         assert not any(method.startswith("create_") for method, _ in cloud.calls)
 
 
-def test_reviewed_dataset_quotes_without_launch(settings, aws_managed):  # noqa: F811
+def test_reviewed_dataset_quotes_without_launch(settings, aws_managed):
     runs, _, cloud, request = aws_managed
     configure(runs, company=True)
     with client_for(settings) as c:
@@ -132,7 +132,7 @@ def test_reviewed_dataset_quotes_without_launch(settings, aws_managed):  # noqa:
         assert c.post(URL, json=upload()).status_code == 401
 
 
-def test_fail_closed_without_persisting_rejected_rows(settings, aws_managed):  # noqa: F811
+def test_fail_closed_without_persisting_rejected_rows(settings, aws_managed):
     runs, *_ = aws_managed
     with client_for(settings) as c:
         c.app.state.managed_runs = runs
@@ -171,7 +171,7 @@ def test_fail_closed_without_persisting_rejected_rows(settings, aws_managed):  #
         assert c.get("/v1/data/workspace").json() == before
 
 
-def test_mixed_profile_rejects_non_sft_company_examples(aws_managed, monkeypatch):  # noqa: F811
+def test_mixed_profile_rejects_non_sft_company_examples(aws_managed, monkeypatch):
     runs, _, _, request = aws_managed
     configure(runs, company=True)
     monkeypatch.setattr(
@@ -185,3 +185,65 @@ def test_mixed_profile_rejects_non_sft_company_examples(aws_managed, monkeypatch
     request.recipe.method = "dpo"
     with pytest.raises(Conflict, match="supervised"):
         runs.source(request)
+
+
+@pytest.mark.parametrize(
+    "pair,feedback,method,reason",
+    [
+        (False, None, "sft", "approved_answers"),
+        (True, None, "dpo", "preference_pairs"),
+        (True, "human", "reward", "reviewed_feedback"),
+    ],
+)
+def test_automatic_lora_quote_uses_verified_dataset_and_provenance(
+    settings, aws_managed, pair, feedback, method, reason
+):
+    runs, _, cloud, _ = aws_managed
+    profile = runs.profile.model_dump(mode="json")
+    profile["compute"]["aws"].update(
+        synthetic_only=False, customer_sft_only=False, harbor_workflows=False
+    )
+    runs.profile = ManagedProfile.model_validate(profile)
+    body = upload()
+    if pair:
+        for row in body["rows"]:
+            row.update(rejected="wrong")
+    with client_for(settings) as client:
+        client.app.state.managed_runs = runs
+        response = client.post(URL, json=body)
+        assert response.status_code == 201, response.text
+        dataset = response.json()["dataset"]
+        args = dict(name="orders", dataset=dataset["id"], method="auto", id=uuid4())
+        if feedback:
+            args.update(feedback_origin=feedback, feedback_ref="reviewer-01")
+        preview = runs.prepare(ManagedRunOptions(**args))
+        assert preview["recommendation"] == {"method": method, "adapter": "lora", "reason": reason}
+        assert not preview["reserved"] and preview["request"]["recipe"]["method"] == method
+        assert preview["request"]["id"] == str(args["id"])
+        assert preview["request"]["feedback_origin"] == feedback
+        assert not any(method.startswith("create_") for method, _ in cloud.calls)
+        if not pair:
+            with pytest.raises(Conflict, match="approved and rejected"):
+                runs.prepare(
+                    ManagedRunOptions(**args, feedback_origin="human", feedback_ref="reviewer-01")
+                )
+        else:
+            configure(runs, company=True)
+            with pytest.raises(Conflict, match="supervised"):
+                runs.prepare(ManagedRunOptions(**args))
+
+
+def test_auto_does_not_infer_human_feedback_from_synthetic_pairs(settings, aws_managed):
+    runs, _, _, _ = aws_managed
+    configure(runs, company=True)
+    body = {**upload(), "evidence_kind": "synthetic"}
+    for row in body["rows"]:
+        row.update(rejected="wrong")
+    with client_for(settings) as client:
+        client.app.state.managed_runs = runs
+        identifier = client.post(URL, json=body).json()["dataset"]["id"]
+        args = dict(name="orders", dataset=identifier, method="auto", feedback_origin="human")
+        with pytest.raises(ValueError, match="review evidence"):
+            ManagedRunOptions(**args)
+        with pytest.raises(Conflict, match="Synthetic"):
+            runs.prepare(ManagedRunOptions(**args, feedback_ref="reviewer-01"))

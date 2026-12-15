@@ -29,6 +29,7 @@
     } from "./messages.ts";
     import { comparisonHeaders, PersonalKeyError } from "./personal-keys.ts";
     import ReadinessCard from "./readiness-card.svelte";
+    import PromptSearch from "./prompt-search.svelte";
     import {
         editPreview,
         recheckPreview,
@@ -174,6 +175,7 @@
         {/if}
 
         <ReadinessCard worker={plan.worker} />
+        {#if spec.prompt_search}<PromptSearch {plan} />{/if}
         <KeyValues entries={facts} />
         <RulesPreview {plan} />
         <Contracts {plan} />

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
     independent,
     maskContact,
+    pairCoverage,
     cleanUpload,
     parseUpload,
     practiceOrders,
@@ -15,6 +16,27 @@ function clean(text: string, name = "orders.csv") {
 }
 
 describe("reviewed imports", () => {
+    it("counts usable pairs rather than trusting the column name", () => {
+        const parsed = parseUpload(
+            "id,question,answer,rejected\n1,A,a,b\n2,B,b,b\n3,C,c,\n4,D,d,c\n5,E,e,",
+            "pairs.csv",
+        );
+        const mapping = suggest(parsed.columns);
+        const noExclusions = new Set<number>();
+        expect(pairCoverage(parsed, mapping, noExclusions)).toMatchObject({
+            examples: 5,
+            pairs: 2,
+            preferAnswers: true,
+        });
+        parsed.inputs[1].data!.rejected = "c";
+        expect(pairCoverage(parsed, mapping, noExclusions)).toMatchObject({
+            pairs: 3,
+            preferAnswers: false,
+        });
+        expect(pairCoverage(parsed, mapping, new Set([2]))?.preferAnswers).toBe(
+            true,
+        );
+    });
     it("pairs corrections without leaking ambiguous, identical or sensitive responses", async () => {
         const rows = clean(
             [

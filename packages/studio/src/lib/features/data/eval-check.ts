@@ -1,10 +1,19 @@
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import type { DataArtifact } from "./types.ts";
+import { benchmarkRequest } from "../environments/comparisons/benchmark-form.ts";
+import type { ComparisonPlan } from "../environments/comparisons/types.ts";
+
+export interface BenchmarkSetup {
+    model: string;
+    improve: boolean;
+}
 
 const splits = ["train", "dev", "test"] as const;
 type Counts = Record<(typeof splits)[number], number>;
 
 export interface EvalCheck {
+    environment_id?: string;
+    plan?: ComparisonPlan;
     dataset_id: string;
     practice: boolean;
     evidence_kind: string;
@@ -38,17 +47,45 @@ export async function checkDataset(
                   DataArtifact,
                   "id" | "counts" | "metric" | "evidence_kind"
               >;
+              setup?: BenchmarkSetup | null;
+              expectedDev?: string;
           }
         | { practice: { rows: unknown[] } },
 ): Promise<EvalCheck> {
     const dataset = "dataset" in source ? source.dataset : undefined;
+    const setup = "dataset" in source ? source.setup : null;
+    const expectedDev = "dataset" in source ? source.expectedDev : undefined;
+    const benchmark = setup?.model
+        ? benchmarkRequest(
+              {
+                  models: [setup.model],
+                  protocol: "direct_answer",
+                  split: "dev",
+                  max_cases: 5,
+                  max_requests: setup.improve ? 15 : 5,
+                  prompt_search: setup.improve,
+              },
+              studio.endpoints,
+          )
+        : undefined;
     const result = await studio.api<EvalCheck>(
         dataset
-            ? "/v1/data/datasets/" + dataset.id + "/eval-check"
+            ? "/v1/data/datasets/" +
+                  dataset.id +
+                  (setup ? "/benchmark-plan" : "/eval-check")
             : "/v1/data/reviewed-uploads/practice",
         {
             method: "POST",
             timeoutMs: 90000,
+            ...(setup
+                ? {
+                      body: JSON.stringify({
+                          approve_retained_copy: true,
+                          expected_dev_sha256: expectedDev,
+                          benchmark,
+                      }),
+                  }
+                : {}),
             ...("practice" in source
                 ? { body: JSON.stringify(source.practice) }
                 : {}),
@@ -56,8 +93,26 @@ export async function checkDataset(
     );
     const c = result?.controls;
     const n = result?.counts?.dev;
+    const plan = result?.plan;
     if (
         !result ||
+        (expectedDev && result.dev_sha256 !== expectedDev) ||
+        (setup
+            ? !digest.test(result.environment_id ?? "")
+            : !!result.environment_id) ||
+        (benchmark
+            ? !plan ||
+              plan.environment_id !== result.environment_id ||
+              plan.spec?.models?.length !== 1 ||
+              plan.spec.models[0] !== setup?.model ||
+              plan.spec.split !== "dev" ||
+              plan.spec.protocol !== "direct_answer" ||
+              !!plan.spec.prompt_search !== setup?.improve ||
+              plan.unique_tasks_per_model !== Math.min(5, n) ||
+              plan.maximum_model_requests !==
+                  Math.min(5, n) * (setup?.improve ? 3 : 1) ||
+              !digest.test(plan.approval_digest ?? "")
+            : !!plan) ||
         !c ||
         result.split !== "dev" ||
         result.practice !== !dataset ||

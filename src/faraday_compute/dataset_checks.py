@@ -85,8 +85,10 @@ class DatasetChecks:
         self.admission = BoundedSemaphore(3)
         self.slot = BoundedSemaphore(1)
 
-    def run(self, dataset: str | ReviewedUpload):
+    def run(self, dataset: str | ReviewedUpload, *, retain=False, expected_dev_sha256=None):
         practice = isinstance(dataset, ReviewedUpload)
+        if practice and retain:
+            raise Conflict("Practice checks must stay temporary")
         if practice and (dataset.evidence_kind != "synthetic" or dataset.project != "practice"):
             raise Conflict("Use synthetic practice examples only")
         if not self.admission.acquire(blocking=False):
@@ -95,13 +97,13 @@ class DatasetChecks:
             if not self.slot.acquire(timeout=6):
                 raise Conflict("Another dataset check is running. Retry in a moment.")
             try:
-                return self._check(dataset)
+                return self._check(dataset, retain, expected_dev_sha256)
             finally:
                 self.slot.release()
         finally:
             self.admission.release()
 
-    def _check(self, dataset):
+    def _check(self, dataset, retain, expected_dev_sha256):
         with TemporaryDirectory(prefix="faraday-eval-check-") as folder:
             scratch = EnvironmentService(
                 Settings(
@@ -118,10 +120,17 @@ class DatasetChecks:
                 else:
                     package = from_dataset(self.source, dataset, destination=scratch)
                 result = check_grader(scratch, package)
+                if expected_dev_sha256 and expected_dev_sha256 != result["dev_sha256"]:
+                    raise Conflict("Development examples changed. Check the dataset again.")
                 if not practice:
                     # Recheck the original, including all file hashes, after the worker exits.
                     current = self.source.artifacts.load("datasets", dataset)
                     self.source.eligibility.require(current)
+                if retain:
+                    saved = from_dataset(self.source, dataset)
+                    if saved["id"] != package["id"]:
+                        raise Conflict("The saved environment differs from the verified tasks")
+                    result["environment_id"] = saved["id"]
                 return {**result, "practice": practice}
             finally:
                 scratch.inference.close()

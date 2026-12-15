@@ -30,6 +30,17 @@ examples, hashed group IDs and review metadata are sent. The server validates
 them again. A dataset needs at least three independent groups, at most 1,000
 examples and a nonempty training, development and test split.
 
+Use **Why rows were excluded** to filter by issue, fix a missing answer or
+restore one exclusion. You can undo edits in reverse order. Editing, masking
+contacts or changing columns clears the data approval. None of these actions
+edits the original file.
+
+If both training paths are available, Studio counts usable pairs before
+suggesting a method. It defaults to approved answers when that preserves
+three independent groups and the pairs either lack three groups or cover
+less than half of the usable answers. Change **Rejected answer** to override
+the suggestion. Check the row counts again after changing the mapping.
+
 The API accepts the reviewed projection at `POST /v1/data/reviewed-uploads`.
 Each row has a positive `row` number, a `group` (64 lowercase hexadecimal
 characters), `prompt`, `answer` and optionally `rejected`. Provide a different
@@ -68,6 +79,49 @@ For temporary practice, send the reviewed projection to
 `POST /v1/data/reviewed-uploads/practice` with project `practice` and evidence
 kind `synthetic`. Its dataset ID is temporary and cannot be used to train.
 Use the normal reviewed upload endpoint for approved company data.
+
+## Build an environment and preview a benchmark together
+
+Turn on **Build a reusable evaluation environment** during upload or on a saved
+dataset. This permits a second retained copy of the approved tasks. Choose an
+endpoint now or later. **Save and build evals** verifies the grader, preserves
+the split, and prepares the selected benchmark. **Review benchmark** shows
+destinations and maximum holds. Submitting a benchmark and starting training
+are independent decisions.
+
+The operator API supports the same flow with one request. Omit `benchmark` to
+save only the verified environment. If you ran a previous grader check, pass
+its `dev_sha256` as `expected_dev_sha256` to reject a changed split. The
+environment is content-addressed and may already be saved even if the endpoint
+preflight fails. Repeating setup does not run a model.
+
+```python
+response = client.post(
+    f"/v1/data/datasets/{dataset_id}/benchmark-plan",
+    json={
+        "approve_retained_copy": True,
+        "benchmark": {
+            "protocol": "direct_answer", "split": "dev", "models": [endpoint],
+            "max_cases": 5, "max_requests": 15, "prompt_search": True,
+        },
+    },
+)
+response.raise_for_status()
+environment, plan = response.json()["environment_id"], response.json()["plan"]
+```
+
+With **Try to improve the prompt**, one approval covers the original and up
+to two fixed instruction prefixes. A single endpoint sees the same development
+inputs each round. No example answers go into the prefix. The search stops
+early on a perfect round. An alternative must pass every previously passing
+task and at least one more. Ties retain the previous choice. The report's
+`prompt_search` contains the rounds and the suggested prefix to copy. The
+comparison metrics cover the original prompt. Request accounting includes all
+attempts. A stopped or incomplete run recommends nothing.
+
+This is development feedback. It does not tune weights, deploy a prompt,
+run final tests or establish that a change generalizes. Repeats, warm-ups,
+recorded tools and final-test policies are excluded from prompt search.
 
 ## Clean a spreadsheet and review synthetic examples
 
@@ -149,6 +203,20 @@ Use `new_dataset_id` for the next training estimate. The server regenerates
 each selection and refuses stale or altered IDs.
 
 ## Choose a method and review the quote
+
+LoRA is how the worker adapts weights. The method determines what it learns
+from. Studio defaults to **Auto** and shows the selected method before launch.
+To request the same no-spend preview from a workspace advertising `auto_recipe`,
+post `{"name":"orders","dataset":"<dataset_id>","method":"auto"}` to
+`/v1/managed-runs/prepare`. The server verifies the saved training files and
+returns `recommendation` and a concrete `request`. Review the resolved model,
+limits and costs before submitting that request.
+
+To train a reward model from human rankings, confirm that a person reviewed every
+pair and supply `feedback_origin` of `human` and a `feedback_ref` in the API.
+Studio uses the approval reference. A rejected column alone does not establish
+human review. Synthetic feedback stays synthetic. An operator can pick a
+specific supported method instead of Auto.
 
 | What you have | Start with |
 | --- | --- |

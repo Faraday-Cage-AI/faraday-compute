@@ -40,6 +40,7 @@
     } from "./messages.ts";
     import { reportPath, ReportView } from "./report-poll.svelte.ts";
     import RequestLog from "./request-log.svelte";
+    import PromptSearch from "./prompt-search.svelte";
     import type { ComparisonPlan, ComparisonReport } from "./types.ts";
 
     let { detail }: DetailViewProps = $props();
@@ -215,7 +216,11 @@
                             </span>
                         </dd>
                         <dt class="text-xs text-muted-foreground">
-                            {load ? "Trials finished" : "Tasks finished"}
+                            {spec.prompt_search
+                                ? "Original tasks finished"
+                                : load
+                                  ? "Trials finished"
+                                  : "Tasks finished"}
                         </dt>
                     </div>
                     <div class="flex flex-col">
@@ -267,12 +272,16 @@
                 ]}
                 title="Recorded stop reason"
             />
+            {#if spec.prompt_search}<PromptSearch {plan} report={r} />{/if}
             <Measurements report={r} />
             <EvaluationResults report={r} />
-            <p class="text-xs text-muted-foreground">
-                Coverage gaps mean an action was outside the recorded path. They
-                do not show whether it would succeed in the live system.
-            </p>
+            {#if spec.protocol !== "direct_answer"}<p
+                    class="text-xs text-muted-foreground"
+                >
+                    Coverage gaps mean an action was outside the recorded path.
+                    They do not show whether it would succeed in the live
+                    system.
+                </p>{/if}
 
             <section aria-label="Requests and cost" class="flex flex-col gap-2">
                 <h3 class="font-medium">Requests and cost</h3>
@@ -309,9 +318,14 @@
                                     <small
                                         class="text-xs text-muted-foreground"
                                     >
-                                        {short(c.task_id)}{load
-                                            ? ` · ${c.phase === "warmup" ? "Warm-up" : `Round ${c.repetition}`}`
-                                            : ""}
+                                        {short(c.task_id)}{spec.prompt_search
+                                            ? " · " +
+                                              (plan.batches?.find(
+                                                  (b) => b.id === c.batch_id,
+                                              )?.variant ?? "")
+                                            : load
+                                              ? ` · ${c.phase === "warmup" ? "Warm-up" : `Round ${c.repetition}`}`
+                                              : ""}
                                     </small>
                                 </Table.Cell>
                                 <Table.Cell data-label="Outcome">

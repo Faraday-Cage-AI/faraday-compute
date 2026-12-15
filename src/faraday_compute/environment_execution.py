@@ -10,6 +10,7 @@ from threading import RLock
 from .comparison_protocol import accept_reply
 from .environment_accounting import failure_code
 from .inference import InferenceError
+from .prompt_search import completed_round
 from .source_eligibility import SourceBlocked
 from .store import now
 
@@ -33,6 +34,7 @@ class ComparisonExecution:
         self.started = time.monotonic()
         self.cases = {}
         self.stopped = False
+        self.target_met = False
         self.verify_externally = False
         self.guard = RLock()
 
@@ -61,6 +63,12 @@ class ComparisonExecution:
 
     @synchronized
     def end_batch(self, row, started):
+        if self.spec.prompt_search and not self.stopped:
+            passed = completed_round(self.report, row)
+            if passed is None:
+                self.abort("workflow_runtime_failed")
+            elif len(passed) == len(row["task_ids"]):
+                self.target_met = True
         row.update(
             status="stopped" if self.stopped else "completed",
             finished_at=now(),
@@ -85,7 +93,7 @@ class ComparisonExecution:
     def run(self):
         tasks = {task["id"]: task for task in self.tasks}
         for batch in self.report["plan"]["batches"]:
-            if self.stopped:
+            if self.stopped or self.target_met:
                 break
             row, started = self.begin_batch(batch)
             try:
@@ -112,6 +120,7 @@ class ComparisonCase:
     def __init__(self, execution, model, task, batch=None):
         self.execution, self.model, self.task = execution, model, task
         self.session = execution.service.session(task, execution.spec)
+        self.prefix = (batch or {}).get("prompt_prefix", "")
         self.started, self.steps, self.finished = time.monotonic(), 0, False
         self.finish_reason = None
         self.row = {
@@ -208,7 +217,7 @@ class ComparisonCase:
                 if provider in execution.provider_keys:
                     options["provider_key"] = (provider, execution.provider_keys[provider])
             result = service.inference.complete(
-                service.chat_request(self.model, self.session, execution.spec),
+                service.chat_request(self.model, self.session, execution.spec, self.prefix),
                 request_id,
                 **options,
             )

@@ -101,6 +101,16 @@ test("import, build and download data", async ({ page }) => {
         notice(page, "Export prepared: test.eval.jsonl"),
     ).toBeVisible();
 
+    await detail
+        .getByRole("switch", {
+            name: "Build a reusable evaluation environment",
+        })
+        .click();
+    await detail.getByRole("button", { name: "Build evals" }).click();
+    await expect(
+        detail.getByRole("button", { name: "Open environment" }),
+    ).toBeVisible({ timeout: 20000 });
+
     await page.keyboard.press("Escape");
     await expect(detail).toBeHidden();
     await expect(page.getByRole("tab", { name: /^Datasets/ })).toHaveAttribute(

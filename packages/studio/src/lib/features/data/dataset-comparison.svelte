@@ -5,7 +5,13 @@
     import { compareEnvironment } from "../environments/comparisons/actions.ts";
     import { openEnvironment } from "../environments/open.ts";
     import EvalSummary from "./eval-summary.svelte";
-    import { checkDataset, type EvalCheck } from "./eval-check.ts";
+    import {
+        checkDataset,
+        type EvalCheck,
+        type BenchmarkSetup,
+    } from "./eval-check.ts";
+    import BenchmarkSetupControl from "./benchmark-setup.svelte";
+    import BenchmarkReady from "./benchmark-ready.svelte";
 
     let {
         dataset,
@@ -23,6 +29,7 @@
     const studio = useStudio();
     let pending = $state(false);
     let checking = $state(false);
+    let setup = $state<BenchmarkSetup | null>(null);
     let report = $state.raw<EvalCheck | null>(null);
     let problem = $state("");
     let alive = true;
@@ -43,7 +50,12 @@
         problem = "";
         checking = true;
         try {
-            const result = await checkDataset(studio, { dataset: { id } });
+            const result = await checkDataset(studio, {
+                dataset: { id },
+                setup,
+                expectedDev,
+            });
+            if (current() && result.environment_id) await studio.refresh();
             if (current()) report = result;
         } catch (err) {
             if (current())
@@ -120,43 +132,59 @@
     aria-label="Use the same examples"
 >
     {#if showCheck}
-        <div class="flex items-center justify-between gap-2">
-            <span>Verify the grader without model calls.</span>
+        {#if !report?.environment_id || report.dataset_id !== dataset}
+            <BenchmarkSetupControl
+                bind:setup
+                disabled={disabled || pending || checking}
+            />
+            <div class="flex items-center justify-between gap-2">
+                <span>Verify the grader without model calls.</span>
+                <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={disabled || pending || checking}
+                    onclick={check}
+                >
+                    {checking
+                        ? "Checking…"
+                        : setup
+                          ? "Build evals"
+                          : "Check evals"}
+                </Button>
+            </div>
+        {/if}
+        {#if report?.dataset_id === dataset && !disabled}
+            <EvalSummary {report} />
+            <BenchmarkReady
+                {report}
+                disabled={disabled || pending || checking}
+            />
+        {/if}
+    {/if}
+    {#if !setup && (!report?.environment_id || report.dataset_id !== dataset)}
+        <h3 class="font-medium">Benchmark on the same split</h3>
+        <p class="text-muted-foreground">
+            Both actions save a separate copy of the approved tasks. Model calls
+            require a budget review.
+        </p>
+        <div class="flex flex-wrap gap-2">
             <Button
                 size="sm"
                 variant="outline"
                 disabled={disabled || pending || checking}
-                onclick={check}
+                onclick={() => build(true)}
             >
-                {checking ? "Checking…" : "Check evals"}
+                {pending ? "Preparing…" : "Compare models"}
+            </Button>
+            <Button
+                size="sm"
+                variant="ghost"
+                disabled={disabled || pending || checking}
+                onclick={() => build(false)}
+            >
+                Build environment
             </Button>
         </div>
-        {#if report?.dataset_id === dataset && !disabled}
-            <EvalSummary {report} />
-        {/if}
     {/if}
-    <h3 class="font-medium">Benchmark on the same split</h3>
-    <p class="text-muted-foreground">
-        Both actions save a separate copy of the approved tasks. Model calls
-        require a budget review.
-    </p>
-    <div class="flex flex-wrap gap-2">
-        <Button
-            size="sm"
-            variant="outline"
-            disabled={disabled || pending || checking}
-            onclick={() => build(true)}
-        >
-            {pending ? "Preparing…" : "Compare models"}
-        </Button>
-        <Button
-            size="sm"
-            variant="ghost"
-            disabled={disabled || pending || checking}
-            onclick={() => build(false)}
-        >
-            Build environment
-        </Button>
-    </div>
     {#if problem}<p class="text-destructive" role="alert">{problem}</p>{/if}
 </section>

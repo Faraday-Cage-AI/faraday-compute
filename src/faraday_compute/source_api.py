@@ -16,6 +16,9 @@ from .api_schema import json_request
 from .config import Settings
 from .connectors import strict_json
 from .dataset_checks import DatasetChecks
+from .environment_api import comparison_keys
+from .environment_models import DatasetBenchmark
+from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
 from .learning_models import Actor, Contract, Name
 from .reviewed_uploads import MAX_UPLOAD, ReviewedUpload, save_reviewed
@@ -48,7 +51,9 @@ class UploadSource(Contract):
         return value
 
 
-def data_router(settings: Settings, environments: EnvironmentService) -> APIRouter:
+def data_router(
+    settings: Settings, environments: EnvironmentService, comparisons: ComparisonRuns
+) -> APIRouter:
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", settings.tenant):
         raise ValueError("Use a valid tenant identifier")
     router = APIRouter(prefix="/v1/data", tags=["Company data"])
@@ -126,6 +131,16 @@ def data_router(settings: Settings, environments: EnvironmentService) -> APIRout
     def eval_check(identifier: str):
         """Check dev graders without test scoring, model calls or a retained copy."""
         return checks.run(identifier)
+
+    @router.post("/datasets/{identifier}/benchmark-plan")
+    def dataset_benchmark(identifier: str, body: DatasetBenchmark, request: Request):
+        """Verify the grader, retain this exact environment and quote a dev run. No calls."""
+        comparison_keys(request)
+        result = checks.run(identifier, retain=True, expected_dev_sha256=body.expected_dev_sha256)
+        if body.benchmark is None:
+            return result
+        plan = environments.plan(result["environment_id"], body.benchmark)
+        return {**result, "plan": {**plan, "worker": comparisons.status()}}
 
     @router.post(
         "/datasets/{identifier}/training-variants/preview",

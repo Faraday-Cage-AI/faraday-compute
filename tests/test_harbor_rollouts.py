@@ -94,6 +94,13 @@ def model_server(environment, monkeypatch):
                 assert messages == [{"role": "user", "content": task["input"]}]
                 assert "tools" not in body
                 response["content"] = task["expected"] if body["model"] == "baseline" else "wrong"
+            if state["behavior"] == "search":
+                assert len(messages) == 1 and "tools" not in body
+                response["content"] = (
+                    task["expected"]
+                    if messages[0]["content"].startswith("Return only")
+                    else "wrong"
+                )
             payload = {
                 "choices": [
                     {
@@ -167,6 +174,28 @@ def test_direct_answers_in_harbor_use_raw_inputs_and_verify_grades(model_server)
     assert [row["passed"] for row in report["summary"]] == [2, 0]
     assert all(row["harbor_verified"] for row in report["cases"])
     assert len(state["calls"]) == len(report["request_ids"]) == 4
+
+
+def test_harbor_verifies_prompt_rounds_before_early_stop(model_server):
+    from faraday_compute.environment_models import EnvironmentSpec
+    from faraday_compute.source_data import jsonl
+
+    service, manifest, state = model_server
+    rows = [
+        dict(task, calls=[])
+        for split in ("train", "dev", "test")
+        for task in service.artifacts.tasks(manifest["id"], split)
+    ]
+    clean = service.create(EnvironmentSpec.model_validate(manifest["spec"]), jsonl(rows).decode())
+    state["behavior"] = "search"
+    spec = choices(models=["baseline"], protocol="direct_answer", prompt_search=True)
+    report = service.run(clean["id"], spec)
+    assert report["status"] == "completed", report
+    assert report["prompt_search"]["selected"] == "concise"
+    assert [row["passed"] for row in report["prompt_search"]["rounds"]] == [0, 2]
+    assert all(row["harbor_verified"] for row in report["cases"])
+    assert len(state["calls"]) == len(report["request_ids"]) == 4
+    assert report["plan"]["maximum_model_requests"] == 6
 
 
 def test_configured_harbor_never_falls_back_or_starts_without_runtime(benchmark, monkeypatch):
