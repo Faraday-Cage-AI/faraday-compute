@@ -452,9 +452,11 @@ history = [
     RecordedOutcome(QuantityRow((("done", 7), ("ordered", 7), ("quoted", 10))), 0, False),
 ]
 
+
 def backlog(values):
     remaining = values[0] - values[1]
     return remaining, remaining > 0
+
 
 check = check_outcomes(proposal, history, calculate=backlog)
 assert check.suggestion.suggested == ("ordered", "done")
