@@ -33,7 +33,7 @@ def schedule(original, metric, training, dev):
     # applies this prefix to the one outgoing user message, never to the graded task.
     concise = "Return only the answer. Omit explanations and Markdown.\n\n"
     strict = (
-        "Return exactly one valid JSON object. Preserve field names and value types. "
+        "Return one valid JSON value in the requested shape. Preserve names, order and types. "
         "Do not include Markdown, commentary, or extra keys.\n\n"
         if metric == "json_match"
         else "Check the requested format, spelling, and capitalization. "

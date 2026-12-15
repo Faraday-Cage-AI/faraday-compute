@@ -203,6 +203,11 @@ def test_format_uses_only_training_shape_and_ceiling_matches_json_semantics():
         '{"a":true,"b":2}', '{"b":2, "a":true}', '{"a":1,"b":2}', metric="json_match"
     )
     assert prompt_search.constant_ceiling(json_tasks) == 2
+    arrays = labels("[1,2]", "[2,1]", metric="json_match")
+    json_prefix = prompt_search.schedule({"model": "one"}, "json_match", arrays, arrays)[2][
+        "prompt_prefix"
+    ]
+    assert "JSON value" in json_prefix and "object" not in json_prefix
     batches = prompt_search.schedule(
         {"model": "one"}, "exact_match", labels("canary", "other", "canary"), dev
     )

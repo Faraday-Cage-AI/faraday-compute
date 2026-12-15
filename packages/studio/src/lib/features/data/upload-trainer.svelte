@@ -1156,6 +1156,8 @@
                         onchange={(e) => {
                             quote = null;
                             humanReviewed = e.currentTarget.checked;
+                            if (!choice && !models.includes(selected))
+                                selected = "";
                             if (humanReviewed || !choice) void prepare();
                         }}
                     />

@@ -28,7 +28,7 @@ function show(synthetic = false, compact = false, stale = false) {
                 models: compact ? ["qwen", "qwen3-06b"] : ["qwen"],
             },
             { method: "dpo", models: ["preference"] },
-            { method: "reward", models: ["reward-base"] },
+            { method: "reward", models: ["reward-base", "other-scorer"] },
         ],
     });
     h.studio.managed.catalog = catalog;
@@ -583,4 +583,15 @@ it("suggests SFT on sparse feedback and switches to RLHF only for confirmed pair
             feedback_ref: "Reviewed feedback",
         },
     );
+    await page.getByLabelText("Base model").selectOptions("other-scorer");
+    await page
+        .getByRole("checkbox", { name: /A human reviewed each preference/ })
+        .click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    expect(
+        JSON.parse(String(writesOf(h.calls).at(-1)?.options.body)),
+    ).toMatchObject({
+        method: "auto",
+        model: "preference",
+    });
 });
