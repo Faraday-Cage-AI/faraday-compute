@@ -115,7 +115,29 @@ def _plan(selection, rows):
     return tuple(sorted(names)), tuple(layouts), plans
 
 
-def _prompt(selection):
+@dataclass(frozen=True, slots=True)
+class HeaderQuery:
+    """One task's classification inputs. No row amounts or source identifiers."""
+
+    instruction: str
+    names: tuple[str, ...]
+    codes: str
+
+    def __post_init__(self):
+        if (
+            type(self.names) is not tuple
+            or not 1 <= len(self.names) <= 128
+            or any(type(name) is not str or not 1 <= len(name) <= 64 for name in self.names)
+            or len(set(self.names)) != len(self.names)
+            or type(self.instruction) is not str
+            or not 1 <= len(self.instruction) <= 1024
+            or type(self.codes) is not str
+            or self.codes not in ("ABC", "ABCD")
+        ):
+            raise ValueError("Invalid classification input")
+
+
+def _prompt(selection, *, brief=False):
     columns = selection.example.fields
     descriptions = [
         f"{target} (example: {columns[pos - 1][0]})"
@@ -124,10 +146,12 @@ def _prompt(selection):
     descriptions.append("None of these fields")
     codes = "ABCD"[: len(descriptions)]
     choices = "\n".join(f"{code}. {text}" for code, text in zip(codes, descriptions, strict=True))
-    return (
-        "Which field means the same thing as this column? Answer with the letter only.\n" + choices,
-        codes,
+    question = (
+        "Select the matching field for this header. Only output its letter."
+        if brief
+        else "Which field means the same thing as this column? Answer with the letter only."
     )
+    return question + "\n" + choices, codes
 
 
 def suggest_columns(
@@ -147,6 +171,46 @@ def suggest_columns(
     names, layouts, plans = _plan(selection, rows)
     prompt, codes = _prompt(selection)
     scores = score_headers(prompt, names, codes)
+    return _resolve(selection, names, layouts, plans, codes, scores)
+
+
+def suggest_column_groups(
+    tasks: list[tuple[ReviewedSelection, list[QuantityRow]]],
+    *,
+    score_batch,
+    brief: bool = False,
+) -> tuple[FileSuggestions, ...]:
+    """Score related tasks from a single authorized file, in input order.
+
+    Validate the entire file before handing any header to the scorer. Each
+    task has its own instruction, reviewed example, scores and constraints.
+    Never combine tenants, sources or schema versions. A failure in any
+    task invalidates the entire batch. No result is a reviewed binding.
+    """
+    if type(brief) is not bool or type(tasks) is not list or not 1 <= len(tasks) <= 8:
+        raise ValueError("Supply one to eight tasks and a boolean prompt setting")
+    prepared = []
+    queries = []
+    row_count = name_count = 0
+    for task in tasks:
+        if type(task) is not tuple or len(task) != 2:
+            raise ValueError("Expected a reviewed selection and rows for each task")
+        selection, rows = task
+        names, layouts, plans = _plan(selection, rows)
+        row_count += len(rows)
+        name_count += len(names)
+        if row_count > 1024 or name_count > 256:
+            raise ValueError("Limit the file to 1024 rows and 256 header scores")
+        instruction, codes = _prompt(selection, brief=brief)
+        queries.append(HeaderQuery(instruction, names, codes))
+        prepared.append((selection, names, layouts, plans, codes))
+    results = score_batch(tuple(queries))
+    if type(results) not in (list, tuple) or len(results) != len(queries):
+        raise ValueError("Expected one set of header scores per task")
+    return tuple(_resolve(*plan, scores) for plan, scores in zip(prepared, results, strict=True))
+
+
+def _resolve(selection, names, layouts, plans, codes, scores):
     if type(scores) is not dict or set(scores) != set(names):
         raise ValueError("Need exactly one score vector per source name")
     for vector in scores.values():
