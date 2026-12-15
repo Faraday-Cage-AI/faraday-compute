@@ -101,8 +101,12 @@ response = client.post(
     json={
         "approve_retained_copy": True,
         "benchmark": {
-            "protocol": "direct_answer", "split": "dev", "models": [endpoint],
-            "max_cases": 5, "max_requests": 15, "prompt_search": True,
+            "protocol": "direct_answer",
+            "split": "dev",
+            "models": [endpoint],
+            "max_cases": 5,
+            "max_requests": 15,
+            "prompt_search": True,
         },
     },
 )
