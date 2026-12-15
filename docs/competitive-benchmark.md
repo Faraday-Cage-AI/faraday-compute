@@ -685,6 +685,38 @@ model input and can change which columns it picks. Compare both settings
 on unseen files from your source before choosing one. Keep each workflow
 on one setting. The default stays off. Suggestions still require review.
 
+### Compare a fixed number of decoder layers
+
+The PyTorch and MLX column scorers accept an optional `decoder_depth`.
+For a checkpoint with 36 layers, this example runs the first 27 blocks,
+then the original final normalization and classification head. All names
+use the same depth, including the prefix and every suffix batch. There is
+no confidence threshold, second model, retry or change to shared weights.
+
+```python
+from dataclasses import replace
+
+from faraday_compute.quantity_scoring import suggest_column_groups
+
+# scorer is an existing full-depth DecoderHeaderScorer or MLXHeaderScorer.
+candidate = replace(scorer, decoder_depth=27)
+suggestions = suggest_column_groups(tasks, score_batch=candidate.score_many, brief=True)
+```
+
+Leaving the option unset runs every layer. An explicit depth must be an
+integer from one through the actual decoder layer count. The complete
+checkpoint stays resident, so this cannot fix a model that exceeds device
+memory or avoid loading its weights.
+
+This setting can change individual column choices. Use it for experiments.
+Choose a depth and prompt on development files, freeze both, then compare
+them to full depth on separate files from the same workflow. Count a
+layout only if all its fields are correct. Check previously correct layouts
+for regressions. To measure the depth change in isolation, keep the prompt,
+batch plan, checkpoint and device fixed. Record whole-file warm time and
+load time separately. A reduction in layer count does not guarantee a
+proportional reduction in latency or cost.
+
 ### Run the same check locally on Apple silicon
 
 Use a local Qwen3 checkpoint with MLX-LM to compare layouts without renting
