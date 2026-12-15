@@ -282,6 +282,44 @@ or billing. Keep managed HTTP limits and per-tenant policy in the serving
 layer. A process with capacity for 128 short rows can have much less headroom
 on long conversations.
 
+### Reuse the engine across short files
+
+When many rows share a short instruction or example, the cache block size
+can affect how much of that prefix the engine reuses. To try the measured
+single-GPU configuration, run one dedicated offline worker per authorized
+workload. Mount a trusted, pinned model directory and use an isolated
+runtime with network access disabled. This example needs a compatible vLLM
+installation and enough device memory for the model and its cache.
+
+```python
+from pathlib import Path
+from faraday_compute.short_file_worker import ShortFileWorker
+
+worker = ShortFileWorker(Path("/models/approved-snapshot"))
+print("Engine startup (seconds)", worker.startup_seconds)
+for conversations in authorized_files:
+    run = worker.run(conversations)
+    print("File (seconds)", run.elapsed_seconds)
+    print("Prompt tokens reused", run.cached_tokens, "of", run.input_tokens)
+    if any(row.finish != "stop" for row in run.result.rows):
+        raise ValueError("Review incomplete output")
+    # Validate each answer against the task before accepting it.
+```
+
+The worker uses 16-token blocks, eager execution, a 640-token context,
+32 output tokens, and a fresh cache namespace for every file. It serializes
+calls and never retries. Missing cache counts stay unknown. Stop the
+process and release the GPU when your workload ends. The caller manages
+idle time, spend limits, authorization and input retention.
+
+For a control, launch a separate process using `small_blocks=False` on
+the same device. This leaves block size to the runtime. Compare identical
+files and check answer agreement, task accuracy, cached tokens and elapsed
+time for both configurations. Include a file without shared instructions.
+Smaller blocks may add overhead when there is little reuse. Startup here
+includes the vLLM import and construction. File time excludes queueing.
+Measure provisioning, staging, idle time and the provider bill separately.
+
 ## Selecting columns on a managed model
 
 When the answer depends only on which columns to read, request their positions
