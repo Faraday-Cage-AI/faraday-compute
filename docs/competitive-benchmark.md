@@ -82,9 +82,11 @@ with the batched model that selects the operation and column positions.
 ```python
 from examples.plan_batch import SlotPlan, resolve_slots
 
+
 def reviewed(inputs):
     known = {"ordered|shipped": SlotPlan(0, (0, 1))}
     return [known[text] for text in inputs]
+
 
 records = [("ordered|shipped", (8, 3)), ("ordered|shipped", (10, 9))]
 resolved = resolve_slots(records, reviewed, width=32, arities={0: 2})
