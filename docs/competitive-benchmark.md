@@ -323,3 +323,38 @@ size, load time, paid idle time and total worker charges separately. Match
 the provider's prompt and any local transformations in comparative tests.
 A small number of repeated schemas can make one wrong answer affect many
 rows. Measure accuracy on new schemas before broadening the rollout.
+
+## Review a layout once and reuse it locally
+
+For repeated exports with stable meanings, ask the managed model to propose
+column names. Compare each suggestion with the source specification before
+using it. The following example uses the client, model, plan and rows above.
+
+```python
+from faraday_compute.quantity_layouts import ReviewedLayout, propose_columns
+
+(proposal,) = propose_columns(client, model_id, plan, rows)
+print(proposal.request_id, list(zip(proposal.targets, proposal.suggested)))
+
+# The operator confirms the source names for the targets in order.
+binding = ReviewedLayout(plan.targets, proposal.headers, ("ordered", "shipped"))
+assert binding.apply(rows) == [(950, 700), (199, 122)]
+
+# A later file from the same approved source needs no model call.
+later = [QuantityRow((("shipped", 0), ("ordered", 87)))]
+assert binding.apply(later) == [(87, 0)]
+```
+
+If you already know the source names, construct the binding with the reviewed
+header tuple directly. Suggestions contain names and a request ID. The local
+binding stores names and the order policy. Neither stores the amounts.
+The caller owns approval, storage and isolation by tenant, source, task and
+schema version. Never auto-approve a model's suggested columns.
+
+Each binding handles a single layout. A changed spelling, added or missing
+column, or new order fails the entire local call. Only pass
+`canonical_order=True` to both steps if a reviewer has confirmed that order
+is irrelevant. Recheck the binding if units or business meaning change
+under the same headers. Header equality alone cannot detect those changes.
+No background service, GPU, automatic provider call or retry is required
+to apply a binding.
