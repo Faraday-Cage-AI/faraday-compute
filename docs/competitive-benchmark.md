@@ -469,3 +469,30 @@ and two or three targets per call. Ties, infeasible assignments and search
 limits raise `ValueError`. Keep the file in review if this happens.
 Verify every mapping against the source before creating a reviewed binding.
 This opt-in helper never changes the source or approves training data.
+
+### Batch related tasks in one file
+
+When one authorized file contains several groups of layouts with different
+targets, pass one reviewed selection and its rows per group. Use a local
+Qwen3 or Llama causal decoder with its matching chat tokenizer and the
+same single-device configuration as above.
+
+```python
+from faraday_compute.header_scorer import DecoderHeaderScorer
+from faraday_compute.quantity_scoring import suggest_column_groups
+
+scorer = DecoderHeaderScorer(model.eval(), tokenizer)
+first, second = suggest_column_groups(
+    [(first_selection, first_rows), (second_selection, second_rows)],
+    score_batch=scorer.score_many,
+)
+```
+
+Results stay in input order. The scorer batches the model calls while
+keeping attention, header meanings and the assignment search separate
+for each task. Prefixes expire with the batch. Never mix tenants, sources
+or schema versions. Each task has the limits above, with at most eight
+tasks, 1,024 rows and 256 names across the batch. A name used in two tasks
+counts twice. An invalid task stops the batch. Keep all suggestions in
+review. Set `brief=True` on `suggest_column_groups` to try a shorter
+instruction and measure its accuracy on your own held-out files first.
