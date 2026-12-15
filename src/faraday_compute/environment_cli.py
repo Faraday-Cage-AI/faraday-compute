@@ -9,6 +9,7 @@ import yaml
 from pydantic import ValidationError
 
 from .cli_support import handled, output
+from .company_example import company_example, preview
 from .config import Settings
 from .environment_demo import example
 from .environment_models import EnvironmentBenchmark, EnvironmentSpec
@@ -56,6 +57,34 @@ def demo():
     output(
         {"environment": svc.summary(artifact), "check": svc.artifacts.verify_replay(artifact["id"])}
     )
+
+
+@environments.command("company-example")
+@handled
+def demo_company(project: str = "company-example"):
+    """Create and check dated synthetic headcount and order tasks locally."""
+    svc = service()
+    try:
+        spec, content = company_example(svc.tenant, project)
+        artifact = svc.create(spec, content)
+        output(
+            {
+                "example": preview(),
+                "environment": svc.summary(artifact),
+                "check": svc.verify(artifact["id"]),
+            }
+        )
+    finally:
+        svc.inference.close()
+
+
+@environments.command("company-eval")
+@handled
+def company_eval(encoder_dir: Annotated[Path, typer.Argument(exists=True, file_okay=False)]):
+    """Run a local sentence encoder against generated company snapshots."""
+    from .company_retrieval import local_baseline
+
+    output(local_baseline(encoder_dir))
 
 
 @environments.command("list")

@@ -46,6 +46,23 @@ test("the environments list shows a saved environment and filters it", async ({
     ).toBeVisible();
 });
 
+test("dated sample creates and checks every recorded path without a model", async ({
+    page,
+}) => {
+    await openConnected(page, "/environments");
+    const sample = page.getByRole("region", { name: "Dated records" });
+    await sample.getByRole("button", { name: "Preview example" }).click();
+    await expect(sample.getByText("100", { exact: true })).toBeVisible();
+    await expect(sample.getByText("103", { exact: true })).toBeVisible();
+    await sample.getByRole("button", { name: "Create environment" }).click();
+    const dialog = page.getByRole("dialog", { name: "company-snapshots" });
+    await dialog
+        .getByRole("button", { name: "Data, tools and training files" })
+        .click();
+    await dialog.getByRole("button", { name: "Check recorded paths" }).click();
+    await expect(dialog.getByText(/192 reference paths passed/)).toBeVisible();
+});
+
 test("the environments import help shows CLI commands and runner status", async ({
     page,
 }) => {

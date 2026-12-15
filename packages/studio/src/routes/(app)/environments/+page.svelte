@@ -24,6 +24,7 @@
         tryExampleEnvironment,
     } from "#lib/features/environments/list/actions.ts";
     import ComparisonTable from "#lib/features/environments/list/comparison-table.svelte";
+    import CompanyExample from "#lib/features/environments/list/company-example.svelte";
     import EnvironmentTable from "#lib/features/environments/list/environment-table.svelte";
     import {
         listSummary,
@@ -152,6 +153,10 @@
 
 <div class="flex flex-col gap-4">
     <PageHeading title="Environments" {actions} />
+
+    {#if !comparisons && studio.connected}
+        <CompanyExample />
+    {/if}
 
     {#if !comparisons && studio.connected && studio.managed.catalog?.available && studio.managed.catalog.project && studio.managed.catalog.training_options?.some((option) => option.method === "sft_env" && option.models.length)}
         <section
