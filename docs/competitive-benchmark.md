@@ -103,6 +103,10 @@ shape or attention kernel can change greedy choices. Run a separate held-out
 task evaluation before changing a serving configuration, even on exact replay.
 This example leaves hosted decoding and inference API defaults unchanged.
 
+On a CUDA worker with training dependencies, run
+`python -m pytest -q tests/test_fixed_batch_cuda.py` to check capture and replay
+against an uncached tiny model. CPU-only machines skip this GPU test.
+
 ## Compare five candidates on one useful workflow
 
 Start with one approved ERP exception or code-review task. These are proposed examples, not
