@@ -358,3 +358,41 @@ is irrelevant. Recheck the binding if units or business meaning change
 under the same headers. Header equality alone cannot detect those changes.
 No background service, GPU, automatic provider call or retry is required
 to apply a binding.
+
+## Check repeated headers before approval
+
+A file can contain several layouts. For example, one layout might list
+`ordered`, `shipped` and `damaged`. A second might replace `damaged` with
+`returned`. If the model treats `shipped` as a quantity to send in one
+layout and a quantity already sent in another, review the discrepancy.
+
+Use this optional check only when a header has one fixed meaning across
+the file, order has no meaning, and every layout contains exactly one
+column for each target. Keep each call within one tenant, source version
+and workflow. Never mix suppliers that might use the same term differently.
+
+```python
+from faraday_compute.quantity_consistency import check_column_consistency
+
+proposals = propose_columns(client, model_id, plan, rows, canonical_order=True)
+check = check_column_consistency(proposals)
+for change in check.changes:
+    print(change.original.request_id, change.original.suggested, change.alternative)
+```
+
+The checker uses only the model proposals, without another inference call.
+It accepts 1–64 distinct layouts and two or three ordered targets. Each
+layout gets one vote per target regardless of row count. The checker tries
+to assign names consistently across layouts, maximizing agreement with
+those votes. It preserves the original suggestions and request IDs.
+
+| Status | Meaning |
+| --- | --- |
+| `suggestions` | A unique best assignment differs from the model's choices. Compare both with the source specification. |
+| `consistent` | The choices agree across layouts. They can still be wrong. |
+| `ambiguous` | Multiple assignments tied. Review the original choices. |
+| `infeasible` | The layouts cannot satisfy the assumptions. Check the source definitions. |
+| `limit` | The search exceeded its work limit. No partial suggestions are returned. |
+
+Only an explicit review can establish a binding. Keep raw model accuracy
+separate from the accuracy of checked suggestions and approved results.
