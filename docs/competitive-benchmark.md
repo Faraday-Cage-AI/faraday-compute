@@ -575,9 +575,7 @@ When the same file mixes short and long names, you can let the scorer
 compare one, two and three groups for each existing batch.
 
 ```python
-scorer = DecoderHeaderScorer(
-    model, tokenizer, bucket_by_length=True, extra_pass_tokens=128
-)
+scorer = DecoderHeaderScorer(model, tokenizer, bucket_by_length=True, extra_pass_tokens=128)
 ```
 
 The scorer adds the specified penalty to the number of padded positions
