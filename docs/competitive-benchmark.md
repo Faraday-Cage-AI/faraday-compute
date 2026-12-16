@@ -550,6 +550,56 @@ guarantees it. A tie or an invalid winner withholds the proposal.
 Review the column names before applying them. A sample can be
 systematically wrong even when its votes are unanimous.
 
+### Pick rows that distinguish the columns
+
+If one source always uses the same columns for a task, pick examples where
+their values differ before running inference. A row with the same number
+in every column gives no evidence about which column a model read.
+
+```python
+from faraday_compute.column_probes import plan_column_probes
+from faraday_compute.quantity_references import QuantityRow
+
+rows = [
+    QuantityRow((("ordered", a), ("packed", b), ("held", c)))
+    for a, b, c in [(5, 5, 5), (8, 3, 1), (12, 6, 4), (9, 2, 3)]
+]
+plan = plan_column_probes(rows, max_errors=1)
+if plan is not None:
+    assert plan.indices == (1, 2, 3)
+    # Submit only those rows. Use the original indices, including failed attempts.
+    replies = {1: (8, 3), 2: None, 3: (9, 2)}
+    suggestion = plan.propose(replies, arity=2)
+    assert suggestion == ("ordered", "packed")
+```
+
+With an error budget of one, any two columns must differ on at least
+three selected rows. Two different columns cannot both agree with the same
+answers except for one row each. The check counts errors across the entire
+answer. Missing replies, invalid output and wrong values consume that budget.
+If selection or resolution returns `None`, leave the layout for review.
+There is no automatic retry or request to a different model.
+
+Given a separate reviewed example, call
+`plan.check_order(suggestion, example=example, expected=(8, 3))`
+on a nonempty suggestion. Supply extracted amounts in the correct role
+order. The method retains an order that matches. When it disagrees, it
+can suggest a unique permutation of the same names. Equal amounts cannot
+distinguish tied columns. Inspect any correction and keep the example
+outside the evaluation set.
+
+Use this only within a single authorized layout where each requested value
+is copied from a distinct, stable source column. Skip value-dependent rules,
+variable units and free text. A model that consistently picks the wrong
+column can pass this check. Review the proposed names before applying them.
+One error can affect an entire file.
+
+Compare alternatives on the same inputs. Count the time for selection,
+inference, review and application to all rows. Charge for every attempt.
+Include an API baseline with the same reduction in calls. Report full-file
+accuracy separately from accuracy on the selected rows.
+
+
 ## Selecting columns on a managed model
 
 When the answer depends only on which columns to read, request their positions
