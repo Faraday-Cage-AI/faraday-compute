@@ -110,6 +110,9 @@ def test_stdio_generated_and_pasted_rows_stay_in_named_workspace(settings):
             assert tools["workspace"].annotations.read_only_hint
             assert not tools["save_data"].annotations.read_only_hint
             assert tools["start_benchmark"].annotations.destructive_hint
+            for action in ("stop_training", "stop_benchmark"):
+                assert tools[action].annotations.destructive_hint
+                assert not tools[action].annotations.read_only_hint
             for t in tools.values():
                 assert t.input_schema["additionalProperties"] is False
                 assert "workspace" not in t.input_schema["properties"]
@@ -213,6 +216,12 @@ def test_stdio_training_admission_binds_the_expanded_request(settings):
             records = api.get("/v1/managed-runs").json()["items"]
             assert len(records) == 1
             assert records[0]["request"] == {**quote["request"], "feedback_ref": None}
+            cancel = dict(run_id=run["id"], approved=True, confirm_workspace="home")
+            await refused(client, "stop_training", **{**cancel, "approved": False})
+            await refused(client, "stop_training", **{**cancel, "confirm_workspace": "other"})
+            stopped = await tool(client, "stop_training", **cancel)
+            assert stopped["id"] == run["id"]
+            assert stopped["stop_requested"] or stopped["phase"] == "failed"
 
     # No weights exist in this isolated CPU qualification profile. Staging cannot dispatch.
     with operator(settings) as api:
@@ -291,6 +300,14 @@ def test_stdio_bounded_comparison_reports_only_saved_aggregates(settings, wire):
             assert recent["items"][0]["id"] == run["id"]
             paired = await tool(client, "compare_results", run_id=run["id"], baseline="reference")
             assert paired["state"] == "analysed" and paired["models"] == models
+            assert not report["active"]
+            assert report["responses_received"] == report["request_accounting"]["completed"] == 2
+            assert report["request_accounting"]["pending"] == 0
+            # Stop on a terminal report is idempotent and cannot reissue a comparison.
+            stopped = await tool(
+                client, "stop_benchmark", run_id=run["id"], approved=True, confirm_workspace="home"
+            )
+            assert not stopped["active"] and stopped["status"] == "completed"
             assert len(wire["requests"]) == 2
             assert api.get(f"/v1/environments/reports/{run['id']}").json()["status"] == "completed"
 
@@ -500,5 +517,66 @@ def test_paste_preview_parses_locally_binds_exact_fields_and_expires(settings):
             review = {"preview_id": previews[1]["preview_id"]}
             assert (await call(op, "review_data", review)).is_error
             assert len([s for s in seen if s[0] == "POST"]) == 1
+
+    asyncio.run(exercise())
+
+
+def test_stopping_requires_exact_workspace_and_boolean_approval_without_retries():
+    space = "ws-1234567890abcdef"
+    run = str(UUID(int=23))
+    posts = []
+
+    def handle(request):
+        path = request.url.path
+        assert path.startswith(f"/w/{space}/v1/")
+        if request.method == "GET":
+            return httpx.Response(
+                200, json={"method": "operator_token", "role": "operator", "tenant": space}
+            )
+        posts.append(path)
+        if "managed-runs" in path:
+            return httpx.Response(
+                200,
+                json={
+                    "id": run,
+                    "phase": "stopping",
+                    "stop_requested": True,
+                    "request": {"recipe": {"method": "sft"}},
+                    "progress": {"reason": "Stopped by request", "provider_error": "private"},
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": run,
+                "status": "incomplete",
+                "execution": {"state": "stopping"},
+                "plan": {"spec": {"models": ["model"]}},
+            },
+        )
+
+    async def exercise():
+        op = Operator("https://example.com", "z" * 36, space, transport=httpx.MockTransport(handle))
+        args = {"run_id": run, "approved": True, "confirm_workspace": space}
+        async with op.http:
+            for name in ("stop_training", "stop_benchmark"):
+                for changed in (
+                    {"approved": False},
+                    {"approved": "yes"},
+                    {"confirm_workspace": "home"},
+                    {"run_id": "../other"},
+                    {"workspace": "home"},
+                ):
+                    assert (await call(op, name, {**args, **changed})).is_error
+            assert not posts
+            trained = (await call(op, "stop_training", args)).structured_content
+            assert trained["reason"] == "Stopped by request" and "private" not in str(trained)
+            result = (await call(op, "stop_benchmark", args)).structured_content
+            assert result["active"] and result["execution"]["state"] == "stopping"
+            prefix = f"/w/{space}/v1/"
+            assert posts == [
+                f"{prefix}managed-runs/{run}/stop",
+                f"{prefix}environments/reports/{run}/stop",
+            ]
 
     asyncio.run(exercise())

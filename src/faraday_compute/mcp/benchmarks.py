@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from pydantic import TypeAdapter
 
 from ..environment_models import EnvironmentBenchmark
+from ..environment_runs import ACTIVE
 from ..learning_models import Digest, Name
 from . import training
 from .operator import Page, Problem, dollars, fields, money
@@ -125,6 +126,7 @@ def summary(report):
     plan = report["plan"]
     return {
         **fields(report, "id status created_at updated_at"),
+        "active": (report.get("execution") or {}).get("state") in ACTIVE,
         **fields(plan, "environment_id evidence_kind maximum_model_requests"),
         **fields(plan["spec"], "models protocol split evaluation_policy_id"),
         "execution": fields(
@@ -147,11 +149,18 @@ async def start_benchmark(op, args):
 
 
 async def benchmark_status(op, args):
-    """Read saved progress, pass rates, coverage, latency, estimates, holds and actual charges."""
+    """Read progress, accuracy, latency and costs. While active, status can be incomplete.
+    Poll until active is false before interpreting the final outcome or comparing results.
+    """
     report = await op.request(f"environments/reports/{args.run_id}")
     return {
         **summary(report),
         "comparison_metrics": report["comparison_metrics"],
+        **fields(report, "responses_received"),
+        "request_accounting": fields(
+            report.get("request_accounting") or {},
+            "reserved_attempts pending failed completed unknown not_reserved",
+        ),
         "evaluation": fields(report.get("evaluation") or {}, "state production_changed"),
     }
 
@@ -176,3 +185,11 @@ async def list_runs(op, args):
     else:
         rows = [summary(r) for r in await op.request("environments/reports")]
     return {**args.select(rows), "operator_limit": 100}
+
+
+async def stop_benchmark(op, args):
+    """Request a comparison stop. In-flight calls may still finish and incur charges.
+    Require explicit approval of this run ID and workspace. Poll benchmark_status until inactive.
+    """
+    args.check(op)
+    return summary(await op.request(f"environments/reports/{args.run_id}/stop", {}))

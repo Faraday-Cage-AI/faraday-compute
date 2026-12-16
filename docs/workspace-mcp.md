@@ -55,7 +55,7 @@ not reduce the token's privileges outside this process.
   limit in USD, then restart the process. A value of `0` admits only zero holds.
   Previewing, saving approved data and reading results do not require this setting.
 - Require human confirmation in your client for `save_data`, `retain_evaluation`,
-  `start_training` and `start_benchmark`. Approval fields record the caller's
+  `start_training`, `start_benchmark`, `stop_training` and `stop_benchmark`. Approval fields record the caller's
   assertion. The MCP server cannot authenticate a person sitting at the client.
 
 Call `workspace` to check the ID, tenant, name, available datasets and environments.
@@ -162,3 +162,16 @@ estimates, holds and recorded charges. Missing charges remain unknown.
 Use `compare_results` with `run_id` and a `baseline` endpoint name for paired
 differences. Inspect or stop runs in the same Studio workspace. On any timeout
 or unclear response, look up the original ID or saved dataset before retrying.
+
+## Stop a job
+
+Check the workspace and run ID with `list_runs`. After explicit confirmation, call
+`stop_training` or `stop_benchmark` with that `run_id`, `confirm_workspace` equal
+to the connected workspace ID, and `approved` set to true. Stopping a training run
+can also disable its serving endpoint. In-flight requests can still incur charges.
+A stop request does not confirm resource cleanup or release a budget hold.
+
+Poll `training_status` for the terminal phase and the operator's reason.
+For benchmarks, poll `benchmark_status` while `active` is true. A report can show
+`incomplete` while the worker is still running. After it finishes, check coverage
+and request accounting before drawing conclusions.
