@@ -5,6 +5,7 @@ import json
 import math
 import re
 import time
+from uuid import UUID
 
 from pydantic import Field, StrictBool
 
@@ -90,9 +91,9 @@ def offers(folder, tenant):
         claimed = (target / "approval").exists()
         if not claimed and launch.expires <= time.time():
             continue
-        state = "queued" if claimed else "ready"
+        status = {"state": "queued" if claimed else "ready"}
         if claimed and (target / "state.json").exists():
-            state = json.loads((target / "state.json").read_bytes())["state"]
+            status = json.loads((target / "state.json").read_bytes())
         plans.append(
             {
                 "job": job,
@@ -101,9 +102,11 @@ def offers(folder, tenant):
                 "instance": launch.request["ResourceConfig"]["InstanceType"],
                 "seconds": launch.request["StoppingCondition"]["MaxRuntimeInSeconds"],
                 "reserved_cents": launch.reserved_cents,
-                "state": state,
+                "state": status["state"],
             }
         )
+        if status["state"] == "completed" and status.get("result_id"):
+            plans[-1]["result_id"] = str(UUID(status["result_id"]))
     return plans
 
 

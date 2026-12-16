@@ -169,6 +169,7 @@ async def handoff(client, run_id, destination):
 
 
 async def train(client, saved, model, args):
+    destination = getattr(args, "checkpoint_destination", None)
     dataset = saved["dataset"]["id"]
     env = saved["evaluation"]["environment_id"]
     quote = await rpc(
@@ -191,8 +192,8 @@ async def train(client, saved, model, args):
     finished = {"serving", "artifact_ready", "evaluation_failed", "stopped", "failed", "attention"}
     state = await follow(client, "training_status", rid, lambda row: row["phase"] in finished)
     if state["phase"] != "serving":
-        if args.checkpoint_destination and state["phase"] in {"artifact_ready", "stopped"}:
-            await handoff(client, rid, args.checkpoint_destination)
+        if destination and state["phase"] in {"artifact_ready", "stopped"}:
+            await handoff(client, rid, destination)
         return
     try:
         endpoint = state["endpoint"]["model"]
@@ -247,8 +248,8 @@ async def train(client, saved, model, args):
                 client, "training_status", rid, lambda row: row["phase"] in finished - {"serving"}
             )
 
-    if args.checkpoint_destination:
-        await handoff(client, rid, args.checkpoint_destination)
+    if destination:
+        await handoff(client, rid, destination)
 
 
 async def main():

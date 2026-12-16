@@ -420,3 +420,27 @@ with the returned model ID and new rows in column order. Supplying `expected`
 scores distinct rows and rejects exact training repeats. Keep related cases
 together when splitting. Timings exclude MCP transport. The tree uses one
 temporary preview slot, expires after 20 minutes and is never saved to Studio.
+
+## Inspect a Studio inference study
+
+On the home operator, call `inference_study` without a run ID to list the latest
+[synthetic benchmark runs](inference-study.md) and prepared SageMaker jobs.
+Select a Studio result by passing `run_id`. Page using `offset` and `limit`.
+Compare correct counts, false releases and truncations alongside P95 and warm
+cost per thousand correct answers. Missing prices are unknown. The AWS job
+amount includes the entire sweep, including setup time. A completed AWS job
+can have a partial result. Check the run state and failed precisions.
+
+To queue a new AWS sweep, choose one ready job, keep the compute target fixed
+and call `quote_inference_study` with its `job`. The operator must already have
+reserved the budget, staged the exact job and started its worker. The client
+cannot upload a launch request, change the instance or supply AWS credentials.
+Show the user the job name, model, instance, time limit and dollar hold. After
+approval pass the quote's `run_id`, `approval_digest`, `approved: true` and
+`max_hold_usd` to `start_inference_study`. This consumes the preview once.
+A queued acknowledgement only confirms the handoff to the worker.
+
+Poll `inference_study` using the same target. Find the job by name, then use its
+`result_id` as the next read's `run_id`. This ID differs from the quote ID.
+Older workers may omit it. For an uncertain submission check the original job
+in Studio before doing anything else. Never retry a start automatically.

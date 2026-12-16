@@ -9,6 +9,7 @@ import threading
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import UUID
 
 from .study import Request, labels, load_study, summarize
 
@@ -152,23 +153,30 @@ def start(folder, tenant, req: Request):
         raise
 
 
-def overview(folder, tenant):
+def overview(folder, tenant, run_id: UUID | None = None):
     if not folder:
         return {"available": False}
     study, stamp = load_study(folder, tenant)
     count = len(labels(folder, study))
-    summaries = sorted(
-        (folder / "runs").glob("*/summary.json"), key=lambda p: p.stat().st_mtime, reverse=True
-    )
+    if run_id is not None:
+        # Archive links remain useful after a run leaves the recent list.
+        target = folder / "runs" / str(UUID(str(run_id))) / "summary.json"
+        summaries = [target] if target.is_file() else []
+    else:
+        summaries = sorted(
+            (folder / "runs").glob("*/summary.json"), key=lambda p: p.stat().st_mtime, reverse=True
+        )
     runs = []
     for path in summaries[:48]:
         info = json.loads(path.read_bytes())
-        if info["study"] != stamp:
+        if info["study"] != stamp or info["id"] != path.parent.name:
             continue
         if info["state"] == "running":
             try:
                 with locked(folder):
                     info = json.loads(path.read_bytes())
+                    if info["study"] != stamp or info["id"] != path.parent.name:
+                        continue
                     if info["state"] == "running":
                         info["state"] = "interrupted"
                         save(path, info)
