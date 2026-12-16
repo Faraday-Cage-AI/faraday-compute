@@ -21,6 +21,10 @@ export function afterNavigate(callback: AfterNavigate) {
     afterCallbacks.add(callback);
     onDestroy(() => afterCallbacks.delete(callback));
 }
+export function replaceState(url: string | URL, state: object) {
+    page.url = new URL(url, page.url);
+    page.state = state;
+}
 export function beforeNavigate() {}
 export function onNavigate() {}
 export async function goto(url: string | URL) {

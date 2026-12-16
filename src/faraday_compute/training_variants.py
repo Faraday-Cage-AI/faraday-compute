@@ -27,6 +27,7 @@ FIELD = re.compile(r"[\w .-]{1,100}")
 
 
 class VariantRequest(Contract):
+    limit: int | None = Field(default=None, strict=True, ge=1, le=1000)
     recipe: Literal["format-v1", "reference-v1", "boundary-v1"]
 
 
@@ -71,7 +72,7 @@ def alternate_reference(prompt, answer, digest):
     return prompt[: match.start(1)] + new_number + prompt[match.end(1) :]
 
 
-def _read(store, identifier, settings, profile):
+def _read(store, identifier, settings, profile, synthetic_only):
     parent = store.load("datasets", identifier)
     if (
         not parent.get("reviewed_upload")
@@ -83,12 +84,15 @@ def _read(store, identifier, settings, profile):
         raise Conflict("Use an original reviewed upload of supervised examples")
     policy = parent["sources"][0]["policy"]
     if (
-        not profile
-        or profile.compute.backend != "aws-sagemaker"
-        or not profile.compute.aws
-        or policy["tenant"] != settings.tenant
-        or policy["project"] != profile.project
+        policy["tenant"] != settings.tenant
+        or policy["project"] != (profile.project if profile else "workspace")
         or set(policy["allowed_uses"]) != {"training", "evaluation"}
+        or (synthetic_only and parent["evidence_kind"] != "synthetic")
+    ):
+        raise Conflict("The original upload is not approved for this workspace")
+    if profile and (
+        profile.compute.backend != "aws-sagemaker"
+        or not profile.compute.aws
         or (profile.compute.aws.synthetic_only and parent["evidence_kind"] != "synthetic")
         or not any(m.kind == "causal-lm" and "sft" in m.methods for m in profile.models)
     ):
@@ -107,9 +111,11 @@ def _rows(data):
     return [strict_json(line) for line in data.decode().splitlines()]
 
 
-def generate(store, identifier, settings, profile, request: VariantRequest):
+def generate(
+    store, identifier, settings, profile, request: VariantRequest, *, synthetic_only=False
+):
     """Preview without writes, or re-derive the exact variants the reviewer selected."""
-    parent, files = _read(store, identifier, settings, profile)
+    parent, files = _read(store, identifier, settings, profile, synthetic_only)
     lineage = _rows(files["lineage.jsonl"])
     spec = DatasetSpec.model_validate(parent["spec"])
     by_split = {}
@@ -179,6 +185,8 @@ def generate(store, identifier, settings, profile, request: VariantRequest):
     candidates = dict(
         sorted(candidates.items(), key=lambda entry: frequency[entry[1][0]["answer"]])
     )
+    if request.limit is not None:
+        candidates = dict(list(candidates.items())[: min(capacity, request.limit)])
     rule = {"rule": asdict(boundary)} if boundary else {}
     if not isinstance(request, VariantApproval):
         return {

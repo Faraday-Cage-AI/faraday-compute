@@ -1,5 +1,7 @@
 # Faraday Compute
 
+[Generate data and build evals](docs/synthetic-data.md) or [manage workspaces and access](docs/studio.md#workspaces-and-invitations).
+
 [Walk through upload, training, comparison and inference](docs/training-loop.md)
 or [clean a spreadsheet and review synthetic examples](docs/training-loop.md#clean-a-spreadsheet-and-review-synthetic-examples).
 

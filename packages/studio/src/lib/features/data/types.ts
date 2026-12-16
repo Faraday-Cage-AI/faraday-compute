@@ -1,6 +1,10 @@
 import type { SourceEligibility } from "#lib/features/plans/types.ts";
 
 export interface Workspace {
+    workspace_name?: string;
+    synthetic_only?: boolean;
+    eval_suites?: boolean;
+    workspace_role?: "admin" | "operator" | "viewer";
     tenant: string;
     errors: unknown[];
     truncated?: boolean;

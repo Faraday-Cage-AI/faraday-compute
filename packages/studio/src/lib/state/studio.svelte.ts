@@ -1,3 +1,6 @@
+import { tick } from "svelte";
+import { SvelteURLSearchParams } from "svelte/reactivity";
+import { currentWorkspace, rememberWorkspace } from "#lib/storage.ts";
 import { defaultFetch } from "#lib/api/fetch.ts";
 import { api, type ApiOptions } from "#lib/api/request.ts";
 import { json } from "#lib/format/index.ts";
@@ -97,6 +100,9 @@ export class Studio {
     #viewGeneration = 0;
     #noticeTimer: unknown;
 
+    workspaceId = $state("home");
+    invitation = $state("");
+    workspaceMenu = $state(false);
     token = $state("");
     session = $state<CompanySession | null>(null);
     checkingSession = $state(true);
@@ -224,6 +230,34 @@ export class Studio {
     }
 
     start(): Promise<void> {
+        const link =
+            typeof location === "undefined"
+                ? null
+                : new SvelteURLSearchParams(location.search).get("invite");
+        if (link && /^[a-f0-9]{32}$/.test(link)) this.invitation = link;
+        this.workspaceId = this.invitation ? "home" : currentWorkspace();
+        return this.connectCompanySession();
+    }
+
+    async switchWorkspace(id: string): Promise<void> {
+        if (!/^(home|ws-[a-f0-9]{16})$/.test(id))
+            throw new Error("Unknown workspace.");
+        if (
+            this.writes ||
+            this.inference.pending ||
+            this.openForms ||
+            this.form
+        )
+            throw new Error(
+                "Finish the current request or form before switching.",
+            );
+        const token = this.token;
+        this.disconnect(false);
+        // Tear down page components, old timers and cached form state before reconnecting.
+        await tick();
+        this.workspaceId = id;
+        if (token) return this.connectWithToken(token);
+        rememberWorkspace(id);
         return this.connectCompanySession();
     }
 
@@ -248,6 +282,10 @@ export class Studio {
         this.polls.stopAll();
         this.#company.clearSessionTimer();
         this.epoch++;
+        this.workspaceMenu = false;
+        this.workspaceId = "home";
+        this.invitation = "";
+        if (announce) rememberWorkspace("home");
         this.token = "";
         this.session = null;
         this.reopeningSession = false;
@@ -292,6 +330,7 @@ export class Studio {
     }
 
     signOut(): void {
+        rememberWorkspace("home");
         this.disconnect(false);
         this.env.assign("/cdn-cgi/access/logout");
     }
@@ -482,6 +521,11 @@ export class Studio {
             throw error;
         });
         if (epoch !== this.epoch) return;
+        if (
+            this.workspaceId !== "home" &&
+            workspace.tenant !== this.workspaceId
+        )
+            throw new Error("The server returned a different workspace.");
         Object.assign(this.managed, managed);
         applyTraceRead(this, traceRead, {
             traces,

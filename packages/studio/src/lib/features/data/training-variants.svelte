@@ -48,6 +48,7 @@
     let pending = $state(false);
     let showInput = $state(false);
     let error = $state("");
+    let limit = $state<number | undefined>();
     let recipe = $state<Recipe>("format-v1");
     let preview = $state.raw<Preview | null>(null);
     const selected = new SvelteSet<string>();
@@ -80,6 +81,7 @@
         try {
             const result = await studio.post<Preview>(api + "/preview", {
                 recipe,
+                ...(limit === undefined ? {} : { limit }),
             });
             if (
                 !alive ||
@@ -94,6 +96,7 @@
                 result.training_rows !== source.counts?.train ||
                 !Array.isArray(result.variants) ||
                 result.max_additions < 0 ||
+                (limit !== undefined && result.variants.length > limit) ||
                 result.variants.length > result.training_rows
             )
                 throw new Error("Check the source dataset and preview again.");
@@ -126,6 +129,7 @@
                 api,
                 {
                     recipe,
+                    ...(limit === undefined ? {} : { limit }),
                     selected: [...selected],
                     approved_by: reviewer,
                     approved_for_training: true,
@@ -187,10 +191,27 @@
             </p>
         </div>
         {#if !reviewing}
+            <label class="flex items-center gap-2 text-xs">
+                Max new examples
+                <input
+                    class="h-8 w-24 rounded-md border bg-background px-2"
+                    type="number"
+                    min="1"
+                    max="1000"
+                    step="1"
+                    placeholder="All"
+                    {disabled}
+                    bind:value={limit}
+                />
+            </label>
             <Button
                 size="sm"
                 variant="outline"
-                {disabled}
+                disabled={disabled ||
+                    (limit !== undefined &&
+                        (!Number.isInteger(limit) ||
+                            limit < 1 ||
+                            limit > 1000))}
                 onclick={() => review(initial)}
             >
                 Preview examples

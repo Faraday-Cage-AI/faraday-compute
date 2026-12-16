@@ -1,0 +1,122 @@
+# Generate examples and build an evaluation
+
+In Studio, open **Data** or **Evaluations** and choose **Generate data**. Choose a task and edit the two field names. For a decision, enter the two possible answers. Choose a count, an edge case percentage and a seed. Preview the distribution, download JSON or select **Review all**. You can fix individual rows and exclude examples before approving anything.
+
+**Save and build evals** saves the approved rows and a separate task environment. Review the split and grader results. To train, use the home workspace with a compatible AWS project and approve the separate run cost. New workspaces can prepare data and evals without compute.
+
+## Control the amount
+
+| Control | Effect |
+| --- | --- |
+| `count` | 3 to 1,000 unique inputs per preview, default 60. At least three independent groups are needed to form the splits. |
+| `edge_percent` | 0 to 100, default 25. This many percent of rows have equal numbers or numbers one apart. The count rounds to the nearest row, with ties up. |
+| `seed` | Integer from 0 to 2,147,483,647, default 42. Repeat the same recipe and seed on the same generator version to reproduce the preview. |
+| `task` | `compare` selects `yes` for left ≥ right and `no` otherwise. `difference` returns left minus right. `extract` outputs both numbers keyed by the field names in JSON. |
+| `pairs` | When true, adds one incorrect answer per example. This doubles the number of answers and keeps the same number of rows. The pairs are synthetic. |
+
+Select **Generate more** in the preview or during review. Enter the additional row count. Existing rows stay in place, including edits and exclusions. Reapprove after adding rows. Studio accepts 1,000 rows per dataset. To bring existing data in directly, use **Upload and train** and drop a file or choose **Paste a table or JSON**.
+
+The API can return up to 10,000 distinct rows for one recipe across multiple requests. Set `offset` to the number already generated and `count` to the number to add, from 1 to 1,000 after the first page. Keep the other settings identical. For example, 60 rows followed by 40 at offset 60 give the same rows as a single 100-row request. Edge counts round over the cumulative total. Review and save each dataset within the 1,000-row limit.
+
+Preview is stateless. The generator calculates labels and checks uniqueness without dispatching inference. Edits and exclusions can reduce the final count. Use real, independently reviewed cases to measure production quality. Scores on these rule-based synthetic tasks alone do not measure business performance.
+
+To augment an existing eligible SFT dataset, open it in **Data → Datasets** and choose **Max new examples** before **Preview examples**. Send the same optional `limit` (1–1,000) to `POST /v1/data/datasets/{id}/training-variants/preview` and `POST /v1/data/datasets/{id}/training-variants` along with the recipe and selected IDs for the second call. This is a ceiling. The available training rows, duplicate checks and total capacity can leave fewer candidates. The original development and test sets stay fixed.
+
+## Reproduce it through the API
+
+Use a trusted server with the installation token in its environment. Keep that token out of browser code and invitation links. On a local operator, set `FARADAY_URL=http://127.0.0.1:8080`. A remote operator requires its approved private connection. See `/docs` on the operator for the OpenAPI contracts.
+
+```python
+import os
+import httpx
+
+client = httpx.Client(
+    base_url=os.environ["FARADAY_URL"].rstrip("/"),
+    headers={"Authorization": "Bearer " + os.environ["FARADAY_API_TOKEN"]},
+    timeout=90,
+)
+spaces = client.get("/v1/workspaces").raise_for_status().json()["workspaces"]
+space = next(s for s in spaces if s["id"] == os.getenv("FARADAY_WORKSPACE", "home"))
+prefix = "" if space["id"] == "home" else "/w/" + space["id"]
+
+
+def post(path, payload):
+    return client.post(prefix + "/v1/data/" + path, json=payload).raise_for_status().json()
+
+
+preview = post(
+    "synthetic-examples",
+    {
+        "task": "compare",
+        "left": "Budget",
+        "right": "Expense",
+        "yes": "approve",
+        "no": "defer",
+        "count": 250,
+        "edge_percent": 40,
+        "seed": 213,
+        "pairs": True,
+    },
+)
+print(preview["count"], preview["edge_cases"], preview["labels"])
+for row in preview["rows"]:
+    print(row["row"], row["prompt"], row["answer"], row["rejected"])
+```
+
+Only after reviewing the output, save it to a workspace without managed compute. For a configured AWS workspace, use the project from `GET /v1/managed-runs/catalog`. The existing upload rules apply. Supply a meaningful reviewer and permission reference.
+
+```python
+reviewer = os.environ["FARADAY_REVIEWER"]
+result = post(
+    "eval-suites",
+    {
+        "name": "purchase-review",
+        "project": "workspace",
+        "approved_by": reviewer,
+        "principals": [reviewer],
+        "rights_ref": "Reviewed synthetic purchase rule, seed 213",
+        "evidence_kind": "synthetic",
+        "approved_for_training_and_evaluation": True,
+        "approve_retained_copy": True,
+        "rows": preview["rows"],
+    },
+)
+report = result["evaluation"]
+print(result["dataset"]["id"], report["environment_id"], report["counts"])
+print(report["engine"], report["controls"], report["harbor"])
+```
+
+The reviewed payload is limited to 2 MiB. For your own rows, supply a row number, a SHA-256 group identifier, prompt and approved answer. Keep the same group identifier for all rows from one case. Use `customer` for company data, subject to workspace policy. Leave out unapproved columns. Include a rejected answer on every row or none.
+
+The API separates groups, chooses exact or structured JSON matching, and exercises the grader with positive and negative controls on development cases. The final test set stays untouched. With [Harbor configured](harbor.md), the service also runs up to three development reference checks. Check `engine` to distinguish Harbor from recorded replay. No training or benchmark requests are sent. If verification fails after the dataset was saved, find it in **Data** before retrying. `POST /v1/data/datasets/{id}/benchmark-plan` with `{"approve_retained_copy":true}` can retry building the environment.
+
+## Optional model assistance
+
+With a funded, enabled direct endpoint, open **Draft a rule with a model**. Enter a non-sensitive description and choose the endpoint. Check the hold and click **Draft rule · 1 request**. Only your description and the fixed rule instructions go to the model. Endpoint recording policies still apply. Review or edit the proposed rule before previewing. No code from the model executes.
+
+For the API, read `GET /v1/inference/endpoints` in the same workspace. Use the selected endpoint’s `config.name`, `digest` and `budget.digest`. Post the following fields to `/v1/data/synthetic-examples/draft` with the workspace prefix.
+
+```python
+import uuid
+
+endpoints = client.get(prefix + "/v1/inference/endpoints").raise_for_status().json()
+endpoint = next(e for e in endpoints if e["config"]["name"] == os.environ["FARADAY_MODEL"])
+draft = post(
+    "synthetic-examples/draft",
+    {
+        "brief": "Approve when budget covers expense, otherwise defer.",
+        "model": endpoint["config"]["name"],
+        "endpoint_digest": endpoint["digest"],
+        "budget_digest": endpoint["budget"]["digest"],
+        "request_id": str(uuid.uuid4()),
+        "approve_one_request": True,
+    },
+)
+print(draft["recipe"])
+```
+
+A rejected or incomplete model response can still incur a charge. Check the request ledger before retrying. After reviewing the rule, pass `**draft["recipe"]` alongside the count, seed, edge percentage and optional pairs to the preview endpoint.
+
+## Design references
+
+[NVIDIA Data Designer](https://github.com/NVIDIA-NeMo/DataDesigner) separates sampling, generation and validation. [Self-Instruct](https://arxiv.org/abs/2212.10560) describes filtering invalid or redundant examples. Faraday uses explicit numeric rules for the labels so every row is checkable. The environment uses the existing [Harbor task and verifier flow](https://docs.harborframework.com/tasks/overview).

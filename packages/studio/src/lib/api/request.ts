@@ -1,6 +1,7 @@
+import { rememberWorkspace } from "#lib/storage.ts";
 import { locationLabel } from "#lib/format/index.ts";
 import { ApiError, transportError, type ValidationIssue } from "./errors.ts";
-import type { FetchFunction } from "./fetch.ts";
+import { workspacePath, type FetchFunction } from "./fetch.ts";
 
 export interface ApiOptions {
     method?: string;
@@ -18,6 +19,7 @@ export interface ApiOptions {
 /** The connection state a request reads and the session handling it can trigger. */
 export interface ApiClient {
     readonly token: string;
+    readonly workspaceId?: string;
     readonly session: object | null;
     readonly epoch: number;
     /** Requests that may change state and have not settled yet. */
@@ -58,23 +60,26 @@ export async function apiRequest<T = unknown>(
     const timeout = AbortSignal.timeout(timeoutMs);
     let response: Response;
     try {
-        response = await client.env.fetch(path, {
-            ...(method === undefined ? {} : { method }),
-            ...(body === undefined ? {} : { body }),
-            headers: {
-                ...(client.token
-                    ? { Authorization: `Bearer ${client.token}` }
-                    : {}),
-                "Content-Type": "application/json",
-                "X-Requested-With": "XMLHttpRequest",
-                ...(client.session ? { "X-Faraday-CSRF": "1" } : {}),
-                ...headers,
+        response = await client.env.fetch(
+            workspacePath(client.workspaceId ?? "home", path),
+            {
+                ...(method === undefined ? {} : { method }),
+                ...(body === undefined ? {} : { body }),
+                headers: {
+                    ...(client.token
+                        ? { Authorization: `Bearer ${client.token}` }
+                        : {}),
+                    "Content-Type": "application/json",
+                    "X-Requested-With": "XMLHttpRequest",
+                    ...(client.session ? { "X-Faraday-CSRF": "1" } : {}),
+                    ...headers,
+                },
+                cache: "no-store",
+                credentials: "same-origin",
+                redirect: "error",
+                signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
             },
-            cache: "no-store",
-            credentials: "same-origin",
-            redirect: "error",
-            signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-        });
+        );
     } catch {
         throw transportError(read);
     }
@@ -88,6 +93,7 @@ export async function apiRequest<T = unknown>(
                         "company"))
         ) {
             const denied = response.status === 403;
+            if (denied) rememberWorkspace("home");
             client.expireSession(
                 denied
                     ? "Company access was not accepted. Check access, then sign in again."

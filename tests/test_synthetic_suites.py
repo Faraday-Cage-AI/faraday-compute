@@ -1,0 +1,192 @@
+import json
+from dataclasses import replace
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from test_inference import config
+from test_inference import wire as _wire
+
+from faraday_compute.api import create_app
+from faraday_compute.inference import InferenceService
+
+wire = _wire
+BASE = "/v1/data/synthetic-examples"
+RECIPE = dict(task="compare", left="Stock", right="Demand", yes="ship", no="hold")
+
+
+def client(settings):
+    return TestClient(create_app(settings), headers={"Authorization": "Bearer " + settings.token})
+
+
+def suite(rows):
+    return dict(
+        name="stock-test",
+        project="workspace",
+        approved_by="reviewer",
+        rights_ref="fixture",
+        principals=["test"],
+        evidence_kind="synthetic",
+        approved_for_training_and_evaluation=True,
+        approve_retained_copy=True,
+        rows=rows,
+    )
+
+
+def test_generation_is_exact_and_reviewable(settings):
+    with client(settings) as api:
+        for n in [2, 1001, 3.5, True, "20"]:
+            assert api.post(BASE, json={**RECIPE, "count": n}).status_code == 422
+        for changes in (
+            {"left": "Demand"},
+            {"yes": "Hold"},
+            {"left": "some@example.com"},
+            {"edge_percent": 101},
+            {"right": "\nBearer credential"},
+        ):
+            assert api.post(BASE, json={**RECIPE, **changes}).status_code == 422
+        spec = {**RECIPE, "count": 1000, "pairs": True, "edge_percent": 37}
+        result = api.post(BASE, json=spec).json()
+        assert result == api.post(BASE, json=spec).json()
+        assert result["count"] == 1000 and result["edge_cases"] == 370
+        assert result["labels"] == {"hold": 500, "ship": 500}
+        assert result["model_requests"] == 0
+        rows = result["rows"]
+        assert len({r["group"] for r in rows}) == len({r["prompt"] for r in rows}) == 1000
+        assert all(row["answer"] != row["rejected"] for row in rows)
+        assert api.post(BASE, json={**spec, "seed": 2}).json()["rows"] != rows
+        assert api.get("/v1/data/workspace").json()["artifacts"] == []
+        assert api.get("/v1/inference/requests").json() == []
+        assert (
+            api.post(
+                "/v1/data/eval-suites", json={**suite(rows), "approve_retained_copy": False}
+            ).status_code
+            == 422
+        )
+        assert api.get("/v1/data/workspace").json()["artifacts"] == []
+
+
+def test_append_preserves_rows_and_total_distribution(settings):
+    with client(settings) as api:
+        spec = {**RECIPE, "pairs": True, "edge_percent": 33}
+        whole = api.post(BASE, json={**spec, "count": 127}).json()
+        pages = [
+            api.post(BASE, json={**spec, "count": n, "offset": offset}).json()
+            for offset, n in ((0, 60), (60, 1), (61, 66))
+        ]
+        assert [row for page in pages for row in page["rows"]] == whole["rows"]
+        assert sum(p["edge_cases"] for p in pages) == whole["edge_cases"] == 42
+        last = api.post(BASE, json={**spec, "count": 1000, "offset": 9000}).json()
+        assert last["rows"][-1]["row"] == 10000
+        assert {r["group"] for r in last["rows"]}.isdisjoint(r["group"] for r in whole["rows"])
+        for offset in (-1, True, 9998):
+            assert api.post(BASE, json={**spec, "count": 3, "offset": offset}).status_code == 422
+
+
+@pytest.mark.parametrize("task", ["difference", "compare", "extract"])
+def test_isolated_auto_evals(settings, task):
+    with client(settings) as api:
+        ident = api.post("/v1/workspaces", json={"name": "eval lab"}).json()["id"]
+        prefix = "/w/" + ident
+        spec = {
+            **RECIPE,
+            "task": task,
+            "count": 60,
+            "edge_percent": 100,
+            "pairs": task == "compare",
+        }
+        preview = api.post(prefix + BASE, json=spec).json()
+        result = api.post(prefix + "/v1/data/eval-suites", json=suite(preview["rows"]))
+        assert result.status_code == 201, result.text
+        report = result.json()["evaluation"]
+        assert report["metric"] == preview["metric"] and report["model_requests"] == 0
+        assert report["controls"]["wrong_rejected"] == report["counts"]["dev"] > 0
+        assert sum(report["counts"].values()) == 60 and min(report["counts"].values()) > 0
+        assert report["environment_id"] in api.get(prefix + "/v1/environments").text
+        assert api.get("/v1/data/workspace").json()["artifacts"] == []
+        assert report["environment_id"] not in api.get("/v1/environments").text
+        assert api.get(prefix + "/v1/inference/requests").json() == []
+
+
+def test_harbor_build_from_generated_rows(settings):
+    pytest.importorskip("harbor")
+    with client(replace(settings, workflow_engine="harbor")) as api:
+        data = api.post(BASE, json={**RECIPE, "count": 60}).json()
+        result = api.post("/v1/data/eval-suites", json=suite(data["rows"]))
+        assert result.status_code == 201, result.text
+        report = result.json()["evaluation"]
+        assert report["harbor"]["checked"] == min(3, report["counts"]["dev"])
+        assert report["engine"] == "harbor" and report["model_requests"] == 0
+
+
+def test_one_approved_draft_pins_budget_and_rejects_invalid_model_output(settings, wire):
+    service = InferenceService(settings)
+    endpoint = service.register(config(wire))
+    service.close()
+    spec = dict(
+        model="test-model",
+        request_id=str(uuid4()),
+        endpoint_digest=endpoint["digest"],
+        budget_digest=endpoint["budget"]["digest"],
+        approve_one_request=True,
+        brief="Ship when stock covers demand",
+    )
+    draft = BASE + "/draft"
+    with client(settings) as api:
+        assert api.post(draft, json={**spec, "approve_one_request": False}).status_code == 422
+        assert api.post(draft, json={**spec, "brief": "person@example.com"}).status_code == 422
+        assert api.post(draft, json={**spec, "budget_digest": "0" * 64}).status_code == 409
+        assert not wire["requests"]
+        wire["payload"] = {
+            "choices": [{"message": {"content": json.dumps(RECIPE)}, "finish_reason": "stop"}],
+            "usage": wire["usage"],
+        }
+        first = api.post(draft, json=spec)
+        assert first.status_code == 200, first.text
+        assert first.json()["recipe"] == RECIPE and first.json()["model_requests"] == 1
+        assert api.post(draft, json=spec).status_code >= 400
+        assert len(wire["requests"]) == 1
+        wire.pop("payload")
+        res = api.post(draft, json={**spec, "request_id": str(uuid4())})
+        assert res.status_code == 422 and "private-answer" not in res.text
+        assert len(wire["requests"]) == 2
+        assert api.get("/v1/data/workspace").json()["artifacts"] == []
+
+
+def test_saved_upload_can_grow_without_compute_or_holdout_changes(settings):
+    with client(settings) as api:
+        rows = api.post(BASE, json={**RECIPE, "count": 40}).json()["rows"]
+        parent = api.post(
+            "/v1/data/eval-suites", json={**suite(rows), "evidence_kind": "customer"}
+        ).json()["dataset"]
+        url = "/v1/data/datasets/" + parent["id"] + "/training-variants"
+        spec = {"recipe": "format-v1", "limit": 5}
+        choices = api.post(url + "/preview", json=spec).json()["variants"]
+        assert len(choices) == 5
+        approval = {
+            **spec,
+            "selected": [v["id"] for v in choices],
+            "approved_by": "reviewer",
+            "approved_for_training": True,
+        }
+        assert api.post(url, json={**approval, "limit": 4}).status_code == 409
+        child = api.post(url, json=approval).json()["dataset"]
+        assert child["counts"]["train"] == parent["counts"]["train"] + 5
+        for split in ("dev.eval.jsonl", "test.eval.jsonl"):
+            assert child["files"][split] == parent["files"][split]
+        assert (
+            api.post(
+                "/v1/data/datasets/" + child["id"] + "/benchmark-plan",
+                json={"approve_retained_copy": True},
+            ).status_code
+            == 200
+        )
+        api.app.state.synthetic_only = True
+        assert api.post(url + "/preview", json=spec).status_code == 409
+        assert api.post(url, json=approval).status_code == 409
+        assert (
+            api.post(
+                "/v1/data/eval-suites", json={**suite(rows), "evidence_kind": "customer"}
+            ).status_code
+            == 409
+        )
