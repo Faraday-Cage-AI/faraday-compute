@@ -22,6 +22,7 @@ system integrations and customer-VPC deployment are optional services.
 [Saved models and downloads](docs/model-inventory.md) · [Workflow cost plans](docs/workflow-costs.md) ·
 [Compare with a baseline](docs/paired-workflow-comparisons.md) ·
 [Benchmark frontier models on tasks](docs/frontier-task-benchmarks.md) ·
+[Measure serving margins under bursty traffic](docs/serving-traffic.md) ·
 [Connect an MCP client to Studio](docs/workspace-mcp.md).
 
 ## Use Faraday from an MCP client

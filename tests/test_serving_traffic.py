@@ -1,0 +1,136 @@
+import asyncio
+import json
+import math
+
+import httpx
+import pytest
+
+from faraday_compute.efficiency.traffic import (
+    Completion,
+    Observation,
+    arrivals,
+    margin,
+    replay,
+    summarize,
+)
+from faraday_compute.efficiency.traffic_cli import Case, cases, matches, measure
+
+
+def test_trace_is_seeded_with_lulls_and_different_request_shapes():
+    trace = arrivals(2000, 30, seed=481)
+    assert trace == sorted(arrivals(2000, 30, seed=481))
+    assert all(0 <= x < 10 or 15 <= x < 30 for x in trace)
+    tasks = cases(150, 1, True)
+    assert tasks == cases(150, 1, True)
+    assert {i.kind for i in tasks} == {"lookup", "release", "available"}
+    assert all(matches(i, i.answer) for i in tasks)
+    assert not any(matches(i, "bad") for i in tasks)
+    lookup = next(i for i in tasks if i.kind == "lookup")
+    assert not matches(lookup, json.dumps(json.loads(lookup.answer)[::-1]))
+
+
+def test_idle_drain_failures_and_grade():
+    rows = [
+        Observation(1, 1.25, Completion(20, 1, 4, True)),
+        Observation(1.25, 1.75, None),
+        Observation(9, 11, Completion(25, 1, 0, False)),
+    ]
+    assert summarize(rows[:1], 10)["seconds"] == 10
+    result = summarize(rows, 10)
+    assert result["seconds"] == 11 and result["drain_s"] == 1
+    assert result["failed"] == 1 and result["accuracy"] == 1 / 3
+    assert result["prompt"] == 45 and result["output"] == 2 and result["cached"] == 4
+    assert result["p50_ms"] == 500 and result["p95_ms"] == 2000
+    assert summarize([Observation(1, 2, Completion(10, 1))], 10)["accuracy"] is None
+
+
+def test_timeout_includes_client_queue():
+    started = []
+
+    async def slow(index):
+        started.append(index)
+        await asyncio.sleep(10)
+
+    rows = asyncio.run(replay([0, 0, 0], slow, concurrency=1, timeout=0.05))
+    assert started == [0]
+    assert all(row.result is None for row in rows)
+
+
+def test_one_bad_callback_aborts():
+    async def broken(_):
+        raise RuntimeError
+
+    with pytest.raises(ExceptionGroup):
+        asyncio.run(replay([0], broken))
+
+
+def test_margin_uses_full_input_and_output_mix_once():
+    run = {"seconds": 3600, "prompt": 4_000_000, "output": 200_000, "cached": 1_000_000}
+    rates = dict(gpu_hour=1.25, other_hour=0.25, reference_input=2, reference_output=10)
+    result = margin(run, **rates)
+    assert result["reference_usd"] == 10
+    assert result["revenue_usd"] == 5
+    assert result["meets_cost_target"] and result["margin"] == pytest.approx(0.7)
+    assert result["headroom_usd_per_paid_hour"] == pytest.approx(0)
+    assert not margin(run, startup_s=1, **rates)["meets_cost_target"]
+    assert margin(run, startup_s=360, session_s=1800, **rates)["cost_usd"] == pytest.approx(1.8)
+    failed = margin(dict(prompt=0, output=0, seconds=3600), **rates)
+    assert failed["cost_usd"] == 1.5 and failed["margin"] is None
+    assert not failed["meets_cost_target"] and failed["cost_per_million"] is None
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -1, True])
+def test_invalid_inputs(bad):
+    with pytest.raises(ValueError):
+        arrivals(10, 1, seed=8, weights=[1, bad])
+    with pytest.raises(ValueError):
+        Completion(20, 1, bad)
+    with pytest.raises(ValueError):
+        margin(
+            {"seconds": 1, "prompt": 1, "output": 1},
+            gpu_hour=1,
+            other_hour=bad,
+            reference_input=1,
+            reference_output=2,
+        )
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+def test_salt_boundaries_and_no_revenue_for_truncation(reuse):
+    keys = {}
+
+    def handler(request):
+        body = json.loads(request.content)
+        prompt = body["messages"][0]["content"]
+        keys[prompt] = body["cache_salt"]
+        if prompt == "down":
+            return httpx.Response(503)
+        reason = "length" if prompt == "third" else "stop"
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "ship"}, "finish_reason": reason}],
+                "usage": {
+                    "prompt_tokens": 20,
+                    "completion_tokens": 2,
+                    "prompt_tokens_details": {"cached_tokens": 10},
+                },
+            },
+        )
+
+    async def go():
+        items = [
+            Case("release", name, "hold", 5, tenant)
+            for name, tenant in zip(("first", "second", "third", "down"), (0, 0, 1, 1), strict=True)
+        ]
+        async with httpx.AsyncClient(
+            base_url="http://127.0.0.1", transport=httpx.MockTransport(handler)
+        ) as client:
+            return await measure(client, "model", items, [0] * 4, 1, reuse, "seed")
+
+    result, _ = asyncio.run(go())
+    assert (keys["first"] == keys["second"]) is reuse
+    assert keys["second"] != keys["third"]
+    assert (result["prompt"], result["cached"], result["output"]) == (40, 20, 4)
+    assert result["failed"] == 2 and result["accuracy"] == 0
+    assert result["false_ship"] == 2
