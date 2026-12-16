@@ -1,0 +1,190 @@
+"""Generate reviewable cases by sampling inputs and computing labels from explicit rules."""
+
+from collections import Counter
+from random import Random
+from typing import Literal
+from uuid import UUID
+
+from pydantic import Field, StrictBool, model_validator
+
+from .connectors import strict_json
+from .inference_models import ChatRequest, InferenceError
+from .learning_models import Contract, Digest, Name
+from .reviewed_uploads import CONTACT, CONTROL, Example
+from .source_data import encode, normalize, sha
+from .store import Conflict
+from .trace_redaction import MARKER, redact
+
+
+def clean(value):
+    if (
+        not value.isprintable()
+        or CONTACT.search(value)
+        or CONTROL.search(value)
+        or MARKER in value
+        or redact(value)[1]
+    ):
+        raise ValueError("Use plain, non-sensitive field names and descriptions")
+
+
+class Recipe(Contract):
+    task: Literal["compare", "difference", "extract"]
+    left: str = Field(min_length=1, max_length=40)
+    right: str = Field(min_length=1, max_length=40)
+    yes: str = Field(default="ship", min_length=1, max_length=40)
+    no: str = Field(default="hold", min_length=1, max_length=40)
+
+    @model_validator(mode="after")
+    def check_rule(self):
+        for value in (self.left, self.right, self.yes, self.no):
+            clean(value)
+            if not value[0].isalpha() or not all(c.isalnum() or c in " _-" for c in value):
+                raise ValueError("Use simple field names and labels starting with a letter")
+        if normalize(self.left) == normalize(self.right) or normalize(self.yes) == normalize(
+            self.no
+        ):
+            raise ValueError("Use two different fields and two different labels")
+        return self
+
+
+class SyntheticExamples(Recipe):
+    count: int = Field(default=60, strict=True, ge=1, le=1000)
+    offset: int = Field(default=0, strict=True, ge=0, le=9999)
+    seed: int = Field(default=42, strict=True, ge=0, le=2147483647)
+    edge_percent: int = Field(default=25, strict=True, ge=0, le=100)
+    pairs: StrictBool = False
+
+    @model_validator(mode="after")
+    def check_page(self):
+        if (not self.offset and self.count < 3) or self.offset + self.count > 10000:
+            raise ValueError("Start with at least 3 examples and keep offset + count within 10,000")
+        return self
+
+
+def _example(spec, x, y, i, style):
+    a, b = spec.left, spec.right
+    # Change order and format independently of the answer.
+    fields = [(a, x), (b, y)]
+    if style % 2:
+        fields.reverse()
+    sep, joiner = [(" = ", ", "), (": ", "\n"), (" ", " | ")][style // 2]
+    prompt = joiner.join(k + sep + str(v) for k, v in fields)
+    if spec.task == "compare":
+        rule = f"Return {spec.yes} when {a} is at least {b}, otherwise {spec.no}. Label only."
+        answer, wrong = (spec.yes, spec.no) if x >= y else (spec.no, spec.yes)
+    elif spec.task == "difference":
+        rule = f"Subtract {b} from {a}. Return only the signed integer, without a leading plus."
+        answer, wrong = str(x - y), str(x - y + 1)
+    else:
+        rule = f"Extract {a} and {b} as integers. Return only JSON with these exact keys."
+        answer = encode({a: x, b: y}).decode()
+        wrong = encode({a: x + 1, b: y}).decode()
+    return Example(
+        row=i + 1,
+        group=sha(encode([a, x, b, y])),
+        prompt=rule + "\n" + prompt,
+        answer=answer,
+        rejected=wrong if spec.pairs else None,
+    )
+
+
+def synthetic_examples(spec: SyntheticExamples):
+    """No source data, model invocation, or persistent objects."""
+    rng = Random(spec.seed)
+    # A fixed permutation and count-independent random draws keep every prefix stable.
+    # Paging never needs to send completed rows back or cache a customer's examples.
+    anchors = list(range(100, 10100))
+    rng.shuffle(anchors)
+    rows = []
+    stop = spec.offset + spec.count
+
+    def edges_at(n):
+        return (n * spec.edge_percent + 50) // 100
+
+    edges = edges_at(stop) - edges_at(spec.offset)
+    for i, y in enumerate(anchors[:stop]):
+        # Randomize which answer comes first in each pair, independently of formatting.
+        if i % 2 == 0:
+            positive = rng.choice((True, False))
+        else:
+            positive = not positive
+        if edges_at(i + 1) != edges_at(i):
+            delta = rng.choice((0, 1)) if positive else -1
+        else:
+            delta = (1 if positive else -1) * rng.randint(2, min(y, 500))
+        style = rng.randrange(6)
+        if i >= spec.offset:
+            rows.append(_example(spec, y + delta, y, i, style))
+    if len({normalize(row.prompt) for row in rows}) != spec.count:
+        raise Conflict("Repeated examples detected. Change the seed.")
+    return {
+        "recipe": spec.model_dump(),
+        "version": "numeric-v1",
+        "evidence_kind": "synthetic",
+        "count": len(rows),
+        "edge_cases": edges,
+        "labels": dict(Counter(r.answer for r in rows)) if spec.task == "compare" else None,
+        "metric": "json_match" if spec.task == "extract" else "exact_match",
+        "rows": [r.model_dump(exclude_none=True) for r in rows],
+        "model_requests": 0,
+    }
+
+
+class DraftRecipe(Contract):
+    brief: str = Field(min_length=5, max_length=600)
+    model: Name
+    request_id: UUID
+    endpoint_digest: Digest
+    budget_digest: Digest
+    approve_one_request: StrictBool
+
+    @model_validator(mode="after")
+    def approved(self):
+        clean(self.brief)
+        if not self.approve_one_request:
+            raise ValueError("Confirm one model request to draft a rule")
+        return self
+
+
+INSTRUCTION = (
+    "Suggest a synthetic data recipe. Return only one JSON object like "
+    '{"task":"compare","left":"Available","right":"Requested","yes":"ship","no":"hold"}. '
+    "Choose compare (left >= right gives yes, otherwise no), difference (left minus right), "
+    "or extract (both numeric fields as JSON). All field names and labels must begin with a "
+    "letter, use letters, digits, spaces, underscores or hyphens, and be at most 40 characters. "
+    "Do not include examples, private data or other keys. For unsupported tasks return {}."
+)
+
+
+def draft_recipe(service, spec: DraftRecipe):
+    # Only the brief and fixed format instruction go to the selected endpoint.
+    endpoint = service.endpoint(spec.model)
+    budget = endpoint.get("budget")
+    if (
+        not endpoint["enabled"]
+        or endpoint["digest"] != spec.endpoint_digest
+        or not budget
+        or budget["digest"] != spec.budget_digest
+    ):
+        raise Conflict("Choose an enabled endpoint and refresh the expected budget")
+    identifier = str(spec.request_id)
+    answer = service.complete(
+        ChatRequest.model_validate(
+            {
+                "model": spec.model,
+                "max_tokens": min(192, endpoint["config"]["limits"]["max_output_tokens"]),
+                "messages": [{"role": "user", "content": INSTRUCTION + "\nTask: " + spec.brief}],
+            }
+        ),
+        identifier,
+    )
+    try:
+        choice = answer["choices"][0]
+        if choice.get("finish_reason") != "stop":
+            raise ValueError
+        recipe = Recipe.model_validate(strict_json(choice["message"]["content"]))
+    except (KeyError, TypeError, IndexError, ValueError, RecursionError):
+        raise InferenceError(
+            422, "Model returned no usable rule. Check usage and edit manually.", identifier
+        ) from None
+    return {"recipe": recipe.model_dump(), "request_id": identifier, "model_requests": 1}

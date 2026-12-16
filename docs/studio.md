@@ -1,5 +1,7 @@
 # Faraday Studio
 
+[Generate synthetic data, add rows and build an evaluation](synthetic-data.md) from **Data** or **Evaluations**. For existing records, choose **Upload and train**, drop a file or paste a table or JSON, then review the cleaned examples before saving.
+
 Final workflow comparisons support [frozen evaluation criteria](workflow-evaluation-rules.md).
 Open an environment's Evaluation rules, prepare a final test and set its criteria before running.
 
@@ -50,7 +52,7 @@ connector. Set all four variables on the operator:
 | --- | --- |
 | `FARADAY_ACCESS_TEAM` | Cloudflare team name only, such as `example-company` |
 | `FARADAY_ACCESS_AUDIENCE` | The application's 64-character AUD tag |
-| `FARADAY_ACCESS_EMAILS` | Comma-separated exact approved operator email addresses; no wildcards |
+| `FARADAY_ACCESS_EMAILS` | Exact home administrators, comma separated. Put the recovery administrator first. |
 | `FARADAY_STUDIO_ORIGIN` | Exact HTTPS origin, such as `https://studio.example.com`; no trailing slash |
 
 Keep `FARADAY_API_TOKEN` for CLI access, health probes and recovery. Company sign-in is disabled
@@ -69,7 +71,7 @@ remains disabled. Explicit invalid bearer credentials never fall back to cookie 
 
 The header shows the signed-in email. Expiry clears loaded records and, when idle, reopens the
 current page through company sign-in. This lets an existing company session restore access.
-The handoff is limited to once per minute per tab, with only a timestamp in session storage.
+The handoff is limited to once per minute per tab, with a timestamp in session storage. The selected workspace ID is also stored for the tab.
 It never runs during a write, streaming request or open form, or after an access denial or
 identity change. Disabled browser storage falls back to **Continue with company sign-in**.
 No submitted request is replayed. Authentication and network failures show a focused recovery
@@ -98,9 +100,36 @@ never confused with a workspace that has not connected.
 sessions across the company's protected apps before redirecting to the official logout endpoint.
 See [Cloudflare session behavior](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/).
 
-Every configured identity has trusted-operator access to this one tenant. Fine-grained roles,
-separation of approval duties, complete actor-attributed audit and retention/revocation of data
-remain separate rollout requirements. Do not treat company login as complete enterprise governance.
+## Workspaces and invitations
+
+Open **Workspaces** in the top bar. Home administrators can use **New workspace**. Each workspace has separate membership, records, data and artifacts. You can create up to 15 additional workspaces on this installation. New workspaces start without managed cloud compute, application credentials or inference endpoints. They inherit the installation’s workflow engine and any synthetic-only restriction for reviewed uploads. Switching clears the previous view and in-memory workspace records. Finish active requests first.
+
+Choose **Manage access** for your current workspace or **People** for another workspace you administer. Enter an exact email and choose a role. **Create invite** adds a seven-day invitation. Copy its link or open an email draft and send it yourself. Signing in with the invited address and clicking **Join** activates access. Links alone grant nothing. The identity must also be allowed through Cloudflare Access. Studio does not change the gateway policy.
+
+- Viewers can read and download workspace data.
+- Operators can also change data, train and use the configured budget.
+- Administrators can also invite, change roles, remove members and issue credentials.
+
+Cancel a pending invitation to issue a new one. Removing access blocks later workspace requests. Previously issued application credentials are independent and must be revoked separately. Existing chat-only grants belong to the home workspace.
+
+The first configured address is the protected recovery administrator. Other configuration entries seed home administrators once. Revoking a seeded account in Studio persists across restarts. The installation token can administer every workspace. Use this for one trusted organization. Shared server processes, storage and host authority remain a single trust boundary.
+
+### Workspace API
+
+Send directory requests to the installation root. Choose a workspace for all data, eval, training and inference calls by prefixing each path with `/w/{id}` for a named workspace. Home keeps the original `/v1/...` addresses. There is no global active-workspace setting.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /v1/workspaces` | List memberships and pending invitations for the signed-in identity |
+| `POST /v1/workspaces` | Create with `{"name":"Document review"}` |
+| `GET /v1/workspaces/{id}/members` | List people, roles and invite status |
+| `POST /v1/workspaces/{id}/invitations` | Invite with `{"email":"reviewer@example.com","role":"viewer"}` |
+| `POST /v1/workspaces/{id}/invitations/{invite}/accept` | Join using the invited company identity |
+| `PATCH /v1/workspaces/{id}/members/{member}` | Change an active role with `{"role":"operator"}` |
+| `DELETE /v1/workspaces/{id}/members/{member}` | Revoke membership or cancel an invitation |
+
+Use `home` as the directory ID for the original workspace. The browser invite URL is `/studio/?invite={invite}`. Company writes require the matching Origin and `X-Faraday-CSRF: 1`. The installation token cannot accept an invitation on someone's behalf. Keep the API private.
+
 See [Porter networking and deployment](porter-hosting.md#add-company-sign-in-with-cloudflare-access).
 
 ## Interface

@@ -186,9 +186,17 @@
                 class="flex min-w-0 flex-col leading-tight group-data-[collapsible=icon]:hidden"
             >
                 <strong class="truncate text-sm font-semibold">
-                    {studio.workspace?.tenant || "Workspace"}
+                    {studio.workspace?.workspace_name ||
+                        studio.workspace?.tenant ||
+                        "Workspace"}
                 </strong>
-                {#if !studio.workspace}
+                {#if studio.workspace?.workspace_role}
+                    <small
+                        class="truncate text-xs text-muted-foreground capitalize"
+                    >
+                        {studio.workspace.workspace_role}
+                    </small>
+                {:else if !studio.workspace}
                     <small class="truncate text-xs text-muted-foreground">
                         Not connected
                     </small>

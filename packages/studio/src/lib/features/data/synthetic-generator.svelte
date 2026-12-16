@@ -1,0 +1,437 @@
+<script lang="ts">
+    import MoreExamples from "./more-examples.svelte";
+    import {
+        generationPath as api,
+        requestExamples,
+        type Recipe,
+        type Rule,
+        type Generated,
+    } from "./synthetic.ts";
+    import { untrack } from "svelte";
+    import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
+    import DicesIcon from "@lucide/svelte/icons/dices";
+    import { Button } from "#lib/components/ui/button/index.js";
+    import { Input } from "#lib/components/ui/input/index.js";
+    import { useStudio } from "#lib/state/context.ts";
+
+    let {
+        busy,
+        feedback,
+        startOpen = false,
+        load,
+    }: {
+        busy: boolean;
+        feedback: boolean;
+        startOpen?: boolean;
+        load: (
+            content: string,
+            file: string,
+            sample: boolean,
+            recipe?: Recipe,
+        ) => void;
+    } = $props();
+    const studio = useStudio();
+    const epoch = untrack(() => studio.epoch);
+    const uid = $props.id();
+
+    const endpoints = $derived(
+        studio.endpoints.filter(
+            (e) =>
+                e.enabled &&
+                e.digest &&
+                e.budget?.digest &&
+                e.budget.can_dispatch &&
+                (e.requests_remaining === undefined ||
+                    e.requests_remaining > 0) &&
+                !e.alias &&
+                e.credential_configured !== false,
+        ),
+    );
+    let model = $state("");
+    const endpoint = $derived(endpoints.find((e) => e.config.name === model));
+    let brief = $state("");
+    let rule = $state<Rule>({
+        task: "compare",
+        left: "Available",
+        right: "Requested",
+        yes: "ship",
+        no: "hold",
+    });
+    let count = $state(60);
+    let seed = $state(42);
+    let edge = $state(25);
+    let pairs = $state(false);
+    let open = $state(untrack(() => startOpen));
+    let pending = $state(false);
+    let problem = $state("");
+    let drafted = $state(false);
+    let preview = $state.raw<{ key: string; data: Generated } | null>(null);
+    const config = $derived({
+        ...rule,
+        count,
+        seed,
+        edge_percent: edge,
+        pairs: feedback && pairs,
+    });
+    const key = $derived(JSON.stringify(config));
+    const result = $derived(preview?.key === key ? preview.data : null);
+    const valid = $derived(
+        Number.isInteger(count) &&
+            count >= 3 &&
+            count <= 1000 &&
+            Number.isInteger(seed) &&
+            seed >= 0 &&
+            seed <= 2147483647 &&
+            Number.isInteger(edge) &&
+            edge >= 0 &&
+            edge <= 100,
+    );
+    const near = $derived(Math.round((count * edge) / 100));
+    const blocked = $derived(
+        busy || pending || !studio.connected || studio.epoch !== epoch,
+    );
+    async function generate(extra = 0) {
+        if (blocked || !valid) return;
+        const requested = key;
+        const current = extra ? result : null;
+        pending = true;
+        problem = "";
+        try {
+            const part = await requestExamples(
+                studio,
+                { ...config, count: extra || count },
+                current?.count,
+            );
+            if (studio.epoch !== epoch || key !== requested) return;
+            if (!current) {
+                preview = { key: requested, data: part };
+                return;
+            }
+            const rows = [...current.rows, ...part.rows];
+            if (new Set(rows.map((r) => r.group)).size !== rows.length)
+                throw new Error(
+                    "Duplicate examples. Your existing rows are unchanged.",
+                );
+            const labels =
+                part.labels &&
+                Object.fromEntries(
+                    [rule.yes.trim(), rule.no.trim()].map((label) => [
+                        label,
+                        rows.filter((r) => r.answer === label).length,
+                    ]),
+                );
+            count = rows.length;
+            preview = {
+                key: JSON.stringify({ ...config, count }),
+                data: {
+                    ...part,
+                    count,
+                    rows,
+                    labels,
+                    edge_cases: current.edge_cases + part.edge_cases,
+                },
+            };
+        } catch (err) {
+            problem =
+                err instanceof Error
+                    ? err.message
+                    : "Unable to generate examples.";
+        } finally {
+            pending = false;
+        }
+    }
+    async function draft() {
+        if (blocked || !endpoint || brief.trim().length < 5) return;
+        pending = true;
+        drafted = false;
+        problem = "";
+        const id = crypto.randomUUID();
+        try {
+            const data = await studio.api<{
+                recipe: Rule;
+                request_id: string;
+                model_requests: number;
+            }>(api + "/draft", {
+                method: "POST",
+                timeoutMs: 90000,
+                body: JSON.stringify({
+                    brief: brief.trim(),
+                    model,
+                    endpoint_digest: endpoint.digest,
+                    budget_digest: endpoint.budget?.digest,
+                    request_id: id,
+                    approve_one_request: true,
+                }),
+            });
+            if (epoch !== studio.epoch) return;
+            if (
+                data.request_id !== id ||
+                data.model_requests !== 1 ||
+                !data.recipe?.task
+            )
+                throw new Error("No usable rule. Check usage before retrying.");
+            rule = data.recipe;
+            preview = null;
+            drafted = true;
+        } catch (err) {
+            problem =
+                err instanceof Error
+                    ? err.message
+                    : "Check usage before retrying.";
+        } finally {
+            pending = false;
+            if (epoch === studio.epoch) await studio.refreshWorkspace();
+        }
+    }
+</script>
+
+<section class="mt-4 rounded-xl border text-sm" aria-label="Synthetic data">
+    {#if !startOpen}
+        <button
+            type="button"
+            class="flex w-full items-center gap-3 rounded-xl p-4 text-left hover:bg-muted/40"
+            aria-controls={uid}
+            aria-expanded={open}
+            disabled={busy || pending}
+            onclick={() => (open = !open)}
+        >
+            <DicesIcon class="size-5 shrink-0 text-primary" />
+            <span class="flex-1">
+                <span class="block font-medium">Generate synthetic data</span>
+                <span class="text-xs text-muted-foreground">
+                    3–1,000 examples with answers · No file needed
+                </span>
+            </span>
+            <ChevronDownIcon class={["size-4", open && "rotate-180"]} />
+        </button>
+    {/if}
+    <div hidden={!open} id={uid}>
+        {#if open}
+            <fieldset class="min-w-0 space-y-4 border-t p-4" disabled={blocked}>
+                {#if endpoints.length}
+                    <details>
+                        <summary
+                            class="cursor-pointer font-medium text-primary"
+                        >
+                            Draft a rule with a model
+                        </summary>
+                        <div class="mt-3 space-y-2">
+                            <label class="block">
+                                Describe a two-number task
+                                <Input
+                                    class="mt-1"
+                                    placeholder="Approve when budget covers cost"
+                                    maxlength={600}
+                                    bind:value={brief}
+                                />
+                            </label>
+                            <label class="block">
+                                Model
+                                <select
+                                    class="mt-1 block h-9 w-full rounded-md border bg-background px-2"
+                                    bind:value={model}
+                                >
+                                    <option value="">Choose an endpoint</option>
+                                    {#each endpoints as ep (ep.config.name)}
+                                        <option value={ep.config.name}>
+                                            {ep.config.name} · {ep.config
+                                                .model ?? ep.config.provider}
+                                        </option>
+                                    {/each}
+                                </select>
+                            </label>
+                            <p class="text-xs text-muted-foreground">
+                                Sends your description and rule format only.
+                                Leave out private data.
+                                {#if endpoint}Budget hold of ${endpoint.budget
+                                        ?.config.reserve_per_request_usd} for one
+                                    request, even if the rule is unusable.{/if}
+                            </p>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={!endpoint ||
+                                    brief.trim().length < 5 ||
+                                    blocked}
+                                onclick={draft}
+                            >
+                                Draft rule · 1 request
+                            </Button>
+                            {#if drafted}<p role="status">
+                                    Rule drafted. Check the fields and answers
+                                    below.
+                                </p>{/if}
+                        </div>
+                    </details>
+                {/if}
+                <label class="block font-medium">
+                    Task
+                    <select
+                        class="mt-1 block h-9 w-full rounded-md border bg-background px-2 font-normal"
+                        bind:value={rule.task}
+                    >
+                        <option value="compare">Compare two numbers</option>
+                        <option value="difference">
+                            Subtract the second number from the first
+                        </option>
+                        <option value="extract">
+                            Extract two numbers as JSON
+                        </option>
+                    </select>
+                </label>
+                <div class="grid gap-3 sm:grid-cols-2">
+                    <label>
+                        First field<Input
+                            class="mt-1"
+                            maxlength={40}
+                            bind:value={rule.left}
+                        />
+                    </label>
+                    <label>
+                        Second field<Input
+                            class="mt-1"
+                            maxlength={40}
+                            bind:value={rule.right}
+                        />
+                    </label>
+                    {#if rule.task === "compare"}
+                        <label class="min-w-0 break-words">
+                            If {rule.left} ≥ {rule.right}<Input
+                                class="mt-1"
+                                maxlength={40}
+                                bind:value={rule.yes}
+                            />
+                        </label>
+                        <label>
+                            Otherwise<Input
+                                class="mt-1"
+                                maxlength={40}
+                                bind:value={rule.no}
+                            />
+                        </label>
+                    {/if}
+                </div>
+                <div
+                    class="grid grid-cols-2 gap-3 border-t pt-4 sm:grid-cols-3"
+                >
+                    <label class="font-medium">
+                        Examples<Input
+                            class="mt-1"
+                            type="number"
+                            min={3}
+                            max={1000}
+                            step={1}
+                            bind:value={count}
+                        />
+                    </label>
+                    <label>
+                        Edge cases (%)<Input
+                            class="mt-1"
+                            type="number"
+                            min={0}
+                            max={100}
+                            step={1}
+                            bind:value={edge}
+                        />
+                    </label>
+                    <label>
+                        Random seed<Input
+                            class="mt-1"
+                            type="number"
+                            min={0}
+                            max={2147483647}
+                            step={1}
+                            bind:value={seed}
+                        />
+                    </label>
+                </div>
+                <p class="text-xs text-muted-foreground" aria-live="polite">
+                    {#if valid}{near} of {count} examples have numbers equal or one
+                        apart. Change the seed for a new set.
+                    {:else}Use 3–1,000 examples, 0–100% edge cases and a seed
+                        from 0 to 2147483647. Whole numbers only.{/if}
+                </p>
+                {#if feedback}<label class="flex items-center gap-2">
+                        <input type="checkbox" bind:checked={pairs} /> Include a rejected
+                        answer for each example
+                    </label>{/if}
+                {#if !result}
+                    <div class="flex flex-wrap items-center gap-3">
+                        <Button
+                            type="button"
+                            onclick={() => generate()}
+                            disabled={blocked || !valid}
+                        >
+                            {pending
+                                ? "Working…"
+                                : valid
+                                  ? "Preview " + count + " examples"
+                                  : "Preview examples"}
+                        </Button>
+                        <span class="text-xs text-muted-foreground">
+                            No model calls or GPU charges
+                        </span>
+                    </div>
+                {:else}
+                    <div class="divide-y rounded-lg border">
+                        <p class="p-3 text-xs font-medium" role="status">
+                            {result.count} examples · {result.edge_cases} edge cases
+                            · {result.metric === "json_match"
+                                ? "JSON match"
+                                : "Exact match"}
+                            {#if result.labels}{#each Object.entries(result.labels) as [label, n] (label)}
+                                    · {n} {label}{/each}{/if}
+                        </p>
+                        {#each result.rows.slice(0, 3) as row (row.group)}
+                            <div
+                                class="flex flex-wrap items-center justify-between gap-2 p-3 text-xs"
+                            >
+                                <span
+                                    class="min-w-0 break-words whitespace-pre-wrap"
+                                >
+                                    {row.prompt}
+                                </span>
+                                <span class="font-mono font-medium break-all">
+                                    {row.answer}{#if row.rejected}<span
+                                            class="ml-2 text-muted-foreground line-through"
+                                        >
+                                            {row.rejected}
+                                        </span>{/if}
+                                </span>
+                            </div>
+                        {/each}
+                    </div>
+                    <MoreExamples
+                        count={result.count}
+                        disabled={blocked}
+                        append={generate}
+                    />
+                    {@const file =
+                        "generated-" + rule.task + "-" + seed + ".json"}
+                    <div class="flex flex-wrap gap-2">
+                        <Button
+                            type="button"
+                            onclick={() =>
+                                load(JSON.stringify(result.rows), file, true, {
+                                    ...config,
+                                })}
+                        >
+                            Review all {result.count} examples
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            onclick={() => studio.saveJson(result.rows, file)}
+                        >
+                            Download JSON
+                        </Button>
+                    </div>
+                {/if}
+            </fieldset>
+            {#if problem}<p class="px-4 pb-4 text-destructive" role="alert">
+                    {problem}
+                </p>{/if}
+        {/if}
+    </div>
+</section>

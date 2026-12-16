@@ -13,10 +13,19 @@ from fastapi.security import HTTPAuthorizationCredentials
 from .config import Settings
 from .inference_credentials import InferenceCredentialError
 from .trace_credentials import TraceCredentialError
+from .workspaces import HOME
 
 
 class OperatorAuthentication:
-    def __init__(self, settings: Settings, trace_credentials=None, inference_credentials=None):
+    def __init__(
+        self,
+        settings: Settings,
+        trace_credentials=None,
+        inference_credentials=None,
+        *,
+        space=HOME,
+    ):
+        self.directory, self.space = None, space
         self.settings = settings
         self.trace_credentials = trace_credentials
         self.inference_credentials = inference_credentials
@@ -191,11 +200,42 @@ class OperatorAuthentication:
         ):
             raise HTTPException(403, "Reload Studio before changing this workspace.")
         principal = {"method": "cloudflare_access", "email": email, "expires_at": claims["exp"]}
-        if email in self.emails:
+        path = request.url.path
+        role = (
+            self.directory.role(self.space, email)
+            if self.directory
+            else ("admin" if email in self.emails else None)
+        )
+        can_choose = False
+        if self.directory and self.space == HOME and binding is None:
+            # Directory writes check membership again inside their transaction.
+            listing = path == "/v1/workspaces" or path.startswith("/v1/workspaces/")
+            explicit = request.query_params.get("choose") == "1"
+            chooser = path == "/v1/session" and (not role or explicit)
+            if (listing or chooser) and self.directory.listing(email)["workspaces"]:
+                if listing:
+                    return principal
+                if explicit:
+                    return {**principal, "role": "chooser"}
+                # The chat page uses the ordinary session route. A named workspace or
+                # pending invitation must not take precedence over its chat grant.
+                can_choose = True
+        if role:
             if binding is not None:
                 raise HTTPException(403, "Sign-in changed. Reload Studio.")
+            if request.method not in {"GET", "HEAD", "OPTIONS"}:
+                privileged = path.startswith(
+                    ("/v1/operator/", "/v1/trace-credentials", "/v1/inference/credentials")
+                )
+                if role == "viewer" or (role != "admin" and privileged):
+                    raise HTTPException(
+                        403,
+                        "Ask a workspace administrator for access.",
+                        headers={"X-Faraday-Permission": "role"},
+                    )
+            request.state.workspace_role = role
             return principal
-        if self.inference_credentials is not None:
+        if self.inference_credentials is not None and self.space == HOME:
             try:
                 identifier, expires = self.inference_credentials.identify_member(email)
             except InferenceCredentialError:
@@ -215,4 +255,6 @@ class OperatorAuthentication:
                     "credential_id": identifier,
                     "expires_at": min(expires, claims["exp"]),
                 }
+        if can_choose:
+            return {**principal, "role": "chooser"}
         raise HTTPException(403, "This company identity is not allowed to use this workspace.")

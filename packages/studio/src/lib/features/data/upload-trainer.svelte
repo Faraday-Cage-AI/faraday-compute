@@ -1,6 +1,8 @@
 <script lang="ts">
     import CheckIcon from "@lucide/svelte/icons/check";
     import LoaderIcon from "@lucide/svelte/icons/loader-circle";
+    import MoreExamples from "./more-examples.svelte";
+    import { requestExamples, type Recipe } from "./synthetic.ts";
     import UploadStart from "./upload-start.svelte";
     import { tick, untrack } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -67,7 +69,8 @@
         inference_hold_usd: string;
         idle_seconds?: number;
     }
-    let { close }: { close: () => void } = $props();
+    let { close, generate = false }: { close: () => void; generate?: boolean } =
+        $props();
     const studio = useStudio();
     const epoch = untrack(() => studio.epoch);
     const catalog = $derived(studio.managed.catalog);
@@ -226,20 +229,30 @@
     async function useVariants(updated: DataArtifact) {
         if (
             studio.epoch !== epoch ||
-            blocked ||
+            (blocked && !evalOnly) ||
             permission ||
-            updated.project !== catalog?.project
+            updated.project !== (evalOnly ? "workspace" : catalog?.project)
         )
             return;
-        setup = null;
+        setup = evalOnly ? { model: "", improve: false } : null;
         dataset = updated;
         reviewingVariants = false;
         await checkAndQuote();
     }
+    let generator = $state.raw<Recipe>();
+    const generated = $derived(!!generator);
+    const standalone = $derived(
+        !!studio.workspace?.eval_suites &&
+            studio.connected &&
+            !studio.managed.error &&
+            epoch === studio.epoch &&
+            !catalog?.project,
+    );
+    const evalOnly = $derived(standalone && (!sample || generated));
     const permission = $derived(
         !!(parsed || dataset) &&
             origin === "customer" &&
-            catalog?.synthetic_only,
+            !!(catalog?.synthetic_only || studio.workspace?.synthetic_only),
     );
     const blocked = $derived(
         !studio.connected ||
@@ -256,6 +269,7 @@
     );
     const practice = $derived(
         sample &&
+            !generated &&
             origin === "synthetic" &&
             blocked &&
             studio.connected &&
@@ -263,7 +277,13 @@
             !catalog?.project &&
             !studio.managed.error,
     );
-    const scope = $derived(practice ? "practice" : "save/" + catalog?.project);
+    const scope = $derived(
+        evalOnly
+            ? "suite/workspace"
+            : practice
+              ? "practice"
+              : "save/" + catalog?.project,
+    );
     const checked = $derived(
         !!dataset &&
             !!report &&
@@ -281,9 +301,14 @@
             approved &&
             approvalScope === scope &&
             !permission &&
-            (!blocked || practice) &&
+            (!blocked || practice || evalOnly) &&
             !busy,
     );
+    // The upload, paste and generation controls are inline, outside FormDialog.
+    // Keep their local edits until the reviewer closes the flow or saves the rows.
+    $effect(() => {
+        if (!dataset) return untrack(() => studio.trackForm());
+    });
     const step = $derived(dataset || report?.practice ? 3 : parsed ? 2 : 1);
     const pageSize = 4;
     function invalidate() {
@@ -293,10 +318,61 @@
         offset = 0;
         humanReviewed = false;
     }
-    function load(content: string, file: string, practice = false) {
+    async function appendExamples(n: number) {
+        if (
+            !generator ||
+            !parsed ||
+            busy ||
+            editing ||
+            n < 1 ||
+            n + parsed.inputs.length > 1000
+        )
+            return;
+        busy = true;
+        problem = "";
+        const previous = parsed;
+        const kept = review?.rows.length ?? 0;
+        try {
+            const part = await requestExamples(
+                studio,
+                { ...generator, count: n },
+                previous.inputs.length,
+            );
+            if (epoch !== studio.epoch || previous !== parsed) return;
+            const groups = new Set(previous.inputs.map((r) => r.data?.group));
+            if (part.rows.some((r) => groups.has(r.group)))
+                throw new Error(
+                    "This batch overlaps an existing group. Your examples are unchanged.",
+                );
+            parsed = {
+                ...previous,
+                inputs: [
+                    ...previous.inputs,
+                    ...part.rows.map((row) => ({
+                        row: row.row,
+                        data: { ...row },
+                    })),
+                ],
+            };
+            invalidate();
+            offset = Math.floor(kept / pageSize) * pageSize;
+        } catch (err) {
+            problem = message(err);
+        } finally {
+            busy = false;
+        }
+    }
+    function load(
+        content: string,
+        file: string,
+        practice = false,
+        recipe?: Recipe,
+    ) {
         parsed = null;
         edits = [];
-        setup = null;
+        generator = recipe;
+        const generatedFile = !!recipe;
+        setup = generatedFile ? { model: "", improve: false } : null;
         resetFields();
         sample = practice;
         humanReviewed = false;
@@ -304,15 +380,26 @@
         requests = undefined;
         selected = "";
         choice = "";
-        name = practice
-            ? quick
-                ? "order-review"
-                : "ticket-routing"
-            : "company-examples";
+        name = generatedFile
+            ? "synthetic-tasks"
+            : practice
+              ? quick
+                  ? "order-review"
+                  : "ticket-routing"
+              : "company-examples";
         origin = practice ? "synthetic" : "customer";
-        rights = practice ? "Faraday synthetic practice file" : "";
+        rights = generatedFile
+            ? "Faraday synthetic generator " + file
+            : practice
+              ? "Faraday synthetic practice file"
+              : "";
         approver =
-            studio.session?.email || (practice ? "practice-reviewer" : "");
+            studio.session?.email ||
+            (generatedFile
+                ? "operator-token"
+                : practice
+                  ? "practice-reviewer"
+                  : "");
         try {
             const next = parseUpload(content, file);
             mapping = suggest(next.columns);
@@ -323,7 +410,11 @@
             }
             if (
                 !allowPairs ||
-                !(compatible("dpo").length || compatible("reward").length)
+                !(
+                    standalone ||
+                    compatible("dpo").length ||
+                    compatible("reward").length
+                )
             )
                 mapping.rejected = "";
             fileName = file;
@@ -365,12 +456,27 @@
         if (!canSave || !review || dataset || !validName) return;
         problem = "";
         busy = true;
-        const project = practice ? "practice" : catalog?.project;
+        const project = evalOnly
+            ? "workspace"
+            : practice
+              ? "practice"
+              : catalog?.project;
         const target = scope;
         try {
-            const rows = await projectRows(review.rows);
+            // Generated groups are already digests. Hashing them again would put the
+            // same example in different splits in Studio and in an API submission.
             if (
-                (blocked && !practice) ||
+                generated &&
+                review.rows.some((r) => !/^[0-9a-f]{64}$/.test(r.group))
+            )
+                throw new Error(
+                    "The generated group IDs changed. Regenerate the examples.",
+                );
+            const rows = generated
+                ? review.rows
+                : await projectRows(review.rows);
+            if (
+                (blocked && !practice && !evalOnly) ||
                 permission ||
                 scope !== target ||
                 !project ||
@@ -398,9 +504,20 @@
                 heading?.focus();
                 return;
             }
-            const result = await studio.post<{ dataset: DataArtifact }>(
-                "/v1/data/reviewed-uploads",
-                payload,
+            const result = await studio.api<{
+                dataset: DataArtifact;
+                evaluation?: EvalCheck;
+            }>(
+                evalOnly ? "/v1/data/eval-suites" : "/v1/data/reviewed-uploads",
+                {
+                    method: "POST",
+                    timeoutMs: 90000,
+                    body: JSON.stringify(
+                        evalOnly
+                            ? { ...payload, approve_retained_copy: true }
+                            : payload,
+                    ),
+                },
             );
             if (studio.epoch !== epoch) return;
             const d = result.dataset;
@@ -417,18 +534,25 @@
                 throw new Error(
                     "Check Data for the saved dataset before trying again.",
                 );
+            if (evalOnly) setup = { model: "", improve: false };
             dataset = d;
             parsed = null;
             edits = [];
             studio.dataTab = "datasets";
-            await checkAndQuote();
+            if (evalOnly && !result.evaluation)
+                throw new Error("Dataset saved. Retry the evaluation check.");
+            await checkAndQuote(evalOnly ? result.evaluation : undefined);
         } catch (err) {
-            problem = message(err);
+            problem =
+                message(err) +
+                (evalOnly && !dataset
+                    ? " Check Data for the saved dataset before trying again."
+                    : "");
         } finally {
             busy = false;
         }
     }
-    async function checkAndQuote() {
+    async function checkAndQuote(completed?: EvalCheck) {
         if (!dataset || studio.epoch !== epoch || !studio.connected) return;
         const source = dataset;
         busy = true;
@@ -438,15 +562,19 @@
         try {
             await tick();
             heading?.focus();
-            const result = await checkDataset(studio, {
-                dataset: source,
-                setup,
-            });
+            const result = await checkDataset(
+                studio,
+                {
+                    dataset: source,
+                    setup,
+                },
+                completed,
+            );
             if (studio.epoch !== epoch || source.id !== dataset?.id) return;
             await studio.refresh();
             if (studio.epoch !== epoch || source.id !== dataset?.id) return;
             report = result;
-            if (studio.epoch === epoch) await prepare();
+            if (studio.epoch === epoch && !evalOnly) await prepare();
         } catch (err) {
             if (studio.epoch === epoch) problem = message(err);
         } finally {
@@ -571,7 +699,7 @@
             class="flex items-center gap-2 text-xs font-medium sm:gap-3 sm:text-sm"
             aria-label="Training steps"
         >
-            {#each ["Upload", "Clean", practice ? "Evals" : "Evals & cost"] as label, i (i)}
+            {#each [generate ? "Generate" : "Upload", "Clean", practice || evalOnly || standalone ? "Evals" : "Evals & cost"] as label, i (i)}
                 <li
                     class={[
                         "flex items-center gap-1.5 sm:gap-2",
@@ -617,11 +745,17 @@
               ? reviewingVariants
                   ? "Review synthetic examples"
                   : checked
-                    ? "Review training on AWS"
+                    ? evalOnly
+                        ? "Evaluation ready"
+                        : "Review training on AWS"
                     : "Check your evals"
               : parsed
                 ? "Check your examples"
-                : "Train on your own examples"}
+                : generate
+                  ? "Generate synthetic data"
+                  : standalone
+                    ? "Build an evaluation"
+                    : "Train on your own examples"}
     </h2>
     {#if report?.practice}
         <p class="mt-2 text-sm text-muted-foreground">
@@ -631,19 +765,24 @@
         <Button variant="outline" onclick={invalidate}>Back to examples</Button>
     {:else if !parsed && !dataset}
         <UploadStart
+            {generate}
             {busy}
             {pick}
             {load}
             feedback={!!(
-                compatible("dpo").length || compatible("reward").length
+                standalone ||
+                compatible("dpo").length ||
+                compatible("reward").length
             )}
         />
     {:else if parsed}
         <div class="mt-3 flex flex-wrap items-center gap-3 text-sm">
             <strong class="max-w-full truncate">{fileName}</strong><span>
-                {parsed.inputs.length} rows · {sample
-                    ? "Synthetic practice"
-                    : "Company data"}
+                {parsed.inputs.length} rows · {generated
+                    ? "Synthetic data"
+                    : sample
+                      ? "Synthetic practice"
+                      : "Company data"}
             </span>
             <Button
                 variant="link"
@@ -654,89 +793,99 @@
                     resetFields();
                 }}
             >
-                Change file
+                {generated ? "Start over" : "Change file"}
             </Button>
         </div>
-        <fieldset
-            disabled={busy}
-            class="mt-4 grid min-w-0 gap-3 sm:grid-cols-3"
-        >
-            {#each roles as role (role)}
-                <label class="min-w-0 text-sm font-medium">
-                    {labels[role]}
+        {#if generated}
+            <div class="my-3">
+                <MoreExamples
+                    count={parsed.inputs.length}
+                    disabled={busy || !!editing}
+                    append={appendExamples}
+                />
+            </div>
+        {:else}
+            <fieldset
+                disabled={busy}
+                class="mt-4 grid min-w-0 gap-3 sm:grid-cols-3"
+            >
+                {#each roles as role (role)}
+                    <label class="min-w-0 text-sm font-medium">
+                        {labels[role]}
+                        <select
+                            class="mt-1 block h-9 w-full rounded-md border bg-background px-2 text-sm font-normal"
+                            value={mapping[role]}
+                            onchange={(e) => {
+                                mapping[role] = e.currentTarget.value;
+                                resetFields();
+                            }}
+                        >
+                            <option value="">Select column</option>
+                            {#if role === "group"}<option value={independent}>
+                                    Each question is independent
+                                </option>{/if}
+                            {#each parsed.columns as column (column)}<option
+                                    value={column}
+                                    disabled={privateHeader(column)}
+                                >
+                                    {column}
+                                </option>{/each}
+                        </select>
+                    </label>
+                {/each}
+            </fieldset>
+            {#if allowPairs && (standalone || compatible("dpo").length || compatible("reward").length)}
+                <label class="mt-3 block text-sm font-medium">
+                    Rejected answer · optional
                     <select
                         class="mt-1 block h-9 w-full rounded-md border bg-background px-2 text-sm font-normal"
-                        value={mapping[role]}
+                        disabled={busy}
+                        value={mapping.rejected ?? ""}
                         onchange={(e) => {
-                            mapping[role] = e.currentTarget.value;
+                            mapping.rejected = e.currentTarget.value;
+                            selected = "";
+                            choice = "";
                             resetFields();
                         }}
                     >
-                        <option value="">Select column</option>
-                        {#if role === "group"}<option value={independent}>
-                                Each question is independent
-                            </option>{/if}
-                        {#each parsed.columns as column (column)}<option
-                                value={column}
-                                disabled={privateHeader(column)}
+                        <option value="">Use approved answers only</option>
+                        {#each parsed.columns as col (col)}<option
+                                value={col}
+                                disabled={privateHeader(col)}
                             >
-                                {column}
+                                {col}
                             </option>{/each}
                     </select>
                 </label>
-            {/each}
-        </fieldset>
-        {#if allowPairs && (compatible("dpo").length || compatible("reward").length)}
-            <label class="mt-3 block text-sm font-medium">
-                Rejected answer · optional
-                <select
-                    class="mt-1 block h-9 w-full rounded-md border bg-background px-2 text-sm font-normal"
-                    disabled={busy}
-                    value={mapping.rejected ?? ""}
-                    onchange={(e) => {
-                        mapping.rejected = e.currentTarget.value;
-                        selected = "";
-                        choice = "";
-                        resetFields();
-                    }}
-                >
-                    <option value="">Use approved answers only</option>
-                    {#each parsed.columns as col (col)}<option
-                            value={col}
-                            disabled={privateHeader(col)}
-                        >
-                            {col}
-                        </option>{/each}
-                </select>
-            </label>
-            {#if coverage && coverage.pairs < coverage.examples}
-                <p class="mt-1 text-xs text-muted-foreground">
-                    {coverage.examples} approved answers · {coverage.pairs} usable
-                    pairs.
-                    {#if coverage.preferAnswers}
-                        SFT keeps more of your examples. Choose the rejected
-                        answer column to use pairs instead.
-                    {:else}
-                        Choose approved answers only to keep examples without a
-                        usable pair.
-                    {/if}
+                {#if coverage && coverage.pairs < coverage.examples}
+                    <p class="mt-1 text-xs text-muted-foreground">
+                        {coverage.examples} approved answers · {coverage.pairs} usable
+                        pairs.
+                        {#if coverage.preferAnswers}
+                            SFT keeps more of your examples. Choose the rejected
+                            answer column to use pairs instead.
+                        {:else}
+                            Choose approved answers only to keep examples
+                            without a usable pair.
+                        {/if}
+                    </p>
+                {/if}
+            {:else if catalog?.customer_sft_only && origin === "customer"}
+                <p class="mt-2 text-sm text-muted-foreground">
+                    This workspace permits supervised training only for company
+                    data. Rejected answers stay local.
                 </p>
             {/if}
-        {:else if catalog?.customer_sft_only && origin === "customer"}
-            <p class="mt-2 text-sm text-muted-foreground">
-                This workspace permits supervised training only for company
-                data. Rejected answers stay local.
-            </p>
+            <InputColumns
+                available={extraColumns(parsed, mapping)}
+                selected={extras}
+                disabled={busy || !!editing}
+                change={(values) => {
+                    extras = values;
+                    invalidate();
+                }}
+            />
         {/if}
-        <InputColumns
-            available={extraColumns(parsed, mapping)}
-            selected={extras}
-            disabled={busy || !!editing}
-            change={(values) => {
-                extras = values;
-                invalidate();
-            }}
-        />
         {#if !review}<p class="mt-3 text-sm">
                 Use one ID per order, ticket or case. If each question stands
                 alone, select “Each question is independent”.
@@ -788,15 +937,15 @@
                 </span><span class="font-medium">
                     {review.skipped.length} excluded
                 </span>
-                <span class="text-muted-foreground">
-                    {parsed.columns.length - usedColumns.length} unused columns stay
-                    local
-                </span>
+                {#if !generated}<span class="text-muted-foreground">
+                        {parsed.columns.length - usedColumns.length} unused columns
+                        stay local
+                    </span>{/if}
             </div>
-            <p class="mt-1 text-xs text-muted-foreground">
-                Group IDs are hashed. Check for private details before
-                continuing.
-            </p>
+            {#if !generated}<p class="mt-1 text-xs text-muted-foreground">
+                    Group IDs are hashed. Check for private details before
+                    continuing.
+                </p>{/if}
             {#if review.contacts}
                 <div class="mt-2 flex flex-wrap items-center gap-2 text-sm">
                     <Button
@@ -848,7 +997,9 @@
             {#if editing}
                 <RowRepair
                     row={editing}
-                    columns={usedColumns}
+                    columns={generated
+                        ? usedColumns.filter((c) => c !== mapping.group)
+                        : usedColumns}
                     apply={applyEdit}
                     cancel={() => (editing = null)}
                 />
@@ -1027,12 +1178,16 @@
                     disabled={busy ||
                         !!review.copies.length ||
                         permission ||
-                        (blocked && !practice) ||
+                        (blocked && !practice && !evalOnly) ||
                         !!editing}
                 />
                 {#if practice}
                     I approve sending these synthetic rows to this workspace for
                     a temporary evaluation check.
+                {:else if evalOnly}
+                    I reviewed these examples and approve saving the dataset and
+                    a separate evaluation copy in this workspace for training
+                    and evaluation.
                 {:else}
                     I reviewed the retained rows and approve storage in this
                     workspace, training and evaluation in {catalog?.project ??
@@ -1049,7 +1204,7 @@
                         ? "Checking…"
                         : practice
                           ? "Check sample evals"
-                          : setup
+                          : setup || evalOnly
                             ? "Save and build evals"
                             : "Save and check evals"}
                 </Button>
@@ -1073,11 +1228,11 @@
             <Button
                 class="mt-3"
                 disabled={!studio.connected || studio.epoch !== epoch}
-                onclick={checkAndQuote}
+                onclick={() => checkAndQuote()}
             >
                 Retry eval check
             </Button>
-            {#if setup}
+            {#if setup && !evalOnly}
                 <Button
                     variant="ghost"
                     disabled={!studio.connected || studio.epoch !== epoch}
@@ -1108,7 +1263,7 @@
                 initial={sample && fileName === "stock.csv"
                     ? "boundary-v1"
                     : "format-v1"}
-                disabled={blocked ||
+                disabled={(blocked && !evalOnly) ||
                     busy ||
                     permission ||
                     !!studio.managed.pending}
@@ -1116,7 +1271,7 @@
                 useDataset={useVariants}
             />
         {/if}
-        {#if !reviewingVariants}
+        {#if !reviewingVariants && !evalOnly}
             <p class="mt-4 text-sm text-muted-foreground">{reason}</p>
             {#if paired}
                 <label class="mt-2 block max-w-md text-sm">
@@ -1316,7 +1471,7 @@
             This workspace is limited to synthetic examples. Your company file
             stays in your browser.
         </p>
-    {:else if blocked && !practice && !report?.practice}<p
+    {:else if blocked && !practice && !report?.practice && !evalOnly}<p
             class="mt-5 text-xs text-muted-foreground"
             role="status"
         >

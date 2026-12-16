@@ -1,6 +1,6 @@
 <script lang="ts">
     import { SvelteSet } from "svelte/reactivity";
-    import { onDestroy } from "svelte";
+    import { onDestroy, untrack } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { useStudio } from "#lib/state/context.ts";
     import RecordFields from "./record-fields.svelte";
@@ -44,10 +44,14 @@
         useDataset: (dataset: DataArtifact) => Promise<void>;
     } = $props();
     const studio = useStudio();
+    $effect(() => {
+        if (reviewing) return untrack(() => studio.trackForm());
+    });
     const pageSize = 4;
     let pending = $state(false);
     let showInput = $state(false);
     let error = $state("");
+    let limit = $state<number | undefined>();
     let recipe = $state<Recipe>("format-v1");
     let preview = $state.raw<Preview | null>(null);
     const selected = new SvelteSet<string>();
@@ -80,6 +84,7 @@
         try {
             const result = await studio.post<Preview>(api + "/preview", {
                 recipe,
+                ...(limit === undefined ? {} : { limit }),
             });
             if (
                 !alive ||
@@ -94,6 +99,7 @@
                 result.training_rows !== source.counts?.train ||
                 !Array.isArray(result.variants) ||
                 result.max_additions < 0 ||
+                (limit !== undefined && result.variants.length > limit) ||
                 result.variants.length > result.training_rows
             )
                 throw new Error("Check the source dataset and preview again.");
@@ -126,6 +132,7 @@
                 api,
                 {
                     recipe,
+                    ...(limit === undefined ? {} : { limit }),
                     selected: [...selected],
                     approved_by: reviewer,
                     approved_for_training: true,
@@ -187,10 +194,27 @@
             </p>
         </div>
         {#if !reviewing}
+            <label class="flex items-center gap-2 text-xs">
+                Max new examples
+                <input
+                    class="h-8 w-24 rounded-md border bg-background px-2"
+                    type="number"
+                    min="1"
+                    max="1000"
+                    step="1"
+                    placeholder="All"
+                    {disabled}
+                    bind:value={limit}
+                />
+            </label>
             <Button
                 size="sm"
                 variant="outline"
-                {disabled}
+                disabled={disabled ||
+                    (limit !== undefined &&
+                        (!Number.isInteger(limit) ||
+                            limit < 1 ||
+                            limit > 1000))}
                 onclick={() => review(initial)}
             >
                 Preview examples
@@ -379,6 +403,29 @@
                 >
                     Select page
                 </Button>
+                {#if preview.variants.length > pageSize && preview.variants.length <= capacity}
+                    <Button
+                        size="sm"
+                        variant="link"
+                        disabled={pending || disabled}
+                        onclick={() => {
+                            for (const v of preview?.variants ?? [])
+                                selected.add(v.id);
+                        }}
+                    >
+                        Select all {preview.variants.length}
+                    </Button>
+                {/if}
+                {#if selected.size}
+                    <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={pending || disabled}
+                        onclick={() => selected.clear()}
+                    >
+                        Clear selection
+                    </Button>
+                {/if}
                 <Button
                     size="sm"
                     class="sm:ml-auto"
@@ -391,7 +438,7 @@
                 </Button>
             </div>
             <p class="mt-1 text-xs text-muted-foreground">
-                Saves a new dataset and recalculates the quote. No GPU starts.
+                Saves a new dataset. No GPU starts.
             </p>
         {/if}
     {/if}

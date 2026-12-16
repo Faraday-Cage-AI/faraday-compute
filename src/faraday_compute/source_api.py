@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
-from pydantic import Field, field_validator
+from pydantic import Field, StrictBool, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from .api_examples import SOURCE_EXAMPLES
@@ -21,13 +21,19 @@ from .environment_models import DatasetBenchmark
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
 from .learning_models import Actor, Contract, Name
-from .reviewed_uploads import MAX_UPLOAD, ReviewedUpload, save_reviewed
+from .reviewed_uploads import MAX_UPLOAD, ReviewedUpload, build_reviewed, save_reviewed
 from .source_data import SourceStore
 from .source_demo import run_data_demo
 from .source_eligibility import SourceEligibility
 from .source_models import DatasetSpec, SourceSpec
 from .source_preview import preview_source
+from .store import Conflict
+from .synthetic_examples import DraftRecipe, SyntheticExamples, draft_recipe, synthetic_examples
 from .training_variants import VariantApproval, VariantRequest, generate
+
+
+class EvalSuiteUpload(ReviewedUpload):
+    approve_retained_copy: StrictBool
 
 
 class UploadSource(Contract):
@@ -82,7 +88,7 @@ def data_router(
             ),
         }
 
-    async def approved_rows(request: Request) -> ReviewedUpload:
+    async def approved_rows(request: Request, model=ReviewedUpload) -> ReviewedUpload:
         raw = bytearray()
         async for chunk in request.stream():
             if len(raw) + len(chunk) > MAX_UPLOAD:
@@ -91,9 +97,52 @@ def data_router(
                 )
             raw.extend(chunk)
         try:
-            return ReviewedUpload.model_validate(strict_json(raw.decode()))
+            return model.model_validate(strict_json(raw.decode()))
         except (ValueError, TypeError, RecursionError):
             raise HTTPException(422, "Check the approved fields, rows and group hashes") from None
+
+    @router.post("/synthetic-examples")
+    def generate_examples(body: SyntheticExamples):
+        """Preview an exact number of synthetic examples. No uploads, writes or model calls."""
+        return synthetic_examples(body)
+
+    @router.post("/synthetic-examples/draft")
+    def suggest_rule(body: DraftRecipe):
+        """Use one approved, budgeted inference call to propose an editable numeric rule."""
+        return draft_recipe(environments.inference, body)
+
+    @router.post(
+        "/eval-suites",
+        status_code=201,
+        openapi_extra=json_request(
+            EvalSuiteUpload,
+            examples={},
+            limit=MAX_UPLOAD,
+            description="Store reviewed rows and a verified environment. No model calls.",
+        ),
+    )
+    async def eval_suite(request: Request):
+        """Build train/dev/test splits, check the grader and save a reusable environment."""
+        body = await approved_rows(request, EvalSuiteUpload)
+        if not body.approve_retained_copy:
+            raise HTTPException(422, "Approve the additional environment copy")
+        profile = request.app.state.managed_runs.profile
+        if profile:
+            snapshot, dataset = await run_in_threadpool(
+                save_reviewed, body, settings, profile, store
+            )
+        else:
+            if body.project != "workspace":
+                raise Conflict("Use project workspace for evaluations without managed compute")
+            if body.evidence_kind != "synthetic" and request.app.state.synthetic_only:
+                raise Conflict("Company uploads are disabled for this installation")
+            snapshot, dataset = await run_in_threadpool(build_reviewed, body, settings, store)
+        assessment = await run_in_threadpool(checks.run, dataset["id"], retain=True)
+        return {
+            "snapshot": describe(snapshot),
+            "dataset": describe(dataset),
+            "evaluation": assessment,
+        }
 
     @router.post(
         "/reviewed-uploads",
@@ -147,7 +196,14 @@ def data_router(
         summary="Preview synthetic inputs from approved SFT training rows without writing data",
     )
     def preview_variants(identifier: str, body: VariantRequest, request: Request):
-        return generate(store, identifier, settings, request.app.state.managed_runs.profile, body)
+        return generate(
+            store,
+            identifier,
+            settings,
+            request.app.state.managed_runs.profile,
+            body,
+            synthetic_only=request.app.state.synthetic_only,
+        )
 
     @router.post(
         "/datasets/{identifier}/training-variants",
@@ -156,12 +212,17 @@ def data_router(
     )
     def apply_variants(identifier: str, body: VariantApproval, request: Request):
         dataset = generate(
-            store, identifier, settings, request.app.state.managed_runs.profile, body
+            store,
+            identifier,
+            settings,
+            request.app.state.managed_runs.profile,
+            body,
+            synthetic_only=request.app.state.synthetic_only,
         )
         return {"dataset": describe(dataset)}
 
     @router.get("/workspace")
-    def workspace():
+    def workspace(request: Request):
         artifacts, errors = [], []
         truncated = False
         for kind in ("snapshots", "datasets"):
@@ -179,6 +240,10 @@ def data_router(
                     )
         return {
             "tenant": settings.tenant,
+            "synthetic_only": request.app.state.synthetic_only,
+            "eval_suites": request.app.state.managed_runs.profile is None,
+            "workspace_name": request.app.state.workspace_name,
+            "workspace_role": getattr(request.state, "workspace_role", "admin"),
             "artifacts": artifacts,
             "errors": errors,
             "limit": 200,

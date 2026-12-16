@@ -4,7 +4,7 @@ export interface CompanySession {
     email: string;
     tenant: string;
     /** A member may only use the chat page; Studio sends them there. */
-    role: "operator" | "member";
+    role: "operator" | "member" | "chooser";
     /** Seconds since the epoch. */
     expires_at: number;
 }
@@ -18,7 +18,9 @@ export function isCompanySession(value: unknown): value is CompanySession {
         session.method === "cloudflare_access" &&
         typeof session.email === "string" &&
         typeof session.tenant === "string" &&
-        (session.role === "operator" || session.role === "member") &&
+        (session.role === "operator" ||
+            session.role === "member" ||
+            session.role === "chooser") &&
         Number.isSafeInteger(session.expires_at)
     );
 }

@@ -19,6 +19,8 @@ class InferenceBodyLimit:
                 or scope.get("path", "").startswith("/v1/trace-credentials")
                 or scope.get("path") == "/v1/trace-outcomes"
                 or scope.get("path", "").startswith("/v1/training-drafts")
+                or scope.get("path", "").startswith("/v1/workspaces")
+                or scope.get("path", "").startswith("/v1/data/synthetic-examples")
             )
         ):
             return await self.app(scope, receive, send)
@@ -29,6 +31,8 @@ class InferenceBodyLimit:
                 (
                     "/v1/trace",
                     "/v1/training-drafts",
+                    "/v1/workspaces",
+                    "/v1/data/synthetic-examples",
                     "/v1/inference/credentials",
                     "/v1/inference/setups",
                     "/v1/inference/aliases",

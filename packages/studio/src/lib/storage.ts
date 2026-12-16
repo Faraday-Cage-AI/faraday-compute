@@ -1,6 +1,27 @@
 // Studio's only browser storage. The operator token stays in memory and is never written here.
 const signInKey = "faraday.studio.signin-at";
 const sidebarKey = "faraday.sidebar.compact";
+const workspaceKey = "faraday.studio.workspace";
+
+// Only an opaque workspace ID, scoped to this tab. Every request verifies access again.
+export function currentWorkspace(): string {
+    try {
+        const id = sessionStorage.getItem(workspaceKey);
+        if (id && /^ws-[a-f0-9]{16}$/.test(id)) return id;
+    } catch {
+        /* storage can be disabled */
+    }
+    return "home";
+}
+
+export function rememberWorkspace(id: string): void {
+    try {
+        if (id === "home") sessionStorage.removeItem(workspaceKey);
+        else sessionStorage.setItem(workspaceKey, id);
+    } catch {
+        /* keep the current tab usable without storage */
+    }
+}
 
 /**
  * When this tab last handed off to company sign-in, in milliseconds since the epoch,

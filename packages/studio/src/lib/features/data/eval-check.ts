@@ -56,6 +56,7 @@ export async function checkDataset(
               expectedDev?: string;
           }
         | { practice: { rows: unknown[] } },
+    completed?: EvalCheck,
 ): Promise<EvalCheck> {
     const dataset = "dataset" in source ? source.dataset : undefined;
     const setup = "dataset" in source ? source.setup : null;
@@ -90,29 +91,31 @@ export async function checkDataset(
               studio.endpoints,
           )
         : undefined;
-    const result = await studio.api<EvalCheck>(
-        dataset
-            ? "/v1/data/datasets/" +
-                  dataset.id +
-                  (setup ? "/benchmark-plan" : "/eval-check")
-            : "/v1/data/reviewed-uploads/practice",
-        {
-            method: "POST",
-            timeoutMs: 90000,
-            ...(setup
-                ? {
-                      body: JSON.stringify({
-                          approve_retained_copy: true,
-                          expected_dev_sha256: expectedDev,
-                          benchmark,
-                      }),
-                  }
-                : {}),
-            ...("practice" in source
-                ? { body: JSON.stringify(source.practice) }
-                : {}),
-        },
-    );
+    const result =
+        completed ??
+        (await studio.api<EvalCheck>(
+            dataset
+                ? "/v1/data/datasets/" +
+                      dataset.id +
+                      (setup ? "/benchmark-plan" : "/eval-check")
+                : "/v1/data/reviewed-uploads/practice",
+            {
+                method: "POST",
+                timeoutMs: 90000,
+                ...(setup
+                    ? {
+                          body: JSON.stringify({
+                              approve_retained_copy: true,
+                              expected_dev_sha256: expectedDev,
+                              benchmark,
+                          }),
+                      }
+                    : {}),
+                ...("practice" in source
+                    ? { body: JSON.stringify(source.practice) }
+                    : {}),
+            },
+        ));
     const c = result?.controls;
     const n = result?.counts?.dev;
     const plan = result?.plan;

@@ -37,6 +37,7 @@
 
     const studio = useStudio();
     let uploading = $state(false);
+    let generate = $state(false);
     const projectId = $props.id();
 
     const tab = $derived(
@@ -76,6 +77,16 @@
 {#snippet actions()}
     <Button variant="default" onclick={() => (uploading = true)}>
         Upload and train
+    </Button>
+    <Button
+        variant="outline"
+        disabled={studio.workspace?.workspace_role === "viewer"}
+        onclick={() => {
+            generate = true;
+            uploading = true;
+        }}
+    >
+        Generate data
     </Button>
     <ActionButton variant="outline" action={() => loadSampleData(studio)}>
         Load sample
@@ -197,7 +208,13 @@
 
 {#if uploading}
     {#key studio.epoch}
-        <UploadTrainer close={() => (uploading = false)} />
+        <UploadTrainer
+            {generate}
+            close={() => {
+                uploading = false;
+                generate = false;
+            }}
+        />
     {/key}
 {/if}
 <div class={uploading ? "hidden" : "flex flex-col gap-4"}>

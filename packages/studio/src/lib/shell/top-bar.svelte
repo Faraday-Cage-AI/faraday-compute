@@ -1,4 +1,6 @@
 <script lang="ts">
+    import Chevrons from "@lucide/svelte/icons/chevrons-up-down";
+    import Building from "@lucide/svelte/icons/building-2";
     import MenuIcon from "@lucide/svelte/icons/menu";
     import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
     import SearchIcon from "@lucide/svelte/icons/search";
@@ -47,6 +49,20 @@
     <h1 class="min-w-0 flex-1 truncate text-lg font-semibold tracking-tight">
         {title}
     </h1>
+    {#if studio.workspace?.workspace_name}
+        <Button
+            variant="outline"
+            size="sm"
+            aria-label={"Workspaces · " +
+                (studio.workspace.workspace_name ?? studio.workspace.tenant)}
+            aria-haspopup="dialog"
+            onclick={() => (studio.workspaceMenu = true)}
+        >
+            <Building class="size-4" />
+            <span class="max-w-44 truncate max-sm:sr-only"> Workspaces </span>
+            <Chevrons class="size-3.5 text-muted-foreground max-sm:hidden" />
+        </Button>
+    {/if}
     <Button
         variant="outline"
         size="sm"

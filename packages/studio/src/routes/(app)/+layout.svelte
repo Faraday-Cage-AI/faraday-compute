@@ -15,6 +15,8 @@
     import SignOutDialog from "#lib/shell/sign-out-dialog.svelte";
     import TopBar from "#lib/shell/top-bar.svelte";
     import WorkspaceBanners from "#lib/shell/workspace-banners.svelte";
+    import * as Dialog from "#lib/components/ui/dialog/index.js";
+    import WorkspaceDirectory from "#lib/shell/workspace-directory.svelte";
     import WorkspaceGate from "#lib/shell/workspace-gate.svelte";
     import { useStudio } from "#lib/state/context.ts";
 
@@ -59,8 +61,20 @@
             class="w-full flex-1 p-4 outline-none md:p-6"
         >
             {#if studio.workspace}
+                {#if studio.workspace.workspace_role === "viewer"}<p
+                        class="mb-3 rounded-lg border bg-muted p-3 text-sm"
+                    >
+                        View only. Ask a workspace admin to make changes.
+                    </p>{/if}
                 <WorkspaceBanners />
                 {@render children()}
+            {:else if studio.session?.role === "chooser"}
+                <section
+                    class="mx-auto mt-8 max-w-lg space-y-4 rounded-xl border p-5"
+                >
+                    <h2 class="text-xl font-semibold">Choose a workspace</h2>
+                    <WorkspaceDirectory />
+                </section>
             {:else}
                 <WorkspaceGate />
             {/if}
@@ -80,6 +94,19 @@
         </footer>
     </Sidebar.Inset>
     <NoticeRegion />
+    {#if studio.workspace}
+        <Dialog.Root bind:open={studio.workspaceMenu}>
+            <Dialog.Content class="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+                <Dialog.Header>
+                    <Dialog.Title>Workspaces</Dialog.Title>
+                    <Dialog.Description>
+                        Switch workspaces or manage who has access.
+                    </Dialog.Description>
+                </Dialog.Header>
+                {#if studio.workspaceMenu}<WorkspaceDirectory />{/if}
+            </Dialog.Content>
+        </Dialog.Root>
+    {/if}
     <ConnectDialog />
     <SignOutDialog bind:open={signOutOpen} />
     <SearchPalette bind:this={search} />

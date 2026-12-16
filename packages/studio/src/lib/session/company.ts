@@ -1,11 +1,17 @@
 import { isRetryableRead, transportError } from "#lib/api/errors.ts";
 import { requestSession, type FetchFunction } from "#lib/api/fetch.ts";
 import type { Timers } from "#lib/polling/registry.ts";
-import { lastSignInHandoff, recordSignInHandoff } from "#lib/storage.ts";
+import {
+    lastSignInHandoff,
+    recordSignInHandoff,
+    rememberWorkspace,
+} from "#lib/storage.ts";
 import { isCompanySession, type CompanySession } from "./types.ts";
 
 /** The Studio state the company session reads and writes. */
 export interface SessionHost {
+    readonly workspaceId?: string;
+    readonly invitation?: string;
     session: CompanySession | null;
     checkingSession: boolean;
     reopeningSession: boolean;
@@ -126,7 +132,11 @@ export class CompanySessionMachine {
         try {
             let response: Response;
             try {
-                response = await requestSession(this.#env.fetch);
+                response = await requestSession(
+                    this.#env.fetch,
+                    host.workspaceId,
+                    !!host.invitation,
+                );
             } catch {
                 throw transportError(true);
             }
@@ -146,6 +156,7 @@ export class CompanySessionMachine {
                 return;
             }
             if (response.status === 403) {
+                rememberWorkspace("home");
                 this.expire(
                     "Your company identity cannot open this workspace. Check access, then sign in again.",
                 );
@@ -196,7 +207,7 @@ export class CompanySessionMachine {
                 Math.min(remaining, maxTimerDelay),
             );
             host.connectionIssue = "";
-            await host.refresh();
+            if (session.role !== "chooser") await host.refresh();
             if (!this.#current(view)) return;
             this.stop();
         } catch (error) {

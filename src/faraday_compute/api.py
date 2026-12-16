@@ -1,4 +1,4 @@
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from threading import Event
 from typing import Annotated
 
@@ -41,7 +41,7 @@ from .provider_config import provider_catalog
 from .providers import ProviderComparison
 from .reviewed_uploads import ReviewedUpload
 from .service import Service
-from .source_api import UploadSource, data_router
+from .source_api import EvalSuiteUpload, UploadSource, data_router
 from .store import Conflict
 from .studio_assets import STUDIO_DIRECTORY, StudioFiles
 from .trace_api import trace_router
@@ -62,9 +62,17 @@ from .workflow_cost_models import WorkflowCostSubmission
 from .workflow_costs import WorkflowCosts
 from .workflow_evaluation_api import workflow_evaluation_router
 from .workflow_evaluation_models import WorkflowEvaluationSubmission
+from .workspace_api import WorkspaceApps, workspace_router
+from .workspaces import HOME, WorkspaceDirectory
 
 
-def create_app(settings: Settings | None = None, service: Service | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    service: Service | None = None,
+    *,
+    _directory=None,
+    _draining=None,
+) -> FastAPI:
     settings = settings or Settings.from_env()
     if len(settings.token) < 32:
         raise RuntimeError("Set FARADAY_API_TOKEN to a random token of at least 32 characters")
@@ -73,7 +81,13 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     traces = TraceService(settings)
     retention = TraceRetention(traces)
     inference = InferenceService(settings)
-    authentication = OperatorAuthentication(settings, traces.credentials, inference.credentials)
+    home = _directory is None
+    authentication = OperatorAuthentication(
+        settings,
+        traces.credentials,
+        inference.credentials,
+        space=HOME if home else settings.tenant,
+    )
     environments = EnvironmentService(settings, inference)
     comparisons = ComparisonRuns(environments)
     training_drafts = TrainingDrafts(settings, service)
@@ -84,9 +98,15 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     )
     if managed_profile and managed_profile.tenant != settings.tenant:
         raise ValueError("Managed compute profile must belong to this workspace")
+    directory = _directory or WorkspaceDirectory(settings)
+    authentication.directory = directory
+    if home:
+        aws = managed_profile.compute.aws if managed_profile else None
+        directory.synthetic_only = bool(aws and aws.synthetic_only)
     managed = ManagedRuns(settings, managed_profile, inference)
     controller = ManagedController(managed)
-    draining = Event()
+    draining = _draining or Event()
+    children = WorkspaceApps(directory, create_app, draining) if home else None
 
     @asynccontextmanager
     async def lifespan(_):
@@ -94,7 +114,8 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         try:
             await run_in_threadpool(controller.start)
             retention.start()
-            yield
+            async with children or nullcontext():
+                yield
         finally:
             try:
                 await run_in_threadpool(controller.close)
@@ -114,9 +135,13 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
         try:
             principal = authentication.authenticate(request, credentials)
         except HTTPException as exc:
-            if authentication.keys is not None:
+            if authentication.keys is not None and not (exc.headers or {}).get(
+                "X-Faraday-Permission"
+            ):
                 exc.headers = {**(exc.headers or {}), "X-Faraday-Authentication": "company"}
             raise
+        if not home and request.url.path == "/v1/inference/credentials/members":
+            raise HTTPException(403, "Chat-only sign-in is available in the home workspace")
         if (
             draining.is_set()
             and request.method not in {"GET", "HEAD", "OPTIONS"}
@@ -138,6 +163,11 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
     )
     api.add_middleware(InferenceBodyLimit)
     api.state.managed_runs = managed
+    api.state.synthetic_only = directory.synthetic_only
+    api.state.workspace_name = directory.name(HOME if home else settings.tenant)
+    if home:
+        api.include_router(workspace_router(directory))
+        api.mount("/w", children)
 
     @api.get("/v1/session")
     def session(request: Request):
@@ -225,6 +255,8 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
 
     @api.post("/v1/operator/drain")
     def drain():
+        if not home:
+            raise HTTPException(403, "Only the installation can drain this server.")
         # Process-local and one-way. Restarting clears it; durable run/budget state
         # is untouched. In-flight requests already admitted above can finish.
         draining.set()
@@ -348,6 +380,7 @@ def create_app(settings: Settings | None = None, service: Service | None = None)
             EnvironmentImport,
             UploadSource,
             ReviewedUpload,
+            EvalSuiteUpload,
             WorkflowCostSubmission,
             WorkflowEvaluationSubmission,
         ],

@@ -20,6 +20,7 @@
     import * as Collapsible from "#lib/components/ui/collapsible/index.js";
     import { Skeleton } from "#lib/components/ui/skeleton/index.js";
     import SourcePermissionNote from "#lib/features/environments/source-permission-note.svelte";
+    import TrainingVariants from "./training-variants.svelte";
     import DatasetComparison from "./dataset-comparison.svelte";
     import {
         sourceBlockedReason,
@@ -56,6 +57,7 @@
     let error = $state("");
     let preview = $state<SnapshotPreview | null>(null);
     let previewError = $state("");
+    let reviewing = $state(false);
 
     const blocked = $derived(sourceUseBlocked(record?.source_eligibility));
     const blockedTitle = $derived(blocked ? sourceBlockedReason : undefined);
@@ -175,6 +177,22 @@
             {/if}
         </KeyValues>
         {#if isDataset}
+            {#if manifest.reviewed_upload && !manifest.training_variants && !manifest.files["train.dpo.jsonl"] && !manifest.trace_source && studio.workspace?.workspace_role !== "viewer"}
+                {#key manifest.id}
+                    <TrainingVariants
+                        source={{ ...manifest, project: policy?.project }}
+                        reviewer={studio.session?.email || "operator-token"}
+                        disabled={blocked}
+                        initial="format-v1"
+                        bind:reviewing
+                        useDataset={async (d) => {
+                            if (!current()) return;
+                            await studio.refresh();
+                            if (current()) openArtifact(studio, d);
+                        }}
+                    />
+                {/key}
+            {/if}
             <DatasetComparison dataset={ref.id} disabled={blocked} />
             <div class="flex flex-col gap-2">
                 <div class="flex flex-wrap gap-2">

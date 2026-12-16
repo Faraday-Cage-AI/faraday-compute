@@ -68,7 +68,14 @@ def test_variants_preserve_holdouts_and_lineage(settings, aws_managed, recipe): 
         assert len({v["prompt"] for v in options}) == len(options)
         assert c.get("/v1/data/workspace").json() == before
         picked = options[:3]
-        body = approve(picked, recipe)
+        for invalid in (0, 1001, True, 1.5):
+            assert (
+                c.post(url + "/preview", json={"recipe": recipe, "limit": invalid}).status_code
+                == 422
+            )
+        limited = c.post(url + "/preview", json={"recipe": recipe, "limit": 3}).json()
+        assert limited["variants"] == picked
+        body = {**approve(picked, recipe), "limit": 3}
         result = c.post(url, json=body)
         assert result.status_code == 201, result.text
         child = result.json()["dataset"]
