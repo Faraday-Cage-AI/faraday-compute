@@ -116,13 +116,13 @@ class Comparison:
             obj = self.s3.get_object(Bucket=self.bucket, Key=self.prefix + name)
         except ClientError as exc:
             if exc.response["Error"]["Code"] == "NoSuchKey":
-                return None, None
+                return None, None, None
             # S3 masks missing keys as AccessDenied without a bucket-wide List grant.
             if exc.response["Error"]["Code"] == "AccessDenied":
                 key = self.prefix + name
                 listing = self.s3.list_objects_v2(Bucket=self.bucket, Prefix=key, MaxKeys=1)
                 if not any(row["Key"] == key for row in listing.get("Contents", [])):
-                    return None, None
+                    return None, None, None
             raise
         try:
             raw = obj["Body"].read(65537)
@@ -130,7 +130,7 @@ class Comparison:
             obj["Body"].close()
         if len(raw) > 65536:
             raise ValueError("Oversized object")
-        return json.loads(raw), obj.get("ETag")
+        return json.loads(raw), obj.get("ETag"), obj.get("LastModified")
 
     def once(self, name, data):
         try:
@@ -160,12 +160,15 @@ class Comparison:
         return time.time() < self.plan.expires_at
 
     def requested(self):
-        ticket = self.read("request.json")
+        return self._request()[0]
+
+    def _request(self):
+        ticket, _, modified = self._snapshot("request.json")
         if ticket is None:
-            return False
+            return False, None
         if Request.model_validate(ticket).model_dump() != self.ticket:
             raise ValueError("Mismatched request")
-        return True
+        return True, modified
 
     def claim(self, arm):
         """Provider-side only. Never retry a launch on a lost acknowledgement."""
@@ -192,7 +195,7 @@ class Comparison:
         value = beat.model_dump(exclude_none=True)
         self._check_heartbeat(arm, value)
         name = f"results/progress/{arm}.json"
-        last, etag = self._snapshot(name)
+        last, etag, _ = self._snapshot(name)
         if last is None:
             return self.once(name, value)
         previous = self._check_heartbeat(arm, last)
@@ -221,7 +224,7 @@ class Comparison:
         arm = self.plan.arms[key]
         payload = self.read(f"results/{key}.json")
         if payload is None:
-            return {"phase": "queued" if self.live() else "unreported"}
+            return self._progress(key, {"phase": "queued" if self.live() else "unreported"})
         receipt = Receipt.model_validate(payload)
         m = receipt.metrics
         if (
@@ -244,22 +247,26 @@ class Comparison:
         result = receipt.model_dump(exclude_none=True)
         if receipt.phase == "completed":
             return result
+        return self._progress(key, result)
+
+    def _progress(self, key, result):
         progress = self.read(f"results/progress/{key}.json")
         if progress is None:
-            result["heartbeat"] = "unreported"
+            if result["phase"] not in {"queued", "unreported"}:
+                result["heartbeat"] = "unreported"
             return result
         beat = self._check_heartbeat(key, progress)
         stale = time.time() - beat.observed_at > 120
         result["heartbeat"] = "stale" if stale else "current"
         result["observed_at"] = beat.observed_at
-        if receipt.phase != "failed":
+        if result["phase"] != "failed":
             result["phase"] = beat.phase
         if beat.reason:
             result["reason"] = beat.reason
         return result
 
     def status(self, *, health=False):
-        requested = self.requested()
+        requested, modified = self._request()
         arms = {}
         if requested:
             for key in self.plan.arms:
@@ -278,11 +285,9 @@ class Comparison:
         }
         if health:
             queued = [key for key, result in arms.items() if result["phase"] == "queued"]
-            if queued:
-                info = self.s3.head_object(Bucket=self.bucket, Key=self.prefix + "request.json")
-                if time.time() - info["LastModified"].timestamp() > 120:
-                    for key in queued:
-                        arms[key]["heartbeat"] = "unreported"
+            if queued and (modified is None or time.time() - modified.timestamp() > 120):
+                for key in queued:
+                    arms[key]["heartbeat"] = "unreported"
             summary["needs_attention"] = [
                 k
                 for k, r in arms.items()

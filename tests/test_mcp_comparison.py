@@ -23,11 +23,11 @@ class Storage(dict):
     def get_object(self, *, Bucket, Key):
         if Key not in self:
             raise error("AccessDenied")
-        return {"Body": io.BytesIO(self[Key]), "ETag": hashlib.sha256(self[Key]).hexdigest()}
-
-    def head_object(self, *, Bucket, Key):
-        assert Key in self
-        return {"LastModified": datetime.datetime.fromtimestamp(1, datetime.UTC)}
+        return {
+            "Body": io.BytesIO(self[Key]),
+            "ETag": hashlib.sha256(self[Key]).hexdigest(),
+            "LastModified": datetime.datetime.fromtimestamp(1, datetime.UTC),
+        }
 
     def list_objects_v2(self, *, Bucket, Prefix, MaxKeys):
         return {"Contents": [{"Key": k} for k in self if k.startswith(Prefix)][:MaxKeys]}
@@ -331,3 +331,30 @@ def test_training_observer_cannot_mark_a_job_successful(study):
         get(ResourceConfig=dict(SelectedInstanceType="other", InstanceCount=1))
     with pytest.raises(ValueError):
         get(ResourceConfig=dict(SelectedInstanceType="gpu", InstanceCount=2))
+
+
+def test_observer_reports_without_a_separate_worker_receipt(study):
+    study.handle("start_comparison", study.ticket)
+    assert study.claim("aws")
+    beat = Heartbeat(
+        arm="aws",
+        job_sha256="a" * 64,
+        quote_sha256=study.plan.digest,
+        observed_at=int(time.time()) - 1,
+        phase="capacity",
+    )
+    assert study.heartbeat(beat)
+    assert study.status()["arms"]["aws"]["phase"] == "capacity"
+    health = study.status(health=True)
+    assert health["needs_attention"] == ["shade"]
+    assert not health["complete"]
+    assert study.heartbeat(
+        beat.model_copy(
+            update={
+                "observed_at": beat.observed_at + 1,
+                "phase": "failed",
+                "reason": "provider_failed",
+            }
+        )
+    )
+    assert study.status(health=True)["arms"]["aws"]["reason"] == "provider_failed"

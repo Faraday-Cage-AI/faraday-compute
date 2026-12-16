@@ -79,6 +79,9 @@ local manifest against the approved digest, verify available funds and identity,
 and configure a provider-side cutoff before launching. Claims and results use
 a different identity from the MCP server. Give it read access to the request,
 conditional creation on its own claim and write access to its own result.
+For the request, claim and progress objects it checks before creation, grant
+`s3:ListBucket` on the bucket restricted by `s3:prefix` to those exact object keys.
+S3 can otherwise report a missing object as access denied.
 
 ```python
 from faraday_compute.mcp.lambda_transport import deployed
