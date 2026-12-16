@@ -38,6 +38,16 @@ class Start(Contract):
     max_hold_usd: USD
 
 
+class Stop(Contract):
+    run_id: UUID
+    confirm_workspace: str
+    approved: StrictBool
+
+    def check(self, operator):
+        if not self.approved or self.confirm_workspace != operator.workspace:
+            raise Problem("Confirm the run ID and connected workspace before stopping.")
+
+
 def fields(record, names):
     return {key: record[key] for key in names.split() if key in record}
 

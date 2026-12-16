@@ -132,7 +132,7 @@ def status(run):
         **fields(run, "compute compute_estimates idle_seconds"),
         **fields(
             progress,
-            "artifact lease_expires_at provider_status endpoint_startup_ms training_metrics",
+            "artifact lease_expires_at provider_status endpoint_startup_ms training_metrics reason",
         ),
         "endpoint": fields(progress.get("endpoint", {}), "model max_concurrency"),
         "evaluation": fields(
@@ -152,5 +152,13 @@ async def start_training(op, args):
 
 
 async def training_status(op, args):
-    """Read the managed phase, observed compute, evaluation gate and any serving endpoint name."""
+    """Read the phase, stop reason, observed compute, evaluation gate and serving endpoint."""
     return status(await op.request(f"managed-runs/{args.run_id}"))
+
+
+async def stop_training(op, args):
+    """Request a managed job stop. This can interrupt training or disable a serving endpoint.
+    Require explicit approval of this run ID and workspace. Poll training_status for cleanup.
+    """
+    args.check(op)
+    return status(await op.request(f"managed-runs/{args.run_id}/stop", {}))
