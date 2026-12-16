@@ -4,7 +4,7 @@ Use one versioned Lambda function for a reviewed comparison. The MCP client
 connects over stdio with AWS credentials on the client machine. The MCP SDK
 runs inside Lambda. There is no public URL or function access key.
 
-This mode exposes only three tools. Keep a separate connection to the
+This mode exposes only four tools. Keep a separate connection to the
 [Studio workspace](workspace-mcp.md) for dataset preparation and deployment.
 
 | Tool | Result |
@@ -12,6 +12,7 @@ This mode exposes only three tools. Keep a separate connection to the
 | `quote_comparison` | Run ID, model and compute per provider, training and test counts, dataset and plan digests, gross cents and expiry |
 | `start_comparison` | A single conditional request for the approved plan |
 | `comparison_status` | Progress, correct answers, latency percentiles, active inference cost and total cost for each completed provider |
+| `comparison_health` | Heartbeats, missing reports, partial results and suggested polling interval |
 
 ## Operator setup
 
@@ -113,6 +114,33 @@ Include provisioning, training and shutdown in the GPU total. Use the same
 scoring and percentile definitions for every provider. Keep record-level
 outputs private. Investigate failed or missing receipts before making a claim
 about model quality or cost.
+
+## Recover a monitoring session
+
+Run `comparison_health` after reconnecting. A worker that stops reporting for
+120 seconds is stale. An unclaimed provider with no report after that time is
+flagged for inspection. Neither condition releases a claim. A malformed provider
+result stays out of the health response, and other valid results remain visible.
+The strict `comparison_status` tool rejects mismatched receipts.
+
+Workers can publish observations with `job.heartbeat(Heartbeat(...))`. Give the
+worker read access to its own claim and read and conditional write access to
+`results/progress/<arm>.json`. Use the same SHA-256 of the provider job ID on
+every observation. Newer observations replace older ones using the S3 ETag.
+A stale monitor cannot replace a newer observation or a terminal failure. A
+complete result always requires a scored receipt.
+
+For one network-isolated SageMaker training job named after the run, attach the
+observer with the same trusted plan environment and its approved instance types.
+
+```sh
+uv run --locked --extra mcp python examples/mcp_training_watch.py train ml.g6e.2xlarge
+```
+
+The observer needs DescribeTrainingJob and the worker S3 permissions. It only
+reads SageMaker. Restarting it resumes observation of the same provider job.
+The client retries transient transport failures once on reads. If a write reply
+is lost, look up the original request before taking further action.
 
 ## Client flow
 

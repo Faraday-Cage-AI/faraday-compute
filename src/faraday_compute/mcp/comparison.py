@@ -11,7 +11,7 @@ import json
 import time
 from typing import Annotated, Literal
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from mcp import types
 from mcp.server import Server
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -83,27 +83,54 @@ class Receipt(Strict):
     metrics: Metrics | None = None
 
 
+class Heartbeat(Strict):
+    quote_sha256: Digest
+    job_sha256: Digest
+    arm: Name
+    phase: Literal[
+        "capacity",
+        "provisioning",
+        "loading",
+        "training",
+        "evaluating",
+        "uploading",
+        "stopping",
+        "verifying",
+        "failed",
+    ]
+    observed_at: int = Field(gt=0)
+    reason: (
+        Literal["capacity_exhausted", "provider_failed", "stopped", "verification_failed"] | None
+    ) = None
+
+
 class Comparison:
     def __init__(self, s3, bucket, prefix, plan: Plan):
         self.s3, self.bucket, self.prefix, self.plan = s3, bucket, prefix, plan
 
     def read(self, name):
+        return self._snapshot(name)[0]
+
+    def _snapshot(self, name):
         try:
             obj = self.s3.get_object(Bucket=self.bucket, Key=self.prefix + name)
         except ClientError as exc:
             if exc.response["Error"]["Code"] == "NoSuchKey":
-                return None
+                return None, None
             # S3 masks missing keys as AccessDenied without a bucket-wide List grant.
             if exc.response["Error"]["Code"] == "AccessDenied":
                 key = self.prefix + name
                 listing = self.s3.list_objects_v2(Bucket=self.bucket, Prefix=key, MaxKeys=1)
                 if not any(row["Key"] == key for row in listing.get("Contents", [])):
-                    return None
+                    return None, None
             raise
-        raw = obj["Body"].read(65537)
+        try:
+            raw = obj["Body"].read(65537)
+        finally:
+            obj["Body"].close()
         if len(raw) > 65536:
             raise ValueError("Oversized object")
-        return json.loads(raw)
+        return json.loads(raw), obj.get("ETag")
 
     def once(self, name, data):
         try:
@@ -146,42 +173,127 @@ class Comparison:
             return False
         return self.once(f"claims/{arm}.json", self.ticket)
 
-    def status(self):
+    def _check_heartbeat(self, key, payload):
+        value = Heartbeat.model_validate(payload)
+        if (
+            value.arm != key
+            or value.quote_sha256 != self.plan.digest
+            or value.observed_at > time.time() + 30
+            or (value.phase == "failed") != (value.reason is not None)
+        ):
+            raise ValueError("Mismatched heartbeat")
+        return value
+
+    def heartbeat(self, beat: Heartbeat):
+        """Publish one observation from a claimed worker, without creating another job."""
+        arm = beat.arm
+        if arm not in self.plan.arms or self.read(f"claims/{arm}.json") != self.ticket:
+            raise ValueError("Unclaimed provider")
+        value = beat.model_dump(exclude_none=True)
+        self._check_heartbeat(arm, value)
+        name = f"results/progress/{arm}.json"
+        last, etag = self._snapshot(name)
+        if last is None:
+            return self.once(name, value)
+        previous = self._check_heartbeat(arm, last)
+        if not etag or previous.job_sha256 != beat.job_sha256:
+            raise ValueError("Provider job changed")
+        if previous.phase == "failed" or previous.observed_at >= beat.observed_at:
+            return False
+        try:
+            self.s3.put_object(
+                Bucket=self.bucket,
+                Key=self.prefix + name,
+                IfMatch=etag,
+                Body=json.dumps(value).encode(),
+                ServerSideEncryption="AES256",
+            )
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] in {
+                "PreconditionFailed",
+                "ConditionalRequestConflict",
+            }:
+                return False
+            raise
+        return True
+
+    def _provider(self, key):
+        arm = self.plan.arms[key]
+        payload = self.read(f"results/{key}.json")
+        if payload is None:
+            return {"phase": "queued" if self.live() else "unreported"}
+        receipt = Receipt.model_validate(payload)
+        m = receipt.metrics
+        if (
+            receipt.arm != key
+            or receipt.quote_sha256 != self.plan.digest
+            or receipt.test_sha256 != self.plan.test_sha256
+            or (receipt.phase == "completed") != (m is not None)
+            or (
+                m
+                and (
+                    m.total != self.plan.test_rows
+                    or m.correct > m.total
+                    or m.p95_ms < m.p50_ms
+                    or m.inference_usd > m.total_usd
+                    or m.total_usd > arm.ceiling_cents / 100
+                )
+            )
+        ):
+            raise ValueError("Mismatched receipt")
+        result = receipt.model_dump(exclude_none=True)
+        if receipt.phase == "completed":
+            return result
+        progress = self.read(f"results/progress/{key}.json")
+        if progress is None:
+            result["heartbeat"] = "unreported"
+            return result
+        beat = self._check_heartbeat(key, progress)
+        stale = time.time() - beat.observed_at > 120
+        result["heartbeat"] = "stale" if stale else "current"
+        result["observed_at"] = beat.observed_at
+        if receipt.phase != "failed":
+            result["phase"] = beat.phase
+        if beat.reason:
+            result["reason"] = beat.reason
+        return result
+
+    def status(self, *, health=False):
         requested = self.requested()
         arms = {}
         if requested:
-            for key, arm in self.plan.arms.items():
-                payload = self.read(f"results/{key}.json")
-                if payload is None:
-                    arms[key] = {"phase": "queued" if self.live() else "unreported"}
-                    continue
-                receipt = Receipt.model_validate(payload)
-                m = receipt.metrics
-                if (
-                    receipt.arm != key
-                    or receipt.quote_sha256 != self.plan.digest
-                    or receipt.test_sha256 != self.plan.test_sha256
-                    or (receipt.phase == "completed") != (m is not None)
-                    or (
-                        m
-                        and (
-                            m.total != self.plan.test_rows
-                            or m.correct > m.total
-                            or m.p95_ms < m.p50_ms
-                            or m.inference_usd > m.total_usd
-                            or m.total_usd > arm.ceiling_cents / 100
-                        )
-                    )
-                ):
-                    raise ValueError("Mismatched receipt")
-                arms[key] = receipt.model_dump(exclude_none=True)
-        return {
+            for key in self.plan.arms:
+                try:
+                    arms[key] = self._provider(key)
+                except (BotoCoreError, ClientError, ValueError, RecursionError):
+                    if not health:
+                        raise
+                    arms[key] = {"phase": "unverified"}
+        summary = {
             "run": self.plan.run,
             "quote_sha256": self.plan.digest,
             "requested": requested,
             "expired": not self.live(),
             "arms": arms,
         }
+        if health:
+            queued = [key for key, result in arms.items() if result["phase"] == "queued"]
+            if queued:
+                info = self.s3.head_object(Bucket=self.bucket, Key=self.prefix + "request.json")
+                if time.time() - info["LastModified"].timestamp() > 120:
+                    for key in queued:
+                        arms[key]["heartbeat"] = "unreported"
+            summary["needs_attention"] = [
+                k
+                for k, r in arms.items()
+                if r["phase"] in {"failed", "unreported", "unverified"}
+                or r.get("heartbeat") in {"stale", "unreported"}
+            ]
+            summary["complete"] = requested and all(
+                r["phase"] == "completed" for r in arms.values()
+            )
+            summary["poll_seconds"] = 15 if requested and not summary["complete"] else None
+        return summary
 
     def handle(self, name, arguments):
         if name == "start_comparison":
@@ -204,6 +316,8 @@ class Comparison:
                 "quote_sha256": self.plan.digest,
                 "expired": not self.live(),
             }
+        if name == "comparison_health":
+            return self.status(health=True)
         if name == "comparison_status":
             return self.status()
         raise ValueError("Unsupported tool")
@@ -213,6 +327,10 @@ def create_server(comparison):
     tools = {
         "quote_comparison": (Strict, "Review the frozen dataset, model arms and gross spend cap."),
         "start_comparison": (Request, "Enqueue the quoted run once after explicit approval."),
+        "comparison_health": (
+            Strict,
+            "Check provider heartbeats and partial results. Never auto-restart stale jobs.",
+        ),
         "comparison_status": (Strict, "Read validated progress and matched results by provider."),
     }
 
