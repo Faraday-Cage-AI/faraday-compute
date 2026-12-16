@@ -76,7 +76,12 @@ labels(folder, load_study(folder, tenant)[0])
    or credential input.
 
 `GET /v1/operator/inference-study` returns the current study digest and latest
-runs. `POST` at the same path takes a new UUID as `id`, that digest as `study`,
+runs. Use `?run_id=<uuid>` to open a saved result in the current study even
+if it has left the 48 most recent runs. This read omits queued offers. The
+[workspace MCP tools](workspace-mcp.md#inspect-a-studio-inference-study) also
+support that lookup and approval of a prepared AWS job.
+
+`POST` at the same path takes a new UUID as `id`, that digest as `study`,
 `model`, `approved: true`, `repeats` from 1 to 5 and up to 12 unique variants,
 each with `bits` (16, 8 or 4), `width` (1, 4, 8, 16, 32, 64 or 128) and
 `mode` (decode, sorted, prefix or off). A 202 acknowledges dispatch. Poll

@@ -15,7 +15,18 @@ from ..source_data import encode
 from ..synthetic_examples import SyntheticExamples
 from ..trace_models import TraceExport
 from ..trace_redaction import redact
-from . import benchmarks, compute, data, economics, inference, serving, tables, training, workflows
+from . import (
+    benchmarks,
+    compute,
+    data,
+    economics,
+    inference,
+    serving,
+    study,
+    tables,
+    training,
+    workflows,
+)
 from .operator import Operator, Page, Problem, Start, Stop
 
 
@@ -24,6 +35,7 @@ async def capabilities(op, args):
     return {
         "workflows": {
             "synthetic_tables": ["train_table_model", "predict_table"],
+            "study": ["inference_study", "quote_inference_study", "start_inference_study"],
             "capacity": ["estimate_serving_cost", "endpoint_readiness"],
             "prepare": [
                 "preview_synthetic",
@@ -82,6 +94,8 @@ async def capabilities(op, args):
 
 
 READS = {
+    "inference_study": (study.Results, study.inference_study),
+    "quote_inference_study": (study.Job, study.quote_inference_study),
     "list_compute_targets": (Contract, compute.list_compute_targets),
     "predict_table": (tables.Predict, tables.predict_table),
     "estimate_serving_cost": (economics.Scenario, economics.estimate_serving_cost),
@@ -115,6 +129,7 @@ READS = {
     "list_runs": (benchmarks.History, benchmarks.list_runs),
 }
 WRITES = {
+    "start_inference_study": (Start, study.start_inference_study),
     "train_table_model": (tables.Table, tables.train_table_model),
     "build_trace_environment": (workflows.Build, workflows.build_trace_environment),
     "start_serving": (Start, serving.start_serving),
@@ -187,7 +202,9 @@ async def call(op, name, arguments):
         message = "Could not verify the operator response."
     if name in WRITES:
         if isinstance(args, (Start, Stop)):
-            if name == "start_inference":
+            if name == "start_inference_study":
+                message += " Check the prepared job in inference_study before retrying."
+            elif name == "start_inference":
                 message += " Check each quoted ID with inference_status before retrying."
             else:
                 message += f" Check run {args.run_id} in Studio before retrying."

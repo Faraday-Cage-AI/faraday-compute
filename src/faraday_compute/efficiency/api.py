@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -16,11 +17,11 @@ def study_router(tenant):
     folder = Path(configured).resolve() if configured else None
 
     @router.get("")
-    def read(request: Request):
+    def read(request: Request, run_id: UUID | None = None):
         try:
             return {
-                **overview(folder, tenant),
-                "offers": offers(folder, tenant),
+                **overview(folder, tenant, run_id),
+                "offers": offers(folder, tenant) if run_id is None else [],
                 "can_run": getattr(request.state, "workspace_role", "admin") == "admin",
             }
         except (ValueError, OSError, KeyError, TypeError):

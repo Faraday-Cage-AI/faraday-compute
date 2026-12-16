@@ -150,7 +150,9 @@ def test_ambiguous_creation_recovery_never_resubmits(plan):
     dispatch(folder, "demo", JOB, sdk, resume=True)
     dispatch(folder, "demo", JOB, sdk, resume=True)
     client.create_training_job.assert_called_once_with(**p["request"])
-    assert offers(folder, "demo")[0]["state"] == "completed"
+    completed = offers(folder, "demo")[0]
+    assert completed["state"] == "completed"
+    assert completed["result_id"] == overview(folder, "demo")["runs"][0]["id"]
     assert overview(folder, "demo")["runs"][0]["job_usd"] == pytest.approx(120 * 2 / 3600)
     _, launch, _ = review(folder, "demo", JOB)
     with pytest.raises(ValueError):
