@@ -87,12 +87,16 @@ from faraday_compute.mcp.comparison import Receipt
 job = deployed()
 if job.claim("train"):
     receipt = Receipt(
-        arm="train", phase="starting", quote_sha256=job.plan.digest,
+        arm="train",
+        phase="starting",
+        quote_sha256=job.plan.digest,
         test_sha256=job.plan.test_sha256,
     )
     job.s3.put_object(
-        Bucket=job.bucket, Key=job.prefix + "results/train.json",
-        Body=receipt.model_dump_json().encode(), ServerSideEncryption="AES256",
+        Bucket=job.bucket,
+        Key=job.prefix + "results/train.json",
+        Body=receipt.model_dump_json().encode(),
+        ServerSideEncryption="AES256",
     )
     # Submit the provider job once. Persist its ID before monitoring.
 ```
