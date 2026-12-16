@@ -112,16 +112,23 @@ async def measure(client, model, items, offsets, seconds, reuse, salt):
         except httpx.HTTPError as exc:
             details[i]["error"] = type(exc).__name__
             return None
-        data = response.json()
-        choice, usage = data["choices"][0], data["usage"]
-        text = choice["message"]["content"] or ""
-        details[i].update(reason=choice["finish_reason"], text=text)
-        if choice["finish_reason"] != "stop" or not text.strip():
+        try:
+            data = response.json()
+            choice, usage = data["choices"][0], data["usage"]
+            text = choice["message"]["content"]
+            if not isinstance(text, str):
+                raise ValueError("missing response text")
+            details[i].update(reason=choice["finish_reason"], text=text)
+            if choice["finish_reason"] != "stop" or not text.strip():
+                return None
+            stats = usage.get("prompt_tokens_details")
+            cached = stats.get("cached_tokens") if stats is not None else None
+            return Completion(
+                usage["prompt_tokens"], usage["completion_tokens"], cached, matches(case, text)
+            )
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
+            details[i]["error"] = "invalid_response"
             return None
-        cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
-        return Completion(
-            usage["prompt_tokens"], usage["completion_tokens"], cached, matches(case, text)
-        )
 
     rows = await replay(offsets, send)
     summary = summarize(rows, seconds)

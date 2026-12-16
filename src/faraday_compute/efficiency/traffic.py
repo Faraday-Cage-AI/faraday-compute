@@ -36,13 +36,17 @@ class Completion:
 
     prompt: int
     output: int
-    cached: int = 0
+    cached: int | None = None
     correct: bool | None = None
 
     def __post_init__(self):
-        if any(type(n) is not int for n in (self.prompt, self.output, self.cached)):
+        if type(self.prompt) is not int or type(self.output) is not int:
             raise ValueError("integer token counts required")
-        if not (0 <= self.cached <= self.prompt and self.prompt > 0 and self.output > 0):
+        if self.cached is not None and (
+            type(self.cached) is not int or not 0 <= self.cached <= self.prompt
+        ):
+            raise ValueError("invalid cache usage")
+        if self.prompt < 1 or self.output < 1:
             raise ValueError("invalid usage")
         if self.correct is not None and type(self.correct) is not bool:
             raise ValueError("invalid grade")
@@ -128,7 +132,9 @@ def summarize(rows: Sequence[Observation], seconds: float) -> dict:
         "p50_ms": times[math.ceil(0.50 * len(times)) - 1],
         "p95_ms": times[math.ceil(0.95 * len(times)) - 1],
         "prompt": sum(row.prompt for row in delivered),
-        "cached": sum(row.cached for row in delivered),
+        "cached": sum(row.cached for row in delivered)
+        if delivered and all(row.cached is not None for row in delivered)
+        else None,
         "output": sum(row.output for row in delivered),
         "correct": correct if graded else None,
         "accuracy": correct / len(rows) if graded else None,

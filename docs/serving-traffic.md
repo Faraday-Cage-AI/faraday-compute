@@ -39,7 +39,8 @@ Repeat with a fresh seed for a second sample.
 * By default each request uses a different cache salt. With `--reuse`, only
   requests from the same synthetic tenant in the same run share a salt.
   This requires a backend that honors the salt. Verify the isolated run has
-  zero cached tokens before attributing a change to prefix reuse.
+  zero cached tokens before attributing a change to prefix reuse. Missing
+  cache telemetry is reported as null.
 * Failed, empty, truncated or timed-out responses add no revenue and count as
   incorrect. Incorrect but completed answers are metered. Review accuracy,
   false shipments, task breakdowns and p95 before treating a rate as viable.

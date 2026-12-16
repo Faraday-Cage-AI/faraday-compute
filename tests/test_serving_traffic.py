@@ -134,3 +134,33 @@ def test_salt_boundaries_and_no_revenue_for_truncation(reuse):
     assert (result["prompt"], result["cached"], result["output"]) == (40, 20, 4)
     assert result["failed"] == 2 and result["accuracy"] == 0
     assert result["false_ship"] == 2
+
+
+def test_unreported_cache_and_bad_responses_preserve_replay():
+    def handler(request):
+        key = json.loads(request.content)["messages"][0]["content"]
+        if key == "invalid":
+            return httpx.Response(200, content=b"bad")
+        if key == "empty":
+            return httpx.Response(200, json={"choices": [], "usage": {}})
+        result = {"choices": [{"message": {"content": "hold"}, "finish_reason": "stop"}]}
+        if key != "missing":
+            result["usage"] = {
+                "prompt_tokens": 10,
+                "completion_tokens": -1 if key == "invalid-count" else 1,
+            }
+        return httpx.Response(200, json=result)
+
+    async def go():
+        items = [
+            Case("available", key, "hold", 8, 0)
+            for key in ("ok", "invalid", "empty", "missing", "invalid-count")
+        ]
+        async with httpx.AsyncClient(
+            base_url="http://127.0.0.1", transport=httpx.MockTransport(handler)
+        ) as client:
+            return await measure(client, "model", items, [0] * 5, 1, False, "seed")
+
+    result, records = asyncio.run(go())
+    assert result["completed"] == 1 and result["cached"] is None and result["failed"] == 4
+    assert all(item.get("error") == "invalid_response" for item in records[1:])
