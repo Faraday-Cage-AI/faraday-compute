@@ -13,6 +13,7 @@ from ..learning_models import Name
 from ..models import Slug, StrictModel
 from . import training
 from .checkpoint_io import Store
+from .checkpoint_s3 import S3Store
 from .operator import Operator, Problem, fields
 
 
@@ -25,7 +26,7 @@ class Target(StrictModel):
 class Connections(StrictModel):
     tenant: Slug
     targets: dict[Name, Target] = Field(max_length=7)
-    checkpoint_stores: dict[Name, Store] = Field(default_factory=dict, max_length=16)
+    checkpoint_stores: dict[Name, Store | S3Store] = Field(default_factory=dict, max_length=16)
 
 
 def load_targets(primary):
@@ -101,7 +102,12 @@ async def describe(op):
     base = {
         "compute_target": op.target,
         "checkpoint_destinations": [
-            {"name": name, "max_bytes": store.max_bytes, "bases": store.bases}
+            {
+                "name": name,
+                "max_bytes": store.max_bytes,
+                "bases": store.bases,
+                "kind": "s3" if isinstance(store, S3Store) else "sftp",
+            }
             for name, store in op.checkpoint_stores.items()
         ],
         "starts_enabled": op.max_hold is not None,

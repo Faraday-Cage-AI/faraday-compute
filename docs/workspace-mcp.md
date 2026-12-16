@@ -137,7 +137,7 @@ Update both the MCP server and source operator. The transfer uses the operator's
 the bound manifest and adapter files without reading the merged model weights.
 The full artifact export still verifies the entire model.
 
-Use a private SFTP directory to move an adapter to another GPU host. The source
+Use a private SFTP directory or S3 prefix to move an adapter to another GPU host. The source
 operator stays in charge of the run. The GPU host needs the exact base model.
 One transfer copies only `adapter_config.json` and `adapter_model.safetensors`.
 The dataset, base weights, optimizer state, training logs and README stay behind.
@@ -190,7 +190,7 @@ during the transfer. Activating a model on the receiving host is a separate step
 2. Call `transfer_checkpoint` on the same source with the returned `preview_id`,
    `approval_digest` and `approved: true`. The preview expires after 20 minutes
    or earlier on eviction. Faraday checks the source and destination hashes,
-   rechecks access, then renames the temporary directory to `root/<checkpoint_sha256>`.
+   then rechecks access. SFTP renames the temporary directory to `root/<checkpoint_sha256>`.
    The directory name binds both files and the base digest. A complete matching
    copy returns `verified`. A different or corrupt copy fails closed.
 3. Call `checkpoint_status` with the original quote inputs. It reads back the
@@ -199,6 +199,50 @@ during the transfer. Activating a model on the receiving host is a separate step
    abandoned `.partial-*` directories on the host only after confirming the
    corresponding transfer has ended. A loader should use the verified directory
    with the matching base and ignore temporary directories.
+
+### Stage the adapter in Amazon S3
+
+Add an S3 entry to the same `checkpoint_stores` object to return a checkpoint
+to AWS. The MCP host uses its own AWS identity. Keep the bucket, prefix and
+identity configuration off the client. Set a prefix dedicated to one workspace.
+The example account, bucket and base digest are placeholders.
+
+```json
+{
+  "aws-private": {
+    "source": "default",
+    "kind": "s3",
+    "bucket": "example-private-adapters",
+    "region": "us-east-1",
+    "owner": "123456789012",
+    "prefix": "demo/adapters",
+    "bases": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+    "max_bytes": 268435456
+  }
+}
+```
+
+Configure a private general purpose bucket with all four bucket-level public
+access blocks, SSE-S3, and an IAM role scoped to the prefix. The role needs
+`s3:GetBucketPublicAccessBlock`, `s3:ListBucket` for missing-object checks,
+and `s3:GetObject` and `s3:PutObject` for that prefix. No delete permission is
+needed. Allow local temporary storage for the largest individual file. The
+total adapter size limit for this transport is 4 GiB.
+
+Use the same three MCP tools with `destination` set to `aws-private`.
+Faraday checks the configured owner, uploads each file with a checksum and
+a [conditional write](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html),
+then reads it back. The files appear under
+`<prefix>/<checkpoint_sha256>/adapter/`. Only `ready.json` next to this
+directory publishes a checkpoint. An interrupted upload can leave partial
+objects. Status returns `missing` until publication. A newly approved retry
+can reuse matching bytes and never replaces existing objects.
+
+Before loading, pin the digest from the approved receipt and verify that it
+matches the SHA-256 of the raw `ready.json`. Verify the base digest, exact two
+file names, byte counts and SHA-256 values against that manifest. Reject
+partial or unexpected contents. The MCP transfer does not create a SageMaker
+job. Set retention on the entire dedicated prefix, including partial uploads.
 
 ## Try the inventory example
 
