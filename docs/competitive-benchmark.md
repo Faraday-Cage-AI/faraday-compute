@@ -560,8 +560,10 @@ The reviewed example alone leaves two possible columns for cleared units.
 from faraday_compute.column_probes import candidate_columns
 from faraday_compute.quantity_references import QuantityRow
 
+
 def form(a, b, c):
     return QuantityRow((("rejects", a), ("cleared", b), ("other", c)))
+
 
 rows = [form(8, 3, 12), form(10, 4, 17)]
 choices = candidate_columns(
