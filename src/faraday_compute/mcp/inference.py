@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 from pydantic import Field, TypeAdapter
 
+from ..evaluator import prompt_order
 from ..inference_capacity import MAX_BATCH_SIZE
 from ..learning_models import Contract, Digest, Name
 from ..reviewed_uploads import CONTACT, CONTROL, MARKER
@@ -17,9 +18,12 @@ from .operator import Problem, dollars, fields, money
 
 class Inference(Contract):
     model: Name
-    delivery: Literal["native", "sequential"] = Field(
+    delivery: Literal["native", "sequential", "auto"] = Field(
         default="native",
-        description="Use sequential for a series of independent requests to any endpoint.",
+        description=(
+            "Use auto for independent prompts on a managed SageMaker endpoint. It groups "
+            "compatible prompts into the quoted dispatches. Use sequential for any endpoint."
+        ),
     )
     prompts: list[Annotated[str, Field(min_length=1, max_length=128000)]] = Field(
         min_length=1, max_length=MAX_BATCH_SIZE
@@ -66,29 +70,43 @@ async def contract(op, args, ids, sent=0):
     ):
         raise Problem("Choose an enabled, funded and configured endpoint from list_endpoints.")
     count = len(ids)
-    width = 1 if args.delivery == "sequential" else count
     remaining = count - sent
-    if width > 1 and not (
+    managed = (
         aws.get("service") == "sagemaker"
         and re.fullmatch(r"managed-[a-f0-9]{32}", args.model)
         and cfg["model"] == args.model
-    ):
+    )
+    if count > 1 and args.delivery != "sequential" and not managed:
         raise Problem("Use sequential delivery or select a directly managed model for batching.")
     limit = cfg["limits"]
+    width = 1 if args.delivery == "sequential" else count
+    groups = {}
+    if args.delivery == "auto":
+        # Bind the entire schedule to stable limits, including partial batches. Live
+        # contention stops dispatch rather than changing the approved grouping.
+        width = min(width, limit["max_concurrency"], budget["config"]["max_concurrency"])
+        if type(width) is not int or width < 1:
+            raise Problem("Check the endpoint and budget concurrency limits.")
+        order = prompt_order(args.prompts, width)
+        groups["dispatches"] = [order[i : i + width] for i in range(0, count, width)]
+    active = min(width, remaining)
     if args.max_tokens > limit["max_output_tokens"] or any(
         len(p) > limit["max_input_chars"] for p in args.prompts
     ):
         raise Problem("Shorten the request to fit this endpoint's input and output limits.")
     if (
         entry["requests_remaining"] < remaining
-        or entry["pending"] + width > limit["max_concurrency"]
+        or entry["pending"] + active > limit["max_concurrency"]
         or (width > 1 and entry["pending"])
-        or budget["pending"] + width > budget["config"]["max_concurrency"]
+        or budget["pending"] + active > budget["config"]["max_concurrency"]
     ):
         raise Problem("Check remaining requests and concurrency or reduce the batch.")
     reserve = money(budget["config"]["reserve_per_request_usd"])
     if reserve <= 0 or reserve * remaining > money(budget["available_usd"]):
         raise Problem("The shared inference allowance cannot cover this request.")
+    delivery = "sequential" if width == 1 else "packed"
+    if groups:
+        delivery = "auto"
     trace = cfg.get("trace") or {}
     capture = trace.get("consent") or {}
     return {
@@ -106,7 +124,8 @@ async def contract(op, args, ids, sent=0):
         "requests": count,
         "input_characters": [len(x) for x in args.prompts],
         "total_hold_usd": dollars(reserve * count),
-        "delivery": "single" if count == 1 else "sequential" if width == 1 else "packed",
+        "delivery": "single" if count == 1 else delivery,
+        **groups,
     }
 
 
@@ -116,6 +135,8 @@ def digest(op, plan, args):
 
 async def quote_inference(op, args):
     """Preview one prompt, a managed GPU batch or an explicit sequential series.
+    Auto groups independent prompts on a managed SageMaker GPU. Review dispatches
+    (zero-based prompt indices) before approval. Results retain the input order.
     Sequential sends one prompt at a time to the same endpoint and stops on failure.
     No prompts sent or money reserved.
     Use approved non-sensitive inputs only. Review destination, capture, IDs and total hold.
@@ -190,27 +211,34 @@ async def start_inference(op, args):
     entry = op.approve("inference", args)
     spec = entry["args"]
     ids = entry["request_ids"]
-    payload = {"model": spec.model, "max_tokens": spec.max_tokens}
-    items = []
-    for sent, key in enumerate(ids):
+    base = {"model": spec.model, "max_tokens": spec.max_tokens}
+    if "dispatches" in entry:
+        groups = entry["dispatches"]
+    elif entry["delivery"] == "packed":
+        groups = [list(range(len(ids)))]
+    else:
+        groups = [[i] for i in range(len(ids))]
+    items = [None] * len(ids)
+    sent = 0
+    for group in groups:
         if sent:
             await op.check_session()
         current = await contract(op, spec, ids, sent)
         if digest(op, current, spec) != args.approval_digest:
             raise Problem("Endpoint, budget or capture changed. Review a new inference quote.")
-        if entry["delivery"] == "packed":
-            payload["items"] = [
-                {"id": uid, "prompt": p} for uid, p in zip(ids, spec.prompts, strict=True)
+        if len(group) > 1:
+            body = [{"id": ids[i], "prompt": spec.prompts[i]} for i in group]
+            batch = await op.request("inference/batches", {**base, "items": body})
+            replies = batch["items"]
+        else:
+            i = group[0]
+            msg = {"role": "user", "content": spec.prompts[i]}
+            replies = [
+                await op.request("chat/completions", {**base, "messages": [msg]}, key=ids[i])
             ]
-            batch = await op.request("inference/batches", payload)
-            items = [
-                verified_item(op, entry, uid, reply)
-                for uid, reply in zip(ids, batch["items"], strict=True)
-            ]
-            break
-        payload["messages"] = [{"role": "user", "content": spec.prompts[sent]}]
-        reply = await op.request("chat/completions", payload, key=key)
-        items.append(verified_item(op, entry, key, reply))
+        for index, reply in zip(group, replies, strict=True):
+            items[index] = verified_item(op, entry, ids[index], reply)
+        sent += len(group)
     return {"run_id": ids[0], "delivery": entry["delivery"], "items": items}
 
 

@@ -431,7 +431,18 @@ model requests. A successful replay verifies the task package, not model quality
 - Call `quote_inference` with a registered `model`, approved non-sensitive
   `prompts` and `max_tokens`. Review the destination, capture policy, request IDs,
   budget and total hold. Default delivery accepts a single prompt or a packed
-  batch on compatible managed SageMaker endpoints. Use `"delivery": "sequential"`
+  batch on compatible managed SageMaker endpoints.
+- Choose `"delivery": "auto"` for up to 32 **independent** prompts on one
+  directly managed SageMaker model. The quote lists `dispatches` as zero-based
+  input indices. A 32-prompt file on a 16-slot model with a 16-slot budget
+  needs two batch calls. A smaller budget concurrency limit reduces the width.
+  Short and long prompts may be regrouped to reduce estimated padding. A final
+  single prompt uses one chat request. Results and request IDs keep the original
+  input order. Each prompt still has its own budget hold. A busy endpoint, changed
+  configuration or failed receipt stops the sequence without retry or rerouting.
+  Check all the quoted IDs before submitting more work. Batching can change
+  latency and model output. Validate quality on your own file.
+- Use `"delivery": "sequential"`
   for independent prompts on any supported endpoint. Each gets its own request ID
   and receipt. MCP rechecks the session, quote and remaining allowance between
   calls and stops at the first error. Earlier calls can already have incurred
