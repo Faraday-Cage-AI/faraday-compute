@@ -102,12 +102,13 @@ def partition(body):
 
 def save_reviewed(body: ReviewedUpload, settings, profile, store):
     aws = profile.compute.aws if profile else None
-    if not aws or profile.compute.backend != "aws-sagemaker" or body.project != profile.project:
-        raise Conflict("Connect the AWS project before saving this upload")
-    if body.evidence_kind == "customer" and aws.synthetic_only:
+    local = profile and profile.compute.backend == "local-qualification"
+    if not (local or aws) or body.project != profile.project:
+        raise Conflict("Connect the matching compute project before saving this upload")
+    if body.evidence_kind == "customer" and (local or aws.synthetic_only):
         raise Conflict("Company uploads are disabled for this synthetic workspace")
     paired = body.rows[0].rejected is not None
-    if paired and body.evidence_kind == "customer" and aws.customer_sft_only:
+    if paired and body.evidence_kind == "customer" and aws and aws.customer_sft_only:
         raise Conflict("This workspace accepts company examples for supervised training only")
     methods = {"dpo", "reward"} if paired else {"sft"}
     if not any(methods.intersection(m.methods) and m.kind == "causal-lm" for m in profile.models):

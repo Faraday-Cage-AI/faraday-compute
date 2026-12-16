@@ -372,13 +372,17 @@ class SageMakerBackend:
         if role == "training":
             status = current["TrainingJobStatus"]
             if status == "Completed":
-                archive = self.storage.collect(self.runs.journal.get(identifier), current)
+                run = self.runs.journal.get(identifier)
+                resource = current.get("ResourceConfig", {})
+                instance = resource.get("SelectedInstanceType")
+                if selected := run["request"].get("instance_type"):
+                    if instance != selected or resource.get("SelectedInstanceCount") != 1:
+                        raise Conflict("Could not verify the selected GPU for training")
+                archive = self.storage.collect(run, current)
                 result = {"phase": "succeeded"}
                 if archive is not None:
                     result["training_archive"] = archive
-                resource = current.get("ResourceConfig", {})
                 seconds = current.get("BillableTimeInSeconds")
-                instance = resource.get("SelectedInstanceType")
                 if (
                     instance in self.aws.instance_types
                     and resource.get("SelectedInstanceCount") == 1
@@ -544,6 +548,13 @@ class SageMakerBackend:
                     for pool in variant.get("InstancePools", [])
                     if pool.get("CurrentInstanceCount")
                 ]
+                if selected := run["request"].get("instance_type"):
+                    if (
+                        len(pools) != 1
+                        or pools[0].get("CurrentInstanceCount") != 1
+                        or pools[0].get("InstanceType") != selected
+                    ):
+                        raise Conflict("Could not verify the selected GPU on the endpoint")
                 if run.get("serving_from", {}).get("l4_only") and (
                     len(pools) != 1
                     or pools[0].get("CurrentInstanceCount") != 1

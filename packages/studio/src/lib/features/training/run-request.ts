@@ -110,6 +110,7 @@ export interface ManagedRunBody extends ManagedSubmission {
     name?: unknown;
     source?: { kind: "datasets"; id: unknown };
     model?: unknown;
+    instance_type?: string;
     recipe: Record<string, unknown>;
     evaluation: Record<string, unknown>;
     max_training_usd: string;
@@ -151,6 +152,9 @@ export function managedRunRequest(
     }
     const result: ManagedRunBody = {
         id,
+        ...(typeof values.instance_type === "string" && values.instance_type
+            ? { instance_type: values.instance_type }
+            : {}),
         ...(draft
             ? {}
             : {

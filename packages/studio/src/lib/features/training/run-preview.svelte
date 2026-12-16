@@ -82,13 +82,17 @@
             const sent = body(form);
             const result = await studio.post<{
                 reserved?: boolean;
-                request?: { id?: string };
+                request?: { id?: string; instance_type?: string };
                 training_file?: string;
                 compute_hold_usd?: string;
                 inference_hold_usd?: string;
             } | null>("/v1/managed-runs/prepare", sent);
             if (!active()) return;
-            if (result?.reserved !== false || result.request?.id !== context.id)
+            if (
+                result?.reserved !== false ||
+                result.request?.id !== context.id ||
+                result.request.instance_type !== sent.instance_type
+            )
                 throw new Error("Check the run again.");
             preview = JSON.stringify(sent, null, 2);
             status =

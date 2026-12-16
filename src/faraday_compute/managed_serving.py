@@ -98,6 +98,9 @@ class SavedServing:
             raise Conflict(f"Choose an idle limit of at most {aws.idle_ceiling} seconds")
         if not idle and ready_at is None:
             idle = aws.session_idle(seconds)
+        if selected := request.get("instance_type"):
+            if selected not in aws.instance_types or (l4_only and selected not in L4_TYPES):
+                raise Conflict("The saved model's GPU selection conflicts with this session")
         if l4_only and not L4_TYPES.intersection(aws.instance_types):
             raise Conflict("This workspace has no approved L4 instance")
         if active_session(db, parent):
@@ -155,6 +158,7 @@ class SavedServing:
             "max_concurrency": aws.inference_width(
                 {"request": {**request, "serving_requests": requests}}
             ),
+            **({"instance_type": selected} if selected else {}),
             "original_startup_ms": result.get("endpoint_startup_ms"),
             **({"serving_digest": runs.serving_digest} if runs.serving_digest else {}),
             **({"gpu_rates": runs.rates} if runs.rates else {}),

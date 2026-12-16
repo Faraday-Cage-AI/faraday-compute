@@ -40,12 +40,16 @@
         aria-label="Run cost"
         class="flex flex-col gap-2 rounded-lg bg-muted/50 p-3 text-sm"
     >
-        <span class="font-medium">{runFormRateLabel(context.catalog)}</span>
+        <span class="font-medium">
+            {runFormRateLabel(context.catalog, values.instance_type)}
+        </span>
         <p role="status">{cost}</p>
         <small class="text-xs text-muted-foreground">
-            {context.catalog.compute_rate?.gpu_rates
-                ? "Lowest rate first, subject to capacity. "
-                : ""}Storage and shared infrastructure are separate.
+            {values.instance_type
+                ? "Only the selected GPU will be used. "
+                : context.catalog.compute_rate?.gpu_rates
+                  ? "Lowest rate first, subject to capacity. "
+                  : ""}Storage and shared infrastructure are separate.
         </small>
         {#if !local}
             <ManagedAllowance catalog={context.catalog} />

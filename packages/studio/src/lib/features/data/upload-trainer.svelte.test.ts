@@ -18,6 +18,10 @@ function show(synthetic = false, compact = false, stale = false) {
     const h = connectHarness(createHarness());
     const close = vi.fn();
     const catalog = sagemakerCatalog({
+        compute_rate: {
+            hourly_usd: "1.50",
+            instance_types: ["ml.g6.xlarge", "ml.g5.xlarge"],
+        },
         project: "orders",
         synthetic_only: synthetic,
         save_after_evaluation: true,
@@ -138,6 +142,7 @@ function show(synthetic = false, compact = false, stale = false) {
             const {
                 id,
                 model,
+                instance_type,
                 method,
                 short_answers,
                 serving_requests = 32,
@@ -155,6 +160,7 @@ function show(synthetic = false, compact = false, stale = false) {
                 request: {
                     id,
                     model,
+                    instance_type,
                     source: { kind: "datasets", id: activeDataset.id },
                     recipe: {
                         method: resolved,
@@ -229,6 +235,36 @@ it("projects only approved examples and asks separately before paying for AWS", 
     await vi.waitFor(() => expect(detail).toHaveBeenCalledOnce());
     expect(close).toHaveBeenCalledOnce();
     expect(writesOf(h.calls)).toHaveLength(4);
+});
+it("resets the quote when the GPU changes and submits only the reviewed placement", async () => {
+    const { h, detail } = show();
+    await pick();
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Approved policy");
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    expect(
+        JSON.parse(String(writesOf(h.calls).at(-1)?.options.body)),
+    ).not.toHaveProperty("instance_type");
+    await page
+        .getByRole("combobox", { name: "GPU", exact: true })
+        .selectOptions("ml.g5.xlarge");
+    await expect
+        .element(button("Start training on AWS"))
+        .not.toBeInTheDocument();
+    await button("Review run").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    expect(
+        JSON.parse(String(writesOf(h.calls).at(-1)?.options.body))
+            .instance_type,
+    ).toBe("ml.g5.xlarge");
+    await button("Start training on AWS").click();
+    await vi.waitFor(() => expect(detail).toHaveBeenCalledOnce());
+    expect(
+        JSON.parse(String(writesOf(h.calls).at(-1)?.options.body))
+            .instance_type,
+    ).toBe("ml.g5.xlarge");
 });
 it("keeps a real file on device in synthetic-only workspaces", async () => {
     const { h } = show(true);

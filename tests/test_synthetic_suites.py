@@ -190,3 +190,34 @@ def test_saved_upload_can_grow_without_compute_or_holdout_changes(settings):
             ).status_code
             == 409
         )
+
+
+def test_local_qualification_allows_only_reviewed_synthetic_project(settings):
+    from test_managed_runs import create_budget, profile
+
+    configured = profile(settings)
+    path = settings.data_dir / "qualification.json"
+    path.write_text(configured.model_dump_json())
+    create_budget(settings).close()
+    with client(replace(settings, managed_profile=path)) as api:
+        assert api.get("/v1/data/workspace").json()["synthetic_only"]
+        rows = api.post(BASE, json={**RECIPE, "count": 60}).json()["rows"]
+        body = suite(rows)
+        url = "/v1/data/eval-suites"
+        assert api.post(url, json=body).status_code == 409
+        body["project"] = configured.project
+        customer = {**body, "evidence_kind": "customer"}
+        assert api.post(url, json=customer).status_code == 409
+        space = api.post("/v1/workspaces", json={"name": "No paid compute"}).json()["id"]
+        assert (
+            api.post(f"/w/{space}" + url, json={**customer, "project": "workspace"}).status_code
+            == 409
+        )
+        assert api.get("/v1/data/workspace").json()["artifacts"] == []
+        result = api.post(url, json=body)
+        assert result.status_code == 201, result.text
+        data = result.json()
+        assert data["evaluation"]["counts"] == data["dataset"]["counts"]
+        assert data["evaluation"]["model_requests"] == 0
+        assert api.get("/v1/managed-runs").json()["items"] == []
+        assert api.get(f"/w/{space}/v1/data/workspace").json()["artifacts"] == []

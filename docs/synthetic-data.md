@@ -2,7 +2,7 @@
 
 In Studio, open **Data** or **Evaluations** and choose **Generate data**. Choose a task and edit the two field names. For a decision, enter the two possible answers. Choose a count, an edge case percentage and a seed. Preview the distribution, download JSON or select **Review all**. You can fix individual rows and exclude examples before approving anything.
 
-**Save and build evals** saves the approved rows and a separate task environment. Review the split and grader results. To train, use the home workspace with a compatible AWS project and approve the separate run cost. New workspaces can prepare data and evals without compute.
+**Save and build evals** saves the approved rows and a separate task environment. Review the split and grader results. To train, use the home workspace with an approved project. Choose the [model and GPU](managed-runs.md#choose-a-gpu) and review the separate run cost. A configured local qualification profile also accepts synthetic examples for CPU checks. It rejects company examples. New workspaces can prepare data and evals without compute.
 
 ## Control the amount
 
@@ -63,7 +63,7 @@ for row in preview["rows"]:
     print(row["row"], row["prompt"], row["answer"], row["rejected"])
 ```
 
-Only after reviewing the output, save it to a workspace without managed compute. For a configured AWS workspace, use the project from `GET /v1/managed-runs/catalog`. The existing upload rules apply. Supply a meaningful reviewer and permission reference.
+Only after reviewing the output, save it to a workspace without managed compute. For a configured managed workspace, use the project from `GET /v1/managed-runs/catalog`. The existing upload rules apply. Supply a meaningful reviewer and permission reference.
 
 ```python
 reviewer = os.environ["FARADAY_REVIEWER"]
