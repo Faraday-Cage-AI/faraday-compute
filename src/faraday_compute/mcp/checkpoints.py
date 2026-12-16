@@ -7,6 +7,7 @@ from pydantic import StrictBool
 from ..learning_models import Contract, Digest, Name
 from ..source_data import encode, sha
 from .checkpoint_io import BLOCK, FILES, Checkpoint, transfer
+from .checkpoint_s3 import S3Store, transfer_s3
 from .operator import Problem
 
 
@@ -63,6 +64,7 @@ async def _inspect(op, args):
         "tenant": op.tenant,
         "source": op.target,
         "destination": args.destination,
+        "transport": "s3" if isinstance(store, S3Store) else "sftp",
         "artifact_sha256": digest,
         "base_sha256": checkpoint.base_sha256,
         "checkpoint_sha256": checkpoint.digest,
@@ -105,7 +107,8 @@ async def _copy(op, args, approved_digest=None):
             async for block in reply.aiter_bytes(BLOCK):
                 yield block
 
-    state = await transfer(store, checkpoint, read if approved_digest else None, authorize)
+    copy = transfer_s3 if isinstance(store, S3Store) else transfer
+    state = await copy(store, checkpoint, read if approved_digest else None, authorize)
     return {**receipt, "state": state}
 
 
