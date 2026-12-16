@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import signal
 from pathlib import Path
 from time import perf_counter
 
@@ -78,6 +79,9 @@ def run(folder, tenant, request, bits, record):
 
 
 def main():
+    # Enforce a deadline even if the supervising operator is killed.
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.alarm(1800)
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
     parser.add_argument("tenant")

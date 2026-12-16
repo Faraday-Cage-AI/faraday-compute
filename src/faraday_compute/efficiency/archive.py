@@ -56,12 +56,31 @@ def archive(folder, tenant, model, settings, replay, hourly_usd, billable_second
                 hourly_usd,
             )
         )
+    # Older workers wrote 33 passes. The wider sweep adds 12. An intermediate
+    # save lacks either complete coverage or the final marker from newer workers.
+    normal = {(16, 1, "decode", 1)}
+    wide = set()
+    for i in (1, 2):
+        normal.add((16, 16, "off", i))
+        for b in (16, 8, 4):
+            for w, mode in (
+                (16, "decode"),
+                (32, "decode"),
+                (32, "sorted"),
+                (16, "prefix"),
+                (32, "prefix"),
+            ):
+                normal.add((b, w, mode, i))
+        wide.update((16, w, m, i) for w in (64, 128) for m in ("decode", "sorted", "prefix"))
+    complete = (seen == normal | wide and trace.get("complete", True) is True) or (
+        "complete" not in trace and seen == normal
+    )
     run_id = UUID(hex=hashlib.sha256((stamp + digest(replay)).encode()).hexdigest()[:32])
     job, info = new_run(folder, run_id, stamp, "aws")
     info.update(
         model=model,
         rows=rows,
-        state="partial" if trace["errors"] else "completed",
+        state="completed" if complete and not trace["errors"] else "partial",
         failed_bits=[int(e["bits"]) for e in trace["errors"]],
         billable_seconds=billable_seconds,
         job_usd=billable_seconds * hourly_usd / 3600,

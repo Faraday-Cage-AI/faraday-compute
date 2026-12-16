@@ -16,7 +16,7 @@ class Block:
         return (len(self.indices) - 1) * self.prefix
 
 
-def batches(rows, width, mode, limit=8192):
+def batches(rows, width, mode, limit=8192, *, output=0):
     """Schedule identical input IDs with optional length bucketing and exact KV sharing.
 
     Input order is restored by index. Retain one real token on every row so that
@@ -24,12 +24,14 @@ def batches(rows, width, mode, limit=8192):
     """
     if (
         type(width) is not int
+        or type(output) is not int
+        or output < 0
         or not 1 <= width <= 128
         or not rows
         or mode not in ("off", "decode", "sorted", "prefix")
     ):
         raise ValueError("Invalid batch settings")
-    if any(not x or len(x) > limit for x in rows):
+    if any(not x or len(x) + output > limit for x in rows):
         raise ValueError("Unbatchable prompt length")
     groups = [range(len(rows))]
     if mode in ("sorted", "prefix"):
@@ -42,7 +44,7 @@ def batches(rows, width, mode, limit=8192):
             longest = len(rows[group[start]])
             while stop < min(start + width, len(group)):
                 span = max(longest, len(rows[group[stop]]))
-                if (stop + 1 - start) * span > limit:
+                if (stop + 1 - start) * (span + output) > limit:
                     break
                 longest = span
                 stop += 1

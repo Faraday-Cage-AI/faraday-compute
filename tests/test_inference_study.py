@@ -188,6 +188,7 @@ def test_archive_is_bound_to_exact_corpus_and_checkpoint(study):
         archive(folder, "demo", "test", settings, trace, 3.6, 40)
 
     install()
+    assert runs.overview(folder, "demo")["runs"][0]["state"] == "partial"
     assert runs.overview(folder, "demo")["runs"][0]["job_usd"] == pytest.approx(0.04)
     with pytest.raises(FileExistsError):
         install()
@@ -199,3 +200,15 @@ def test_archive_is_bound_to_exact_corpus_and_checkpoint(study):
     runs.save(trace, dict(data, settings=digest(settings)))
     with pytest.raises(ValueError):
         install()
+
+
+def test_reserve_output_for_actual_batch_and_split_before_overflow():
+    from faraday_compute.efficiency.plan import batches
+
+    for width, maximum in [(128, 64), (64, 128)]:
+        rows = [[1] * 32] * width
+        blocks = list(batches(rows, width, "decode", output=maximum))
+        assert len(blocks) > 1
+        assert sum(len(b.indices) for b in blocks) == width
+        assert all(len(b.indices) * (32 + maximum) <= 8192 for b in blocks)
+        assert len(list(batches(rows[:1], width, "prefix", output=maximum))) == 1

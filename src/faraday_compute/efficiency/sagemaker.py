@@ -74,9 +74,13 @@ def main():
     passes = []
     errors = []
 
-    def save():
+    def save(complete=False):
         temp = out / "progress.tmp"
-        temp.write_text(json.dumps(dict(**meta, passes=passes, errors=errors), allow_nan=False))
+        temp.write_text(
+            json.dumps(
+                dict(**meta, passes=passes, errors=errors, complete=complete), allow_nan=False
+            )
+        )
         temp.replace(out / "replay.json")
 
     def run(bits):
@@ -165,6 +169,7 @@ def main():
             save()
         gc.collect()
         torch.cuda.empty_cache()
+    save(complete=True)
 
 
 if __name__ == "__main__":
