@@ -65,6 +65,45 @@ Use whole seconds and an integer mean rate for this schedule. Compare
 misses and p95 together since latency includes only completed calls. A
 longer queue deadline changes the service offered. Record it for each run.
 
+## Plan GPU starts for scheduled batch work
+
+Use this when the times and order of a queue of files are known ahead of
+time. Keep the model, device type and batch sizes fixed. Use one authorized
+workload per plan. Reserve enough time for provisioning and warm-up in
+`setup_ms` and use conservative file durations. All times are integer
+milliseconds relative to the start of the planning horizon. The earliest
+possible start for the device is zero.
+
+```python
+from faraday_compute.serving_windows import BatchWindow, plan_serving_windows
+
+# One file per minute with a ten-minute deadline. Illustrative inputs.
+jobs = [BatchWindow(i * 60_000, 40_000, i * 60_000 + 600_000) for i in range(60)]
+plan = plan_serving_windows(jobs, setup_ms=120_000, minimum_ms=60_000)
+if plan is None:
+    print("The queue cannot meet every deadline on one device.")
+else:
+    print(plan.active_ms, plan.setup_ms, plan.idle_ms, plan.minimum_topup_ms)
+    print("Estimated lease cost in USD", plan.billed_ms * 0.50 / 3_600_000)
+    for lease in plan.leases:
+        print(lease.start_ms, lease.stop_ms, plan.starts_ms[lease.first:lease.end])
+```
+
+The planner may delay ready files to remove paid gaps. It chooses when to
+start the GPU, keep it warm or release it. Each lease covers an engine start,
+work and any gaps between its batches. A billing minimum can add a charge
+even when the GPU is released early. At a fixed rate it minimizes billed time
+and breaks ties by starting fewer engines. Jobs never move between models,
+skip a deadline or use another job's data. An infeasible queue returns
+`None`. Planning takes quadratic time for up to 1,024 batches.
+
+This offline estimate assumes capacity is available on time and billing is
+proportional to time above the per-lease minimum. Allow for timing variation
+before using a plan. Verify actual provider rounding, shutdown delay, storage,
+network, accuracy and tail latency separately. The planner does not start
+instances, change live idle limits or predict arrivals for interactive traffic.
+
+
 ## Count repeated layouts in a structured file
 
 When the model selects fields and a rule performs arithmetic, several rows can
