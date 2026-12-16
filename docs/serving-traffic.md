@@ -24,7 +24,8 @@ uv run python -m faraday_compute.efficiency.traffic_cli \
 
 The script emits the summary to stdout and optionally saves the synthetic
 responses, request timings, token receipts and grades. A nonzero exit after
-saving means at least one request failed. Warm up the model before measuring.
+saving means a request failed or an explicit requirement was missed.
+Warm up the model before measuring.
 Repeat with a fresh seed for a second sample.
 
 * Four simulated tenants send synthetic stock and QA decisions in proportions
@@ -102,3 +103,48 @@ redundancy can change the result.
   with the same arguments and `--visible-tokens`. The first use may download
   the public o200k_base vocabulary. Encoding runs locally, outside the timer.
   The raw endpoint counts stay in the summary alongside the pricing counts.
+
+## Check the margin at a useful service level
+
+For a second test, give four workspaces eight requests per second each for
+two minutes. Use a fresh seed, staggered peaks, compact lookups and a limit
+of 32 concurrent calls. Replace the example prices and startup time with
+your measurements. The optional quality and latency thresholds below are
+examples. Set them before comparing models.
+
+```shell
+uv run --with tiktoken python -m faraday_compute.efficiency.traffic_cli \
+  --model my-adapter --port 8000 --seed 60871 --pool-test together \
+  --seconds 120 --rps 8 --mixed --compact --reuse --concurrency 32 \
+  --visible-tokens --gpu-hour 1.43 --other-hour 0.25 \
+  --startup-seconds 80 --session-seconds 3600 \
+  --reference-input 2 --reference-output 10 --require-margin \
+  --min-accuracy 0.95 --max-p95-ms 1000 --no-false-ships \
+  --save /tmp/traffic-confirmation.json
+```
+
+The CLI saves the receipts and lists every unmet requirement in
+`missed_targets` before returning exit code 1. Any failed or truncated
+request always triggers that exit. The accuracy threshold includes the
+entire offered load. The false shipment check flags an explicit ship
+decision on an order that should be held. Review malformed responses
+and other errors separately.
+
+The `economics` fields help diagnose a miss.
+
+* `max_cost_per_million` is the blended COGS ceiling for the billable
+  input and output mix. With the CLI defaults it is 15% of the reference
+  charge per million tokens.
+* `required_throughput_ratio` divides the modeled cost by the allowed cost.
+  A value of 1.4 requires 40% more billable tokens per second at the same
+  mix, cost and session length. This is a requirement. Verify capacity
+  and latency with another replay before raising the traffic limit.
+* `minimum_session_s` is the shortest productive duration that could fund
+  one startup at the measured throughput. Zero means a warm session already
+  meets the target with no startup cost. A null duration means the target
+  is unreachable by waiting longer. With no billable tokens all three
+  fields are null.
+
+All projections assume the same hourly cost and repeat the measured
+traffic pattern, including its quiet periods. A test on a shared adapter
+cannot predict the cost of hosting a different adapter for every workspace.

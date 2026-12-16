@@ -185,6 +185,14 @@ def margin(
     reference = (prompt * reference_input + output * reference_output) / 1_000_000
     revenue = reference * (1 - discount)
     limit = revenue * (1 - target)
+    # Solve warm_cost * (1 + startup_s / duration) <= limit at the measured mix.
+    # Treat rounding at equality as zero surplus. It cannot fund a cold start.
+    warm_cost = (gpu_hour + other_hour) * seconds / 3600
+    minimum_session = None
+    if not startup_s and warm_cost <= limit:
+        minimum_session = 0.0
+    elif limit > warm_cost and not math.isclose(limit, warm_cost, rel_tol=1e-14):
+        minimum_session = startup_s * warm_cost / (limit - warm_cost)
     return {
         "cost_usd": cost,
         "reference_usd": reference,
@@ -192,5 +200,8 @@ def margin(
         "cost_per_million": cost * 1_000_000 / (prompt + output) if revenue else None,
         "margin": 1 - cost / revenue if revenue else None,
         "headroom_usd_per_paid_hour": limit / paid_hours - gpu_hour - other_hour,
+        "max_cost_per_million": limit * 1_000_000 / (prompt + output) if revenue else None,
+        "required_throughput_ratio": cost / limit if limit else None,
+        "minimum_session_s": minimum_session,
         "meets_cost_target": bool(revenue and cost <= limit),
     }
