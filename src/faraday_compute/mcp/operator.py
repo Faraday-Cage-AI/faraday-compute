@@ -81,6 +81,7 @@ class Operator:
             timeout=90,
         )
         self.pending = {}
+        self.checkpoint_stores = {}
 
     @classmethod
     def from_env(cls):

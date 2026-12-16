@@ -12,6 +12,7 @@ from ..inference_budget import USD
 from ..learning_models import Name
 from ..models import Slug, StrictModel
 from . import training
+from .checkpoint_io import Store
 from .operator import Operator, Problem, fields
 
 
@@ -23,7 +24,8 @@ class Target(StrictModel):
 
 class Connections(StrictModel):
     tenant: Slug
-    targets: dict[Name, Target] = Field(min_length=1, max_length=7)
+    targets: dict[Name, Target] = Field(max_length=7)
+    checkpoint_stores: dict[Name, Store] = Field(default_factory=dict, max_length=16)
 
 
 def load_targets(primary):
@@ -42,7 +44,7 @@ def load_targets(primary):
         config = Connections.model_validate(strict_json(raw))
         if primary.workspace != "home" and config.tenant != primary.workspace:
             raise ValueError
-        if "default" in config.targets:
+        if (not config.targets and not config.checkpoint_stores) or "default" in config.targets:
             raise ValueError
         primary.tenant = config.tenant
         origins = {primary.http.base_url}
@@ -64,6 +66,10 @@ def load_targets(primary):
             op.target = name
             op.targets = primary.targets
             primary.targets[name] = op
+        for name, store in config.checkpoint_stores.items():
+            if store.source not in primary.targets:
+                raise ValueError
+            primary.targets[store.source].checkpoint_stores[name] = store
     except (OSError, ValueError, RecursionError, httpx.InvalidURL):
         raise SystemExit(
             "Check FARADAY_MCP_TARGETS_FILE, tenant, target names, origins and token files."
@@ -94,6 +100,10 @@ def schema(op, name, model):
 async def describe(op):
     base = {
         "compute_target": op.target,
+        "checkpoint_destinations": [
+            {"name": name, "max_bytes": store.max_bytes, "bases": store.bases}
+            for name, store in op.checkpoint_stores.items()
+        ],
         "starts_enabled": op.max_hold is not None,
         "per_action_hold_usd": str(op.max_hold) if op.max_hold is not None else None,
     }
@@ -118,7 +128,7 @@ async def describe(op):
 
 async def list_compute_targets(op, args):
     """List approved destinations, training methods and placement options. No model calls.
-    Choose one compute_target and keep it for every step. Data is never copied between targets.
+    Choose one compute_target for each workflow. Discovery never copies data.
     Connection and catalog checks do not guarantee capacity.
     """
     return {

@@ -803,6 +803,22 @@ class ManagedRuns:
             raise Conflict("Source permissions or the approved data version changed")
         return profile
 
+    def export_adapter(self, identifier):
+        """Resolve a training run and verify only the adapter for a checkpoint transfer."""
+        run = self.journal.get(identifier)
+        if (
+            "serving_from" in run
+            or run["source"]["evidence_kind"] != "synthetic"
+            or run["result"].get("artifact", {}).get("kind") != "causal-lm"
+            or run["result"].get("evaluation", {}).get("gate_passed") is not True
+        ):
+            raise Conflict("Choose an evaluated synthetic language model training run")
+        profile = self.artifact_access(run, verify_files=True)
+        files = ManagedFiles(self.settings, profile)
+        manifest = files.artifact(run, run["result"]["artifact"]["sha256"], adapter_only=True)
+        self.artifact_access(self.journal.get(identifier))
+        return manifest, files.folder(identifier) / "output" / "adapter"
+
     def export(self, identifier):
         run = self.journal.get(identifier)
         if "artifact" not in run["result"]:

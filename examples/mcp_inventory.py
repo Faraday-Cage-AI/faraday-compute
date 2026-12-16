@@ -38,7 +38,11 @@ class TargetClient:
 
 
 async def rpc(client, name, /, **args):
-    reply = await client.call_tool(name, args, read_timeout_seconds=180)
+    reply = await client.call_tool(
+        name,
+        args,
+        read_timeout_seconds=1900 if name in {"transfer_checkpoint", "checkpoint_status"} else 180,
+    )
     if reply.is_error:
         show(reply.content[0].text)
         raise RuntimeError(f"{name} failed. Check the original ID in Studio before retrying.")
@@ -142,7 +146,30 @@ async def follow(client, name, run_id, done):
     raise TimeoutError(f"Polling stopped. Job may still be active. Check {name} for {run_id}.")
 
 
+async def handoff(client, run_id, destination):
+    route = {"run_id": run_id, "destination": destination}
+    preview = await rpc(client, "quote_checkpoint_transfer", **route)
+    show(preview)
+    if input("Type COPY to transfer the two files, or press Enter to skip. ") != "COPY":
+        return
+    receipt = await rpc(
+        client,
+        "transfer_checkpoint",
+        preview_id=preview["preview_id"],
+        approval_digest=preview["approval_digest"],
+        approved=True,
+    )
+    show(receipt)
+    status = await rpc(client, "checkpoint_status", **route)
+    if status["state"] != "verified" or any(
+        result["checkpoint_sha256"] != preview["checkpoint_sha256"] for result in (receipt, status)
+    ):
+        raise RuntimeError("Destination verification failed. Keep the checkpoint inactive.")
+    show(status)
+
+
 async def train(client, saved, model, args):
+    destination = getattr(args, "checkpoint_destination", None)
     dataset = saved["dataset"]["id"]
     env = saved["evaluation"]["environment_id"]
     quote = await rpc(
@@ -165,6 +192,8 @@ async def train(client, saved, model, args):
     finished = {"serving", "artifact_ready", "evaluation_failed", "stopped", "failed", "attention"}
     state = await follow(client, "training_status", rid, lambda row: row["phase"] in finished)
     if state["phase"] != "serving":
+        if destination and state["phase"] in {"artifact_ready", "stopped"}:
+            await handoff(client, rid, destination)
         return
     try:
         endpoint = state["endpoint"]["model"]
@@ -219,6 +248,9 @@ async def train(client, saved, model, args):
                 client, "training_status", rid, lambda row: row["phase"] in finished - {"serving"}
             )
 
+    if destination:
+        await handoff(client, rid, destination)
+
 
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -232,7 +264,15 @@ async def main():
     parser.add_argument(
         "--reference", action="append", default=[], help="Registered reference endpoint"
     )
+    parser.add_argument("--checkpoint-destination", help="Review the LoRA transfer after a run")
+    parser.add_argument(
+        "--transfer-run", help="Use an existing training run without starting a job"
+    )
     args = parser.parse_args()
+    if args.transfer_run and (args.model or args.reviewer or not args.checkpoint_destination):
+        parser.error("Use --transfer-run with --checkpoint-destination and no training options")
+    if args.checkpoint_destination and not (args.transfer_run or args.model):
+        parser.error("Select a --transfer-run or --model for the checkpoint")
     if args.model and not args.reviewer:
         parser.error("A reviewer is required to save a training dataset")
     if len(args.reference) > 3 or len(set(args.reference)) != len(args.reference):
@@ -263,6 +303,15 @@ async def main():
         if target not in {t["compute_target"] for t in targets["targets"] if t["connected"]}:
             parser.error("Choose a connected target from --list-targets")
         client = TargetClient(connection, target)
+        if args.checkpoint_destination:
+            entry = next(t for t in targets["targets"] if t["compute_target"] == target)
+            if args.checkpoint_destination not in {
+                s["name"] for s in entry["checkpoint_destinations"]
+            }:
+                parser.error("Choose a checkpoint destination listed for this target")
+        if args.transfer_run:
+            await handoff(client, args.transfer_run, args.checkpoint_destination)
+            return
         show(await rpc(client, "capabilities"))
         show(await rpc(client, "training_catalog"))
         saved = await prepare(client, args.reviewer)

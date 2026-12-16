@@ -1,0 +1,125 @@
+"""One-shot, workspace-scoped handoff of evaluated synthetic adapters."""
+
+from uuid import UUID
+
+from pydantic import StrictBool
+
+from ..learning_models import Contract, Digest, Name
+from ..source_data import encode, sha
+from .checkpoint_io import BLOCK, FILES, Checkpoint, transfer
+from .operator import Problem
+
+
+class Route(Contract):
+    run_id: UUID
+    destination: Name
+
+
+class Approval(Contract):
+    preview_id: UUID
+    approval_digest: Digest
+    approved: StrictBool
+
+
+async def _source_digest(op, args):
+    info = await op.request(f"trained-models/{args.run_id}")
+    if (
+        UUID(info["id"]) != args.run_id
+        or "serving_from" in info
+        or info["kind"] != "causal-lm"
+        or info["source"]["evidence_kind"] != "synthetic"
+        or info["access"]["allowed"] is not True
+        or (info.get("evaluation") or {}).get("gate_passed") is not True
+    ):
+        raise Problem("Choose an accessible synthetic training run that passed evaluation.")
+    return info["artifact_sha256"]
+
+
+async def _inspect(op, args):
+    store = op.checkpoint_stores.get(args.destination)
+    if store is None or store.source != op.target:
+        raise Problem("Choose a checkpoint destination listed for this source target.")
+    expected = await _source_digest(op, args)
+    artifact = await op.request(f"managed-runs/{args.run_id}/adapter")
+    digest = artifact.pop("sha256")
+    binding = artifact["binding"]
+    if (
+        sha(encode(artifact)) != digest
+        or expected != digest
+        or artifact["kind"] != "causal-lm"
+        or binding["run_id"] != args.run_id.hex
+        or binding["tenant"] != op.tenant
+        or artifact["adapter"]["format"] != "peft-safetensors"
+    ):
+        raise Problem("The checkpoint no longer matches the source run.")
+    checkpoint = Checkpoint(
+        base_sha256=binding["base_model_sha256"],
+        files={key: artifact["adapter"]["files"][key] for key in FILES},
+    )
+    if checkpoint.base_sha256 not in store.bases or checkpoint.size > store.max_bytes:
+        raise Problem("The destination does not accept this base model or checkpoint size.")
+    receipt = {
+        "run_id": str(args.run_id),
+        "tenant": op.tenant,
+        "source": op.target,
+        "destination": args.destination,
+        "artifact_sha256": digest,
+        "base_sha256": checkpoint.base_sha256,
+        "checkpoint_sha256": checkpoint.digest,
+        "bytes": checkpoint.size,
+        "files": list(FILES),
+        "evidence_kind": "synthetic",
+        "starts_compute": False,
+    }
+    return store, checkpoint, receipt
+
+
+async def quote_checkpoint_transfer(op, args):
+    """Preview an evaluated synthetic LoRA copy. Review source, destination, base and bytes.
+    Remote storage and network fees may apply. No dataset or base weights are included.
+    """
+    _, _, receipt = await _inspect(op, args)
+    digest = sha(encode(receipt))
+    preview = op.remember("checkpoint", (args, digest))
+    return {**receipt, "preview_id": preview, "approval_digest": digest}
+
+
+async def _copy(op, args, approved_digest=None):
+    store, checkpoint, receipt = await _inspect(op, args)
+    if approved_digest is not None and sha(encode(receipt)) != approved_digest:
+        raise Problem("The checkpoint changed. Request a new preview.")
+
+    async def authorize():
+        await op.check_session()
+        if await _source_digest(op, args) != receipt["artifact_sha256"]:
+            raise Problem("Checkpoint changed during verification.")
+
+    async def read(name):
+        route = f"managed-runs/{args.run_id}/adapter/{name}"
+        async with op.http.stream("GET", route, headers={"Accept-Encoding": "identity"}) as reply:
+            if (
+                reply.status_code != 200
+                or reply.headers.get("content-encoding", "identity") != "identity"
+            ):
+                raise Problem("Checkpoint export failed. Recheck access and the source run.")
+            async for block in reply.aiter_bytes(BLOCK):
+                yield block
+
+    state = await transfer(store, checkpoint, read if approved_digest else None, authorize)
+    return {**receipt, "state": state}
+
+
+async def checkpoint_status(op, args):
+    """Read back and hash an existing checkpoint. No writes or compute starts."""
+    return await _copy(op, args)
+
+
+async def transfer_checkpoint(op, args):
+    """Copy only the exact approved LoRA files, verify both remotely and publish atomically.
+    Check checkpoint_status after an interruption. Activation is separate.
+    """
+    route, digest = op.review("checkpoint", args.preview_id)
+    if args.approved is not True or args.approval_digest != digest:
+        raise Problem("Approve the exact checkpoint transfer preview first.")
+    op.pending.pop(args.preview_id)
+    return await _copy(op, route, digest)
