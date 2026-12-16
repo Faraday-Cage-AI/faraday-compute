@@ -1,0 +1,178 @@
+"""Plan and track comparisons through the operator's approved endpoint and budget contracts."""
+
+from decimal import Decimal
+from typing import ClassVar, Literal
+from urllib.parse import urlsplit
+
+from pydantic import TypeAdapter
+
+from ..environment_models import EnvironmentBenchmark
+from ..learning_models import Digest, Name
+from . import training
+from .operator import Page, Problem, dollars, fields, money
+
+
+class Benchmark(EnvironmentBenchmark):
+    environment_id: Digest
+    protocol: Literal["direct_answer", "json_actions", "native_tools"] = "direct_answer"
+    # Only workspace-funded endpoints. Neither headers nor provider keys are tool inputs.
+    personal_providers: ClassVar[tuple] = ()
+    prompt_search: ClassVar[bool] = False
+
+
+class History(Page):
+    kind: Literal["training", "benchmark"]
+
+
+class Compare(training.Run):
+    baseline: Name
+
+
+def destination(config):
+    target = urlsplit(config["base_url"])
+    if (
+        target.scheme not in {"http", "https"}
+        or not target.hostname
+        or target.username is not None
+        or target.query
+        or target.fragment
+    ):
+        raise Problem("Review the endpoint address in Studio.")
+    return {
+        **fields(
+            config,
+            "name provider model model_revision tool_calling limits "
+            "temperature reasoning_effort completion_limit_parameter",
+        ),
+        "origin": f"{target.scheme}://{target.netloc}",
+        "pricing": fields(
+            config.get("pricing") or {},
+            "input_usd_per_million output_usd_per_million cached_input_usd_per_million reviewed_on",
+        ),
+    }
+
+
+async def list_endpoints(op, args):
+    """List registered endpoint names, including configured reference models and serving jobs."""
+    endpoints = await op.request("inference/endpoints")
+    items = []
+    for entry in endpoints:
+        budget = entry.get("budget") or {}
+        items.append(
+            {
+                **destination(entry["config"]),
+                **fields(entry, "enabled requests_remaining credential_configured"),
+                "budget": {
+                    **fields(budget, "enabled available_usd"),
+                    **fields(budget.get("config", {}), "name reserve_per_request_usd"),
+                },
+            }
+        )
+    return {**args.select(items), "operator_limit": 200}
+
+
+async def plan_benchmark(op, args):
+    """Quote up to four endpoint names on the same tasks with no model calls.
+    Use direct_answer for datasets or json_actions for recorded tools with frontier endpoints.
+    Review destinations, capture, partition, request limit and holds. Final tests are single use.
+    """
+    spec = args.model_dump(mode="json", exclude={"environment_id"})
+    if args.task_deadline_ms is None:
+        spec.pop("task_deadline_ms")  # The operator omits unused optional deadlines.
+    plan = await op.request(f"environments/{args.environment_id}/benchmark-plan", spec)
+    if (
+        plan["environment_id"] != args.environment_id
+        or plan["spec"] != spec
+        or plan["model_requests_made"] != 0
+        or not 0 < plan["maximum_model_requests"] <= args.max_requests
+        or set(plan["model_contracts"]) != set(args.models)
+    ):
+        raise Problem("Review an unexpected comparison contract in Studio.")
+    digest = TypeAdapter(Digest).validate_python(plan["approval_digest"])
+    result = {
+        **fields(
+            plan,
+            "environment_id evidence_kind spec unique_tasks_per_model cases_per_model "
+            "measured_cases_per_model maximum_model_requests budgets capture_contracts "
+            "model_requests_made blockers issues approval_digest test_used",
+        ),
+        "model_contracts": {k: destination(v) for k, v in plan["model_contracts"].items()},
+        "worker": fields(plan["worker"], "accepting running available_slots queued"),
+        "consumes_final_test": args.split == "test",
+    }
+    if (
+        plan["blockers"]
+        or plan["issues"]
+        or plan.get("test_used")
+        or plan["worker"]["accepting"] is not True
+    ):
+        return {**result, "run_id": None, "total_hold_usd": None}
+    if not plan["budgets"] or not all(
+        plan["budget_contracts"][name]["name"] in plan["budgets"] for name in args.models
+    ):
+        raise Problem("Missing comparison budget. Check Studio.")
+    total = sum((money(b["reserved_usd"]) for b in plan["budgets"].values()), Decimal(0))
+    entry = {
+        "environment_id": args.environment_id,
+        "spec": spec,
+        "approval_digest": digest,
+        "total_hold_usd": dollars(total),
+    }
+    return {**result, **entry, "run_id": op.remember("benchmark", entry)}
+
+
+def summary(report):
+    plan = report["plan"]
+    return {
+        **fields(report, "id status created_at updated_at"),
+        **fields(plan, "environment_id evidence_kind maximum_model_requests"),
+        **fields(plan["spec"], "models protocol split evaluation_policy_id"),
+        "execution": fields(
+            report.get("execution") or {},
+            "state submitted_at started_at finished_at stop_requested_at reason",
+        ),
+    }
+
+
+async def start_benchmark(op, args):
+    """May spend money and send task data to providers. Require human approval first."""
+    plan = op.approve("benchmark", args)
+    # /runs rechecks the digest (including endpoint and budget digests) and all admission gates.
+    report = await op.request(
+        f"environments/{plan['environment_id']}/runs",
+        {**plan["spec"], "approved": True, "approved_plan": plan["approval_digest"]},
+        key=args.run_id,
+    )
+    return summary(report)
+
+
+async def benchmark_status(op, args):
+    """Read saved progress, pass rates, coverage, latency, estimates, holds and actual charges."""
+    report = await op.request(f"environments/reports/{args.run_id}")
+    return {
+        **summary(report),
+        "comparison_metrics": report["comparison_metrics"],
+        "evaluation": fields(report.get("evaluation") or {}, "state production_changed"),
+    }
+
+
+async def compare_results(op, args):
+    """Read paired differences versus one baseline endpoint in a saved report. No new requests."""
+    result = await op.request(
+        f"environments/reports/{args.run_id}/paired-comparison?baseline={args.baseline}"
+    )
+    return fields(
+        result,
+        "run_id baseline models environment_id partition evidence_kind scope "
+        "exploratory state reason groups trials_per_model rows method",
+    )
+
+
+async def list_runs(op, args):
+    """Find the latest training jobs or benchmark reports in this workspace by ID."""
+    if args.kind == "training":
+        records = await op.request("managed-runs")
+        rows = [training.summary(r) for r in records["items"]]
+    else:
+        rows = [summary(r) for r in await op.request("environments/reports")]
+    return {**args.select(rows), "operator_limit": 100}

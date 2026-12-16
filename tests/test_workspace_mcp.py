@@ -1,0 +1,504 @@
+"""Official SDK over stdio, a temporary HTTP operator and synthetic loopback fixtures only."""
+
+import asyncio
+import json
+import socket
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from dataclasses import replace
+from uuid import UUID
+
+import httpx
+import pytest
+import uvicorn
+from mcp import Client, StdioServerParameters
+from test_inference import config
+from test_inference import wire as wire
+from test_managed_runs import create_budget, profile
+from test_synthetic_suites import RECIPE
+
+from faraday_compute.api import create_app
+from faraday_compute.inference import InferenceService
+from faraday_compute.inference_models import InferenceSetup
+from faraday_compute.mcp.operator import Operator
+from faraday_compute.mcp.server import call
+from faraday_compute.source_data import SourceStore, sha
+from faraday_compute.source_demo import run_data_demo
+
+REVIEW = {
+    "name": "stock-check",
+    "project": "workspace",
+    "approved_by": "reviewer",
+    "rights_ref": "Synthetic fixtures",
+    "principals": ["operator"],
+    "approved_for_training_and_evaluation": True,
+    "approve_retained_copy": True,
+}
+
+
+@contextmanager
+def operator(settings):
+    app = create_app(settings)
+    server = uvicorn.Server(uvicorn.Config(app, log_level="error", ws="none"))
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        origin = "http://127.0.0.1:" + str(sock.getsockname()[1])
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        try:
+            for _ in range(500):
+                if server.started:
+                    break
+                time.sleep(0.01)
+            assert server.started
+            with httpx.Client(
+                base_url=origin,
+                headers={"Authorization": "Bearer " + settings.token},
+                trust_env=False,
+            ) as api:
+                yield api
+        finally:
+            server.should_exit = True
+            thread.join(10)
+            assert not thread.is_alive()
+
+
+def stdio(api, settings, workspace="home"):
+    return Client(
+        StdioServerParameters(
+            command=sys.executable,
+            args=["-m", "faraday_compute.mcp"],
+            env={
+                "FARADAY_URL": str(api.base_url),
+                "FARADAY_API_TOKEN": settings.token,
+                "FARADAY_WORKSPACE": workspace,
+                "FARADAY_MCP_MAX_HOLD_USD": "0.05",
+            },
+        )
+    )
+
+
+async def tool(client, name, /, **args):
+    reply = await client.call_tool(name, args)
+    assert not reply.is_error, reply.content[0].text
+    assert json.loads(reply.content[0].text) == reply.structured_content
+    return reply.structured_content
+
+
+async def refused(client, name, /, **args):
+    reply = await client.call_tool(name, args)
+    assert reply.is_error and not reply.structured_content
+    assert "canary" not in reply.content[0].text
+
+
+def approval(plan, **changes):
+    return {
+        "run_id": plan["run_id"],
+        "approved": True,
+        "max_hold_usd": plan["total_hold_usd"],
+        "approval_digest": plan["approval_digest"],
+        **changes,
+    }
+
+
+def test_stdio_generated_and_pasted_rows_stay_in_named_workspace(settings):
+    async def exercise():
+        async with stdio(api, settings, workspace) as client:
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            assert tools["workspace"].annotations.read_only_hint
+            assert not tools["save_data"].annotations.read_only_hint
+            assert tools["start_benchmark"].annotations.destructive_hint
+            for t in tools.values():
+                assert t.input_schema["additionalProperties"] is False
+                assert "workspace" not in t.input_schema["properties"]
+            await refused(client, "workspace", workspace="home")
+            await refused(client, "training_status", run_id="../home")
+            await refused(client, "preview_synthetic", **RECIPE, count="canary")
+            assert not (await tool(client, "training_catalog"))["available"]
+            preview = await tool(client, "preview_synthetic", **RECIPE, pairs=True, count=16)
+            assert preview["count"] == 16 and preview["model_requests"] == 0
+            rest = await tool(
+                client,
+                "review_data",
+                preview_id=preview["preview_id"],
+                offset=preview["next_offset"],
+            )
+            assert [r["row"] for r in rest["rows"]] == list(range(11, 17))
+            body = {**REVIEW, "preview_id": preview["preview_id"]}
+            for bad in (False, 1, "true"):
+                await refused(
+                    client, "save_data", **{**body, "approved_for_training_and_evaluation": bad}
+                )
+            await refused(client, "save_data", **body, rows=[])
+            assert not (await tool(client, "workspace"))["items"]
+            result = await tool(client, "save_data", **body)
+            assert result["workspace_id"] == workspace
+            assert result["evaluation"]["controls"]["wrong_rejected"] > 0
+            assert "path" not in result["dataset"]
+            await refused(client, "save_data", **body)
+            ds = result["dataset"]["id"]
+            env = result["evaluation"]["environment_id"]
+            assert env in api.get(f"/w/{workspace}/v1/environments").text
+            assert env not in api.get("/v1/environments").text
+            check = await tool(client, "check_dataset", dataset_id=ds)
+            retain = {"dataset_id": ds, "expected_dev_sha256": check["dev_sha256"]}
+            await refused(client, "retain_evaluation", **retain, approve_retained_copy=False)
+            kept = await tool(client, "retain_evaluation", **retain, approve_retained_copy=True)
+            assert kept["environment_id"] == env
+            csv = "id,question,answer,ignore\n" + "".join(
+                f"raw-group-{i},test {i}?,ok {i},hidden-canary\n" for i in range(10)
+            )
+            paste = dict(format="csv", prompt_column="question", evidence_kind="synthetic")
+            await refused(
+                client,
+                "preview_paste",
+                **paste,
+                content=csv.replace("test 1?", "Bearer secret-canary"),
+            )
+            projected = await tool(client, "preview_paste", **paste, content=csv)
+            assert "raw-group" not in str(projected) and "canary" not in str(projected)
+            assert projected["rows"][0]["group"] == sha(b"faraday-upload-v1\0raw-group-0")
+            await tool(client, "save_data", **REVIEW, preview_id=projected["preview_id"])
+            assert len((await tool(client, "workspace"))["items"]) == 4
+            assert not api.get("/v1/data/workspace").json()["artifacts"]
+            assert not api.get(f"/w/{workspace}/v1/inference/requests").json()
+
+    with operator(settings) as api:
+        workspace = api.post("/v1/workspaces", json={"name": "MCP Lab"}).json()["id"]
+        asyncio.run(exercise())
+    for file in settings.data_dir.rglob("*.jsonl"):
+        assert b"canary" not in file.read_bytes() and b"raw-group" not in file.read_bytes()
+
+
+def test_stdio_training_admission_binds_the_expanded_request(settings):
+    create_budget(settings).close()
+    path = settings.data_dir / "profile.json"
+    path.write_text(profile(settings).model_dump_json())
+    settings = replace(settings, managed_profile=path)
+    store = SourceStore(settings.data_dir / settings.tenant / "sources")
+    dataset = run_data_demo(settings.data_dir / "demo", store, settings.tenant)
+
+    async def exercise():
+        async with stdio(api, settings) as client:
+            catalog = await tool(client, "training_catalog")
+            assert catalog["instance_choices"] == ["auto"]
+            assert catalog["models"][0]["name"] == "tiny"
+            opts = dict(
+                name="tiny-test",
+                dataset=dataset["dataset"]["id"],
+                model="tiny",
+                method="sft",
+                max_steps=1,
+                serving_requests=5,
+            )
+            await refused(client, "quote_training", **opts, instance_type="ml.g6.xlarge")
+            quote = await tool(client, "quote_training", **opts, instance_type="auto")
+            assert "instance_type" not in quote["request"]
+            assert not quote["reserved"] and quote["total_hold_usd"] == "0.050000"
+            for bad in (
+                {"approved": False},
+                {"max_hold_usd": "0.049999"},
+                {"approval_digest": "b" * 64},
+            ):
+                await refused(client, "start_training", **approval(quote, **bad))
+            assert not api.get("/v1/managed-runs").json()["items"]
+            run = await tool(client, "start_training", **approval(quote))
+            assert run["id"] == UUID(quote["run_id"]).hex
+            await refused(client, "start_training", **approval(quote))
+            tracked = await tool(client, "training_status", run_id=run["id"])
+            assert tracked["model"] == "tiny"
+            assert (await tool(client, "list_runs", kind="training"))["items"][0]["id"] == run["id"]
+            records = api.get("/v1/managed-runs").json()["items"]
+            assert len(records) == 1
+            assert records[0]["request"] == {**quote["request"], "feedback_ref": None}
+
+    # No weights exist in this isolated CPU qualification profile. Staging cannot dispatch.
+    with operator(settings) as api:
+        asyncio.run(exercise())
+
+
+def test_stdio_bounded_comparison_reports_only_saved_aggregates(settings, wire):
+    inference = InferenceService(settings)
+    models = ["candidate", "reference"]
+    for model in models:
+        inference.register(config(wire, name=model, model=model, limits={"max_requests": 10}))
+    # Exercise real preset discovery and preview only. Dispatch stays on the loopback fixture.
+    inference.register(
+        InferenceSetup(
+            name="frontier",
+            provider="openai",
+            model="synthetic-reference",
+            model_revision="fixture",
+            data_policy_ref="Synthetic preview only",
+            budget="fixture-budget",
+            api_key_env="INFERENCE_TEST_KEY",
+        ).endpoint()
+    )
+    inference.set_enabled("frontier", False)
+    inference.close()
+
+    async def exercise():
+        async with stdio(api, settings) as client:
+            endpoints = await tool(client, "list_endpoints")
+            assert {e["name"] for e in endpoints["items"]} == {*models, "frontier"}
+            assert "INFERENCE_TEST_KEY" not in str(endpoints)
+            data = await tool(client, "preview_synthetic", **RECIPE, count=10)
+            saved = await tool(client, "save_data", **REVIEW, preview_id=data["preview_id"])
+            env = saved["evaluation"]["environment_id"]
+            args = dict(environment_id=env, models=models, max_cases=1, max_requests=2)
+            await refused(client, "plan_benchmark", **args, personal_providers=["openai"])
+            await refused(client, "plan_benchmark", **{**args, "max_requests": 1})
+            frontier = await tool(
+                client, "plan_benchmark", **{**args, "models": ["candidate", "frontier"]}
+            )
+            assert frontier["model_contracts"]["frontier"]["provider"] == "openai"
+            assert frontier["blockers"] and not frontier["run_id"]
+            final = await tool(client, "plan_benchmark", **args, split="test")
+            assert final["consumes_final_test"] and not final["test_used"]
+            blocked = await tool(client, "plan_benchmark", **args, protocol="native_tools")
+            assert blocked["blockers"] and not blocked["run_id"]
+            large = await tool(
+                client, "plan_benchmark", **{**args, "repetitions": 3, "max_requests": 6}
+            )
+            await refused(client, "start_benchmark", **approval(large))
+            plan = await tool(client, "plan_benchmark", **args)
+            assert plan["maximum_model_requests"] == 2
+            assert plan["total_hold_usd"] == "0.020000"
+            assert "task_ids" not in str(plan)
+            await refused(client, "start_benchmark", **approval(plan, approved=False))
+            await refused(client, "start_benchmark", **approval(plan, max_hold_usd="0.01"))
+            await refused(client, "start_benchmark", **approval(plan), models=["candidate"])
+            await refused(client, "start_training", **approval(plan))
+            assert not wire["requests"]
+            run = await tool(client, "start_benchmark", **approval(plan))
+            assert run["id"] == plan["run_id"]
+            await refused(client, "start_benchmark", **approval(plan))
+            for _ in range(100):
+                report = await tool(client, "benchmark_status", run_id=run["id"])
+                if report["status"] == "completed":
+                    break
+                await asyncio.sleep(0.05)
+            assert report["status"] == "completed"
+            assert len(wire["requests"]) == 2
+            assert all(r["complete"] for r in report["comparison_metrics"]["rows"])
+            assert all(
+                r["model_cost"]["missing_charges"] for r in report["comparison_metrics"]["rows"]
+            )
+            assert "canary" not in str(report) and "task_id" not in str(report)
+            recent = await tool(client, "list_runs", kind="benchmark")
+            assert recent["items"][0]["id"] == run["id"]
+            paired = await tool(client, "compare_results", run_id=run["id"], baseline="reference")
+            assert paired["state"] == "analysed" and paired["models"] == models
+            assert len(wire["requests"]) == 2
+            assert api.get(f"/v1/environments/reports/{run['id']}").json()["status"] == "completed"
+
+    with operator(settings) as api:
+        asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("origin", "space"),
+    [
+        ("http://example.org", "home"),
+        ("https://operator.example/path", "home"),
+        ("https://name@operator.example", "home"),
+        ("http://127.0.0.1:8888?api-key=canary", "home"),
+        ("https://operator.example", "ws-1234567890123456/../home"),
+        ("https://operator.example", ""),
+    ],
+)
+def test_reject_unsafe_configuration(settings, origin, space):
+    with pytest.raises(ValueError):
+        Operator(origin, settings.token, space)
+
+
+@pytest.mark.parametrize("mode", ["wrong-tenant", "redirect", "forbidden", "malformed"])
+def test_no_fallback_no_error_echo(settings, mode):
+    paths = []
+    space = "ws-1234567890123456"
+
+    def handle(request):
+        paths.append(request.url.path)
+        assert request.headers["Authorization"] == "Bearer " + settings.token
+        if mode == "wrong-tenant":
+            return httpx.Response(
+                200, json={"method": "operator_token", "role": "operator", "tenant": "home"}
+            )
+        if mode == "redirect":
+            return httpx.Response(307, headers={"Location": "https://other.example"})
+        if mode == "malformed":
+            return httpx.Response(200, content=b"bad canary")
+        return httpx.Response(403, json={"detail": "canary"})
+
+    async def exercise():
+        op = Operator(
+            "https://compute.example", settings.token, space, transport=httpx.MockTransport(handle)
+        )
+        async with op.http:
+            result = await call(op, "training_catalog", {})
+            assert (
+                result.is_error
+                and "canary" not in str(result)
+                and settings.token not in str(result)
+            )
+            assert paths == [f"/w/{space}/v1/session"]
+
+    asyncio.run(exercise())
+
+
+def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(settings):
+    """Unit contract for operators advertising the optional instance selector."""
+    from test_managed_runs import request_for
+
+    dataset = "a" * 64
+    pin = "ml.g6.xlarge"
+    advertised = [pin]
+    prepared = []
+    submitted = []
+    changed = False
+    error = False
+    drop_pin = True
+
+    def handle(request):
+        if request.url.path == "/v1/session":
+            return httpx.Response(
+                200, json={"method": "operator_token", "role": "operator", "tenant": "demo"}
+            )
+        if request.url.path == "/v1/managed-runs/catalog":
+            return httpx.Response(
+                200,
+                json={
+                    "available": True,
+                    "models": [{"name": "tiny", "sha256": "a" * 64}],
+                    "compute_rate": {"instance_types": advertised},
+                },
+            )
+        body = json.loads(request.content)
+        if request.url.path == "/v1/managed-runs/prepare":
+            run = request_for(dataset, id=body["id"], name=body["name"]).model_dump(mode="json")
+            run["instance_type"] = None if drop_pin else body.get("instance_type")
+            prepared.append(run)
+            return httpx.Response(
+                200,
+                json={
+                    "request": run,
+                    "reserved": False,
+                    "compute_hold_usd": "2",
+                    "inference_hold_usd": "0.50" if changed else "0.25",
+                },
+            )
+        assert request.url.path == "/v1/managed-runs"
+        submitted.append(body)
+        if error:
+            raise httpx.ReadTimeout("canary")
+        return httpx.Response(
+            202, json={"id": body["id"], "request": body, "phase": "queued", "progress": {}}
+        )
+
+    async def exercise():
+        nonlocal changed, error, drop_pin
+        op = Operator(
+            "https://operator.example",
+            settings.token,
+            "home",
+            transport=httpx.MockTransport(handle),
+        )
+        opts = {"name": "job", "dataset": dataset, "method": "sft", "instance_type": pin}
+        async with op.http:
+            assert (
+                await call(op, "quote_training", {**opts, "instance_type": "ml.g5.xlarge"})
+            ).is_error
+            assert not prepared
+            assert (await call(op, "quote_training", opts)).is_error
+            drop_pin = False
+            quote = (await call(op, "quote_training", opts)).structured_content
+            assert quote["request"]["instance_type"] == pin
+            args = approval(quote)
+            assert (await call(op, "start_training", args)).is_error  # Disabled by default.
+            op.max_hold = 3
+            assert (await call(op, "start_training", {**args, "instance_type": "auto"})).is_error
+            changed = True
+            assert (await call(op, "start_training", args)).is_error
+            assert not submitted
+            quote = (await call(op, "quote_training", opts)).structured_content
+            advertised.clear()
+            assert (await call(op, "start_training", approval(quote))).is_error
+            assert not submitted
+            advertised.append(pin)
+            quote = (await call(op, "quote_training", opts)).structured_content
+            result = await call(op, "start_training", approval(quote))
+            assert not result.is_error and submitted == [prepared[-1]]
+            assert submitted[0]["instance_type"] == pin
+            error = True
+            quote = (await call(op, "quote_training", opts)).structured_content
+            for _ in range(2):
+                result = await call(op, "start_training", approval(quote))
+                assert result.is_error and "canary" not in str(result)
+            assert len(submitted) == 2
+
+    asyncio.run(exercise())
+
+
+def test_paste_preview_parses_locally_binds_exact_fields_and_expires(settings):
+    records = [{"id": i, "prompt": f"test {i}", "answer": i, "wrong": i + 1} for i in range(6)]
+    tabular = "\n".join(
+        ["id\tprompt\tanswer\twrong", *["\t".join(map(str, row.values())) for row in records]]
+    )
+    seen = []
+
+    def handle(request):
+        seen.append((request.method, request.url.path, request.content))
+        if request.url.path == "/v1/session":
+            return httpx.Response(
+                200, json={"method": "operator_token", "role": "operator", "tenant": "demo"}
+            )
+        return httpx.Response(409, json={"detail": "raw error canary"})
+
+    async def exercise():
+        op = Operator(
+            "http://localhost", settings.token, "home", transport=httpx.MockTransport(handle)
+        )
+        async with op.http:
+            common = dict(evidence_kind="synthetic", rejected_column="wrong")
+            previews = []
+            for kind, content in [
+                ("json", json.dumps(records)),
+                ("jsonl", "\n".join(map(json.dumps, records))),
+                ("tsv", tabular),
+            ]:
+                response = await call(
+                    op, "preview_paste", dict(common, format=kind, content=content)
+                )
+                assert not response.is_error
+                previews.append(response.structured_content)
+            assert previews[0]["rows"] == previews[1]["rows"] == previews[2]["rows"]
+            assert previews[0]["rows"][0]["rejected"] == "1"
+            for invalid in [
+                tabular.replace("test 2", "test 3"),
+                tabular.replace("id", "answer"),
+                tabular.replace("test 1", settings.token),
+            ]:
+                response = await call(
+                    op, "preview_paste", dict(common, format="tsv", content=invalid)
+                )
+                assert response.is_error and settings.token not in str(response)
+            assert set(seen) == {("GET", "/v1/session", b"")}
+            body = {
+                **REVIEW,
+                "approve_retained_copy": False,
+                "preview_id": previews[0]["preview_id"],
+            }
+            response = await call(op, "save_data", body)
+            assert response.is_error and "canary" not in str(response)
+            assert seen[-1][:2] == ("POST", "/v1/data/reviewed-uploads")
+            assert json.loads(seen[-1][2])["rows"] == previews[0]["rows"]
+            assert (await call(op, "save_data", body)).is_error
+            for _ in range(8):
+                op.remember("data", {})
+            review = {"preview_id": previews[1]["preview_id"]}
+            assert (await call(op, "review_data", review)).is_error
+            assert len([s for s in seen if s[0] == "POST"]) == 1
+
+    asyncio.run(exercise())

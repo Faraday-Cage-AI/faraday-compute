@@ -21,7 +21,8 @@ system integrations and customer-VPC deployment are optional services.
 [Delivery priorities](docs/platform-plan.md) · [Model quality and cost](docs/model-decisions.md) ·
 [Saved models and downloads](docs/model-inventory.md) · [Workflow cost plans](docs/workflow-costs.md) ·
 [Compare with a baseline](docs/paired-workflow-comparisons.md) ·
-[Benchmark frontier models on tasks](docs/frontier-task-benchmarks.md).
+[Benchmark frontier models on tasks](docs/frontier-task-benchmarks.md) ·
+[Connect an MCP client to Studio](docs/workspace-mcp.md).
 
 ## Capture corrections
 
