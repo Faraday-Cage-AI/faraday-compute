@@ -1,5 +1,7 @@
 """The same SDK and stateless Lambda path as the deployed service, with in-memory S3."""
 
+import datetime
+import hashlib
 import io
 import json
 import time
@@ -10,7 +12,7 @@ from botocore.exceptions import ClientError
 from pydantic import ValidationError
 
 from faraday_compute.mcp import lambda_transport
-from faraday_compute.mcp.comparison import Comparison, Plan
+from faraday_compute.mcp.comparison import Comparison, Heartbeat, Plan
 
 
 def error(code):
@@ -21,14 +23,26 @@ class Storage(dict):
     def get_object(self, *, Bucket, Key):
         if Key not in self:
             raise error("AccessDenied")
-        return {"Body": io.BytesIO(self[Key])}
+        return {
+            "Body": io.BytesIO(self[Key]),
+            "ETag": hashlib.sha256(self[Key]).hexdigest(),
+            "LastModified": datetime.datetime.fromtimestamp(1, datetime.UTC),
+        }
 
     def list_objects_v2(self, *, Bucket, Prefix, MaxKeys):
         return {"Contents": [{"Key": k} for k in self if k.startswith(Prefix)][:MaxKeys]}
 
-    def put_object(self, *, Bucket, Key, IfNoneMatch, ServerSideEncryption, Body):
-        assert Bucket == "private" and IfNoneMatch == "*" and ServerSideEncryption == "AES256"
-        if Key in self:
+    def put_object(
+        self, *, Bucket, Key, IfNoneMatch=None, IfMatch=None, ServerSideEncryption, Body
+    ):
+        assert (
+            Bucket == "private"
+            and (IfNoneMatch == "*" or IfMatch)
+            and ServerSideEncryption == "AES256"
+        )
+        if (IfNoneMatch and Key in self) or (
+            IfMatch and IfMatch != hashlib.sha256(self[Key]).hexdigest()
+        ):
             raise error("PreconditionFailed")
         self[Key] = Body
 
@@ -182,10 +196,165 @@ def test_real_sdk_over_invoke_transport(study, monkeypatch):
     lambda_transport.relay(arn, stream, output)
     assert "never-echo" not in output.getvalue()
     results = [json.loads(row)["result"] for row in output.getvalue().splitlines()]
-    assert len(results[1]["tools"]) == 3
+    assert len(results[1]["tools"]) == 4
     assert results[2]["structuredContent"]["quote_sha256"] == study.plan.digest
     assert results[3]["isError"]
     assert results[4]["structuredContent"]["new"]
     assert results[5]["structuredContent"]["requested"]
     with pytest.raises(ValueError):
         lambda_transport.relay(arn[:-2], [], output)
+
+
+def test_reconnect_keeps_claim_and_detects_worker_loss(study, monkeypatch):
+    study.handle("start_comparison", study.ticket)
+    reconnected = Comparison(study.s3, study.bucket, study.prefix, study.plan)
+    assert study.claim("aws")
+    assert not reconnected.claim("aws")
+    rec = dict(
+        quote_sha256=study.plan.digest,
+        arm="aws",
+        phase="starting",
+        test_sha256=study.plan.test_sha256,
+    )
+    study.s3[study.prefix + "results/aws.json"] = json.dumps(rec).encode()
+    beat = Heartbeat(
+        quote_sha256=study.plan.digest,
+        arm="aws",
+        phase="capacity",
+        observed_at=int(time.time()) - 2,
+        job_sha256="f" * 64,
+    )
+    assert study.heartbeat(beat)
+    assert not reconnected.heartbeat(beat)
+    with pytest.raises(ValueError):
+        study.heartbeat(beat.model_copy(update={"job_sha256": "d" * 64}))
+    assert reconnected.status()["arms"]["aws"]["phase"] == "capacity"
+    assert reconnected.heartbeat(
+        beat.model_copy(update={"phase": "training", "observed_at": beat.observed_at + 1})
+    )
+    assert not study.heartbeat(beat)
+    assert study.status()["arms"]["aws"]["phase"] == "training"
+    with monkeypatch.context() as m:
+        m.setattr(time, "time", lambda: beat.observed_at + 125)
+        health = study.handle("comparison_health", {})
+        assert health["arms"]["aws"]["heartbeat"] == "stale"
+        assert set(health["needs_attention"]) == {"aws", "shade"}
+        assert not study.claim("aws")
+    bad_key = study.prefix + "results/shade.json"
+    study.s3[bad_key] = b'{"raw":"private"}'
+    with pytest.raises(ValueError):
+        study.handle("comparison_status", {})
+    health = study.handle("comparison_health", {})
+    assert health["arms"]["shade"] == {"phase": "unverified"}
+    assert "private" not in json.dumps(health)
+    assert health["arms"]["aws"]["phase"] == "training"
+    stopped = beat.model_copy(
+        update=dict(observed_at=beat.observed_at + 2, phase="failed", reason="stopped")
+    )
+    assert reconnected.heartbeat(stopped)
+    assert not study.heartbeat(beat.model_copy(update={"observed_at": beat.observed_at + 4}))
+    assert study.status(health=True)["arms"]["aws"]["reason"] == "stopped"
+
+
+def test_relay_isolates_bad_frames_and_does_not_retry_writes(monkeypatch):
+    counts = []
+
+    def invoke(**params):
+        rpc = json.loads(params["Payload"])["rpc"]
+        counts.append(rpc["id"])
+        if len(counts) <= 2:
+            raise error("sensitive-detail")
+        return {
+            "Payload": io.BytesIO(json.dumps(dict(jsonrpc="2.0", id=rpc["id"], result={})).encode())
+        }
+
+    monkeypatch.setattr(
+        lambda_transport.botocore.session,
+        "get_session",
+        lambda: SimpleNamespace(create_client=lambda *a, **kw: SimpleNamespace(invoke=invoke)),
+    )
+
+    def call(i, name):
+        return (
+            json.dumps(
+                dict(
+                    jsonrpc="2.0", id=i, method="tools/call", params={"name": name, "arguments": {}}
+                )
+            ).encode()
+            + b"\n"
+        )
+
+    stream = io.BytesIO(
+        b"bad\n"
+        + b"!" * 90000
+        + b"\n[]\n"
+        + call(1, "start_comparison")
+        + call(2, "comparison_health")
+    )
+    out = io.StringIO()
+    lambda_transport.relay("arn:aws:lambda:us-east-1:123456789012:function:test:3", stream, out)
+    assert counts == [1, 2, 2]
+    assert "sensitive-detail" not in out.getvalue()
+    replies = [json.loads(row) for row in out.getvalue().splitlines()]
+    assert [r["error"]["code"] for r in replies[:-1]] == [-32700, -32700, -32600, -32000]
+    assert replies[-1]["id"] == 2 and replies[-1]["result"] == {}
+
+
+def test_training_observer_cannot_mark_a_job_successful(study):
+    import runpy
+    from pathlib import Path
+
+    observe = runpy.run_path(str(Path(__file__).parents[1] / "examples/mcp_training_watch.py"))[
+        "observe"
+    ]
+    running = dict(
+        TrainingJobName=study.plan.run,
+        TrainingJobArn="test-job",
+        EnableNetworkIsolation=True,
+        TrainingJobStatus="InProgress",
+        SecondaryStatus="Pending",
+        ResourceConfig=dict(InstanceCount=1, InstancePreferences=[{"InstanceType": "gpu"}]),
+    )
+
+    def get(**changes):
+        return observe(study, "aws", {**running, **changes}, {"gpu"})
+
+    assert get().phase == "capacity"
+    assert get(SecondaryStatus="Training").phase == "training"
+    assert get(TrainingJobStatus="Completed").phase == "verifying"
+    assert get(TrainingJobStatus="Stopped").reason == "stopped"
+    with pytest.raises(ValueError):
+        get(TrainingJobName="unrelated")
+    with pytest.raises(ValueError):
+        get(EnableNetworkIsolation=False)
+    with pytest.raises(ValueError):
+        get(ResourceConfig=dict(SelectedInstanceType="other", InstanceCount=1))
+    with pytest.raises(ValueError):
+        get(ResourceConfig=dict(SelectedInstanceType="gpu", InstanceCount=2))
+
+
+def test_observer_reports_without_a_separate_worker_receipt(study):
+    study.handle("start_comparison", study.ticket)
+    assert study.claim("aws")
+    beat = Heartbeat(
+        arm="aws",
+        job_sha256="a" * 64,
+        quote_sha256=study.plan.digest,
+        observed_at=int(time.time()) - 1,
+        phase="capacity",
+    )
+    assert study.heartbeat(beat)
+    assert study.status()["arms"]["aws"]["phase"] == "capacity"
+    health = study.status(health=True)
+    assert health["needs_attention"] == ["shade"]
+    assert not health["complete"]
+    assert study.heartbeat(
+        beat.model_copy(
+            update={
+                "observed_at": beat.observed_at + 1,
+                "phase": "failed",
+                "reason": "provider_failed",
+            }
+        )
+    )
+    assert study.status(health=True)["arms"]["aws"]["reason"] == "provider_failed"

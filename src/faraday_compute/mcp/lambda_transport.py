@@ -5,10 +5,12 @@ import json
 import os
 import re
 import sys
+import time
 
 import botocore.session
 import httpx
 from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 
 from .comparison import Comparison, Plan, create_server
@@ -23,7 +25,10 @@ def deployed():
     if not prefix.endswith(f"/{plan.digest}/"):
         raise ValueError("Mismatched namespace")
     return Comparison(
-        botocore.session.get_session().create_client("s3"),
+        botocore.session.get_session().create_client(
+            "s3",
+            config=Config(retries={"total_max_attempts": 2}, connect_timeout=2, read_timeout=4),
+        ),
         os.environ["FARADAY_COMPARISON_BUCKET"],
         prefix,
         plan,
@@ -73,29 +78,98 @@ def relay(arn, stream, output):
         config=Config(retries={"total_max_attempts": 1}, connect_timeout=8, read_timeout=35),
     )
     version = _DEFAULT_VERSION
-    for line in stream:
-        if len(line) > _MAX_BYTES:
-            raise ValueError("Oversized request")
-        rpc = json.loads(line)
-        result = client.invoke(
-            FunctionName=arn,
-            InvocationType="RequestResponse",
-            Payload=json.dumps({"rpc": rpc, "version": version}).encode(),
-        )
-        if result.get("FunctionError"):
-            raise ValueError("Invocation failed")
-        response = json.loads(result["Payload"].read())
-        if "id" not in rpc:
+    for line in _lines(stream):
+        rpc = None
+        try:
+            if len(line) > _MAX_BYTES:
+                raise ValueError
+            rpc = json.loads(line)
+        except (ValueError, RecursionError):
+            _error(output, None, -32700, "Invalid or oversized JSON.")
             continue
         if (
-            not isinstance(response, dict)
-            or response.get("jsonrpc") != "2.0"
-            or response.get("id") != rpc["id"]
+            not isinstance(rpc, dict)
+            or rpc.get("jsonrpc") != "2.0"
+            or not isinstance(rpc.get("method"), str)
+            or ("id" in rpc and type(rpc["id"]) not in (str, int))
         ):
-            raise ValueError("Invalid MCP response")
-        if rpc.get("method") == "initialize" and "result" in response:
-            version = response["result"]["protocolVersion"]
-        print(json.dumps(response), file=output, flush=True)
+            _error(output, None, -32600, "Invalid MCP request.")
+            continue
+        try:
+            body = json.dumps({"rpc": rpc, "version": version}, allow_nan=False).encode()
+            response = _invoke(client, arn, body, rpc)
+            if "id" not in rpc:
+                continue
+            if rpc["method"] == "initialize" and "result" in response:
+                version = response["result"]["protocolVersion"]
+            print(json.dumps(response, allow_nan=False), file=output, flush=True)
+        except (
+            BotoCoreError,
+            ClientError,
+            ValueError,
+            KeyError,
+            TypeError,
+            RecursionError,
+            OSError,
+        ):
+            if "id" in rpc:
+                _error(
+                    output,
+                    rpc["id"],
+                    -32000,
+                    "Request unconfirmed. Check comparison_health before retrying.",
+                )
+
+
+def _lines(stream):
+    if not hasattr(stream, "readline"):
+        yield from stream
+        return
+    while line := stream.readline(_MAX_BYTES + 1):
+        if len(line) > _MAX_BYTES:
+            while line and not line.endswith(b"\n"):
+                line = stream.readline(_MAX_BYTES + 1)
+            yield b""
+        else:
+            yield line
+
+
+def _error(output, request_id, code, message):
+    print(
+        json.dumps(
+            {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
+        ),
+        file=output,
+        flush=True,
+    )
+
+
+def _invoke(client, arn, body, rpc):
+    params = rpc.get("params")
+    read_only = rpc["method"] in {"tools/list", "initialize", "ping"} or (
+        rpc["method"] == "tools/call"
+        and isinstance(params, dict)
+        and params.get("name") in {"quote_comparison", "comparison_status", "comparison_health"}
+    )
+    for attempt in range(2):
+        try:
+            result = client.invoke(FunctionName=arn, InvocationType="RequestResponse", Payload=body)
+            if result.get("FunctionError"):
+                raise ValueError("Invocation failed")
+            response = json.loads(result["Payload"].read())
+            break
+        except (BotoCoreError, ClientError, OSError):
+            if not read_only or attempt:
+                raise
+            time.sleep(0.25)
+    if "id" in rpc and (
+        not isinstance(response, dict)
+        or response.get("jsonrpc") != "2.0"
+        or response.get("id") != rpc["id"]
+        or ("result" in response) == ("error" in response)
+    ):
+        raise ValueError("Invalid MCP response")
+    return response
 
 
 def main():
