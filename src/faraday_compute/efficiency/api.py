@@ -1,0 +1,55 @@
+"""Authenticated Studio controls. The operator chooses a local device at startup."""
+
+import os
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException, Request
+
+from .offers import Approval, approve, offers
+from .runs import Busy, overview, start
+from .study import Request as Run
+
+
+def study_router(tenant):
+    router = APIRouter(prefix="/v1/operator/inference-study")
+    configured = os.environ.get("FARADAY_INFERENCE_STUDY")
+    folder = Path(configured).resolve() if configured else None
+
+    @router.get("")
+    def read(request: Request):
+        try:
+            return {
+                **overview(folder, tenant),
+                "offers": offers(folder, tenant),
+                "can_run": getattr(request.state, "workspace_role", "admin") == "admin",
+            }
+        except (ValueError, OSError, KeyError, TypeError):
+            raise HTTPException(409, "Check the study manifest and synthetic cases.") from None
+
+    @router.post("", status_code=202)
+    def submit(run: Run):
+        if not folder:
+            raise HTTPException(409, "No inference study is installed on this operator.")
+        try:
+            start(folder, tenant, run)
+        except Busy:
+            raise HTTPException(409, "Another run is using the GPU.") from None
+        except FileExistsError:
+            raise HTTPException(
+                409, "This run was already submitted. Refresh the results."
+            ) from None
+        except (ValueError, OSError, KeyError, TypeError):
+            raise HTTPException(409, "Check the selected model and refresh the study.") from None
+        return {"id": str(run.id)}
+
+    @router.post("/sagemaker", status_code=202)
+    def queue(consent: Approval):
+        if not folder:
+            raise HTTPException(409, "No inference study is installed.")
+        try:
+            approve(folder, tenant, consent)
+        except (ValueError, OSError, KeyError, TypeError):
+            raise HTTPException(409, "Refresh the approved job list before submitting.") from None
+        return {"job": consent.job, "state": "queued"}
+
+    return router

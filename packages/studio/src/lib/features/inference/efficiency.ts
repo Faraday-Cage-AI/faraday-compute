@@ -1,0 +1,177 @@
+export const modes = {
+    decode: "Decode KV",
+    sorted: "Grouped + KV",
+    prefix: "Shared prefix",
+    off: "Cache off",
+};
+export type Mode = keyof typeof modes;
+export const precision = {
+    native: [16],
+    int8: [8],
+    int4: [4],
+    sweep: [16, 8, 4],
+};
+export const presets: Record<string, Mode[]> = {
+    compare: ["decode", "sorted", "prefix"],
+    decode: ["decode"],
+    sorted: ["sorted"],
+    prefix: ["prefix"],
+    off: ["off"],
+};
+export interface Pass {
+    model: string;
+    device: string;
+    bits: number;
+    width: number;
+    mode: Mode;
+    compute: string;
+    repeat: number;
+    load_s: number;
+    weight_bytes: number;
+    count: number;
+    correct: number;
+    false_ship: number;
+    truncated: number;
+    seconds: number;
+    p50_ms: number;
+    p95_ms: number;
+    hourly_usd: number | null;
+    processed_tokens: number;
+    generated_tokens: number;
+    reused_tokens: number;
+    warm_usd: number | null;
+}
+export interface Run {
+    id: string;
+    model: string;
+    started: string;
+    source: "local" | "aws";
+    state: "running" | "failed" | "partial" | "completed" | "interrupted";
+    failed_bits?: number[];
+    expected?: number;
+    job_usd?: number;
+    billable_seconds?: number;
+    rows: Pass[];
+}
+export interface Offer {
+    job: string;
+    plan: string;
+    model: string;
+    instance: string;
+    seconds: number;
+    reserved_cents: number;
+    state: string;
+}
+export interface Study {
+    offers?: Offer[];
+    available: boolean;
+    can_run: boolean;
+    study: string;
+    count: number;
+    backend: "metal" | "cuda";
+    hourly_usd: number | null;
+    models: string[];
+    max_tokens: number;
+    runs: Run[];
+}
+
+export function aggregate(runs: Run[]) {
+    const groups = new Map<string, Pass[]>();
+    for (const run of runs) {
+        if (run.state !== "completed" && run.state !== "partial") continue;
+        for (const row of run.rows) {
+            const key = JSON.stringify([
+                run.id,
+                row.model,
+                row.device,
+                row.compute,
+                row.bits,
+                row.mode,
+                row.width,
+                row.hourly_usd,
+            ]);
+            const group = groups.get(key) ?? [];
+            group.push(row);
+            groups.set(key, group);
+        }
+    }
+    return Array.from(groups, ([key, passes]) => {
+        const first = passes[0];
+        const sum = (get: (p: Pass) => number) =>
+            passes.reduce((s, p) => s + get(p), 0);
+        const correct = sum((p) => p.correct),
+            rows = sum((p) => p.count);
+        const spend =
+            first.hourly_usd === null ? null : sum((p) => p.warm_usd ?? 0);
+        const tokens = sum((p) => p.processed_tokens + p.generated_tokens);
+        return {
+            key,
+            model: first.model,
+            device: first.device,
+            repeats: passes.length,
+            bits: first.bits,
+            width: first.width,
+            mode: first.mode,
+            compute: first.compute,
+            memory: first.weight_bytes / 2 ** 30,
+            load: first.load_s,
+            accuracy: (100 * correct) / rows,
+            correct: correct / passes.length,
+            count: first.count,
+            errors: sum((p) => p.false_ship) / passes.length,
+            truncated: sum((p) => p.truncated) / passes.length,
+            p50: sum((p) => p.p50_ms) / passes.length,
+            p95: Math.max(...passes.map((p) => p.p95_ms)),
+            speed: rows / sum((p) => p.seconds),
+            price: spend === null ? null : (1000 * spend) / rows,
+            good: spend === null || !correct ? null : (1000 * spend) / correct,
+            million: spend === null ? null : (1e6 * spend) / tokens,
+            reuse:
+                (100 * sum((p) => p.reused_tokens)) /
+                sum((p) => p.processed_tokens),
+        };
+    });
+}
+export type Score = ReturnType<typeof aggregate>[number];
+export const columns = [
+    ["model", "Model"],
+    ["device", "GPU"],
+    ["bits", "Bits"],
+    ["mode", "Cache"],
+    ["width", "Batch"],
+    ["accuracy", "Accuracy"],
+    ["errors", "False ship"],
+    ["truncated", "Cut off"],
+    ["good", "$/1k correct"],
+    ["price", "$/1k"],
+    ["speed", "Tasks/s"],
+    ["p50", "P50 ms"],
+    ["p95", "P95 ms"],
+    ["million", "$/1M tokens"],
+    ["reuse", "KV reuse"],
+    ["load", "Load s"],
+    ["memory", "GiB"],
+    ["repeats", "Passes"],
+] as const;
+export type Column = (typeof columns)[number][0];
+export function order(rows: Score[], by: Column, ascending: boolean) {
+    return [...rows].sort((a, b) => {
+        const x = a[by],
+            y = b[by];
+        if (x === y) return b.accuracy - a.accuracy || b.speed - a.speed;
+        if (x === null || y === null) return x === null ? 1 : -1;
+        return (x < y ? -1 : 1) * (ascending ? 1 : -1);
+    });
+}
+export function display(row: Score, key: Column) {
+    const value = row[key];
+    if (value === null) return "—";
+    if (key === "mode") return modes[row.mode];
+    if (key === "bits" && value === 16)
+        return row.compute === "bfloat16" ? "BF16" : "FP16";
+    if (typeof value === "string") return value;
+    if (key === "accuracy" || key === "reuse") return value.toFixed(1) + "%";
+    if (["price", "good", "million"].includes(key))
+        return "$" + value.toFixed(5);
+    return value.toLocaleString("en-US", { maximumFractionDigits: 2 });
+}

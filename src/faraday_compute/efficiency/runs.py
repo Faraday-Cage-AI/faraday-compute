@@ -1,0 +1,187 @@
+"""One private study per home operator. No model paths, texts or credentials over HTTP."""
+
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import threading
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+
+from .study import Request, labels, load_study, summarize
+
+
+class Busy(Exception):
+    pass
+
+
+def save(path, obj):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, allow_nan=False))
+    tmp.replace(path)
+
+
+@contextmanager
+def locked(folder):
+    # The parent owns the descriptor until the worker thread finishes. Pass a copy
+    # to the child too, so a restarted operator cannot double-book that device.
+    with (folder / ".gpu.lock").open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise Busy from exc
+        yield handle
+
+
+def work(folder, tenant, job, bits, fd):
+    # Only runtime paths. Never forward Studio's token or the operator's cloud environment.
+    env = {k: os.environ[k] for k in ("PATH", "LANG", "CUDA_VISIBLE_DEVICES") if k in os.environ}
+    env["HOME"] = str(job)
+    env["PYTHONPATH"] = os.pathsep.join(str(Path(p).resolve()) for p in sys.path if p)
+    with (job / "worker.log").open("ab") as log:
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "faraday_compute.efficiency.worker",
+                str(folder),
+                tenant,
+                str(bits),
+            ],
+            cwd=job,
+            env=env,
+            pass_fds=(fd,),
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            check=True,
+            timeout=1800,
+        )
+
+
+def report(model, entry, expected, price):
+    return {
+        "model": model,
+        "device": entry["device"],
+        "compute": entry["compute"],
+        "bits": entry["bits"],
+        "repeat": entry["repeat"],
+        "load_s": entry["load_s"],
+        "weight_bytes": entry["weight_bytes"],
+        "hourly_usd": price,
+        **summarize(entry["result"], expected, price),
+    }
+
+
+def execute(folder, job, req, study, expected, info, lock):
+    try:
+        seen = set()
+        errors = []
+        requested = {
+            (v.bits, v.width, v.mode, i) for v in req.variants for i in range(1, req.repeats + 1)
+        }
+        for bits in dict.fromkeys(v.bits for v in req.variants):
+            try:
+                work(folder, study.tenant, job, bits, lock.fileno())
+            except (subprocess.SubprocessError, OSError):
+                errors.append(bits)
+            if (job / "receipts.jsonl").exists():
+                lines = (job / "receipts.jsonl").read_text().splitlines()
+                for line in lines[len(seen) :]:
+                    entry = json.loads(line)
+                    raw = entry["result"]
+                    key = (entry["bits"], raw["width"], raw["mode"], entry["repeat"])
+                    if key not in requested or key in seen or key[0] != bits:
+                        raise ValueError("Unexpected receipt")
+                    seen.add(key)
+                    info["rows"].append(report(req.model, entry, expected, study.hourly_usd))
+            info["failed_bits"] = errors
+            save(job / "summary.json", info)
+        if errors or seen != requested:
+            info["state"] = "partial" if info["rows"] else "failed"
+        else:
+            info["state"] = "completed"
+    except Exception:
+        info["state"] = "failed"
+    finally:
+        try:
+            save(job / "summary.json", info)
+        finally:
+            lock.close()
+
+
+def new_run(folder, key, stamp, source):
+    job = folder / "runs" / str(key)
+    job.mkdir(parents=True, mode=0o700, exist_ok=False)
+    info = {
+        "id": str(key),
+        "study": stamp,
+        "source": source,
+        "started": datetime.now(UTC).isoformat(),
+        "rows": [],
+        "state": "running",
+    }
+    return job, info
+
+
+def start(folder, tenant, req: Request):
+    study, stamp = load_study(folder, tenant)
+    if not req.approved or req.study != stamp:
+        raise ValueError("Stale or unapproved request")
+    study.checkpoint(req.model)
+    expected = labels(folder, study)
+    # Ownership of this open file is transferred to the worker thread.
+    lock = (folder / ".gpu.lock").open("a")
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise Busy from exc
+        job, info = new_run(folder, req.id, stamp, "local")
+        info["model"] = req.model
+        info["expected"] = len(req.variants) * req.repeats
+        (job / "request.json").write_text(req.model_dump_json())
+        save(job / "summary.json", info)
+        threading.Thread(
+            target=execute, args=(folder, job, req, study, expected, info, lock), daemon=False
+        ).start()
+    except BaseException:
+        lock.close()
+        raise
+
+
+def overview(folder, tenant):
+    if not folder:
+        return {"available": False}
+    study, stamp = load_study(folder, tenant)
+    count = len(labels(folder, study))
+    summaries = sorted(
+        (folder / "runs").glob("*/summary.json"), key=lambda p: p.stat().st_mtime, reverse=True
+    )
+    runs = []
+    for path in summaries[:48]:
+        info = json.loads(path.read_bytes())
+        if info["study"] != stamp:
+            continue
+        if info["state"] == "running":
+            try:
+                with locked(folder):
+                    info = json.loads(path.read_bytes())
+                    if info["state"] == "running":
+                        info["state"] = "interrupted"
+                        save(path, info)
+            except Busy:
+                pass
+        runs.append(info)
+    return {
+        "available": True,
+        "study": stamp,
+        "count": count,
+        "backend": study.backend,
+        "hourly_usd": study.hourly_usd,
+        "models": [m.name for m in study.checkpoints],
+        "max_tokens": study.max_tokens,
+        "runs": runs,
+    }

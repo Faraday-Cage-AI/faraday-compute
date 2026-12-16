@@ -1,0 +1,169 @@
+# Inference benchmarks in Studio
+
+Open **Inference → Benchmarks** on the home operator. Pick one merged Qwen3
+LoRA checkpoint, weight precision, KV mode, maximum batch and repeat count.
+**Run locally** uses the GPU attached to that operator. It creates no cloud
+resources. Compare all runs or choose one run and click a column to sort.
+
+Start with native weights and compare three modes. Decode KV saves the attention
+state during generation. Grouped KV sorts similar prompt lengths within matching
+first-token groups. Shared prefix also computes the common token prefix once
+per batch. Cache off recomputes previous tokens on each step. Caches end at the
+batch boundary. No stored answers, label constraints or fallback model are used.
+
+Test 8- and 4-bit weights separately. Faster throughput is useful only at an
+acceptable accuracy and latency. The live service keeps its own admission limits
+and defaults. The 64 and 128 settings exercise offline workloads with an 8,192
+padded-token budget. A short dataset can form smaller batches. Compare baseline
+and candidate on fresh cases before promoting either one.
+
+## Install a private study
+
+Use an operator-owned directory on a local POSIX filesystem with advisory locks.
+Keep the files outside the web root. The operator and worker need read access to
+the two model directories and write access to this study. Use a separate folder
+for each workspace. Install the ordinary Faraday operator and its training
+runtime in the same Python environment. CUDA requires BF16 support, a compatible
+PyTorch build and an already allocated GPU. Apple GPUs also require MLX and
+mlx-lm. GPU availability is checked on the worker. This feature is off by default.
+
+1. Export **synthetic** prompts as `prompts.jsonl` with exactly `id` and
+   `input` strings. Put `id` and `expected` strings in `answers.jsonl`.
+   IDs must be unique and match across files. Keep the checkpoint selection
+   data separate. Limit a study to 1,024 cases. Verify the data before use.
+2. Save the following as a small Python script and adjust the three paths,
+   workspace, model name and backend. Run it once for a reviewed snapshot.
+   Add a checkpoint entry for each model. Set `hourly_usd` only when the rate
+   for the attached device is known.
+
+```python
+import json
+from pathlib import Path
+from faraday_compute.efficiency.study import digest, labels, load_study
+from faraday_compute.model_snapshot import inspect_model
+
+folder = Path("/private/study")
+base = Path("/private/models/qwen3-4b")
+adapter = Path("/private/adapter")
+tenant = "demo"
+model = dict(
+    name="qwen3-4b",
+    base=str(base),
+    adapter=str(adapter),
+    base_sha256=inspect_model(base)["sha256"],
+    weights_sha256=digest(adapter / "adapter_model.safetensors"),
+    config_sha256=digest(adapter / "adapter_config.json"),
+)
+manifest = dict(
+    tenant=tenant,
+    evidence_kind="synthetic",
+    backend="cuda",
+    hourly_usd=None,
+    checkpoints=[model],
+    max_tokens=8,
+    prompts_sha256=digest(folder / "prompts.jsonl"),
+    answers_sha256=digest(folder / "answers.jsonl"),
+)
+with (folder / "study.json").open("x") as file:
+    json.dump(manifest, file)
+labels(folder, load_study(folder, tenant)[0])
+```
+
+3. Set `FARADAY_INFERENCE_STUDY` to that directory and start the operator with
+   the same tenant and existing authentication. Only an administrator or
+   operator token can start runs. The API accepts a model name and validated
+   settings. It exposes aggregate scores. It has no file upload, command field
+   or credential input.
+
+`GET /v1/operator/inference-study` returns the current study digest and latest
+runs. `POST` at the same path takes a new UUID as `id`, that digest as `study`,
+`model`, `approved: true`, `repeats` from 1 to 5 and up to 12 unique variants,
+each with `bits` (16, 8 or 4), `width` (1, 4, 8, 16, 32, 64 or 128) and
+`mode` (decode, sorted, prefix or off). A 202 acknowledges dispatch. Poll
+the GET for completion. A second submission while busy or with a used ID
+returns 409. A child runs for up to 30 minutes per precision. The operator
+keeps private per-case receipts and worker errors under `runs/`. Apply the
+same storage and retention policy to these files as to the input dataset.
+
+## Read the measurements
+
+Each pass includes tokenization, planning, decoding, synchronization and text
+conversion, after one warm-up. Accuracy requires exact text after trimming and
+case folding, with a stop token. Truncations fail. False ship counts a predicted
+`ship` on a reference `hold` in an order workload. Other domains should define
+their own error costs. Warm dollars equal total measured seconds times the
+reviewed hourly rate divided by 3,600. Normalize by total requests, correct
+requests or combined input and generated tokens including stop tokens. Missing
+prices remain blank. The per-case latency sample is time within the case's
+batch. The table displays average pass median and worst pass p95. Queue wait,
+provisioning, idle time, network overhead and the business cost of mistakes are
+separate.
+
+## Import a trusted SageMaker run
+
+The isolated entry point is `efficiency/sagemaker.py`, installed as `train.py`
+beside the `efficiency` module tree on the code channel. Run it in a pinned
+Faraday training image with network isolation and a bounded lifetime. Supply
+the verified base snapshot as the model channel, and the adapter, unlabeled
+prompts, separate warm-up row and pinned `settings.json` as the data channel.
+The program performs inference only. It does not load reference answers.
+Verify the job identity, artifact origin, configuration digest, hardware and
+billable time against the original approved job before importing.
+
+```sh
+python -m faraday_compute.efficiency.archive /private/study demo qwen3-4b \
+  /private/job/settings.json /private/job/replay.json "$HOURLY_USD" "$BILLABLE_SECONDS"
+```
+
+Import verifies model, adapter, workload and output cap against the installed
+study. The job amount uses AWS billable seconds at the supplied rate. It covers
+the whole sweep including multiple precisions. It is neither a per-pass
+estimate nor a reconciled invoice. Repeated imports of the same receipt fail.
+
+## Launch an approved AWS sweep from Studio
+
+Use this for a fixed, operator-reviewed benchmark on a SageMaker training
+instance. It consumes a single approval. The local runner and hosted inference
+deployment are independent. Studio can display several prepared runs for
+different devices or checkpoints.
+
+1. Reserve funds for the complete job in the workspace budget **before**
+   staging. Include model and image transfer, startup and storage. The displayed
+   reservation is operator supplied. AWS bills the account separately.
+   Use a dedicated worker identity, a tightly scoped execution role and
+   immutable input prefixes. Keep all launch files out of version control.
+2. Prepare the three read-only input channels described above. The code
+   channel needs `train.py` and `efficiency/{__init__,measure,plan,cuda,precision}.py`.
+   In the data channel use `prompts.jsonl`, one disjoint `warm.jsonl` row,
+   `adapter_config.json`, `adapter_model.safetensors` and `settings.json`.
+   Settings has the snapshot's `base_sha256`, the study's `max_tokens` and a
+   `digests` object mapping the other four data filenames to SHA-256 strings.
+3. Install the exact settings file and `launch.json` under
+   `STUDY/sagemaker/JOB/` on the private operator volume. JOB is a new,
+   lowercase job name. Use an integer Unix expiry. The launch object contains
+   `study` (manifest digest), `model`, `settings` (settings digest), `region`,
+   `expires`, `hourly_usd`, `reserved_cents` and `request`. The last field is
+   the complete administrator-reviewed CreateTrainingJob request. Never use
+   user-supplied requests or secrets. Pin the image by digest, entrypoint
+   to `["python", "/opt/ml/input/data/code/train.py"]`, isolation to true,
+   a single G5, G6 or G6e instance up to 4xlarge, a volume up to 100 GiB,
+   runtime up to 900 seconds and maximum pending time of 1,800 seconds.
+   The worker role and infrastructure policy must permit that exact job.
+4. Start a worker with access to this directory and its own AWS SDK identity.
+
+```sh
+python -m faraday_compute.efficiency.dispatch "$STUDY" "$TENANT" "$JOB" --wait
+```
+
+5. In **Inference → Benchmarks**, review the model, device, reservation and
+   time limit under **Prepared AWS runs**. Choose **Run on AWS** and confirm.
+   The browser sends only job name, launch digest and explicit approval to
+   `POST /v1/operator/inference-study/sagemaker`. The server acknowledges
+   the queue. The worker claims the exact plan, submits once, checks AWS
+   status and imports the result. The local settings controls have no effect
+   on this fixed cloud job. Only the AWS worker needs AWS credentials.
+
+If submission is uncertain, use the same command with `--resume` to inspect
+the original job. This path cannot launch a job. Reconcile the AWS bill,
+retire the approval and clean staged data according to the retention policy.
+For another paid run, create a new reviewed plan and budget reservation.

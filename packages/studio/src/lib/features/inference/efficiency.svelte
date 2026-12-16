@@ -1,0 +1,462 @@
+<script lang="ts">
+    import { untrack } from "svelte";
+    import { Button } from "#lib/components/ui/button/index.js";
+    import { useStudio } from "#lib/state/context.ts";
+    import {
+        aggregate,
+        columns,
+        display,
+        order,
+        precision,
+        presets,
+        type Column,
+        type Study,
+        type Offer,
+    } from "./efficiency.ts";
+    const studio = useStudio();
+    const path = "/v1/operator/inference-study";
+    let study = $state<Study | null>(null),
+        model = $state(""),
+        bits = $state<keyof typeof precision>("native");
+    let preset = $state("compare"),
+        width = $state(32),
+        repeats = $state(2);
+    let problem = $state(""),
+        sending = $state(false),
+        reading = $state(false);
+    let chosen = $state(""),
+        sort = $state<Column>("good"),
+        ascending = $state(true);
+    let generation = 0;
+    const runs = $derived(study?.runs ?? []);
+    let confirmJob = $state("");
+    const offers = $derived(study?.offers ?? []);
+    const waiting = $derived(
+        offers.some((o) =>
+            [
+                "queued",
+                "starting",
+                "pending",
+                "running",
+                "stopping",
+                "collecting",
+            ].includes(o.state),
+        ),
+    );
+    const busy = $derived(runs.find((r) => r.state === "running"));
+    const active = $derived(runs.find((r) => r.id === chosen) ?? runs[0]);
+    const rows = $derived(
+        order(
+            aggregate(chosen === "all" ? runs : active ? [active] : []),
+            sort,
+            ascending,
+        ),
+    );
+    const variants = $derived(
+        precision[bits].flatMap((b) =>
+            presets[preset].map((mode) => ({ mode, width, bits: b })),
+        ),
+    );
+    const field =
+        "border-input bg-background h-9 w-full rounded-md border px-2 text-sm font-normal";
+    async function refresh() {
+        const ticket = ++generation,
+            epoch = studio.epoch;
+        reading = true;
+        try {
+            const next = await studio.api<Study>(path);
+            if (ticket !== generation || epoch !== studio.epoch) return;
+            if (next.available && !next.models.includes(model))
+                model = next.models[0];
+            study = next;
+            problem = "";
+        } catch {
+            if (ticket === generation)
+                problem =
+                    "Cannot read this study. Check the operator connection and installed files.";
+        } finally {
+            if (ticket === generation) reading = false;
+        }
+    }
+    $effect(() => {
+        const here = studio.epoch;
+        if (studio.connected) untrack(() => void refresh());
+        return () => {
+            if (here !== studio.epoch) study = null;
+            generation++;
+        };
+    });
+    $effect(() => {
+        if ((busy || waiting) && !reading && !sending) {
+            const timer = setTimeout(() => void refresh(), 4000);
+            return () => clearTimeout(timer);
+        }
+    });
+    async function queue(item: Offer) {
+        if (!study?.can_run || sending || reading || item.state !== "ready")
+            return;
+        if (confirmJob !== item.plan) {
+            confirmJob = item.plan;
+            return;
+        }
+        const epoch = studio.epoch;
+        sending = true;
+        try {
+            await studio.post(path + "/sagemaker", {
+                job: item.job,
+                plan: item.plan,
+                approved: true,
+            });
+            if (epoch !== studio.epoch) return;
+            confirmJob = "";
+            await refresh();
+        } catch {
+            if (epoch === studio.epoch)
+                problem =
+                    "Could not confirm this AWS job. Refresh to check its status.";
+        } finally {
+            sending = false;
+        }
+    }
+    async function submit() {
+        if (!study?.can_run || busy || sending || reading || !studio.connected)
+            return;
+        sending = true;
+        const id = crypto.randomUUID(),
+            epoch = studio.epoch;
+        try {
+            await studio.post(path, {
+                id,
+                study: study.study,
+                model,
+                variants,
+                repeats,
+                approved: true,
+            });
+            if (epoch !== studio.epoch) return;
+            chosen = id;
+            await refresh();
+        } catch {
+            if (epoch === studio.epoch)
+                problem = "Could not confirm the run. Refresh before retrying.";
+        } finally {
+            sending = false;
+        }
+    }
+    function change(key: Column) {
+        ascending =
+            sort === key
+                ? !ascending
+                : !["speed", "accuracy", "reuse"].includes(key);
+        sort = key;
+    }
+</script>
+
+<div class="flex flex-col gap-4">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+            <h2 class="text-base font-semibold">Inference benchmarks</h2>
+            {#if study?.available}<p class="mt-1 text-sm text-muted-foreground">
+                    {study.count} synthetic cases · {study.max_tokens} output tokens
+                    max · Study {study.study.slice(0, 8)}
+                </p>{/if}
+        </div>
+        {#if studio.connected}<Button
+                variant="outline"
+                size="sm"
+                disabled={reading || sending}
+                onclick={() => void refresh()}
+            >
+                Refresh
+            </Button>{/if}
+    </div>
+    {#if problem}<p class="text-sm text-destructive" role="alert">
+            {problem}
+        </p>{/if}
+    {#if !studio.connected}
+        <div>
+            <Button onclick={() => studio.requireConnection()}>
+                Connect to instance
+            </Button>
+        </div>
+    {:else if study?.available}
+        {#if study.can_run}
+            <div class="rounded-lg border bg-card p-4">
+                <div
+                    class="grid grid-cols-2 gap-3 text-sm font-medium md:grid-cols-3 xl:grid-cols-5"
+                >
+                    <label class="space-y-1">
+                        <span>Model</span><select
+                            class={field}
+                            bind:value={model}
+                        >
+                            {#each study.models as name (name)}<option
+                                    value={name}
+                                >
+                                    {name}
+                                </option>{/each}
+                        </select>
+                    </label>
+                    <label class="space-y-1">
+                        <span>Weights</span><select
+                            class={field}
+                            bind:value={bits}
+                        >
+                            <option value="native">Native 16-bit</option><option
+                                value="int8"
+                            >
+                                8-bit
+                            </option><option value="int4">4-bit</option><option
+                                value="sweep"
+                            >
+                                Compare all
+                            </option>
+                        </select>
+                    </label>
+                    <label class="space-y-1">
+                        <span>KV cache</span><select
+                            class={field}
+                            bind:value={preset}
+                        >
+                            <option value="compare">
+                                Compare three modes
+                            </option><option value="decode">
+                                Decode only
+                            </option><option value="sorted">
+                                Group by length
+                            </option><option value="prefix">
+                                Share exact prefix
+                            </option><option value="off">Cache off</option>
+                        </select>
+                    </label>
+                    <label class="space-y-1">
+                        <span>Max batch</span><select
+                            class={field}
+                            bind:value={width}
+                        >
+                            {#each [1, 4, 8, 16, 32, 64, 128] as n (n)}<option
+                                    value={n}
+                                >
+                                    {n}
+                                </option>{/each}
+                        </select>
+                    </label>
+                    <label class="space-y-1">
+                        <span>Repeats</span><select
+                            class={field}
+                            bind:value={repeats}
+                        >
+                            {#each [1, 2, 3, 4, 5] as n (n)}<option value={n}>
+                                    {n}
+                                </option>{/each}
+                        </select>
+                    </label>
+                </div>
+                <div
+                    class="mt-4 flex flex-wrap items-center justify-between gap-3"
+                >
+                    <p class="text-sm text-muted-foreground" aria-live="polite">
+                        {#if busy}Running {busy.model} · {busy.rows.length} of {busy.expected}
+                            passes saved
+                        {:else}{variants.length * repeats} passes · Local {study.backend ===
+                            "metal"
+                                ? "Apple"
+                                : "CUDA"} GPU · {study.hourly_usd === null
+                                ? "No cost rate set"
+                                : "$" + study.hourly_usd + "/hr"}{/if}
+                    </p>
+                    <Button
+                        disabled={!!busy ||
+                            sending ||
+                            reading ||
+                            !model ||
+                            !!problem}
+                        onclick={() => void submit()}
+                    >
+                        {sending
+                            ? "Starting…"
+                            : busy
+                              ? "Running…"
+                              : "Run locally"}
+                    </Button>
+                </div>
+            </div>
+        {/if}
+        {#if offers.length}
+            <section class="divide-y rounded-lg border bg-card">
+                <h3 class="px-4 py-3 text-sm font-medium">Prepared AWS runs</h3>
+                {#each offers as item (item.job)}
+                    <div
+                        class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm"
+                    >
+                        <div>
+                            <strong class="font-medium">
+                                {item.model} · {item.instance}
+                            </strong>
+                            <p class="mt-1 text-xs text-muted-foreground">
+                                All precisions · {item.seconds / 60} min runtime limit
+                                · ${(item.reserved_cents / 100).toFixed(2)} reserved
+                            </p>
+                        </div>
+                        {#if item.state === "ready" && study.can_run}
+                            <div class="flex gap-2">
+                                {#if confirmJob === item.plan}<Button
+                                        variant="ghost"
+                                        onclick={() => (confirmJob = "")}
+                                    >
+                                        Cancel
+                                    </Button>{/if}
+                                <Button
+                                    disabled={sending || reading || !!problem}
+                                    variant={confirmJob === item.plan
+                                        ? "default"
+                                        : "outline"}
+                                    onclick={() => void queue(item)}
+                                >
+                                    {confirmJob === item.plan
+                                        ? "Confirm AWS run"
+                                        : "Run on AWS"}
+                                </Button>
+                            </div>
+                        {:else}<span
+                                class="font-medium capitalize"
+                                role="status"
+                            >
+                                {item.state}
+                            </span>{/if}
+                    </div>
+                {/each}
+            </section>
+        {/if}
+        {#if active}
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <label
+                    class="flex max-w-full items-center gap-2 text-sm font-medium"
+                >
+                    Results
+                    <select
+                        class={field + " max-w-full min-w-0"}
+                        value={chosen || active.id}
+                        onchange={(e) => (chosen = e.currentTarget.value)}
+                    >
+                        <option value="all">Compare all runs</option>
+                        {#each runs as run (run.id)}
+                            <option value={run.id}>
+                                {run.model} · {run.rows[0]?.device ??
+                                    run.source} · {new Date(
+                                    run.started,
+                                ).toLocaleString()} · {run.state}
+                            </option>
+                        {/each}
+                    </select>
+                </label>
+                {#if chosen !== "all" && active.job_usd != null}
+                    <span class="text-sm text-muted-foreground tabular-nums">
+                        AWS job ${active.job_usd.toFixed(4)} · {active.billable_seconds}
+                        billed seconds
+                    </span>
+                {/if}
+            </div>
+            {#if chosen !== "all" && ["failed", "interrupted", "partial"].includes(active.state)}
+                <p class="text-sm text-destructive" role="alert">
+                    Run {active.state}. {active.failed_bits?.length
+                        ? "Check " +
+                          active.failed_bits.join(", ") +
+                          "-bit support."
+                        : ""} See the operator log before retrying.
+                </p>
+            {/if}
+            {#if rows.length}
+                <div
+                    class="max-h-[56vh] overflow-auto rounded-lg border bg-card"
+                >
+                    <table
+                        class="w-full text-sm whitespace-nowrap tabular-nums"
+                    >
+                        <caption class="sr-only">
+                            Warm inference results. Sort by selecting a column.
+                        </caption>
+                        <thead class="sticky top-0 z-10 bg-muted">
+                            <tr>
+                                {#each columns as [key, title] (key)}
+                                    <th
+                                        class="text-right text-xs font-medium text-muted-foreground first:text-left"
+                                        aria-sort={sort === key
+                                            ? ascending
+                                                ? "ascending"
+                                                : "descending"
+                                            : "none"}
+                                    >
+                                        <button
+                                            class="px-3 py-3 font-medium hover:text-foreground"
+                                            onclick={() => change(key)}
+                                        >
+                                            {title}{sort === key
+                                                ? ascending
+                                                    ? " ↑"
+                                                    : " ↓"
+                                                : ""}
+                                        </button>
+                                    </th>
+                                {/each}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {#each rows as row (row.key)}
+                                <tr class="border-t hover:bg-muted/50">
+                                    {#each columns as [key] (key)}
+                                        <td
+                                            class={[
+                                                "px-3 py-2.5 text-right first:text-left",
+                                                key === "good" && "font-medium",
+                                                key === "truncated" &&
+                                                    row.truncated > 0 &&
+                                                    "text-destructive",
+                                            ]}
+                                        >
+                                            {display(row, key)}
+                                        </td>
+                                    {/each}
+                                </tr>
+                            {/each}
+                        </tbody>
+                    </table>
+                </div>
+                <p class="text-xs leading-relaxed text-muted-foreground">
+                    Warm GPU cost excludes startup, idle time and networking.
+                    Accuracy requires a complete, exact answer. False ship
+                    counts orders released in error. Missing prices are
+                    unpriced.
+                </p>
+                <details class="text-xs leading-relaxed text-muted-foreground">
+                    <summary class="cursor-pointer font-medium text-foreground">
+                        How to read these results
+                    </summary>
+                    <p>
+                        Each row combines repeated passes within one run.
+                        Latencies use batch time per case, excluding queueing.
+                        P50 is the mean of pass medians. P95 is the slowest
+                        pass’s 95th percentile. Rates use total time and total
+                        requests. Token cost combines input and output. KV reuse
+                        only counts exact input tokens skipped within a batch.
+                        Load includes model setup and any quantization. GiB
+                        counts weights. Larger batches are offline tests. No
+                        serving settings change.
+                    </p>
+                </details>
+            {:else if busy}<p
+                    class="text-sm text-muted-foreground"
+                    role="status"
+                >
+                    Waiting for the first set of measurements…
+                </p>{/if}
+        {:else}<p class="text-sm text-muted-foreground">
+                No benchmark runs yet.
+            </p>{/if}
+    {:else if study}
+        <div class="rounded-lg border p-5 text-sm text-muted-foreground">
+            No study installed. Set <code>FARADAY_INFERENCE_STUDY</code> on the operator
+            to a folder with a model, synthetic prompts and reference answers.
+        </div>
+    {/if}
+</div>

@@ -22,7 +22,7 @@ def measure(engine, tok, prompts, width, mode, maximum=8):
     t0 = perf_counter()
     ids = render(tok, prompts, maximum)
     prep = perf_counter() - t0
-    plan = list(batches(ids, width, mode, 8192 - width * maximum))
+    plan = list(batches(ids, width, mode, output=maximum))
     answers = [None] * len(ids)
     spans = []
     eos = tok.eos_token_id

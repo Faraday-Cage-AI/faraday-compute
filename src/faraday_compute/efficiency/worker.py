@@ -1,0 +1,104 @@
+"""Single-model offline run. One child per precision releases GPU memory at exit."""
+
+import argparse
+import json
+import os
+import signal
+from pathlib import Path
+from time import perf_counter
+
+from ..model_snapshot import inspect_model
+from .measure import measure
+from .study import Request, digest, load_study, questions
+
+
+def cuda(base, adapter, bits):
+    import torch
+    from peft import PeftModel
+    from transformers import AutoModelForCausalLM
+
+    from .cuda import Cuda
+    from .precision import quantize_decoder
+
+    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+        raise ValueError("CUDA and BF16 required")
+    net = AutoModelForCausalLM.from_pretrained(
+        base,
+        local_files_only=True,
+        trust_remote_code=False,
+        use_safetensors=True,
+        use_kernels=False,
+        attn_implementation="sdpa",
+        dtype=torch.bfloat16,
+    )
+    if net.config.model_type != "qwen3":
+        raise ValueError("Expected Qwen3")
+    net = PeftModel.from_pretrained(net, adapter, local_files_only=True, is_trainable=False)
+    net = net.merge_and_unload().to("cuda").eval()
+    if bits != 16:
+        quantize_decoder(net, bits)
+    torch.cuda.synchronize()
+    return Cuda(net), dict(
+        device=torch.cuda.get_device_name(),
+        framework="torch " + torch.__version__,
+        compute="bfloat16",
+        weight_bytes=sum(x.numel() * x.element_size() for x in net.state_dict().values()),
+    )
+
+
+def run(folder, tenant, request, bits, record):
+    from transformers import AutoTokenizer
+
+    study, stamp = load_study(folder, tenant)
+    if not request.approved or request.study != stamp:
+        raise ValueError("Check the study")
+    c = study.checkpoint(request.model)
+    variants = [v for v in request.variants if v.bits == bits]
+    if not variants:
+        raise ValueError("Precision was not requested")
+    prompts = [r["input"] for r in questions(folder, study)]
+    inspect_model(c.base, c.base_sha256)
+    if (
+        digest(c.adapter / "adapter_config.json") != c.config_sha256
+        or digest(c.adapter / "adapter_model.safetensors") != c.weights_sha256
+    ):
+        raise ValueError("Adapter changed")
+    if study.backend == "metal":
+        from .metal import load
+    else:
+        load = cuda
+    start = perf_counter()
+    tok = AutoTokenizer.from_pretrained(c.base, local_files_only=True, trust_remote_code=False)
+    engine, meta = load(c.base, c.adapter, bits)
+    meta.update(load_s=perf_counter() - start, bits=bits)
+    measure(engine, tok, ["Return the word ready."], 1, "decode", study.max_tokens)
+    for repeat in range(request.repeats):
+        for v in variants if repeat % 2 == 0 else variants[::-1]:
+            result = measure(engine, tok, prompts, v.width, v.mode, study.max_tokens)
+            record(dict(**meta, repeat=repeat + 1, result=result))
+
+
+def main():
+    # Enforce a deadline even if the supervising operator is killed.
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.alarm(1800)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("tenant")
+    parser.add_argument("bits", type=int, choices=[4, 8, 16])
+    args = parser.parse_args()
+    os.environ.update(
+        HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", TOKENIZERS_PARALLELISM="false"
+    )
+    job = Path.cwd()
+    request = Request.model_validate_json((job / "request.json").read_bytes())
+
+    def record(row):
+        with (job / "receipts.jsonl").open("a") as stream:
+            stream.write(json.dumps(row, allow_nan=False) + "\n")
+
+    run(args.folder, args.tenant, request, args.bits, record)
+
+
+if __name__ == "__main__":
+    main()
