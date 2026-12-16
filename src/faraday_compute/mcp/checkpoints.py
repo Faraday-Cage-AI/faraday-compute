@@ -21,10 +21,7 @@ class Approval(Contract):
     approved: StrictBool
 
 
-async def _inspect(op, args):
-    store = op.checkpoint_stores.get(args.destination)
-    if store is None or store.source != op.target:
-        raise Problem("Choose a checkpoint destination listed for this source target.")
+async def _source_digest(op, args):
     info = await op.request(f"trained-models/{args.run_id}")
     if (
         UUID(info["id"]) != args.run_id
@@ -35,12 +32,20 @@ async def _inspect(op, args):
         or (info.get("evaluation") or {}).get("gate_passed") is not True
     ):
         raise Problem("Choose an accessible synthetic training run that passed evaluation.")
-    artifact = await op.request(f"managed-runs/{args.run_id}/artifact")
+    return info["artifact_sha256"]
+
+
+async def _inspect(op, args):
+    store = op.checkpoint_stores.get(args.destination)
+    if store is None or store.source != op.target:
+        raise Problem("Choose a checkpoint destination listed for this source target.")
+    expected = await _source_digest(op, args)
+    artifact = await op.request(f"managed-runs/{args.run_id}/adapter")
     digest = artifact.pop("sha256")
     binding = artifact["binding"]
     if (
         sha(encode(artifact)) != digest
-        or info["artifact_sha256"] != digest
+        or expected != digest
         or artifact["kind"] != "causal-lm"
         or binding["run_id"] != args.run_id.hex
         or binding["tenant"] != op.tenant
@@ -86,11 +91,11 @@ async def _copy(op, args, approved_digest=None):
 
     async def authorize():
         await op.check_session()
-        if (await _inspect(op, args))[2] != receipt:
+        if await _source_digest(op, args) != receipt["artifact_sha256"]:
             raise Problem("Checkpoint changed during verification.")
 
     async def read(name):
-        route = f"managed-runs/{args.run_id}/files/adapter/{name}"
+        route = f"managed-runs/{args.run_id}/adapter/{name}"
         async with op.http.stream("GET", route, headers={"Accept-Encoding": "identity"}) as reply:
             if (
                 reply.status_code != 200

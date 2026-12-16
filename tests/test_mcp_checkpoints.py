@@ -175,3 +175,36 @@ def test_invalid_source_policy_and_interruption(tmp_path):
                 await transfer(store, pair, stream, ok)
 
     asyncio.run(exercise())
+
+
+def test_adapter_export_avoids_full_weight_scans_and_rechecks_access(managed, output, monkeypatch):
+    from faraday_compute import training_artifact
+    from faraday_compute.source_eligibility import SourceBlocked
+
+    runs, _ = managed
+    identifier, manifest, _ = saved_model(managed, output)
+    path = f"/v1/managed-runs/{identifier}/adapter"
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Adapter transfer must not hash the merged model")
+
+    monkeypatch.setattr(training_artifact, "inspect_model", unexpected)
+    with operator(runs.settings) as api:
+        response = api.get(path)
+        assert response.status_code == 200
+        assert response.json() == manifest
+        assert api.get(path + "/README.md").status_code == 404
+        assert api.get(path + "/model.safetensors").status_code == 404
+        for name in FILES:
+            response = api.get(path + "/" + name)
+            assert response.status_code == 200
+            assert sha(response.content) == manifest["adapter"]["files"][name]["sha256"]
+    with pytest.raises(AssertionError):
+        runs.export(identifier)
+
+    def revoked(*args, **kwargs):
+        raise SourceBlocked("Withdrawn")
+
+    monkeypatch.setattr(runs.drafts.eligibility, "require", revoked)
+    with pytest.raises(SourceBlocked):
+        runs.export_adapter(identifier)

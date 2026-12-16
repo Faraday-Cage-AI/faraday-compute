@@ -12,7 +12,7 @@ from .model_snapshot import inspect_model, plain_path
 from .reward_artifact import verify_reward
 from .source_data import SourceStore, encode, sha
 from .store import Conflict
-from .training_artifact import TrainingBinding, binding_for, verify
+from .training_artifact import TrainingBinding, binding_for, verify, verify_adapter
 
 
 def read_file(path: Path, limit=1024 * 1024):
@@ -154,8 +154,9 @@ class ManagedFiles:
         write_once(folder / "control/binding.json", encode(binding.model_dump(mode="json")))
         return {"binding": binding.model_dump(mode="json"), "config_sha256": sha(encode(config))}
 
-    def artifact(self, run, digest):
-        return verify(
+    def artifact(self, run, digest, *, adapter_only=False):
+        check = verify_adapter if adapter_only else verify
+        return check(
             self.folder(run["id"]) / "output",
             TrainingBinding.model_validate(run["result"]["training_input"]["binding"]),
             digest,

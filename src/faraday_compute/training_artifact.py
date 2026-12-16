@@ -158,8 +158,8 @@ def finalize(directory: Path, binding: TrainingBinding, report: dict) -> dict:
     return manifest
 
 
-def verify(directory: Path, binding: TrainingBinding, expected_sha256: str) -> dict:
-    """Rehash the model and adapter before a downstream stage uses this output."""
+def verify_adapter(directory: Path, binding: TrainingBinding, expected_sha256: str) -> dict:
+    """Verify the bound receipt and LoRA files. Merged weights are outside this check."""
     if not re.fullmatch(DIGEST, expected_sha256):
         raise ValueError("Use the exact recorded training artifact SHA-256")
     directory = plain_path(directory)
@@ -188,8 +188,14 @@ def verify(directory: Path, binding: TrainingBinding, expected_sha256: str) -> d
         or manifest["kind"] != ("reward-model" if training.method == "reward" else "causal-lm")
     ):
         raise ValueError("Training artifact does not match the authorized run")
-    if inspect_model(directory / "merged") != manifest["model"]:
-        raise ValueError("Exported model files changed")
     if _adapter_snapshot(directory / "adapter") != manifest["adapter"]:
         raise ValueError("Exported adapter files changed")
+    return manifest
+
+
+def verify(directory: Path, binding: TrainingBinding, expected_sha256: str) -> dict:
+    """Rehash the model and adapter before a downstream stage uses the full output."""
+    manifest = verify_adapter(directory, binding, expected_sha256)
+    if inspect_model(directory / "merged") != manifest["model"]:
+        raise ValueError("Exported model files changed")
     return manifest

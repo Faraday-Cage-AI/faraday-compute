@@ -132,6 +132,11 @@ weights and Harbor workflow training still require compatible SageMaker profiles
 
 ## Transfer a LoRA checkpoint
 
+Update both the MCP server and source operator. The transfer uses the operator's
+`/v1/managed-runs/{run_id}/adapter` and `/adapter/{filename}` routes. These verify
+the bound manifest and adapter files without reading the merged model weights.
+The full artifact export still verifies the entire model.
+
 Use a private SFTP directory to move an adapter to another GPU host. The source
 operator stays in charge of the run. The GPU host needs the exact base model.
 One transfer copies only `adapter_config.json` and `adapter_model.safetensors`.

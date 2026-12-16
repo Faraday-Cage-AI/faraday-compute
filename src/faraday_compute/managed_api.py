@@ -110,6 +110,18 @@ def managed_router(runs):
     def artifact(identifier: UUID):
         return call(runs.artifact, identifier.hex)
 
+    @router.get("/{identifier}/adapter")
+    def adapter(identifier: UUID):
+        """Bound manifest for a checked LoRA pair. Does not verify merged weights."""
+        return call(runs.export_adapter, identifier.hex)[0]
+
+    @router.get("/{identifier}/adapter/{filename}")
+    def adapter_file(identifier: UUID, filename: str):
+        if filename not in ("adapter_config.json", "adapter_model.safetensors"):
+            raise HTTPException(404, "Adapter file not found")
+        manifest, folder = call(runs.export_adapter, identifier.hex)
+        return download(identifier, filename, folder, manifest["adapter"]["files"])
+
     @router.get("/{identifier}/files/{filename:path}")
     def weights(identifier: UUID, filename: str):
         manifest, folder = call(runs.export, identifier.hex)
@@ -118,6 +130,9 @@ def managed_router(runs):
             for prefix, key in (("merged", "model"), ("adapter", "adapter"))
             for name, info in manifest[key]["files"].items()
         }
+        return download(identifier, filename, folder, allowed)
+
+    def download(identifier, filename, folder, allowed):
         if filename not in allowed:
             raise HTTPException(404, "Model file not found")
         path = plain_path(folder / filename)
