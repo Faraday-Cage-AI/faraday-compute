@@ -177,3 +177,40 @@ def test_s3_operator_routing_and_denials(storage, monkeypatch):
     result = asyncio.run(checkpoints.checkpoint_status(Op(), object()))
     assert result["state"] == "missing"
     assert STORE.bucket not in json.dumps(result)
+
+
+def test_cancel_drains_blocked_upload_before_closing_resources(storage, monkeypatch):
+    import threading
+
+    active = threading.Event()
+    unblock = threading.Event()
+    put = storage.put_object
+    seen = []
+
+    def wait_for_cancel(**args):
+        active.set()
+        assert unblock.wait(timeout=10)
+        seen.append((storage.closed, args["Body"].closed))
+        put(**args)
+
+    monkeypatch.setattr(storage, "put_object", wait_for_cancel)
+
+    async def interrupt():
+        task = asyncio.create_task(transfer_s3(STORE, CHECKPOINT, read, allow))
+        try:
+            assert await asyncio.to_thread(active.wait, 5)
+            for _ in range(2):
+                task.cancel()
+                await asyncio.sleep(0)
+            assert not storage.closed
+            assert not task.done()
+        finally:
+            unblock.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(interrupt())
+    assert seen == [(False, False)]
+    assert storage.closed
+    assert len(storage.writes) == 1
+    assert not any(key.endswith("/ready.json") for key in storage.writes)

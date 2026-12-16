@@ -35,6 +35,24 @@ class S3Store(Contract):
         return value
 
 
+async def _call(func, *args, **kwargs):
+    """Drain blocking calls before the caller closes the file and S3 client."""
+    task = asyncio.create_task(asyncio.to_thread(func, *args, **kwargs))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # Cancellation cannot interrupt a synchronous SDK call. Even a second
+        # cancellation must leave both resources open until the thread returns.
+        while not task.done():
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError:
+                continue
+        if not task.cancelled() and task.exception() is None and func is _client:
+            task.result().close()
+        raise
+
+
 def _client(store):
     return botocore.session.Session().create_client(
         "s3",
@@ -91,12 +109,12 @@ class _Sink:
         self.stream = stream
 
     async def write(self, block):
-        await asyncio.to_thread(self.stream.write, block)
+        await _call(self.stream.write, block)
 
 
 async def _publish(client, store, checkpoint, read, authorize):
     scope = {"Bucket": store.bucket, "ExpectedBucketOwner": store.owner}
-    block = await asyncio.to_thread(client.get_public_access_block, **scope)
+    block = await _call(client.get_public_access_block, **scope)
     config = block["PublicAccessBlockConfiguration"]
     required = ("BlockPublicAcls", "BlockPublicPolicy", "IgnorePublicAcls", "RestrictPublicBuckets")
     if not all(config.get(key) is True for key in required):
@@ -105,14 +123,14 @@ async def _publish(client, store, checkpoint, read, authorize):
     ready = {**scope, "Key": f"{root}/ready.json"}
     data = encode(checkpoint.model_dump())
     manifest = File(sha256=checkpoint.digest, bytes=len(data))
-    published = await asyncio.to_thread(_exists, client, ready, manifest)
+    published = await _call(_exists, client, ready, manifest)
     if not published and read is None:
         return "missing"
 
     for name in FILES:
         address = {**scope, "Key": f"{root}/adapter/{name}"}
         file = checkpoint.files[name]
-        if await asyncio.to_thread(_exists, client, address, file):
+        if await _call(_exists, client, address, file):
             continue
         if published:
             raise ValueError("Published checkpoint is incomplete")
@@ -121,11 +139,11 @@ async def _publish(client, store, checkpoint, read, authorize):
             await _verified(read(name), file, _Sink(stream))
             stream.seek(0)
             await authorize()
-            await asyncio.to_thread(_write, client, address, file, stream)
+            await _call(_write, client, address, file, stream)
     await authorize()
     if published:
         return "verified"
-    await asyncio.to_thread(_write, client, ready, manifest, data)
+    await _call(_write, client, ready, manifest, data)
     return "copied"
 
 
@@ -133,5 +151,5 @@ async def transfer_s3(store, checkpoint, read, authorize):
     checkpoint.check(store)
     await authorize()
     async with asyncio.timeout(1800):
-        with closing(await asyncio.to_thread(_client, store)) as client:
+        with closing(await _call(_client, store)) as client:
             return await _publish(client, store, checkpoint, read, authorize)
