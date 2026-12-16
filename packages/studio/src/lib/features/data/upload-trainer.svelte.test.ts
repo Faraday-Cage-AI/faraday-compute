@@ -66,7 +66,7 @@ function show(synthetic = false, compact = false, stale = false) {
                               unique_tasks_per_model: 5,
                               maximum_model_requests: benchmark.prompt_search
                                   ? 15
-                                  : 5,
+                                  : 5 * benchmark.models.length,
                               approval_digest: "b".repeat(64),
                           },
                       }
@@ -529,6 +529,45 @@ it("builds a dev benchmark and a LoRA quote without sending either job", async (
         ),
     );
     expect(writesOf(h.calls)).toHaveLength(3);
+});
+
+it("pairs the current model and candidate in the reviewed upload with a per-task target", async () => {
+    const { h } = show(true);
+    h.studio.endpoints = ["current", "new"].map((n) =>
+        endpoint(n, {}, { enabled: true }),
+    );
+    await button("Try feedback pairs").click();
+    await page
+        .getByRole("switch", {
+            name: "Build a reusable evaluation environment",
+        })
+        .click();
+    await page
+        .getByRole("combobox", { name: "Current model" })
+        .selectOptions("current");
+    const candidate = page.getByRole("combobox", { name: "Compare against" });
+    await candidate.selectOptions("new");
+    await expect
+        .element(page.getByText("Try to improve the prompt"))
+        .not.toBeInTheDocument();
+    await page.getByRole("checkbox").click();
+    await page.getByLabelText("Time per task (ms)").fill("0");
+    await expect.element(button("Save and build evals")).toBeDisabled();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await page.getByLabelText("Time per task (ms)").fill("1500");
+    await button("Save and build evals").click();
+    await expect.element(button("Review benchmark")).toBeEnabled();
+    await expect.element(page.getByText(/current vs new/)).toBeVisible();
+    const writes = writesOf(h.calls);
+    expect(writes).toHaveLength(3);
+    expect(JSON.parse(String(writes[1].options.body)).benchmark).toEqual({
+        split: "dev",
+        protocol: "direct_answer",
+        models: ["current", "new"],
+        max_requests: 10,
+        max_cases: 5,
+        task_deadline_ms: 1500,
+    });
 });
 
 it("can restore individual exclusions and undo a repair without a network call", async () => {

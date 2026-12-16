@@ -256,8 +256,13 @@ def test_actual_harbor_pairs_keep_repetitions_and_warmup_out_of_group_count(mode
     assert result["state"] == "analysed" and result["groups"] == 2
     assert result["trials_per_model"] == 4
     assert result["rows"][0]["metrics"][0]["difference"] == -1
+    cost = WorkflowComparisons(service).get(report["id"], deadline_ms=600_000)
+    assert cost["trials_per_model"] == 4
+    assert cost["rows"][0]["correct_on_time"] == 4
+    assert cost["rows"][1]["lost"] == 4 and cost["rows"][1]["correct_on_time"] == 0
     assert result["warmup_excluded"] and result["model_requests_made"] == 0
     assert len(state["calls"]) == 20
     report["cases"][0].pop("harbor_verified")
     service._save(report)
     assert WorkflowComparisons(service).get(report["id"])["state"] == "unavailable"
+    assert WorkflowComparisons(service).get(report["id"], deadline_ms=100)["state"] == "unavailable"

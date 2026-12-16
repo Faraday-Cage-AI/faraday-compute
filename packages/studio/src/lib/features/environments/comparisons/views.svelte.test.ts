@@ -522,3 +522,115 @@ it("reviews exact prompt changes and shows the verified choice separately from t
         .toBeVisible();
     expect(writes(h)).toEqual([]);
 });
+
+it("rechecks the deadline and baseline from saved trials without starting a job", async () => {
+    const { h } = await setup();
+    const saved = report("completed", 10, {
+        plan: plan({
+            spec: {
+                models: ["current", "candidate"],
+                split: "dev",
+                task_deadline_ms: 2000,
+            },
+        }),
+        comparison_metrics: {
+            rows: [{ model: "current" }, { model: "candidate" }],
+        },
+    });
+    const reads: string[] = [];
+    h.route = async (path) => {
+        if (path === reportPath(runId)) return h.response(200, saved);
+        if (!path.startsWith(reportPath(runId) + "/task-economics?"))
+            return h.normal(path);
+        reads.push(path);
+        const q = new URLSearchParams(path.split("?")[1]);
+        const baseline = q.get("baseline");
+        const deadline = Number(q.get("deadline_ms"));
+        const blank = {
+            usd_per_success: null,
+            total_usd: null,
+            warmup_usd: null,
+            savings_pct: null,
+        };
+        const rows = [
+            baseline,
+            baseline === "current" ? "candidate" : "current",
+        ].map((model, i) => ({
+            model,
+            correct: 4,
+            correct_on_time: i ? 3 : 4,
+            correct_late: i ? 1 : 0,
+            missed: 1,
+            p95_ms: 2340,
+            gained: 0,
+            lost: i,
+            regressions: i
+                ? [
+                      {
+                          task_id: "stock-check-123",
+                          repetition: 1,
+                          reason: "late",
+                      },
+                  ]
+                : [],
+            prices: {
+                plan: blank,
+                recorded: blank,
+                tokens: {
+                    total_usd: i ? "0.0015" : "0.004",
+                    warmup_usd: "0",
+                    usd_per_success: i ? "0.0005" : "0.001",
+                    savings_pct: i ? 50 : null,
+                },
+            },
+        }));
+        return h.response(200, {
+            state: "analysed",
+            run_id: runId,
+            baseline,
+            deadline_ms: deadline,
+            planned_deadline_ms: 2000,
+            matches_plan: deadline === 2000,
+            groups: 5,
+            tasks_per_model: 5,
+            trials_per_model: 5,
+            rows,
+            cost_assumptions: { state: "missing" },
+        });
+    };
+    openEnvironmentReport(h.studio, runId);
+    const section = dialog().getByRole("region", {
+        name: "Cost per correct, on-time result",
+    });
+    await expect.element(section.getByText("50% lower")).toBeVisible();
+    await expect
+        .element(section.getByText("3 / 5 correct on time"))
+        .toBeVisible();
+    await section.getByText(/1 previously on-time pass lost/).click();
+    await expect.element(section.getByText(/Round 1 · late/)).toBeVisible();
+    await section
+        .getByRole("combobox", { name: "Cost basis" })
+        .selectOptions("recorded");
+    expect(section.element().textContent).toContain("Cost unknown");
+    expect(section.element().textContent).not.toContain("50% lower");
+    expect(reads).toHaveLength(1);
+    await section
+        .getByRole("combobox", { name: "Current model" })
+        .selectOptions("candidate");
+    await section.getByLabelText("Time per task (ms)").fill("1200");
+    await expect
+        .element(section.getByText("Export results"))
+        .not.toBeInTheDocument();
+    await section.getByRole("button", { name: "Recalculate" }).click();
+    await expect
+        .element(section.getByText(/Exploring a different limit/))
+        .toBeVisible();
+    await section.getByRole("button", { name: "Export results" }).click();
+    expect(h.downloads[0].filename).toEqual(`task-economics-${runId}.json`);
+    expect(reads).toEqual([
+        reportPath(runId) + "/task-economics?deadline_ms=2000&baseline=current",
+        reportPath(runId) +
+            "/task-economics?deadline_ms=1200&baseline=candidate",
+    ]);
+    expect(writes(h)).toEqual([]);
+});

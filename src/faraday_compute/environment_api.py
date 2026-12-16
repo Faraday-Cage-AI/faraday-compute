@@ -3,7 +3,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -63,6 +63,15 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
     def paired_comparison(run_id: UUID, baseline: Name | None = None):
         """Explore paired differences in saved evidence. No model requests or release decision."""
         return WorkflowComparisons(service).get(str(run_id), baseline)
+
+    @router.get("/reports/{run_id}/task-economics")
+    def task_economics(
+        run_id: UUID,
+        deadline_ms: Annotated[int, Query(ge=1, le=600_000)],
+        baseline: Name | None = None,
+    ):
+        """Compare cost per correct, on-time trial from saved evidence. No model calls."""
+        return WorkflowComparisons(service).get(str(run_id), baseline, deadline_ms=deadline_ms)
 
     @router.get("/worker")
     def worker():

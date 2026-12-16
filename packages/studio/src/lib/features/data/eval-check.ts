@@ -6,6 +6,8 @@ import type { ComparisonPlan } from "../environments/comparisons/types.ts";
 export interface BenchmarkSetup {
     model: string;
     improve: boolean;
+    candidate?: string;
+    deadline?: number;
 }
 
 const splits = ["train", "dev", "test"] as const;
@@ -39,6 +41,9 @@ const digest = /^[a-f0-9]{64}$/;
 const between = (value: number, min: number, max: number) =>
     Number.isInteger(value) && value >= min && value <= max;
 
+export const validTarget = (setup: BenchmarkSetup | null | undefined) =>
+    !setup?.candidate || between(setup.deadline ?? 0, 1, 600000);
+
 export async function checkDataset(
     studio: Studio,
     source:
@@ -55,14 +60,31 @@ export async function checkDataset(
     const dataset = "dataset" in source ? source.dataset : undefined;
     const setup = "dataset" in source ? source.setup : null;
     const expectedDev = "dataset" in source ? source.expectedDev : undefined;
+    const models = setup?.model ? [setup.model] : [];
+    if (setup?.candidate) {
+        if (
+            !setup.model ||
+            setup.candidate === setup.model ||
+            setup.improve ||
+            !validTarget(setup)
+        )
+            throw new Error(
+                "Choose two different models and a time limit of 1 to 600,000 ms.",
+            );
+        models.push(setup.candidate);
+    }
+    const rounds = setup?.improve ? 3 : models.length;
     const benchmark = setup?.model
         ? benchmarkRequest(
               {
-                  models: [setup.model],
+                  models,
+                  ...(setup.candidate
+                      ? { task_deadline_ms: setup.deadline }
+                      : {}),
                   protocol: "direct_answer",
                   split: "dev",
                   max_cases: 5,
-                  max_requests: setup.improve ? 15 : 5,
+                  max_requests: 5 * rounds,
                   prompt_search: setup.improve,
               },
               studio.endpoints,
@@ -103,14 +125,14 @@ export async function checkDataset(
         (benchmark
             ? !plan ||
               plan.environment_id !== result.environment_id ||
-              plan.spec?.models?.length !== 1 ||
-              plan.spec.models[0] !== setup?.model ||
+              plan.spec?.models?.length !== models.length ||
+              plan.spec.models.some((name, i) => name !== models[i]) ||
+              plan.spec.task_deadline_ms !== benchmark.task_deadline_ms ||
               plan.spec.split !== "dev" ||
               plan.spec.protocol !== "direct_answer" ||
               !!plan.spec.prompt_search !== setup?.improve ||
               plan.unique_tasks_per_model !== Math.min(5, n) ||
-              plan.maximum_model_requests !==
-                  Math.min(5, n) * (setup?.improve ? 3 : 1) ||
+              plan.maximum_model_requests !== Math.min(5, n) * rounds ||
               !digest.test(plan.approval_digest ?? "")
             : !!plan) ||
         !c ||

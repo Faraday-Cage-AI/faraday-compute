@@ -79,6 +79,14 @@
               ] as [string, number | undefined][])
             : []),
         ["Request deadline", `${spec.deadline_seconds || 600} seconds`],
+        ...(spec.task_deadline_ms
+            ? ([
+                  [
+                      "On-time target per task",
+                      `${spec.task_deadline_ms.toLocaleString()} ms`,
+                  ],
+              ] as [string, string][])
+            : []),
         ["Partition", spec.split],
         ["Tool protocol", environmentProtocol(spec.protocol)],
         ["Maximum model requests", plan.maximum_model_requests],

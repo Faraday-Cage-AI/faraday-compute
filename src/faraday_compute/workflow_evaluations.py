@@ -134,7 +134,11 @@ class WorkflowEvaluations:
 
     def create(self, identifier, submission, actor="local-operator"):
         spec, criteria = submission.comparison, submission.criteria
-        request_digest = content_digest(submission.model_dump(mode="json"))
+        request = submission.model_dump(mode="json")
+        if spec.task_deadline_ms is None:
+            # Retried rule submissions from before the optional score target retain their ID.
+            request["comparison"].pop("task_deadline_ms", None)
+        request_digest = content_digest(request)
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             try:

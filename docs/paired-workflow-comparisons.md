@@ -24,6 +24,60 @@ are rechecked. Inference explicitly included in hosting is not charged twice.
 Zero passing trials never become zero cost. Warm-up is excluded from these measures;
 the original report still retains its requests and charges.
 
+## Cost per correct, on-time result
+
+Set **Time per task (ms)** before submitting a comparison. The preview includes
+this target in the approval digest. The separate request deadline still controls
+when dispatch stops. In the saved report, change **Current model** or the time
+limit and choose **Recalculate**. Studio labels a different limit as exploratory.
+For older reports, the initial exploratory limit is 2,000 ms.
+
+Each measured task and repetition counts once. Passing the grader **and**
+finishing within the limit are both required. Three tool calls on one task can
+produce at most one success. Repeated trials do not increase the number of
+independent business groups. The report lists which previously successful
+trials regressed, even if another task improved. No new calls are made.
+
+All measured attempts, including incorrect and late answers, contribute to
+spend. Warm-up charges are listed separately. Startup, queuing, live systems
+and Harbor verification are outside the recorded rollout time. A stopped,
+unverified or unpaired comparison has no result. Zero successes leave unit
+cost undefined.
+
+Choose one basis for every model.
+
+- **Recorded charges** uses the reviewed ledger for measured requests. Unsettled
+  charges stay unknown.
+- **Token estimates** uses reported usage and the endpoint's configured rates.
+  Missing usage or prices stay unknown.
+- **Full cost plan** uses the [reviewed worksheet](workflow-costs.md) at expected
+  monthly volume, including allocated setup, hosting and per-task expenses.
+  Include idle time and startup in the hosting estimate. Use included-in-hosting
+  billing for dedicated compute to avoid counting its request cost twice.
+
+For the plan, divide projected monthly spend by monthly attempts times the
+observed fraction of correct, on-time results. The volume crossover is the
+first integer number of monthly attempts where the candidate is strictly
+cheaper per success and stays cheaper at higher volumes. It assumes fixed
+capacity costs, per-attempt rates and success rates. A change in capacity,
+traffic or latency can move that point. Require separate held-out evidence
+before switching. This analysis never changes deployment or final-test rules.
+
+The operator API reads the same report. Set `task_deadline_ms` in the benchmark
+spec to record your target. The read takes a required `deadline_ms` from
+1 to 600,000 and an optional baseline endpoint, defaulting to the first.
+
+```python
+result = client.get(
+    f"/v1/environments/reports/{run_id}/task-economics",
+    params={"deadline_ms": 2000, "baseline": "current"},
+).json()
+if result["state"] == "analysed":
+    for row in result["rows"]:
+        price = row["prices"]["recorded"]["usd_per_success"]
+        print(row["model"], row["correct_on_time"], row["lost"], price)
+```
+
 ## Uncertainty and its limits
 
 The implementation uses a paired, nonparametric group percentile bootstrap. Each

@@ -95,6 +95,14 @@ its `dev_sha256` as `expected_dev_sha256` to reject a changed split. The
 environment is content-addressed and may already be saved even if the endpoint
 preflight fails. Repeating setup does not run a model.
 
+To check a replacement during upload, select **Current model** and **Compare
+against**. Set **Time per task (ms)** to your workflow's target. Review both
+destinations and the budget for up to five shared development tasks. After
+the run, open [cost per correct, on-time result](paired-workflow-comparisons.md#cost-per-correct-on-time-result)
+to see which tasks changed and what each successful result cost. Use the
+environment's full comparison form for larger samples, repeats or warm-up.
+Prompt improvement remains a separate single-model experiment.
+
 ```python
 response = client.post(
     f"/v1/data/datasets/{dataset_id}/benchmark-plan",

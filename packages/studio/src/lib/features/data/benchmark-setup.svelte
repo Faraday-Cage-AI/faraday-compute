@@ -1,9 +1,10 @@
 <script lang="ts">
     import BoxesIcon from "@lucide/svelte/icons/boxes";
     import { Switch } from "#lib/components/ui/switch/index.js";
+    import { Input } from "#lib/components/ui/input/index.js";
     import { NativeSelect } from "#lib/components/ui/native-select/index.js";
     import { useStudio } from "#lib/state/context.ts";
-    import type { BenchmarkSetup } from "./eval-check.ts";
+    import { validTarget, type BenchmarkSetup } from "./eval-check.ts";
 
     let {
         setup = $bindable(),
@@ -50,7 +51,11 @@
         <div class="space-y-3 border-t bg-muted/20 p-3">
             {#if options.length}
                 <label class="flex flex-wrap items-center gap-2">
-                    <span class="mr-auto">Benchmark model</span>
+                    <span class="mr-auto">
+                        {options.length > 1
+                            ? "Current model"
+                            : "Benchmark model"}
+                    </span>
                     <NativeSelect
                         class="max-w-full min-w-0"
                         value={setup.model}
@@ -73,24 +78,82 @@
                 <p>Connect a model later to run the benchmark.</p>
             {/if}
             {#if setup.model}
-                <div class="flex items-center justify-between gap-2">
-                    <label class="cursor-pointer" for={uid + "-improve"}>
-                        Try to improve the prompt
+                {#if options.length > 1}
+                    <label class="flex flex-wrap items-center gap-2">
+                        <span class="mr-auto">Compare against</span>
+                        <NativeSelect
+                            class="max-w-full min-w-0"
+                            value={setup.candidate ?? ""}
+                            {disabled}
+                            onchange={(e) => {
+                                if (setup)
+                                    setup = {
+                                        model: setup.model,
+                                        candidate: e.currentTarget.value,
+                                        deadline: setup.deadline ?? 2000,
+                                        improve: false,
+                                    };
+                            }}
+                        >
+                            <option value="">No second model</option>
+                            {#each options as e (e.config?.name)}
+                                {#if e.config?.name !== setup.model}
+                                    <option value={e.config?.name}>
+                                        {e.config?.name} · {e.config?.model}
+                                    </option>
+                                {/if}
+                            {/each}
+                        </NativeSelect>
                     </label>
-                    <Switch
-                        id={uid + "-improve"}
-                        checked={setup.improve}
-                        {disabled}
-                        onCheckedChange={(v) => {
-                            if (setup) setup.improve = v;
-                        }}
-                    />
-                </div>
-                <p class="text-xs text-muted-foreground">
-                    Up to 5 development tasks{setup.improve
-                        ? " with the original prompt and two alternatives"
-                        : ""}. Review the budget before running.
-                </p>
+                {/if}
+                {#if setup.candidate}
+                    <div
+                        class="flex flex-wrap items-center justify-between gap-2"
+                    >
+                        <label for={uid + "-limit"}>Time per task (ms)</label>
+                        <Input
+                            id={uid + "-limit"}
+                            class="w-28"
+                            type="number"
+                            min={1}
+                            max={600000}
+                            step={1}
+                            bind:value={setup.deadline}
+                            aria-invalid={!validTarget(setup)}
+                            {disabled}
+                            required
+                        />
+                    </div>
+                    {#if validTarget(setup)}
+                        <p class="text-xs text-muted-foreground">
+                            Compare up to 5 shared tasks. Only correct, on-time
+                            results count. Review the budget before running.
+                        </p>
+                    {:else}
+                        <p role="alert" class="text-xs text-destructive">
+                            Enter a whole number from 1 to 600,000 ms.
+                        </p>
+                    {/if}
+                {:else}
+                    <div class="flex items-center justify-between gap-2">
+                        <label class="cursor-pointer" for={uid + "-improve"}>
+                            Try to improve the prompt
+                        </label>
+                        <Switch
+                            id={uid + "-improve"}
+                            checked={setup.improve}
+                            {disabled}
+                            onCheckedChange={(v) => {
+                                if (setup) setup.improve = v;
+                            }}
+                        />
+                    </div>
+                    <p class="text-xs text-muted-foreground">
+                        Up to 5 development tasks{setup.improve
+                            ? " with the original prompt and two alternatives"
+                            : ""}. Review the budget before running.
+                    </p>
+                {/if}
             {/if}
         </div>
     {/if}

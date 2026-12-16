@@ -7,6 +7,7 @@
     import EvalSummary from "./eval-summary.svelte";
     import {
         checkDataset,
+        validTarget,
         type EvalCheck,
         type BenchmarkSetup,
     } from "./eval-check.ts";
@@ -142,7 +143,10 @@
                 <Button
                     size="sm"
                     variant="outline"
-                    disabled={disabled || pending || checking}
+                    disabled={disabled ||
+                        pending ||
+                        checking ||
+                        !validTarget(setup)}
                     onclick={check}
                 >
                     {checking

@@ -28,8 +28,8 @@
             </h3>
             <p class="text-xs text-muted-foreground">
                 {#if plan}
-                    {plan.spec?.models?.[0]} · {plan.unique_tasks_per_model} development
-                    tasks · up to {plan.maximum_model_requests} calls
+                    {plan.spec?.models?.join(" vs ")} · {plan.unique_tasks_per_model}
+                    development tasks · up to {plan.maximum_model_requests} calls
                 {:else}
                     {report.counts.dev} development tasks · {report.counts.test} reserved
                     for final testing
