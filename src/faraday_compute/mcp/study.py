@@ -35,17 +35,17 @@ class Prepared(Job):
     reserved_cents: int = Field(strict=True, gt=0)
 
 
-async def current(op):
+async def current(op, run_id=None):
     if op.workspace != "home":
         raise Problem("Inference studies require the home operator.")
-    return await op.request(ROUTE)
+    return await op.request(ROUTE if run_id is None else f"{ROUTE}?run_id={run_id}")
 
 
 async def inference_study(op, args):
     """List synthetic Studio runs and prepared AWS jobs. Pass a Studio run_id to page through
     aggregate measurements. Warm costs exclude idle time. Job cost covers the entire sweep.
     """
-    info = await current(op)
+    info = await current(op, args.run_id)
     if not info["available"]:
         return {"available": False}
     result = fields(info, "available study count max_tokens models backend can_run")

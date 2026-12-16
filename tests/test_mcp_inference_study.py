@@ -1,4 +1,5 @@
 import asyncio
+import os
 from uuid import uuid4
 
 from test_inference_offers import JOB
@@ -33,11 +34,23 @@ def test_studio_run_history_over_stdio(plan):
             assert index["items"][0]["job_usd"] == 0.04
             assert "s3://" not in str(index) and "canary" not in str(index)
             assert "plan" not in index["offers"][0]
+            # The selected result can scroll out of the default Studio history.
+            os.utime(path / "summary.json", (1, 1))
+            for _ in range(48):
+                newer, entry = new_run(folder, uuid4(), package["study"], "local")
+                save(newer / "summary.json", dict(entry, state="completed", model="test"))
+            recent = await tool(client, "inference_study", limit=50)
+            assert len(recent["items"]) == 48
+            assert key not in {row["id"] for row in recent["items"]}
             result = await tool(client, "inference_study", run_id=key, limit=1)
             assert result["next_offset"] == 1 and result["items"][0]["bits"] == 16
             assert "canary" not in str(result)
             last = await tool(client, "inference_study", run_id=key, offset=1)
             assert last["next_offset"] is None and last["items"][0]["p95_ms"] == 43
+            save(path / "summary.json", dict(info, study="d" * 64))
+            await refused(client, "inference_study", run_id=key)
+            save(path / "summary.json", dict(info, id=str(uuid4())))
+            await refused(client, "inference_study", run_id=key)
             await refused(client, "inference_study", run_id=str(uuid4()))
             await refused(client, "quote_inference_study", job=JOB, instance="canary")
             quote = await tool(client, "quote_inference_study", job=JOB)
