@@ -212,3 +212,73 @@ def test_reserve_output_for_actual_batch_and_split_before_overflow():
         assert sum(len(b.indices) for b in blocks) == width
         assert all(len(b.indices) * (32 + maximum) <= 8192 for b in blocks)
         assert len(list(batches(rows[:1], width, "prefix", output=maximum))) == 1
+
+
+def test_full_replay_import_needs_each_expected_pass_and_completion(study):
+    folder, _ = study
+    config, _ = load_study(folder, "demo")
+    settings = folder / "settings.json"
+    runs.save(
+        settings,
+        dict(
+            digests={
+                "adapter_config.json": "c" * 64,
+                "adapter_model.safetensors": "b" * 64,
+                "prompts.jsonl": config.prompts_sha256,
+            },
+            base_sha256="a" * 64,
+            max_tokens=8,
+        ),
+    )
+    rows = []
+
+    def add(b, w, m, i):
+        row = receipt()
+        del row["device"], row["compute"]
+        row.update(bits=b, repeat=i)
+        row["result"].update(mode=m, width=w)
+        if w == 1:
+            row["result"]["batches"] = [dict(rows=1, seconds=0.08, kv_reuse=0, padding=0)] * 2
+            row["result"]["answers"][1]["batch"] = 1
+        rows.append(row)
+
+    add(16, 1, "decode", 1)
+    for i in (1, 2):
+        add(16, 16, "off", i)
+        for bits in (16, 8, 4):
+            for width in (16, 32):
+                for mode in ("prefix", "decode"):
+                    add(bits, width, mode, i)
+            add(bits, 32, "sorted", i)
+
+    def verify(want, **extra):
+        trace = folder / "full.json"
+        runs.save(
+            trace,
+            dict(
+                settings=digest(settings),
+                base="a" * 64,
+                adapter="b" * 64,
+                compute="bfloat16",
+                hardware="test",
+                passes=rows,
+                errors=[],
+                **extra,
+            ),
+        )
+        identifier = archive(folder, "demo", "test", settings, trace, 3.6, 40)
+        found = next(
+            item for item in runs.overview(folder, "demo")["runs"] if item["id"] == str(identifier)
+        )
+        assert found["state"] == want
+
+    verify("completed")
+    verify("partial", complete=True)
+    for i in (1, 2):
+        for width in (64, 128):
+            for mode in ("decode", "prefix", "sorted"):
+                add(16, width, mode, i)
+    verify("completed", complete=True)
+    verify("partial", complete=False)
+    rows.pop()
+    verify("partial", complete=True)

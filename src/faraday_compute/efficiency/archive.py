@@ -44,7 +44,7 @@ def archive(folder, tenant, model, settings, replay, hourly_usd, billable_second
     for entry in trace["passes"]:
         raw = entry["result"]
         profile = Variant(bits=entry["bits"], mode=raw["mode"], width=raw["width"])
-        key = profile.bits, profile.mode, profile.width, entry["repeat"]
+        key = profile.bits, profile.width, profile.mode, entry["repeat"]
         if key in seen or not 1 <= entry["repeat"] <= 5:
             raise ValueError("Invalid repetition")
         seen.add(key)
