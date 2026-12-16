@@ -119,3 +119,51 @@ Import verifies model, adapter, workload and output cap against the installed
 study. The job amount uses AWS billable seconds at the supplied rate. It covers
 the whole sweep including multiple precisions. It is neither a per-pass
 estimate nor a reconciled invoice. Repeated imports of the same receipt fail.
+
+## Launch an approved AWS sweep from Studio
+
+Use this for a fixed, operator-reviewed benchmark on a SageMaker training
+instance. It consumes a single approval. The local runner and hosted inference
+deployment are independent. Studio can display several prepared runs for
+different devices or checkpoints.
+
+1. Reserve funds for the complete job in the workspace budget **before**
+   staging. Include model and image transfer, startup and storage. The displayed
+   reservation is operator supplied. AWS bills the account separately.
+   Use a dedicated worker identity, a tightly scoped execution role and
+   immutable input prefixes. Keep all launch files out of version control.
+2. Prepare the three read-only input channels described above. The code
+   channel needs `train.py` and `efficiency/{__init__,measure,plan,cuda,precision}.py`.
+   In the data channel use `prompts.jsonl`, one disjoint `warm.jsonl` row,
+   `adapter_config.json`, `adapter_model.safetensors` and `settings.json`.
+   Settings has the snapshot's `base_sha256`, the study's `max_tokens` and a
+   `digests` object mapping the other four data filenames to SHA-256 strings.
+3. Install the exact settings file and `launch.json` under
+   `STUDY/sagemaker/JOB/` on the private operator volume. JOB is a new,
+   lowercase job name. Use an integer Unix expiry. The launch object contains
+   `study` (manifest digest), `model`, `settings` (settings digest), `region`,
+   `expires`, `hourly_usd`, `reserved_cents` and `request`. The last field is
+   the complete administrator-reviewed CreateTrainingJob request. Never use
+   user-supplied requests or secrets. Pin the image by digest, entrypoint
+   to `["python", "/opt/ml/input/data/code/train.py"]`, isolation to true,
+   a single G5, G6 or G6e instance up to 4xlarge, a volume up to 100 GiB,
+   runtime up to 900 seconds and maximum pending time of 1,800 seconds.
+   The worker role and infrastructure policy must permit that exact job.
+4. Start a worker with access to this directory and its own AWS SDK identity.
+
+```sh
+python -m faraday_compute.efficiency.dispatch "$STUDY" "$TENANT" "$JOB" --wait
+```
+
+5. In **Inference → Benchmarks**, review the model, device, reservation and
+   time limit under **Prepared AWS runs**. Choose **Run on AWS** and confirm.
+   The browser sends only job name, launch digest and explicit approval to
+   `POST /v1/operator/inference-study/sagemaker`. The server acknowledges
+   the queue. The worker claims the exact plan, submits once, checks AWS
+   status and imports the result. The local settings controls have no effect
+   on this fixed cloud job. Only the AWS worker needs AWS credentials.
+
+If submission is uncertain, use the same command with `--resume` to inspect
+the original job. This path cannot launch a job. Reconcile the AWS bill,
+retire the approval and clean staged data according to the retention policy.
+For another paid run, create a new reviewed plan and budget reservation.

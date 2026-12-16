@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 
+from .offers import Approval, approve, offers
 from .runs import Busy, overview, start
 from .study import Request as Run
 
@@ -19,6 +20,7 @@ def study_router(tenant):
         try:
             return {
                 **overview(folder, tenant),
+                "offers": offers(folder, tenant),
                 "can_run": getattr(request.state, "workspace_role", "admin") == "admin",
             }
         except (ValueError, OSError, KeyError, TypeError):
@@ -39,5 +41,15 @@ def study_router(tenant):
         except (ValueError, OSError, KeyError, TypeError):
             raise HTTPException(409, "Check the selected model and refresh the study.") from None
         return {"id": str(run.id)}
+
+    @router.post("/sagemaker", status_code=202)
+    def queue(consent: Approval):
+        if not folder:
+            raise HTTPException(409, "No inference study is installed.")
+        try:
+            approve(folder, tenant, consent)
+        except (ValueError, OSError, KeyError, TypeError):
+            raise HTTPException(409, "Refresh the approved job list before submitting.") from None
+        return {"job": consent.job, "state": "queued"}
 
     return router

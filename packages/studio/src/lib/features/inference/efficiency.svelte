@@ -11,6 +11,7 @@
         presets,
         type Column,
         type Study,
+        type Offer,
     } from "./efficiency.ts";
     const studio = useStudio();
     const path = "/v1/operator/inference-study";
@@ -28,6 +29,20 @@
         ascending = $state(true);
     let generation = 0;
     const runs = $derived(study?.runs ?? []);
+    let confirmJob = $state("");
+    const offers = $derived(study?.offers ?? []);
+    const waiting = $derived(
+        offers.some((o) =>
+            [
+                "queued",
+                "starting",
+                "pending",
+                "running",
+                "stopping",
+                "collecting",
+            ].includes(o.state),
+        ),
+    );
     const busy = $derived(runs.find((r) => r.state === "running"));
     const active = $derived(runs.find((r) => r.id === chosen) ?? runs[0]);
     const rows = $derived(
@@ -72,11 +87,37 @@
         };
     });
     $effect(() => {
-        if (busy && !reading && !sending) {
+        if ((busy || waiting) && !reading && !sending) {
             const timer = setTimeout(() => void refresh(), 4000);
             return () => clearTimeout(timer);
         }
     });
+    async function queue(item: Offer) {
+        if (!study?.can_run || sending || reading || item.state !== "ready")
+            return;
+        if (confirmJob !== item.plan) {
+            confirmJob = item.plan;
+            return;
+        }
+        const epoch = studio.epoch;
+        sending = true;
+        try {
+            await studio.post(path + "/sagemaker", {
+                job: item.job,
+                plan: item.plan,
+                approved: true,
+            });
+            if (epoch !== studio.epoch) return;
+            confirmJob = "";
+            await refresh();
+        } catch {
+            if (epoch === studio.epoch)
+                problem =
+                    "Could not confirm this AWS job. Refresh to check its status.";
+        } finally {
+            sending = false;
+        }
+    }
     async function submit() {
         if (!study?.can_run || busy || sending || reading || !studio.connected)
             return;
@@ -240,6 +281,52 @@
                     </Button>
                 </div>
             </div>
+        {/if}
+        {#if offers.length}
+            <section class="divide-y rounded-lg border bg-card">
+                <h3 class="px-4 py-3 text-sm font-medium">Prepared AWS runs</h3>
+                {#each offers as item (item.job)}
+                    <div
+                        class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm"
+                    >
+                        <div>
+                            <strong class="font-medium">
+                                {item.model} · {item.instance}
+                            </strong>
+                            <p class="mt-1 text-xs text-muted-foreground">
+                                All precisions · {item.seconds / 60} min runtime limit
+                                · ${(item.reserved_cents / 100).toFixed(2)} reserved
+                            </p>
+                        </div>
+                        {#if item.state === "ready" && study.can_run}
+                            <div class="flex gap-2">
+                                {#if confirmJob === item.plan}<Button
+                                        variant="ghost"
+                                        onclick={() => (confirmJob = "")}
+                                    >
+                                        Cancel
+                                    </Button>{/if}
+                                <Button
+                                    disabled={sending || reading || !!problem}
+                                    variant={confirmJob === item.plan
+                                        ? "default"
+                                        : "outline"}
+                                    onclick={() => void queue(item)}
+                                >
+                                    {confirmJob === item.plan
+                                        ? "Confirm AWS run"
+                                        : "Run on AWS"}
+                                </Button>
+                            </div>
+                        {:else}<span
+                                class="font-medium capitalize"
+                                role="status"
+                            >
+                                {item.state}
+                            </span>{/if}
+                    </div>
+                {/each}
+            </section>
         {/if}
         {#if active}
             <div class="flex flex-wrap items-center justify-between gap-3">

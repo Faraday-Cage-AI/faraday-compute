@@ -53,7 +53,17 @@ export interface Run {
     billable_seconds?: number;
     rows: Pass[];
 }
+export interface Offer {
+    job: string;
+    plan: string;
+    model: string;
+    instance: string;
+    seconds: number;
+    reserved_cents: number;
+    state: string;
+}
 export interface Study {
+    offers?: Offer[];
     available: boolean;
     can_run: boolean;
     study: string;
