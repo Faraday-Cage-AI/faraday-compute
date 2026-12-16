@@ -151,10 +151,20 @@ def search(request: Search, endpoints, catalog) -> Results:
                 state=_state(item),
             )
         )
+    # A snapshot may support more methods than the host can currently run.
+    # The managed catalog excludes workflow methods when Harbor is disabled.
+    allowed = {
+        (name, option["method"])
+        for option in catalog.get("training_options", [])
+        for name in option["models"]
+    }
     for model in catalog["models"]:
-        if model.get("repository") and model["kind"] == "causal-lm":
+        if not model.get("repository") or model["kind"] != "causal-lm":
+            continue
+        methods = [m for m in model["methods"] if (model["name"], m) in allowed]
+        if methods:
             workspace(model["repository"]).training.append(
-                Snapshot(name=model["name"], sha256=model["sha256"], methods=model["methods"])
+                Snapshot(name=model["name"], sha256=model["sha256"], methods=methods)
             )
     if "/" in request.query:
         # Full IDs are exact and case-sensitive. A typo never selects a sibling.

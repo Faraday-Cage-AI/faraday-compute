@@ -76,7 +76,9 @@ def test_exact_selection_and_old_profile_digest(settings):
     original = p.model_dump(mode="json")
     assert "repository" not in original["models"][0]
     model = original["models"][0]
-    catalog = dict(available=True, models=[model])
+    catalog = dict(
+        available=True, models=[model], training_options=[{"method": "sft", "models": ["tiny"]}]
+    )
     # A similar local name, model size or license URL never proves training support.
     assert not search(Search(query=INKLING), [], catalog).items[0].training
     m = profile(settings, models=[dict(model, repository=INKLING)]).models[0]
@@ -100,6 +102,19 @@ def test_exact_selection_and_old_profile_digest(settings):
     ]:
         with pytest.raises(ValidationError):
             Search(query=name)
+
+
+def test_training_requires_an_enabled_method_for_that_snapshot(settings):
+    model = profile(settings).models[0].model_dump(mode="json")
+    model.update(repository=INKLING, methods=["sft", "sft_env", "grpo_env"])
+    catalog = dict(available=True, models=[model])
+    query = Search(query=INKLING)
+    assert search(query, [], catalog).items[0].training == []
+    catalog["training_options"] = [{"method": "grpo_env", "models": ["someone-else"]}]
+    assert search(query, [], catalog).items[0].training == []
+    catalog["training_options"].append({"method": "sft", "models": ["tiny"]})
+    (snapshot,) = search(query, [], catalog).items[0].training
+    assert snapshot.methods == ["sft"]
 
 
 def test_unlisted_setup_through_real_stdio(settings, wire):
