@@ -53,8 +53,9 @@ class SageMakerCompute(StrictModel):
     evaluation_batch_size: int = Field(default=1, ge=1, le=MAX_BATCH_SIZE, strict=True)
     inference_batch_size: int = Field(default=1, ge=1, le=MAX_BATCH_SIZE, strict=True)
     reuse_batch_prefix: bool = Field(default=False, strict=True)
-    reuse_mixed_prefixes: StrictBool | Literal["aligned"] = False
+    reuse_mixed_prefixes: StrictBool | Literal["aligned", "short"] = False
     serving_attention: Literal["eager", "sdpa"] = "eager"
+    serving_precision: Literal["native", "int8", "int4"] = "native"
     max_artifact_bytes: int = Field(default=4 * 1024**3, strict=True, ge=1024, le=64 * 1024**3)
     use_training_archive: bool = Field(default=False, strict=True)
     session_defaults: SessionDefaults | None = None
@@ -78,6 +79,8 @@ class SageMakerCompute(StrictModel):
             data.pop("reuse_batch_prefix", None)
         if not self.reuse_mixed_prefixes:
             data.pop("reuse_mixed_prefixes", None)
+        if self.serving_precision == "native":
+            data.pop("serving_precision", None)
         if self.serving_attention == "eager":
             data.pop("serving_attention", None)
         if not self.use_training_archive:

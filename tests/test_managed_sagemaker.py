@@ -964,6 +964,7 @@ def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(
         prefix_mode
     )
     aws.serving_attention = "sdpa"
+    aws.serving_precision = "int8"
     runs.rates = {
         "training": dict.fromkeys(aws.instance_types, "1.408"),
         "serving": dict.fromkeys(aws.instance_types, "1.408"),
@@ -982,6 +983,7 @@ def test_batched_eval_is_operator_opt_in_preserves_manifests_and_enforces_width(
     assert json.loads(env["FARADAY_SERVING_LIMITS"])["reuse_batch_prefix"] is True
     assert json.loads(env["FARADAY_SERVING_LIMITS"])["reuse_mixed_prefixes"] == prefix_mode
     assert json.loads(env["FARADAY_SERVING_LIMITS"])["serving_attention"] == "sdpa"
+    assert json.loads(env["FARADAY_SERVING_LIMITS"])["serving_precision"] == "int8"
     mock = backend.completion(active)
     monkeypatch.setattr(backend, "completion", original)
     sizes = []

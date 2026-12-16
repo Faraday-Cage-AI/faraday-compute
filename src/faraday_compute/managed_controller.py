@@ -564,6 +564,7 @@ class ManagedController:
                         "reuse_batch_prefix",
                         "reuse_mixed_prefixes",
                         "serving_attention",
+                        "serving_precision",
                     },
                 )
             ),

@@ -337,6 +337,20 @@ Pin a compatible worker image before changing them.
 - `reuse_mixed_prefixes: true` also allows multiple exact prefixes within
   one explicit batch. This requires `reuse_batch_prefix: true` and extends
   support to full-attention Llama models with default or Llama 3 rotary scaling.
+- `reuse_mixed_prefixes: short` considers exact token prefixes as short as
+  16 tokens if at least 128 repeated tokens can be saved. It requires
+  `reuse_batch_prefix: true`. The extra prefill can cost more than it saves.
+  Compare the same data with sharing on and off before enabling this.
+- `serving_precision` defaults to `native`. The experimental `int8` path uses
+  symmetric row scales for both weights and activations. The experimental
+  `int4` path packs groups of 64 weights with affine scales and keeps BF16
+  activations. Both require a compatible PyTorch CUDA build and a merged
+  Qwen3 BF16 model. The full model must fit for loading. Projection kernels
+  are checked at startup. Unsupported settings fail startup. Embeddings,
+  normalization and the language head retain their original precision.
+  Re-evaluate the saved artifact, especially false-positive counts and p95,
+  with the selected worker image before publishing. The quantized weights
+  live only in the worker and leave the training artifact unchanged.
 - `reuse_mixed_prefixes: aligned` lets each group use a different number of
   shared tokens. It requires the same settings and a worker image that
   supports this value. Try it when instructions or examples vary in length.

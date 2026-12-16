@@ -1,0 +1,140 @@
+"""Optional local Apple GPU runner for merged Qwen3 LoRA inference."""
+
+from .plan import padded
+
+
+def load(base, adapter, bits):
+    import json
+
+    import mlx.core as mx
+    import mlx.nn as nn
+    import mlx_lm
+    from mlx.utils import tree_flatten
+    from mlx_lm.utils import load_model
+
+    if not mx.metal.is_available() or mx.default_device().type != mx.gpu:
+        raise RuntimeError("The Metal experiment requires a GPU")
+    mx.set_cache_limit(768 * 1024 * 1024)
+    net, _ = load_model(base, lazy=True, strict=True, trust_remote_code=False)
+    if net.model_type != "qwen3" or bits not in (4, 8, 16):
+        raise ValueError("Unsupported model or precision")
+    net.set_dtype(mx.float16)
+    cfg = json.loads((adapter / "adapter_config.json").read_text())
+    params = mx.load(str(adapter / "adapter_model.safetensors"))
+    if (
+        not params
+        or not cfg.get("r")
+        or cfg["peft_type"] != "LORA"
+        or cfg.get("use_rslora")
+        or cfg.get("use_dora")
+        or cfg.get("fan_in_fan_out")
+        or cfg.get("bias") != "none"
+        or cfg.get("rank_pattern")
+        or cfg.get("alpha_pattern")
+    ):
+        raise ValueError("Expected a conventional LoRA adapter")
+    for name, layer in net.named_modules():
+        key = "base_model.model." + name + ".lora_"
+        if key + "A.weight" in params:
+            a, b = (params.pop(key + x + ".weight") for x in "AB")
+            if (
+                a.shape[0] != cfg["r"]
+                or b.shape[1] != cfg["r"]
+                or (b.shape[0], a.shape[1]) != layer.weight.shape
+            ):
+                raise ValueError("LoRA dimension mismatch")
+            diff = b.astype(mx.float32) @ a.astype(mx.float32)
+            layer.weight = (layer.weight + diff * (cfg["lora_alpha"] / cfg["r"])).astype(mx.float16)
+    if params:
+        raise ValueError("Unmapped LoRA weights")
+    if bits < 16:
+        nn.quantize(
+            net,
+            group_size=64,
+            bits=bits,
+            class_predicate=lambda k, layer: (
+                k.startswith("model.layers.") and isinstance(layer, nn.Linear)
+            ),
+        )
+    net.eval()
+    weights = [v for _, v in tree_flatten(net.parameters())]
+    mx.eval(weights)
+    mx.synchronize()
+    return Metal(net), dict(
+        device=mx.device_info()["device_name"],
+        framework="mlx-lm " + mlx_lm.__version__,
+        weight_bytes=sum(x.nbytes for x in weights),
+        compute="float16",
+    )
+
+
+class Layer:
+    """One layer in a batch-local cache. The mask always excludes the per-row gap."""
+
+    def __init__(self, prefix, left, offset=0, kv=None):
+        self.prefix = prefix
+        self.left = left
+        self.width = offset
+        self.offset = offset - left
+        self.kv = kv
+
+    def make_mask(self, n, **kwargs):
+        import mlx.core as mx
+
+        pos = mx.arange(self.width + n)
+        visible = (pos < self.prefix) | (pos >= self.prefix + self.left[:, None])
+        causal = pos <= (self.width + mx.arange(n))[:, None]
+        return visible[:, None, None, :] & causal
+
+    def update_and_fetch(self, k, v):
+        import mlx.core as mx
+
+        if self.kv is not None:
+            k, v = (
+                mx.concatenate((mx.broadcast_to(old, (x.shape[0], *old.shape[1:])), x), axis=2)
+                for old, x in zip(self.kv, (k, v), strict=True)
+            )
+        self.width = k.shape[2]
+        self.offset = self.width - self.left
+        self.kv = (k, v)
+        return self.kv
+
+
+class Metal:
+    def __init__(self, model):
+        self.model = model
+
+    def decode(self, rows, block, pad, eos, maximum, cache):
+        import mlx.core as mx
+
+        net = self.model
+        decoder = net.model
+        left = mx.array(block.padding)
+        prefix = block.prefix
+        ids = mx.array(padded(rows, block, pad))
+        history = ids
+        layers = [Layer(0, left) for _ in decoder.layers]
+        if prefix:
+            shared = [Layer(0, mx.array([0])) for _ in decoder.layers]
+            decoder(mx.array([rows[block.indices[0]][:prefix]]), cache=shared)
+            layers = [Layer(prefix, left, prefix, layer.kv) for layer in shared]
+        answers = [[] for _ in block.indices]
+        for _ in range(maximum):
+            hidden = decoder(ids, cache=layers)[:, -1, :]
+            logits = (
+                decoder.embed_tokens.as_linear(hidden)
+                if net.args.tie_word_embeddings
+                else net.lm_head(hidden)
+            )
+            tokens = mx.argmax(logits, axis=-1)
+            for seq, token in zip(answers, tokens.tolist(), strict=True):
+                if not seq or seq[-1] != eos:
+                    seq.append(token)
+            if all(seq[-1] == eos for seq in answers):
+                break
+            ids = tokens[:, None]
+            if not cache:
+                history = mx.concatenate((history, ids), axis=1)
+                ids = history
+                layers = [Layer(0, left) for _ in decoder.layers]
+        return answers

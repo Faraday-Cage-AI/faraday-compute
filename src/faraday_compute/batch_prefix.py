@@ -13,7 +13,7 @@ class PrefixPlan:
     cuts: tuple[int, ...] = ()
 
 
-def plan_prefixes(rows: list[list[int]]) -> PrefixPlan | None:
+def plan_prefixes(rows: list[list[int]], *, short: bool = False) -> PrefixPlan | None:
     """Maximize duplicate positions removed at one common cache depth.
 
     The worker has already bounded the padded batch and excluded each final
@@ -31,14 +31,14 @@ def plan_prefixes(rows: list[list[int]]) -> PrefixPlan | None:
             (i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y),
             min(len(a), len(b)),
         )
-        if length >= 64:
+        if length >= (16 if short else 64):
             matches.append(length)
     # Prefer the shallower cache on a tie, with fewer rows to prefill.
     saved = width = 0
     for n, size in enumerate(sorted(matches, reverse=True), 1):
         if n * size >= saved:
             saved, width = n * size, size
-    if saved < 448:
+    if saved < (128 if short else 448):
         return None
     sources, owners = [], []
     seen = {}

@@ -43,8 +43,9 @@ class ServingLimits(StrictModel):
     evaluation_batch_size: int = Field(default=1, strict=True, ge=1, le=MAX_BATCH_SIZE)
     inference_batch_size: int = Field(default=1, strict=True, ge=1, le=MAX_BATCH_SIZE)
     reuse_batch_prefix: bool = Field(default=False, strict=True)
-    reuse_mixed_prefixes: StrictBool | Literal["aligned"] = False
+    reuse_mixed_prefixes: StrictBool | Literal["aligned", "short"] = False
     serving_attention: Literal["eager", "sdpa"] = "eager"
+    serving_precision: Literal["native", "int8", "int4"] = "native"
 
     @model_validator(mode="after")
     def prefix_policy(self):
@@ -124,6 +125,10 @@ class TrainedModel:
         if torch.cuda.is_available():
             self.model = self.model.to("cuda")
         self.model.eval()
+        if limits.serving_precision != "native":
+            from .efficiency.precision import quantize_decoder
+
+            quantize_decoder(self.model, {"int4": 4, "int8": 8}[limits.serving_precision])
         self.weights_load_ms = round((time.monotonic() - load_started) * 1000)
         # Detect an ordinary file change during loading. The controller must mount
         # this verified snapshot read-only; the worker never modifies its files.
@@ -195,7 +200,12 @@ class TrainedModel:
         if len(rows) < 4:
             return None
         # Amortize an extra forward pass and KV copy across at least 448 saved tokens.
-        minimum = max(64, math.ceil(448 / (len(rows) - 1)))
+        # Short, repetitive prompts need a separate, measured opt-in.
+        minimum = (
+            max(16, math.ceil(128 / (len(rows) - 1)))
+            if mixed == "short"
+            else max(64, math.ceil(448 / (len(rows) - 1)))
+        )
         if limit < minimum:
             return None
         config = self.model.config
@@ -238,7 +248,7 @@ class TrainedModel:
             return plan_mixed_prefixes([row["input_ids"][0, :-1].tolist() for row in rows])
         ids = self.torch.cat([row["input_ids"][:, :limit] for row in rows])
         if mixed:
-            return plan_prefixes(ids.tolist())
+            return plan_prefixes(ids.tolist(), short=mixed == "short")
         differences = (ids != ids[:1]).any(dim=0).nonzero()
         prefix = int(differences[0, 0]) if differences.numel() else limit
         return PrefixPlan(prefix, (0,), (0,) * len(rows)) if prefix >= minimum else None
