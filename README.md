@@ -30,6 +30,8 @@ system integrations and customer-VPC deployment are optional services.
 check synthetic data, compare two LoRA runs and try an inference request.
 Call [`list_compute_targets`](docs/workspace-mcp.md#choose-compute) to find available
 compute. Use `capabilities` on the selected target to check its approval settings.
+[Transfer a LoRA checkpoint](docs/workspace-mcp.md#transfer-a-lora-checkpoint)
+to a GPU host and verify its files against the source run.
 
 ## Capture corrections
 

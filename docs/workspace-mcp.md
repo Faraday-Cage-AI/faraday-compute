@@ -130,6 +130,71 @@ account or take arbitrary provider keys, cluster credentials or URLs from prompt
 Only select methods in the target's catalog. Packed requests, restarting saved
 weights and Harbor workflow training still require compatible SageMaker profiles.
 
+## Transfer a LoRA checkpoint
+
+Use a private SFTP directory to move an adapter to another GPU host. The source
+operator stays in charge of the run. The GPU host needs the exact base model.
+One transfer copies only `adapter_config.json` and `adapter_model.safetensors`.
+The dataset, base weights, optimizer state, training logs and README stay behind.
+The destination receives an independent copy. Plan for its retention, revocation
+and network charges. A source withdrawal blocks further transfers and checks but
+cannot erase a copy already exported.
+
+In the same host-only `FARADAY_MCP_TARGETS_FILE`, add a named destination under
+`checkpoint_stores`. The example uses a single operator. Replace the sample
+digest with the approved base snapshot SHA-256. Provision the dedicated private
+directory (0700), restricted SFTP account, private key and pinned SSH host key
+out of band. The MCP client supplies none of these.
+
+```json
+{
+  "tenant": "demo",
+  "targets": {},
+  "checkpoint_stores": {
+    "gpu-west": {
+      "source": "default",
+      "host": "gpu.example.org",
+      "port": 22,
+      "user": "checkpoint",
+      "key_file": "/run/secrets/checkpoint-key",
+      "known_hosts": "/run/secrets/known_hosts",
+      "root": "/checkpoints",
+      "bases": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+      "max_bytes": 268435456
+    }
+  }
+}
+```
+
+Only an accessible synthetic causal language model run that passed evaluation is
+eligible. Start with `list_compute_targets` to find the source operator's
+`checkpoint_destinations`. Use this command for an existing run.
+
+```sh
+uv run --locked --extra mcp python examples/mcp_inventory.py \
+  --compute-target default --transfer-run "$RUN_ID" --checkpoint-destination gpu-west
+```
+
+Alternatively, add `--checkpoint-destination gpu-west` when training in the
+inventory example. The client shows a preview and asks for `COPY` after each
+eligible run. Each copy needs its own approval. No new GPU or endpoint starts
+during the transfer. Activating a model on the receiving host is a separate step.
+
+1. Call `quote_checkpoint_transfer` with `compute_target`, `run_id` and
+   `destination`. Review the workspace, base, artifact, size and destination.
+2. Call `transfer_checkpoint` on the same source with the returned `preview_id`,
+   `approval_digest` and `approved: true`. The preview expires after 20 minutes
+   or earlier on eviction. Faraday checks the source and destination hashes,
+   rechecks access, then renames the temporary directory to `root/<checkpoint_sha256>`.
+   The directory name binds both files and the base digest. A complete matching
+   copy returns `verified`. A different or corrupt copy fails closed.
+3. Call `checkpoint_status` with the original quote inputs. It reads back the
+   files and returns `verified` or `missing`. A failed verification is an error.
+   After a disconnect, check status before requesting another preview. Clean up
+   abandoned `.partial-*` directories on the host only after confirming the
+   corresponding transfer has ended. A loader should use the verified directory
+   with the matching base and ignore temporary directories.
+
 ## Try the inventory example
 
 Ask your client to call `capabilities` to see tools grouped by workflow, the connected

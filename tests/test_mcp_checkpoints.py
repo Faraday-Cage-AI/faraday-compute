@@ -1,0 +1,177 @@
+"""Use the real stdio server, operator API, synthetic training fixture and loopback SFTP."""
+
+import asyncio
+import json
+import sys
+from contextlib import asynccontextmanager
+
+import asyncssh
+import pytest
+from mcp import Client, StdioServerParameters
+from test_managed_runs import managed as managed
+from test_model_inventory import saved_model
+from test_training_artifact import output as output
+from test_workspace_mcp import operator, refused, tool
+
+from faraday_compute.mcp.checkpoint_io import FILES, Checkpoint, Store, transfer
+from faraday_compute.source_data import sha
+
+
+@asynccontextmanager
+async def destination(root, base):
+    identity = asyncssh.generate_private_key("ssh-ed25519")
+    server = asyncssh.generate_private_key("ssh-ed25519")
+    identity.write_private_key(root / "private")
+    identity.write_public_key(root / "authorized")
+    (root / "models").mkdir(mode=0o700)
+    async with asyncssh.listen(
+        "127.0.0.1",
+        0,
+        server_host_keys=[server],
+        authorized_client_keys=str(root / "authorized"),
+        sftp_factory=lambda chan: asyncssh.SFTPServer(chan, chroot=str(root)),
+    ) as listener:
+        port = listener.get_port()
+        (root / "known").write_bytes(f"[127.0.0.1]:{port} ".encode() + server.export_public_key())
+        yield Store(
+            host="127.0.0.1",
+            port=port,
+            user="tester",
+            source="default",
+            bases=[base],
+            root="/models",
+            key_file=root / "private",
+            known_hosts=root / "known",
+            max_bytes=4096,
+        )
+
+
+def approval(quote):
+    return {
+        "preview_id": quote["preview_id"],
+        "approval_digest": quote["approval_digest"],
+        "approved": True,
+    }
+
+
+def test_real_mcp_copy_readback_and_reapproval(managed, output, tmp_path):
+    runs, _ = managed
+    settings = runs.settings
+    identifier, manifest, directory = saved_model(managed, output)
+    base = manifest["binding"]["base_model_sha256"]
+    route = {"run_id": identifier, "destination": "other"}
+    root = tmp_path / "models"
+
+    async def exercise():
+        async with destination(tmp_path, base) as store:
+            config = tmp_path / "targets.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "tenant": settings.tenant,
+                        "targets": {},
+                        "checkpoint_stores": {"other": store.model_dump(mode="json")},
+                    }
+                )
+            )
+            server = StdioServerParameters(
+                command=sys.executable,
+                args=["-m", "faraday_compute.mcp"],
+                env={
+                    "FARADAY_URL": str(api.base_url),
+                    "FARADAY_API_TOKEN": settings.token,
+                    "FARADAY_MCP_TARGETS_FILE": str(config),
+                },
+            )
+            async with Client(server) as c:
+                found = await tool(c, "list_compute_targets")
+                assert found["targets"][0]["checkpoint_destinations"][0]["name"] == "other"
+                assert "private" not in str(found)
+                for extra in ({"host": "unknown"}, {"destination": "../other"}):
+                    await refused(c, "quote_checkpoint_transfer", **(route | extra))
+                status = await tool(c, "checkpoint_status", **route)
+                assert status["state"] == "missing"
+                preview = await tool(c, "quote_checkpoint_transfer", **route)
+                assert preview["artifact_sha256"] == manifest["sha256"]
+                assert preview["base_sha256"] == base and preview["starts_compute"] is False
+                ok = approval(preview)
+                for bad in ({"approved": False}, {"approval_digest": "e" * 64}):
+                    await refused(c, "transfer_checkpoint", **(ok | bad))
+                assert not list(root.iterdir())
+                receipt = await tool(c, "transfer_checkpoint", **ok)
+                assert receipt["state"] == "copied"
+                await refused(c, "transfer_checkpoint", **ok)
+                final = root / receipt["checkpoint_sha256"]
+                assert {p.name for p in final.iterdir()} == set(FILES)
+                for name in FILES:
+                    assert (final / name).read_bytes() == (
+                        directory / "adapter" / name
+                    ).read_bytes()
+                assert (await tool(c, "checkpoint_status", **route))["state"] == "verified"
+                quote = await tool(c, "quote_checkpoint_transfer", **route)
+                again = await tool(c, "transfer_checkpoint", **approval(quote))
+                assert again["state"] == "verified"
+                (final / FILES[0]).write_bytes(b"[]")
+                await refused(c, "checkpoint_status", **route)
+                quote = await tool(c, "quote_checkpoint_transfer", **route)
+                await refused(c, "transfer_checkpoint", **approval(quote))
+                assert (final / FILES[0]).read_bytes() == b"[]"
+                quote = await tool(c, "quote_checkpoint_transfer", **route)
+                (directory / "adapter" / FILES[0]).unlink()
+                await refused(c, "transfer_checkpoint", **approval(quote))
+
+    with operator(settings) as api:
+        asyncio.run(exercise())
+
+
+def test_invalid_source_policy_and_interruption(tmp_path):
+    base = "a" * 64
+    pair = Checkpoint(
+        base_sha256=base, files={k: {"bytes": len(k), "sha256": sha(k.encode())} for k in FILES}
+    )
+
+    async def exercise():
+        async with destination(tmp_path, base) as store:
+
+            async def ok():
+                pass
+
+            async def stream(name):
+                yield name.encode()
+
+            for policy in ({"bases": ["b" * 64]}, {"max_bytes": 1}):
+                with pytest.raises(ValueError):
+                    await transfer(store.model_copy(update=policy), pair, stream, ok)
+
+            async def changed(name):
+                yield name.upper().encode()
+
+            with pytest.raises(ValueError):
+                await transfer(store, pair, changed, ok)
+
+            async def interrupted(name):
+                yield name.encode()[:2]
+                raise ConnectionError
+
+            with pytest.raises(ConnectionError):
+                await transfer(store, pair, interrupted, ok)
+            checks = 0
+
+            async def revoke():
+                nonlocal checks
+                checks += 1
+                if checks > 1:
+                    raise PermissionError
+
+            with pytest.raises(PermissionError):
+                await transfer(store, pair, stream, revoke)
+            assert not list((tmp_path / "models").iterdir())
+            (tmp_path / "models" / pair.digest).symlink_to(tmp_path / "models")
+            with pytest.raises(ValueError):
+                await transfer(store, pair, stream, ok)
+            assert not (tmp_path / "models" / FILES[0]).exists()
+            (tmp_path / "known").write_bytes(b"")
+            with pytest.raises(asyncssh.HostKeyNotVerifiable):
+                await transfer(store, pair, stream, ok)
+
+    asyncio.run(exercise())
