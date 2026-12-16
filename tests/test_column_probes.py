@@ -101,3 +101,39 @@ def test_fail_on_invalid_requests():
     for n in [True, 0, 4]:
         with pytest.raises(ValueError):
             probe.propose({0: None}, arity=n)
+
+
+def test_reviewed_order_never_changes_the_set_of_proposed_columns():
+    first = row(8, 4, 3)
+    probe = plan_column_probes([first], max_errors=0)
+    pair = ("required", "available")
+    # The reviewed example is independent. Match amounts by column name.
+    demo = QuantityRow(tuple(reversed(row(12, 5, 0).fields)))
+    assert probe.check_order(pair, example=demo, expected=(12, 5)) == tuple(reversed(pair))
+    assert probe.check_order(pair, example=demo, expected=(5, 12)) == pair
+    assert probe.check_order(pair, example=demo, expected=(12, 0)) is None
+    assert probe.check_order(pair, example=demo, expected=(12, 12)) is None
+
+
+def test_tied_review_cannot_repair_a_disagreement():
+    probe = plan_column_probes([row(1, 2, 3)], max_errors=0)
+    demo = row(8, 8, 5)
+    columns = ("available", "required", "on hold")
+    assert probe.check_order(columns, example=demo, expected=(8, 8, 5)) == columns
+    assert probe.check_order(columns, example=demo, expected=(8, 5, 8)) is None
+
+
+def test_invalid_reviewed_order():
+    first = row(3, 2, 1)
+    plan = plan_column_probes([first], max_errors=0)
+    for names, values in [
+        (("missing",), (2,)),
+        (("required",), ()),
+        (("required",), (True,)),
+        (("required", "required"), (2, 2)),
+        ([], ()),
+    ]:
+        with pytest.raises(ValueError):
+            plan.check_order(names, example=first, expected=values)
+    with pytest.raises(ValueError):
+        plan.check_order(("required",), example=QuantityRow((("wrong", 2),)), expected=(2,))

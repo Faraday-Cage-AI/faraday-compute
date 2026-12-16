@@ -580,6 +580,14 @@ answer. Missing replies, invalid output and wrong values consume that budget.
 If selection or resolution returns `None`, leave the layout for review.
 There is no automatic retry or request to a different model.
 
+Given a separate reviewed example, call
+`plan.check_order(suggestion, example=example, expected=(8, 3))`
+on a nonempty suggestion. Supply extracted amounts in the correct role
+order. The method retains an order that matches. When it disagrees, it
+can suggest a unique permutation of the same names. Equal amounts cannot
+distinguish tied columns. Inspect any correction and keep the example
+outside the evaluation set.
+
 Use this only within a single authorized layout where each requested value
 is copied from a distinct, stable source column. Skip value-dependent rules,
 variable units and free text. A model that consistently picks the wrong

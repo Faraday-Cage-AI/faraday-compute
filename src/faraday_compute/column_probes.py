@@ -62,6 +62,45 @@ class ColumnProbes:
             selected.append(label)
         return tuple(selected)
 
+    def check_order(
+        self,
+        columns: tuple[str, ...],
+        *,
+        example: QuantityRow,
+        expected: tuple[int, ...],
+    ) -> tuple[str, ...] | None:
+        """Check a proposal against an independent reviewed input and extracted values.
+
+        Keep the proposed order when it agrees, including ties. Agreement
+        on equal values cannot establish which tied field goes first.
+        If it disagrees, suggest an adjustment only when exactly one
+        permutation of the same columns matches. Never add a column.
+        The result still needs review.
+        """
+        labels = {k for k, _ in self._rows[0].fields}
+        if type(example) is not QuantityRow or dict(example.fields).keys() != labels:
+            raise ValueError("Reviewed example must have the same columns")
+        if (
+            type(columns) is not tuple
+            or not columns
+            or any(type(k) is not str or k not in labels for k in columns)
+            or len(set(columns)) != len(columns)
+            or type(expected) is not tuple
+            or len(columns) != len(expected)
+            or any(type(x) is not int or not 0 <= x <= 10**9 for x in expected)
+        ):
+            raise ValueError("Supply distinct source names and one reviewed amount per role")
+        values = dict(example.fields)
+        actual = tuple(values[k] for k in columns)
+        if actual == expected:
+            return columns
+        # With duplicate amounts there are zero or multiple permutations.
+        # A dictionary is sufficient for the remaining one-to-one case.
+        if len(set(expected)) != len(expected) or set(actual) != set(expected):
+            return None
+        reverse = dict(zip(actual, columns, strict=True))
+        return tuple(reverse[value] for value in expected)
+
 
 def plan_column_probes(
     rows: list[QuantityRow], *, max_errors: int = 1, limit: int = 12
