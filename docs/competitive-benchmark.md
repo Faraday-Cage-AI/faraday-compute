@@ -86,7 +86,7 @@ else:
     print(plan.active_ms, plan.setup_ms, plan.idle_ms, plan.minimum_topup_ms)
     print("Estimated lease cost in USD", plan.billed_ms * 0.50 / 3_600_000)
     for lease in plan.leases:
-        print(lease.start_ms, lease.stop_ms, plan.starts_ms[lease.first:lease.end])
+        print(lease.start_ms, lease.stop_ms, plan.starts_ms[lease.first : lease.end])
 ```
 
 The planner may delay ready files to remove paid gaps. It chooses when to
