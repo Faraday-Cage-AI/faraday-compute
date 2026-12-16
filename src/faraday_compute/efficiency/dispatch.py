@@ -130,7 +130,7 @@ def dispatch(folder, tenant, job, session, resume=False):
             time.sleep(15)
         publish("collecting")
         data = receive(target, launch, status, client("s3"))
-        archive(
+        run_id = archive(
             folder,
             tenant,
             launch.model,
@@ -139,7 +139,7 @@ def dispatch(folder, tenant, job, session, resume=False):
             launch.hourly_usd,
             status["BillableTimeInSeconds"],
         )
-        publish("completed")
+        save(target / "state.json", {"state": "completed", "result_id": str(run_id)})
     except Exception:
         publish("check required")
         raise
