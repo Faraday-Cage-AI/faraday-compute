@@ -135,7 +135,7 @@ async def quote_serving(op, args):
         return plan
     identifier = uuid4()
     plan["run_id"] = str(identifier)
-    plan["approval_digest"] = sha(encode([op.workspace, op.tenant, plan]))
+    plan["approval_digest"] = sha(encode([op.workspace, op.tenant, op.target, plan]))
     op.remember("serving", {"args": args, **plan}, identifier)
     return plan
 
@@ -147,7 +147,9 @@ async def start_serving(op, args):
     current = await serving_plan(op, options)
     if (
         current["action"] != "start"
-        or sha(encode([op.workspace, op.tenant, {**current, "run_id": str(args.run_id)}]))
+        or sha(
+            encode([op.workspace, op.tenant, op.target, {**current, "run_id": str(args.run_id)}])
+        )
         != args.approval_digest
     ):
         raise Problem("Serving terms or availability changed. Request a new quote.")

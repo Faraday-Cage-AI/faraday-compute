@@ -51,6 +51,10 @@ def managed_router(runs):
 
     @router.post("", status_code=202)
     def create(body: ManagedRunCreate, request: Request):
+        # Guard the interval between the final MCP quote check and HTTP admission.
+        pinned = request.headers.getlist("X-Faraday-Profile-SHA256")
+        if pinned and pinned != [runs.profile_sha256()]:
+            raise HTTPException(409, "Compute profile changed. Review a new training quote.")
         return call(runs.submit, body, actor(request))
 
     @router.get("/drafts/{identifier}")

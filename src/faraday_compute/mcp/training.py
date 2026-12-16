@@ -4,13 +4,21 @@ import re
 from typing import ClassVar
 from uuid import UUID, uuid4
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
-from ..learning_models import Contract
+from ..learning_models import Contract, Digest
 from ..managed_models import ManagedRunCreate, ManagedRunOptions
 from ..source_data import encode, sha
 from ..trace_redaction import redact
 from .operator import Problem, dollars, fields, money
+
+
+class Compute(Contract):
+    profile_sha256: Digest
+    device: str = Field(pattern=r"^[a-z][a-z0-9-]{0,30}$")
+    gpu_count: int = Field(strict=True, ge=0)
+    serve_saved: StrictBool
+    workflow_training: StrictBool
 
 
 class Training(ManagedRunOptions):
@@ -32,20 +40,33 @@ async def training_catalog(op, args):
         "instance_types hourly_usd run_overhead_usd cleanup_seconds scope gpu_rates",
     )
     instances = rate.get("instance_types", [])
-    if not isinstance(instances, list) or any(
-        not re.fullmatch(r"ml\.g[56]\.[0-9]*xlarge", item) for item in instances
+    # The operator owns placement validation. MCP only accepts advertised opaque IDs.
+    if (
+        not isinstance(instances, list)
+        or any(
+            not isinstance(x, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}", x)
+            for x in instances
+        )
+        or "auto" in instances
+        or len(set(instances)) != len(instances)
     ):
         raise Problem("Unexpected managed instance catalog. Check Studio.")
     return {
         **fields(
             catalog,
             "available reason profile execution project synthetic_only customer_sft_only "
-            "training_options reward_models time_limits compute_allowance inference_allowance "
-            "short_answers auto_recipe session_defaults idle_limit_seconds save_after_evaluation",
+            "customer_uploads training_options reward_models time_limits compute_allowance "
+            "inference_allowance short_answers auto_recipe session_defaults idle_limit_seconds "
+            "save_after_evaluation",
         ),
         "models": [fields(m, "name sha256 kind methods") for m in catalog["models"]],
         "compute_rate": rate,
         "instance_choices": ["auto", *instances],
+        **(
+            {"compute": Compute.model_validate(catalog["compute"]).model_dump()}
+            if "compute" in catalog
+            else {}
+        ),
     }
 
 
@@ -78,8 +99,9 @@ async def prepare(op, options):
     total = money(preview["compute_hold_usd"]) + money(preview["inference_hold_usd"])
     contract = {
         "workspace": op.workspace,
+        "compute_target": op.target,
         "tenant": op.tenant,
-        **fields(catalog, "profile project execution compute_rate"),
+        **fields(catalog, "profile project execution compute_rate compute"),
         "base_model": selected,
         **preview,
     }
@@ -109,7 +131,7 @@ async def quote_training(op, args):
     return {
         **fields(
             quote,
-            "profile project execution compute_rate base_model adapter recommendation "
+            "profile project execution compute_rate compute base_model adapter recommendation "
             "training_file idle_seconds serving_weights save_after_evaluation counts data_origin "
             "reserved run_id approval_digest compute_hold_usd inference_hold_usd total_hold_usd",
         ),
@@ -148,7 +170,14 @@ async def start_training(op, args):
     fresh = await prepare(op, quote["options"])
     if fresh["approval_digest"] != args.approval_digest:
         raise Problem("Quote changed. Review a new quote before approving.")
-    return status(await op.request("managed-runs", quote["request"]))
+    result = await op.request(
+        "managed-runs",
+        quote["request"],
+        profile_sha256=quote.get("compute", {}).get("profile_sha256"),
+    )
+    if UUID(result["id"]) != args.run_id:
+        raise Problem("Training receipt mismatch.")
+    return status(result)
 
 
 async def training_status(op, args):

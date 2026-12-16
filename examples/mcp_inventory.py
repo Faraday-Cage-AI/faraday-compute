@@ -28,6 +28,15 @@ def show(value):
     print(json.dumps(value, indent=2), flush=True)
 
 
+class TargetClient:
+    def __init__(self, client, target):
+        self.client = client
+        self.target = target
+
+    async def call_tool(self, name, args, **options):
+        return await self.client.call_tool(name, {**args, "compute_target": self.target}, **options)
+
+
 async def rpc(client, name, /, **args):
     reply = await client.call_tool(name, args, read_timeout_seconds=180)
     if reply.is_error:
@@ -73,6 +82,7 @@ async def prepare(client, reviewer):
     show(
         {
             "workspace": preview["workspace_id"],
+            "compute_target": preview["compute_target"],
             "project": catalog.get("project"),
             "reviewer": reviewer,
         }
@@ -212,6 +222,8 @@ async def train(client, saved, model, args):
 
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compute-target", help="Host-approved target name")
+    parser.add_argument("--list-targets", action="store_true", help="Discover compute and exit")
     parser.add_argument("--reviewer", help="Show all rows and ask before saving as this reviewer")
     parser.add_argument(
         "--model", action="append", default=[], help="Repeat for a second catalog model"
@@ -233,13 +245,24 @@ async def main():
             "FARADAY_API_TOKEN_FILE",
             "FARADAY_API_TOKEN",
             "FARADAY_MCP_MAX_HOLD_USD",
+            "FARADAY_MCP_TARGETS_FILE",
         )
         if k in os.environ
     }
     server = StdioServerParameters(
         command=sys.executable, args=["-m", "faraday_compute.mcp"], env=env
     )
-    async with Client(server) as client:
+    async with Client(server) as connection:
+        targets = await rpc(connection, "list_compute_targets")
+        show(targets)
+        if args.list_targets:
+            return
+        if targets["selection_required"] and not args.compute_target:
+            parser.error("Select one of the listed targets with --compute-target")
+        target = args.compute_target or "default"
+        if target not in {t["compute_target"] for t in targets["targets"] if t["connected"]}:
+            parser.error("Choose a connected target from --list-targets")
+        client = TargetClient(connection, target)
         show(await rpc(client, "capabilities"))
         show(await rpc(client, "training_catalog"))
         saved = await prepare(client, args.reviewer)

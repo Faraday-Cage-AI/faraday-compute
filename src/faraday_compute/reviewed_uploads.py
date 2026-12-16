@@ -101,11 +101,12 @@ def partition(body):
 
 
 def save_reviewed(body: ReviewedUpload, settings, profile, store):
-    aws = profile.compute.aws if profile else None
-    local = profile and profile.compute.backend == "local-qualification"
-    if not (local or aws) or body.project != profile.project:
+    if not profile or body.project != profile.project or settings.tenant != profile.tenant:
         raise Conflict("Connect the matching compute project before saving this upload")
-    if body.evidence_kind == "customer" and (local or aws.synthetic_only):
+    aws = profile.compute.aws
+    if body.evidence_kind == "customer" and not profile.compute.customer_uploads_enabled(settings):
+        if profile.compute.backend == "kubernetes":
+            raise Conflict("Company uploads are disabled on this Kubernetes target")
         raise Conflict("Company uploads are disabled for this synthetic workspace")
     paired = body.rows[0].rejected is not None
     if paired and body.evidence_kind == "customer" and aws and aws.customer_sft_only:
