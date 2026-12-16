@@ -40,7 +40,11 @@ test("create a workspace, generate reviewed examples and keep its evals separate
     await expect(page.getByText(/40 examples · 12 edge cases/)).toBeVisible();
     await field("Random seed").fill("14");
     await expect(button("Review all 40 examples")).toHaveCount(0);
+    const second = page.waitForResponse((r) =>
+        r.url().endsWith("/synthetic-examples"),
+    );
     await button("Preview 40 examples").click();
+    const original = (await (await second).json()).rows;
     await field("Rows to add").fill("10");
     await button("Generate more").click();
     await expect(page.getByText(/50 examples · 15 edge cases/)).toBeVisible();
@@ -66,6 +70,7 @@ test("create a workspace, generate reviewed examples and keep its evals separate
     );
     const posted = saved.request().postDataJSON();
     expect(posted.rows).toHaveLength(51);
+    expect(posted.rows.slice(0, 40)).toEqual(original);
     expect(
         new Set(posted.rows.map((r: { group: string }) => r.group)).size,
     ).toBe(51);
@@ -79,6 +84,13 @@ test("create a workspace, generate reviewed examples and keep its evals separate
     await expect(page.getByText("Grader checked")).toBeVisible({
         timeout: 15000,
     });
+    await field("Max new examples").fill("6");
+    await button("Preview examples").click();
+    await button("Select all 6").click();
+    await button("Approve 6 for training").click();
+    await expect(
+        page.getByText(/6 synthetic training examples added/),
+    ).toBeVisible({ timeout: 15000 });
     await button("Workspaces · " + name).click();
     await button("Open studio-e2e").click();
     await expect(button("Workspaces · studio-e2e")).toBeVisible();

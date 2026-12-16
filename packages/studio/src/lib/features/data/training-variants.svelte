@@ -400,6 +400,29 @@
                 >
                     Select page
                 </Button>
+                {#if preview.variants.length > pageSize && preview.variants.length <= capacity}
+                    <Button
+                        size="sm"
+                        variant="link"
+                        disabled={pending || disabled}
+                        onclick={() => {
+                            for (const v of preview?.variants ?? [])
+                                selected.add(v.id);
+                        }}
+                    >
+                        Select all {preview.variants.length}
+                    </Button>
+                {/if}
+                {#if selected.size}
+                    <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={pending || disabled}
+                        onclick={() => selected.clear()}
+                    >
+                        Clear selection
+                    </Button>
+                {/if}
                 <Button
                     size="sm"
                     class="sm:ml-auto"
@@ -412,7 +435,7 @@
                 </Button>
             </div>
             <p class="mt-1 text-xs text-muted-foreground">
-                Saves a new dataset and recalculates the quote. No GPU starts.
+                Saves a new dataset. No GPU starts.
             </p>
         {/if}
     {/if}

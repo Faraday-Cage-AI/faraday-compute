@@ -389,7 +389,12 @@
               ? "Faraday synthetic practice file"
               : "";
         approver =
-            studio.session?.email || (practice ? "practice-reviewer" : "");
+            studio.session?.email ||
+            (generatedFile
+                ? "operator-token"
+                : practice
+                  ? "practice-reviewer"
+                  : "");
         try {
             const next = parseUpload(content, file);
             mapping = suggest(next.columns);
@@ -453,7 +458,18 @@
               : catalog?.project;
         const target = scope;
         try {
-            const rows = await projectRows(review.rows);
+            // Generated groups are already digests. Hashing them again would put the
+            // same example in different splits in Studio and in an API submission.
+            if (
+                generated &&
+                review.rows.some((r) => !/^[0-9a-f]{64}$/.test(r.group))
+            )
+                throw new Error(
+                    "The generated group IDs changed. Regenerate the examples.",
+                );
+            const rows = generated
+                ? review.rows
+                : await projectRows(review.rows);
             if (
                 (blocked && !practice && !evalOnly) ||
                 permission ||
@@ -976,7 +992,9 @@
             {#if editing}
                 <RowRepair
                     row={editing}
-                    columns={usedColumns}
+                    columns={generated
+                        ? usedColumns.filter((c) => c !== mapping.group)
+                        : usedColumns}
                     apply={applyEdit}
                     cancel={() => (editing = null)}
                 />
