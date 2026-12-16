@@ -3,6 +3,12 @@
 
 def main():
     import asyncio
+    import os
+
+    if "FARADAY_MCP_LAMBDA_ARN" in os.environ:
+        from .lambda_transport import main as relay
+
+        return relay()
 
     try:
         from .server import serve

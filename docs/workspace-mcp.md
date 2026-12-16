@@ -6,6 +6,9 @@ process per workspace. Open Studio on the selected operator to see saved dataset
 environments, training jobs and comparisons by ID. Switching browser tabs or
 changing the Studio selection leaves the MCP process pinned to its original workspace.
 
+For an IAM-only benchmark deployment with a frozen budget and workload, see
+[Private comparison MCP](private-comparison-mcp.md).
+
 ## Connect
 
 Use Python 3.11+ and a trusted computer. From a checkout, install the optional
