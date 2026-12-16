@@ -909,6 +909,48 @@ the same deduplication without this wrapper. Keep the source available
 for review and a second pass to apply approved mappings. This local Python
 helper does not change hosted request limits.
 
+### Preview an import while pages arrive
+
+Use `suggest_column_stream` when a reviewer needs to see the first page
+before the full file is available. The model scores the initial set of
+names in each workflow. Later pages can change how the names fit
+together, so Faraday checks the assignment again. If the instruction,
+options and complete name set for a workflow are unchanged, it reuses
+that workflow's scores. One new name triggers a full score for the
+affected workflow.
+
+```python
+from faraday_compute.column_stream import suggest_column_stream
+
+
+def show_progress(event):
+    print(event.page, event.names_sent, event.names_reused)
+    if event.proposals is None:
+        print("Waiting for more evidence")
+
+
+# Here, each page contains rows for one workflow.
+proposals = suggest_column_stream(
+    (selection,),
+    ([page] for page in pages(parsed_rows)),
+    score_batch=scorer.score_many,
+    on_preview=show_progress,
+)
+```
+
+Use a fresh call for each authorized file. Keep the tenant, source
+version, field meanings, model and workflow order fixed. The scorer must
+evaluate each workflow independently of the others in a batch. Each
+page is a list of row lists in workflow order with 1 to 1,024 rows
+total. Include all workflows on the first page. Later pages can use
+empty lists for unchanged workflows. Existing limits on distinct layouts
+and names apply across the file.
+
+A tie leaves the preview pending and a final tie raises an error.
+A later failure invalidates every draft. Keep previews out of downstream
+writes. Only the successful return is ready for human review. If a preview
+is unnecessary, use `ColumnPages` to score once at the end.
+
 ### Use one reviewed layout to narrow the next match
 
 If a source keeps the same column meanings across layouts, pass the
