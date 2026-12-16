@@ -1,7 +1,9 @@
 """Choose informative rows before asking a model to extract ordered quantities."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from itertools import combinations
+from itertools import combinations, product
+from math import prod
 
 from .quantity_references import QuantityRow
 
@@ -159,3 +161,67 @@ def plan_column_probes(
         if not any(need):
             return ColumnProbes(tuple(selected), max_errors, tuple(rows[i] for i in selected))
     return None
+
+
+def candidate_columns(
+    rows: list[QuantityRow],
+    *,
+    example: QuantityRow,
+    expected: tuple[int, ...],
+    valid: Callable[[tuple[int, ...]], bool] | None = None,
+) -> tuple[tuple[str, ...], ...]:
+    """List possible column orders before making any inference requests.
+
+    Supply a reviewed example, a single authorized stable layout, and optionally
+    a trusted pure invariant on the ordered quantities. Never derive that rule
+    from labels on the new rows. The invariant must hold even for exceptions.
+    An empty result means stop for review. A single proposal still needs review.
+    """
+    if (
+        type(rows) is not list
+        or not 1 <= len(rows) <= 1024
+        or any(type(r) is not QuantityRow for r in rows)
+        or type(example) is not QuantityRow
+        or type(expected) is not tuple
+        or len(expected) not in (2, 3)
+        or any(type(x) is not int or not 0 <= x <= 10**9 for x in expected)
+        or (valid is not None and not callable(valid))
+    ):
+        raise ValueError("Supply one layout and two or three reviewed quantities")
+    reference = dict(example.fields)
+    values = [dict(r.fields) for r in rows]
+    if len(reference) < len(expected) or any(row.keys() != reference.keys() for row in values):
+        raise ValueError("Reviewed and incoming columns must match exactly")
+    options = [sorted(k for k, v in reference.items() if v == x) for x in expected]
+    if prod(map(len, options)) * len(rows) > 100_000:
+        raise ValueError("Limit the file to 100000 comparisons")
+
+    def accepts(amounts):
+        if valid is None:
+            return True
+        ok = valid(amounts)
+        if type(ok) is not bool:
+            raise ValueError("The invariant must return a boolean")
+        return ok
+
+    if not accepts(expected):
+        raise ValueError("The rule conflicts with the reviewed example")
+    candidates = []
+    for labels in product(*options):
+        if len(set(labels)) != len(labels):
+            continue
+        if valid is not None:
+            conflicts = set()
+            for row in values:
+                amounts = tuple(row[k] for k in labels)
+                if not accepts(amounts):
+                    conflicts.add(amounts)
+                    if len(conflicts) == 2:
+                        break
+            if len(conflicts) == 1:
+                # An isolated typo, even if duplicated, could decide the entire file.
+                return ()
+            if conflicts:
+                continue
+        candidates.append(labels)
+    return tuple(candidates)

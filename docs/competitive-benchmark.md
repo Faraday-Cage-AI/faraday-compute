@@ -550,6 +550,43 @@ guarantees it. A tie or an invalid winner withholds the proposal.
 Review the column names before applying them. A sample can be
 systematically wrong even when its votes are unanimous.
 
+### Check a known rule before sending any rows
+
+Use a separate reviewed example and a rule the source guarantees. In
+this example, a factory cannot clear more rejects than it recorded.
+The reviewed example alone leaves two possible columns for cleared units.
+
+```python
+from faraday_compute.column_probes import candidate_columns
+from faraday_compute.quantity_references import QuantityRow
+
+def form(a, b, c):
+    return QuantityRow((("rejects", a), ("cleared", b), ("other", c)))
+
+rows = [form(8, 3, 12), form(10, 4, 17)]
+choices = candidate_columns(
+    rows,
+    example=form(12, 5, 5),
+    expected=(12, 5),
+    valid=lambda amounts: amounts[0] >= amounts[1],
+)
+assert choices == (("rejects", "cleared"),)
+```
+
+The function returns possible orders for two or three distinct columns.
+With one choice, present it for approval without calling a model. With
+several choices, use probes and accept a proposal for review only if it
+appears in the list. An empty result requires review. A rule that would
+eliminate a mapping on just one distinct conflicting tuple stops the
+entire file, since a single typo could decide the result.
+
+Keep one authorized source, layout, unit system and rule version per call.
+Use up to 1,024 rows and 100,000 comparisons, including combinations
+that repeat a column. The optional function must be a trusted pure
+boolean check. Omit it for rules with valid exceptions such as permitted
+overshipments. Two corrupt rows or a change in meaning can still rule
+out the correct column. Never auto-approve a suggestion.
+
 ### Pick rows that distinguish the columns
 
 If one source always uses the same columns for a task, pick examples where
