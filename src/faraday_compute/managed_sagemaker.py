@@ -12,7 +12,7 @@ from botocore.exceptions import BotoCoreError, ClientError, ParamValidationError
 from .managed_sagemaker_contracts import job_name, schedule, serving_contracts, training_contracts
 from .managed_sagemaker_models import L4_TYPES
 from .managed_sagemaker_storage import SageMakerStorage
-from .managed_wait import ProviderWait, ShutdownGuardLost
+from .managed_wait import PlacementMismatch, ProviderWait, ShutdownGuardLost
 from .source_data import encode, sha
 from .store import Conflict
 
@@ -377,7 +377,7 @@ class SageMakerBackend:
                 instance = resource.get("SelectedInstanceType")
                 if selected := run["request"].get("instance_type"):
                     if instance != selected or resource.get("SelectedInstanceCount") != 1:
-                        raise Conflict("Could not verify the selected GPU for training")
+                        raise PlacementMismatch("Could not verify the selected GPU for training")
                 archive = self.storage.collect(run, current)
                 result = {"phase": "succeeded"}
                 if archive is not None:
@@ -554,14 +554,14 @@ class SageMakerBackend:
                         or pools[0].get("CurrentInstanceCount") != 1
                         or pools[0].get("InstanceType") != selected
                     ):
-                        raise Conflict("Could not verify the selected GPU on the endpoint")
+                        raise PlacementMismatch("Could not verify the selected GPU on the endpoint")
                 if run.get("serving_from", {}).get("l4_only") and (
                     len(pools) != 1
                     or pools[0].get("CurrentInstanceCount") != 1
                     or pools[0].get("InstanceType")
                     not in L4_TYPES.intersection(self.aws.instance_types)
                 ):
-                    raise Conflict("Could not verify a single approved L4 on the endpoint")
+                    raise PlacementMismatch("Could not verify a single approved L4 on the endpoint")
                 if (
                     isinstance(created, datetime)
                     and created.tzinfo

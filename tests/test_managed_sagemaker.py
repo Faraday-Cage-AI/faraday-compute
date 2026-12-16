@@ -3037,9 +3037,8 @@ def test_pin_is_bound_to_the_run_and_both_aws_stages(aws_managed, monkeypatch):
     assert config["ProductionVariants"][0]["InstancePools"] == [
         {"InstanceType": "ml.g5.xlarge", "Priority": 1}
     ]
-    endpoint = next(
-        v for k, v in cloud.objects.items() if isinstance(k, tuple) and k[0] == "endpoint"
-    )
+    key = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
+    endpoint = cloud.objects[key]
     endpoint["EndpointStatus"] = "InService"
     endpoint["ProductionVariants"] = [
         {"InstancePools": [{"InstanceType": "ml.g6.xlarge", "CurrentInstanceCount": 1}]}
@@ -3056,6 +3055,20 @@ def test_pin_is_bound_to_the_run_and_both_aws_stages(aws_managed, monkeypatch):
     )
     assert backend.candidate_ready(runs.journal.get(run["id"]))
 
+    # A confirmed mismatch must clean up the owned endpoint, including its run slot.
+    endpoint["ProductionVariants"][0]["InstancePools"][0]["CurrentInstanceCount"] = 2
+    runs.controller.tick(run["id"])
+    stopping = runs.journal.get(run["id"])
+    assert stopping["phase"] == "stopping"
+    assert "selected GPU" in stopping["result"]["reason"]
+    runs.controller.tick(run["id"])
+    assert endpoint["EndpointStatus"] == "Deleting"
+    del cloud.objects[key]
+    for _ in range(6):
+        runs.controller.tick(run["id"])
+    failed = runs.journal.get(run["id"])
+    assert failed["phase"] == "failed" and failed["result"]["cleanup_complete"]
+
 
 def test_wrong_gpu_cannot_publish_training_artifacts(aws_managed):
     runs, backend, cloud, original = aws_managed
@@ -3064,5 +3077,9 @@ def test_wrong_gpu_cannot_publish_training_artifacts(aws_managed):
     assert job["ResourceConfig"]["SelectedInstanceType"] == "ml.g5.xlarge"
     runs.controller.tick(run["id"])
     assert "artifact" not in runs.journal.get(run["id"])["result"]
-    assert runs.get(run["id"])["phase"] not in {"candidate", "evaluating", "serving", "training"}
+    assert runs.get(run["id"])["phase"] == "stopping"
+    for _ in range(4):
+        runs.controller.tick(run["id"])
+    failed = runs.journal.get(run["id"])
+    assert failed["phase"] == "failed" and failed["result"]["cleanup_complete"]
     assert not any(name == "create_endpoint" for name, _ in cloud.calls)
