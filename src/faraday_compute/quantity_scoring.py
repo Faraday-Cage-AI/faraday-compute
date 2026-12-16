@@ -75,6 +75,10 @@ def _components(layouts):
         yield sorted(component)
 
 
+class _AmbiguousColumns(ValueError):
+    """No unique proposal yet. Additional layouts can resolve a tie."""
+
+
 def _best(choices, scores):
     # Each name is counted once per file, including aliases used by many layouts.
     # Subtracting the "none" logit gives the gain over leaving that name unused.
@@ -116,7 +120,7 @@ def _best(choices, scores):
         raise ValueError("No consistent column assignment")
     gap = best - second
     if gap <= _TOLERANCE:
-        raise ValueError("Ambiguous column assignment")
+        raise _AmbiguousColumns("Ambiguous column assignment")
     return answer, gap
 
 
