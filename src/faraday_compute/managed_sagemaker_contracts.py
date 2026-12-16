@@ -151,6 +151,8 @@ def serving_contracts(backend, run, deadline):
     limits["generation_timeout_seconds"] = min(limits["generation_timeout_seconds"], 25)
     if aws.enable_thinking is not None:
         limits["enable_thinking"] = aws.enable_thinking
+    if aws.serving_precision != "native":
+        limits["serving_precision"] = aws.serving_precision
     if aws.serving_attention != "eager":
         limits["serving_attention"] = aws.serving_attention
     if (width := aws.evaluation_width(run)) > 1:

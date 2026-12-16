@@ -314,3 +314,17 @@ def test_expiry_during_prefill_charges_each_request_and_never_decodes(worker, mo
         worker.evaluate_batch(group(), reuse_prefix=True)
     assert caught.value.status_code == 504 and worker.used == 4
     assert not worker.lock.locked()
+
+
+def test_short_exact_prefix_is_opt_in_and_keeps_traffic_separate(worker):
+    prompts = group(prefix=30, tails=tuple(str(n) for n in range(3, 11)))
+    inputs = [worker._inputs(r) for r in prompts]
+    worker.limits.reuse_batch_prefix = True
+    assert worker._shared_prefix(inputs, [31] * 8) is None
+    worker.limits.reuse_mixed_prefixes = "short"
+    plan = worker._shared_prefix(inputs, [31] * 8)
+    assert plan.width == 30 and plan.sources == (0,)
+    normal = worker.evaluate_batch(prompts)
+    shared = worker.evaluate_batch(prompts, reuse_prefix=True)
+    assert [r["choices"] for r in shared] == [r["choices"] for r in normal]
+    assert [r["usage"] for r in shared] == [r["usage"] for r in normal]

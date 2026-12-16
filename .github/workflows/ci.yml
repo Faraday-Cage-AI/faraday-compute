@@ -136,6 +136,7 @@ jobs:
             tests/test_environments.py::test_real_trl_environment_training_on_local_tiny_model \
             tests/test_native_tools.py::test_tool_schema_matches_installed_training_adapter \
             tests/test_trained_serving.py::test_real_training_export_evaluation_and_inference \
+            tests/test_efficiency.py \
             tests/test_batch_prefix.py \
             tests/test_fixed_batch_decode.py \
             tests/test_managed_runs.py::test_actual_managed_api_training_eval_serving_restart_and_stop
@@ -150,7 +151,9 @@ jobs:
           fixed = [t for t in cases if t.get("classname", "").endswith("test_fixed_batch_decode")]
           assert len(prefix) >= 16, "Expected Qwen3 batch checks on both attention backends"
           assert len(fixed) >= 2, "Expected fixed batch decoding checks"
-          assert len(cases) - len(prefix) - len(fixed) >= 12, "Missing training integration cases"
+          inference = [t for t in cases if t.get("classname", "").endswith("test_efficiency")]
+          assert len(inference) >= 6, "Expected packed decoding and quantization checks"
+          assert len(cases) - len(prefix) - len(fixed) - len(inference) >= 12, "Missing training integration cases"
           assert not report.findall(".//skipped"), "Training integration checks cannot be skipped"
           print(f"Verified {len(cases)} training integration cases with no skips")
           PY
