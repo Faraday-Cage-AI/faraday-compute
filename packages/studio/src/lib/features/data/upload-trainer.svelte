@@ -41,6 +41,7 @@
     import { Switch } from "#lib/components/ui/switch/index.js";
     import {
         checkDataset,
+        validTarget,
         type EvalCheck,
         type BenchmarkSetup,
     } from "./eval-check.ts";
@@ -271,6 +272,7 @@
     );
     const canSave = $derived(
         !!review &&
+            validTarget(setup) &&
             !editing &&
             review.groups >= 3 &&
             !review.copies.length &&

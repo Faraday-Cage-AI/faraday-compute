@@ -162,6 +162,16 @@ export function comparisonFields(
             advanced: true,
         },
         {
+            name: "task_deadline_ms",
+            label: "Time per task (ms)",
+            type: "number",
+            value: previous.task_deadline_ms,
+            min: 1,
+            max: 600000,
+            advanced: true,
+            hint: "Score cost per correct, on-time result. This does not cancel requests.",
+        },
+        {
             name: "deadline_seconds",
             label: "Request deadline (seconds)",
             type: "number",

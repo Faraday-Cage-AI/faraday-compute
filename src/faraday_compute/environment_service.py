@@ -195,11 +195,13 @@ class EnvironmentService:
         body = {
             "environment_id": identifier,
             "evidence_kind": manifest["evidence_kind"],
-            # Keep existing approvals valid when no personal credentials are requested.
+            # Preserve existing approval digests when optional fields are unused.
             "spec": spec.model_dump(
                 mode="json",
                 exclude={
-                    k for k in ("personal_providers", "prompt_search") if not getattr(spec, k)
+                    k
+                    for k in ("personal_providers", "prompt_search", "task_deadline_ms")
+                    if not getattr(spec, k)
                 },
             ),
             "cases_per_model": sum(

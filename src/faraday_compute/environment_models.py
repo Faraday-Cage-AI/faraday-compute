@@ -84,6 +84,13 @@ class EnvironmentBenchmark(Contract):
     warmup_cases: int = Field(default=0, ge=0, le=5)
     seed: int = Field(default=0, ge=0, le=2**32 - 1)
     deadline_seconds: int = Field(default=600, ge=1, le=600)
+    task_deadline_ms: int | None = Field(
+        default=None,
+        ge=1,
+        le=600_000,
+        strict=True,
+        description="Per-task scoring target for cost comparisons. Does not cancel calls.",
+    )
     evaluation_policy_id: UUID | None = None
     personal_providers: list[Literal["openai", "anthropic"]] = Field(
         default_factory=list, max_length=2

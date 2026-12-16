@@ -41,6 +41,7 @@
     import { reportPath, ReportView } from "./report-poll.svelte.ts";
     import RequestLog from "./request-log.svelte";
     import PromptSearch from "./prompt-search.svelte";
+    import TaskEconomics from "./task-economics.svelte";
     import type { ComparisonPlan, ComparisonReport } from "./types.ts";
 
     let { detail }: DetailViewProps = $props();
@@ -273,6 +274,16 @@
                 title="Recorded stop reason"
             />
             {#if spec.prompt_search}<PromptSearch {plan} report={r} />{/if}
+            {#if !active && r.status === "completed" && spec.models && spec.models.length > 1 && r.comparison_metrics?.rows?.length}
+                {#key v}
+                    <TaskEconomics
+                        {id}
+                        models={spec.models}
+                        target={spec.task_deadline_ms}
+                        current={() => v.current()}
+                    />
+                {/key}
+            {/if}
             <Measurements report={r} />
             <EvaluationResults report={r} />
             {#if spec.protocol !== "direct_answer"}<p

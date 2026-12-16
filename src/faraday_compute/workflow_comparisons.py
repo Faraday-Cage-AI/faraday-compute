@@ -9,6 +9,7 @@ from .environment_metrics import money
 from .portable_runtime import content_digest
 from .workflow_cost_models import COST_FIELDS, WorkflowCostSpec
 from .workflow_costs import cost_basis
+from .workflow_economics import task_economics
 
 RESAMPLES = 9999
 MIN_GROUPS = 20  # A product floor, not a statistical guarantee of adequate sample size.
@@ -196,7 +197,7 @@ class WorkflowComparisons:
             None if view["stale"] else WorkflowCostSpec.model_validate(record["spec"])
         ), reference
 
-    def get(self, run_id, baseline=None):
+    def get(self, run_id, baseline=None, *, deadline_ms=None):
         service = self.environments
         with service.store.connection() as db:
             db.execute("BEGIN")
@@ -257,6 +258,16 @@ class WorkflowComparisons:
             for c in measured
         ):
             return {**result, "state": "unavailable", "reason": "unpaired_trials"}
+        if deadline_ms is not None:
+            return task_economics(
+                result,
+                report,
+                deadline_ms,
+                len(set(by_task.values())),
+                cost_basis(report, source),
+                spec,
+                cost_reference,
+            )
         overheads, included = dict.fromkeys(models), set()
         if spec:
             for model in spec.models:

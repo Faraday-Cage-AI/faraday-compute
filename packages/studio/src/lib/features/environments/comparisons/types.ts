@@ -27,6 +27,7 @@ export interface ComparisonSpec extends BenchmarkSpec {
     warmup_cases?: number;
     seed?: number;
     deadline_seconds?: number;
+    task_deadline_ms?: number;
     /** Providers whose personal API keys the run needs, such as "openai". */
     personal_providers?: string[];
 }
