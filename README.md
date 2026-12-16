@@ -24,6 +24,12 @@ system integrations and customer-VPC deployment are optional services.
 [Benchmark frontier models on tasks](docs/frontier-task-benchmarks.md) ·
 [Connect an MCP client to Studio](docs/workspace-mcp.md).
 
+## Use Faraday from an MCP client
+
+[Run the inventory example](docs/workspace-mcp.md#try-the-inventory-example) to
+check synthetic data, compare two LoRA runs and try an inference request.
+Call `capabilities` to discover the connected workspace and its approval settings.
+
 ## Capture corrections
 
 Capture corrections with their source and applicability, compare the same task with and without

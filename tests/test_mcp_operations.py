@@ -1,0 +1,380 @@
+"""Use a real stdio process, with synthetic HTTP inference or recorded control-plane responses."""
+
+import asyncio
+import json
+import runpy
+from types import SimpleNamespace
+from uuid import uuid4
+
+import httpx
+import pytest
+from test_inference import config
+from test_inference import wire as wire
+from test_trace_environments import inbox as inbox
+from test_workspace_mcp import approval, operator, refused, stdio, tool
+
+from faraday_compute.inference import InferenceService
+from faraday_compute.mcp.operator import Operator
+from faraday_compute.mcp.server import TOOLS, call
+
+
+def test_discovery_and_loopback_inference(settings, wire):
+    service = InferenceService(settings)
+    service.register(config(wire))
+    service.close()
+
+    async def exercise():
+        async with stdio(api, settings) as client:
+            cap = await tool(client, "capabilities")
+            assert set(TOOLS) == {"capabilities"} | {
+                n for flow in cap["workflows"].values() for n in flow
+            }
+            assert "start_inference" in cap["requires_approval"]
+            assert not (await tool(client, "list_models"))["items"]
+            budgets = (await tool(client, "list_budgets"))["items"]
+            assert budgets[0]["name"] == "fixture-budget" and "approval_ref" not in str(budgets)
+            req = {"model": "test-model", "prompts": ["reply to synthetic-canary"], "max_tokens": 8}
+            for bad in (
+                {"model": "../other"},
+                {"prompts": ["a", "b"]},
+                {"max_tokens": 65},
+                {"prompts": ["datta@example.org"]},
+                {"api_key": "canary"},
+            ):
+                await refused(client, "quote_inference", **(req | bad))
+            plan = await tool(client, "quote_inference", **req)
+            assert plan["total_hold_usd"] == "0.010000" and plan["model_requests_made"] == 0
+            assert "canary" not in str(plan) and "INFERENCE_TEST_KEY" not in str(plan)
+            for extra in ({"approved": False}, {"max_hold_usd": "0.001"}, {"prompts": ["replace"]}):
+                await refused(client, "start_inference", **approval(plan, **extra))
+            assert not wire["requests"]
+            answer = await tool(client, "start_inference", **approval(plan))
+            assert len(wire["requests"]) == 1
+            assert answer["items"][0]["output"] == "private-answer-canary"
+            await refused(client, "start_inference", **approval(plan))
+            status = await tool(client, "inference_status", request_id=plan["run_id"])
+            assert status["status"] == "completed" and "canary" not in str(status)
+            assert status["estimated_token_cost_usd"] == 0.00002
+            assert status["budget"]["recorded_charge_usd"] is None
+            wire["payload"] = {
+                "choices": [
+                    {"message": {"content": "Bearer " + settings.token}, "finish_reason": "stop"}
+                ],
+                "usage": wire["usage"],
+            }
+            plan = await tool(client, "quote_inference", **req)
+            protected = await tool(client, "start_inference", **approval(plan))
+            assert protected["items"][0]["output_withheld"]
+            assert protected["items"][0]["output"] is None
+            assert len(wire["requests"]) == 2
+
+    with operator(settings) as api:
+        asyncio.run(exercise())
+
+
+def test_reviewed_traces_to_verified_environment(settings, inbox):
+    _, _, records, spec = inbox
+
+    async def exercise():
+        async with stdio(api, settings) as client:
+            entries = await tool(client, "list_traces")
+            assert "canary" not in str(entries) and "reviewer@" not in str(entries)
+            assert {t["id"] for t in entries["items"]} == {r["id"] for r in records}
+            preview = await tool(
+                client, "preview_trace_environment", **spec.model_dump(mode="json")
+            )
+            assert preview["ready"] and preview["model_requests"] == 0
+            kw = dict(
+                **preview["selection"],
+                approved_plan=preview["approved_plan"],
+                acknowledge_copy=True,
+                confirm_workspace="home",
+                approved=True,
+            )
+            for wrong in (
+                {"acknowledge_copy": 1},
+                {"approved": False},
+                {"approved_plan": "0" * 64},
+                {"confirm_workspace": "ws-0000000000000000"},
+            ):
+                await refused(client, "build_trace_environment", **(kw | wrong))
+            result = await tool(client, "build_trace_environment", **kw)
+            identifier = result["id"]
+            assert identifier == preview["environment_id"]
+            detail = await tool(client, "environment_status", environment_id=identifier)
+            assert detail["source"]["usable"] and "reviews" not in str(detail)
+            checks = await tool(client, "verify_environment", environment_id=identifier)
+            assert checks["passed"] and checks["checked"] == len(records)
+            assert checks["model_requests"] == 0
+
+    with operator(settings) as api:
+        asyncio.run(exercise())
+
+
+def make_op(handler):
+    def handle(req):
+        if req.url.path == "/v1/session":
+            return httpx.Response(
+                200, json={"method": "operator_token", "role": "operator", "tenant": "fixture"}
+            )
+        return httpx.Response(200, json=handler(req))
+
+    return Operator(
+        "http://127.0.0.1", "c" * 48, "home", "1", transport=httpx.MockTransport(handle)
+    )
+
+
+@pytest.mark.parametrize("existing", ["wait", "reuse", "start"])
+def test_serving_prefers_existing_and_rechecks_quote(existing):
+    parent = uuid4()
+    state = dict(action=existing)
+    writes = []
+
+    def handler(req):
+        assert req.url.path == f"/v1/managed-runs/{parent}/serve"
+        if req.method == "GET":
+            assert req.url.params["prefer_warm"] == "true"
+            source = dict(run_id=parent.hex, action=state["action"], artifact_sha256="a" * 64)
+            if state["action"] != "start":
+                return {**source, "serving": {"state": "serving", "session_id": "a" * 32}}
+            return {
+                **source,
+                "quote_sha256": "d" * 64,
+                "serving_seconds": 300,
+                "serving_requests": 3,
+                "idle_seconds": 60,
+                "max_serving_usd": "0.3",
+                "inference_reserve_per_request_usd": "0.02",
+            }
+        body = json.loads(req.content)
+        writes.append(body)
+        return {
+            "id": body["id"],
+            "phase": "queued",
+            "progress": {},
+            "request": {"recipe": {"method": "sft"}},
+        }
+
+    async def exercise():
+        op = make_op(handler)
+        opts = {"run_id": str(parent), "serving_seconds": 300, "serving_requests": 3}
+        async with op.http:
+            res = await call(op, "quote_serving", opts)
+            assert not res.is_error
+            plan = res.structured_content
+            if existing != "start":
+                assert plan["action"] == existing and plan["run_id"] is None
+                assert not op.pending
+                return
+            assert plan["total_hold_usd"] == "0.360000" and plan["idle_seconds"] == 60
+            assert (await call(op, "start_serving", approval(plan, max_hold_usd="0.3"))).is_error
+            state["action"] = "reuse"
+            assert (await call(op, "start_serving", approval(plan))).is_error
+            assert not writes
+            state["action"] = "start"
+            plan = (await call(op, "quote_serving", opts)).structured_content
+            assert not (await call(op, "start_serving", approval(plan))).is_error
+            assert (await call(op, "start_serving", approval(plan))).is_error
+            assert len(writes) == 1 and writes[0]["id"] == plan["run_id"]
+            assert writes[0]["max_serving_usd"] == "0.300000"
+
+    asyncio.run(exercise())
+
+
+def test_cpu_training_and_costs_are_local_and_scoring_is_disjoint(settings):
+    async def exercise():
+        async with stdio(api, settings) as client:
+            opts = {
+                "columns": ["stock", "needed"],
+                "quantities": ["stock", "needed"],
+                "rows": [[10, 10], [21, 20], [30, 30], [19, 20], [9, 10], [29, 30]],
+                "labels": [1, 1, 1, 0, 0, 0],
+                "approved": True,
+                "evidence_kind": "synthetic",
+            }
+            for bad in (
+                {"approved": False},
+                {"labels": [1, 1, 1, 1, 0, 0]},
+                {"quantities": ["price"]},
+                {"evidence_kind": "customer"},
+                {"columns": ["stock", "stock"]},
+            ):
+                await refused(client, "train_table_model", **(opts | bad))
+            fit = await tool(client, "train_table_model", **opts)
+            assert fit["training_rows"] == 6 and fit["provider_requests"] == 0
+            assert "rows" not in fit and not fit["saved_in_studio"]
+            args = {
+                "model_id": fit["model_id"],
+                "rows": [[22, 22], [3, 4], [12, 11]],
+                "expected": [1, 0, 1],
+            }
+            result = await tool(client, "predict_table", **args)
+            assert (
+                result["evaluation"]["correct"] == 3 and result["predictions"] == args["expected"]
+            )
+            for bad in (
+                {"model_id": str(uuid4())},
+                {"rows": [[10, 10], [1, 1], [2, 2]]},
+                {"rows": [[8, 8], [8, 8], [7, 8]]},
+                {"expected": [1]},
+                {"rows": [[1], [2], [3]]},
+            ):
+                await refused(client, "predict_table", **(args | bad))
+            usage = dict(
+                hourly_usd="3.60",
+                requests=100,
+                correct=80,
+                processing_seconds=10,
+                billed_startup_seconds=3,
+                idle_seconds=5,
+                other_usd="0.007",
+                reference_usd="0.03",
+                reference_correct=80,
+            )
+            quote = await tool(client, "estimate_serving_cost", **usage)
+            assert float(quote["total_usd"]) == 0.025 and float(quote["warm_per_1000_usd"]) == 0.1
+            assert float(quote["min_busy_fraction_for_cost_per_correct_parity"]) == 0.5
+            unknown = await tool(client, "estimate_serving_cost", **(usage | {"correct": 0}))
+            assert unknown["per_correct_usd"] is None
+            assert unknown["min_busy_fraction_for_cost_per_correct_parity"] is None
+            for bad in ({"correct": 101}, {"reference_correct": None}, {"idle_seconds": -1}):
+                await refused(client, "estimate_serving_cost", **(usage | bad))
+
+    with operator(settings) as api:
+        asyncio.run(exercise())
+
+
+def test_batch_requires_revalidated_approval_and_one_receipt_per_item():
+    model = "managed-" + uuid4().hex
+    writes = []
+    entry = {
+        "enabled": True,
+        "requests_remaining": 4,
+        "pending": 0,
+        "digest": "a" * 64,
+        "config": {
+            "name": model,
+            "model": model,
+            "aws": {"service": "sagemaker"},
+            "base_url": "https://example.org/v1",
+            "limits": {"max_concurrency": 4, "max_output_tokens": 20, "max_input_chars": 128},
+        },
+        "budget": {
+            "can_dispatch": True,
+            "pending": 0,
+            "available_usd": "0.3",
+            "digest": "b" * 64,
+            "config": {"max_concurrency": 3, "reserve_per_request_usd": "0.1", "name": "demo"},
+        },
+    }
+
+    def handler(req):
+        if req.method == "GET":
+            assert req.url.path == f"/v1/inference/endpoints/{model}"
+            return entry
+        assert req.url.path == "/v1/inference/batches"
+        body = json.loads(req.content)
+        writes.append(body)
+        return {
+            "items": [
+                {
+                    "id": x["id"],
+                    "faraday": {
+                        "id": x["id"],
+                        "endpoint": model,
+                        "endpoint_digest": entry["digest"],
+                        "status": "completed",
+                    },
+                    "choices": [{"message": {"role": "assistant", "content": "ship"}}],
+                }
+                for x in body["items"]
+            ]
+        }
+
+    async def exercise():
+        op = make_op(handler)
+        req = dict(model=model, prompts=["one", "two"], max_tokens=6)
+        async with op.http:
+            plan = (await call(op, "quote_inference", req)).structured_content
+            assert plan["total_hold_usd"] == "0.200000" and not writes
+            entry["budget"]["digest"] = "d" * 64
+            assert (await call(op, "start_inference", approval(plan))).is_error and not writes
+            entry["pending"] = 1
+            assert (await call(op, "quote_inference", req)).is_error
+            entry["pending"] = 0
+            plan = (await call(op, "quote_inference", req)).structured_content
+            result = (await call(op, "start_inference", approval(plan))).structured_content
+            assert [x["output"] for x in result["items"]] == ["ship", "ship"]
+            assert [x["id"] for x in writes[0]["items"]] == plan["request_ids"]
+            assert (await call(op, "start_inference", approval(plan))).is_error
+            assert len(writes) == 1
+
+    asyncio.run(exercise())
+
+
+def test_metrics_expose_validated_history_without_storage_binding():
+    run = str(uuid4())
+    point = {"step": 1, "values": {"loss": 0.5}, "elapsed_seconds": 1}
+    snapshot = {
+        "binding": None,
+        "method": "sft",
+        "max_steps": 2,
+        "logging_steps": 1,
+        "sequence": 1,
+        "started_at": "2026-01-01T00:00:00Z",
+        "observed_at": "2026-01-01T00:00:01Z",
+        "elapsed_seconds": 1,
+        "steps": 1,
+        "optimizer_finished": False,
+        "omitted_values": 0,
+        "points": [point],
+    }
+
+    def handler(req):
+        assert req.url.path == f"/v1/managed-runs/{run}/metrics"
+        return {"run_id": run, "state": "reported", "snapshot": snapshot}
+
+    async def exercise():
+        op = make_op(handler)
+        async with op.http:
+            report = await call(op, "training_metrics", {"run_id": run})
+            data = report.structured_content["snapshot"]
+            assert data["points"] == [point] and "binding" not in data
+            point["values"]["raw_prompt"] = 1
+            assert (await call(op, "training_metrics", {"run_id": run})).is_error
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("references", [[], ["reference"]])
+def test_inventory_example_runs_inference_with_or_without_reference(references, monkeypatch):
+    train = runpy.run_path("examples/mcp_inventory.py")["train"]
+    calls = []
+    phases = iter(["serving", "stopped"])
+    run_id = str(uuid4())
+
+    async def request(name, args, **_):
+        calls.append(name)
+        data = {"workspace_id": "home", "run_id": run_id}
+        if name.startswith("quote_") or name == "plan_benchmark":
+            data.update(total_hold_usd="0.010000", approval_digest="a" * 64)
+        if name == "plan_benchmark":
+            assert args["models"] == ["candidate", *references]
+        if name.startswith("start_"):
+            assert args["approved"] and args["max_hold_usd"] == "0.010000"
+            data["id"] = run_id
+        if name == "training_status":
+            data.update(phase=next(phases), endpoint={"model": "candidate"})
+        if name == "benchmark_status":
+            data["active"] = False
+        if name == "task_economics":
+            assert references and args["baseline"] == references[0]
+        return SimpleNamespace(is_error=False, structured_content=data)
+
+    replies = iter(["0.010000"] * 3 + ["STOP"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(replies))
+    saved = {"dataset": {"id": "a" * 64}, "evaluation": {"environment_id": "b" * 64}}
+    options = SimpleNamespace(instance="auto", reference=references)
+    asyncio.run(train(SimpleNamespace(call_tool=request), saved, "example", options))
+    assert calls.count("task_economics") == bool(references)
+    assert calls[-3:] == ["start_inference", "stop_training", "training_status"]
