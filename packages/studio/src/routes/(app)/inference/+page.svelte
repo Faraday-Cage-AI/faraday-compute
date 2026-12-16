@@ -6,6 +6,7 @@
     import { buttonVariants } from "#lib/components/ui/button/index.js";
     import * as DropdownMenu from "#lib/components/ui/dropdown-menu/index.js";
     import * as Tabs from "#lib/components/ui/tabs/index.js";
+    import Efficiency from "#lib/features/inference/efficiency.svelte";
     import Catalog from "#lib/features/inference/catalog/catalog.svelte";
     import { selectInferenceView } from "#lib/features/inference/catalog/catalog.ts";
     import {
@@ -21,7 +22,11 @@
     const studio = useStudio();
 
     const view = $derived(
-        studio.inference.view === "playground" ? "playground" : "models",
+        studio.inference.view === "playground"
+            ? "playground"
+            : studio.inference.view === "benchmarks"
+              ? "benchmarks"
+              : "models",
     );
 </script>
 
@@ -64,12 +69,16 @@
         <Tabs.List aria-label="Inference views">
             <Tabs.Trigger value="models">Models</Tabs.Trigger>
             <Tabs.Trigger value="playground">Playground</Tabs.Trigger>
+            <Tabs.Trigger value="benchmarks">Benchmarks</Tabs.Trigger>
         </Tabs.List>
         <Tabs.Content value="models">
             {#if view === "models"}<Catalog />{/if}
         </Tabs.Content>
         <Tabs.Content value="playground">
             {#if view === "playground"}<Playground />{/if}
+        </Tabs.Content>
+        <Tabs.Content value="benchmarks">
+            {#if view === "benchmarks"}<Efficiency />{/if}
         </Tabs.Content>
     </Tabs.Root>
 </div>

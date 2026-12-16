@@ -24,7 +24,7 @@ def batches(rows, width, mode, limit=8192):
     """
     if (
         type(width) is not int
-        or not 1 <= width <= 32
+        or not 1 <= width <= 128
         or not rows
         or mode not in ("off", "decode", "sorted", "prefix")
     ):

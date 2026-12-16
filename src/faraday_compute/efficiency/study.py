@@ -1,0 +1,177 @@
+"""Private, operator-installed inference studies. Aggregate results only in the API."""
+
+import hashlib
+import json
+import math
+import statistics
+from pathlib import Path
+from typing import Literal
+from uuid import UUID
+
+from pydantic import Field, StrictBool, model_validator
+
+from ..learning_models import Digest, Name
+from ..models import StrictModel
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+class Checkpoint(StrictModel):
+    name: Name
+    base: Path
+    base_sha256: Digest
+    adapter: Path
+    weights_sha256: Digest
+    config_sha256: Digest
+
+
+class Study(StrictModel):
+    tenant: Name
+    evidence_kind: Literal["synthetic"]
+    backend: Literal["metal", "cuda"]
+    hourly_usd: float | None = Field(None, gt=0, le=10000, allow_inf_nan=False)
+    checkpoints: list[Checkpoint] = Field(min_length=1, max_length=8)
+    prompts_sha256: Digest
+    answers_sha256: Digest
+    max_tokens: int = Field(default=8, ge=1, le=128, strict=True)
+
+    @model_validator(mode="after")
+    def unique(self):
+        if len(set(c.name for c in self.checkpoints)) != len(self.checkpoints):
+            raise ValueError("Duplicate model")
+        return self
+
+    def checkpoint(self, name):
+        for c in self.checkpoints:
+            if c.name == name:
+                return c
+        raise ValueError("Unknown checkpoint")
+
+
+class Variant(StrictModel):
+    bits: Literal[4, 8, 16]
+    mode: Literal["off", "decode", "sorted", "prefix"]
+    width: Literal[1, 4, 8, 16, 32, 64, 128]
+
+
+class Request(StrictModel):
+    id: UUID
+    study: Digest
+    model: Name
+    variants: list[Variant] = Field(min_length=1, max_length=12)
+    repeats: int = Field(strict=True, ge=1, le=5)
+    approved: StrictBool
+
+    @model_validator(mode="after")
+    def distinct(self):
+        if len({(v.bits, v.mode, v.width) for v in self.variants}) != len(self.variants):
+            raise ValueError("Duplicate variant")
+        return self
+
+
+def load_study(folder, tenant):
+    data = (folder / "study.json").read_bytes()
+    study = Study.model_validate_json(data)
+    if study.tenant != tenant:
+        raise ValueError("Wrong workspace")
+    return study, hashlib.sha256(data).hexdigest()
+
+
+def read_rows(path, expected):
+    if path.stat().st_size > 4 * 1024**2 or digest(path) != expected:
+        raise ValueError("Data has changed")
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    if (
+        not 1 <= len(rows) <= 1024
+        or len(set(r["id"] for r in rows)) != len(rows)
+        or any(type(r["id"]) is not str or not r["id"] for r in rows)
+    ):
+        raise ValueError("Expected distinct synthetic cases")
+    return rows
+
+
+def questions(folder, study):
+    rows = read_rows(folder / "prompts.jsonl", study.prompts_sha256)
+    if any(
+        set(r) != {"id", "input"}
+        or type(r["input"]) is not str
+        or not r["input"].strip()
+        or len(r["input"]) > 8192
+        for r in rows
+    ):
+        raise ValueError("Use unlabeled synthetic prompts")
+    return rows
+
+
+def labels(folder, study):
+    rows = read_rows(folder / "answers.jsonl", study.answers_sha256)
+    if any(
+        set(r) != {"id", "expected"}
+        or not isinstance(r["expected"], str)
+        or not r["expected"].strip()
+        for r in rows
+    ):
+        raise ValueError("Expected reference labels")
+    lookup = {r["id"]: r["expected"].strip().casefold() for r in rows}
+    prompts = questions(folder, study)
+    if set(lookup) != {r["id"] for r in prompts}:
+        raise ValueError("Prompt/answer mismatch")
+    return [lookup[r["id"]] for r in prompts]
+
+
+def summarize(result, expected, hourly_usd):
+    """Each batch incurs wall time once. Percentiles weight the experience of each row."""
+    answers = result["answers"]
+    batches = result["batches"]
+    durations = [b["seconds"] for b in batches]
+    if (
+        not expected
+        or len(answers) != len(expected)
+        or not durations
+        or result["seconds"] < sum(durations) - 1e-6
+        or min(durations) <= 0
+        or not all(math.isfinite(x) for x in [*durations, result["seconds"]])
+    ):
+        raise ValueError("Incomplete or invalid measurements")
+    latency = []
+    decisions = []
+    counts = [0] * len(batches)
+    for a in answers:
+        i = a["batch"]
+        if not 0 <= i < len(batches) or not 1 <= a["tokens"] <= 128 or type(a["stop"]) is not bool:
+            raise ValueError("Invalid request receipt")
+        counts[i] += 1
+        latency.append(durations[i] * 1000)
+        decisions.append(a["output"].strip().casefold() if a["stop"] else None)
+    if counts != [x["rows"] for x in batches] or min(counts) < 1 or max(counts) > result["width"]:
+        raise ValueError("Batch coverage mismatch")
+    pairs = list(zip(decisions, expected, strict=True))
+    correct = sum(x == y for x, y in pairs)
+    n = len(answers)
+    rate = hourly_usd / 3600 if hourly_usd else None
+    spend = rate * result["seconds"] if rate else None
+    generated = sum(x["tokens"] for x in answers)
+    return {
+        "mode": result["mode"],
+        "width": result["width"],
+        "count": n,
+        "correct": correct,
+        "false_ship": sum(x == "ship" and y == "hold" for x, y in pairs),
+        "truncated": decisions.count(None),
+        "seconds": result["seconds"],
+        "p50_ms": statistics.median(latency),
+        "p95_ms": sorted(latency)[math.ceil(0.95 * n) - 1],
+        "processed_tokens": result["prompt_tokens"],
+        "generated_tokens": generated,
+        "reused_tokens": sum(x["kv_reuse"] for x in batches),
+        "padding_tokens": sum(x["padding"] for x in batches),
+        "warm_usd": spend,
+        "usd_per_1000": 1000 * spend / n if spend else None,
+        "usd_per_1000_correct": 1000 * spend / correct if spend and correct else None,
+        "usd_per_million_tokens": 1e6 * spend / (generated + result["prompt_tokens"])
+        if spend
+        else None,
+    }

@@ -1,5 +1,7 @@
 # Inference on AWS
 
+[Compare inference speed, cost and accuracy in Studio](inference-study.md)
+
 [Use a personal OpenAI or Anthropic key for one reply](frontier-task-benchmarks.md#use-your-own-key)
 in the playground or through the API. The selected provider bills the supplied key.
 

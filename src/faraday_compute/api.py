@@ -17,6 +17,7 @@ from .cluster import ClusterProfile, ClusterSetup, check_cluster
 from .config import Settings
 from .decision_api import decision_router
 from .decisions import DecisionService
+from .efficiency.api import study_router
 from .environment_activity import EnvironmentActivity
 from .environment_api import environment_router
 from .environment_checks import ComparisonBlocked
@@ -170,6 +171,7 @@ def create_app(
     api.state.workspace_name = directory.name(HOME if home else settings.tenant)
     if home:
         api.include_router(workspace_router(directory))
+        api.include_router(study_router(settings.tenant))
         api.mount("/w", children)
 
     @api.get("/v1/session")

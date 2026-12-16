@@ -72,10 +72,11 @@ export function matchingCatalogEntries(
     );
 }
 
-/** Shows the catalog ("models") or the playground. Any other value is ignored. */
+/** Shows models, playground or benchmarks. Any other value is ignored. */
 export function selectInferenceView(studio: Studio, view: string): void {
     opening++;
-    if (view !== "models" && view !== "playground") return;
+    if (view !== "models" && view !== "playground" && view !== "benchmarks")
+        return;
     studio.inference.view = view;
 }
 
