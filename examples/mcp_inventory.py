@@ -28,7 +28,7 @@ def show(value):
     print(json.dumps(value, indent=2), flush=True)
 
 
-async def rpc(client, name, **args):
+async def rpc(client, name, /, **args):
     reply = await client.call_tool(name, args, read_timeout_seconds=180)
     if reply.is_error:
         show(reply.content[0].text)
@@ -171,7 +171,16 @@ async def train(client, saved, model, args):
         run = await launch(client, "start_benchmark", plan)
         if run:
             await follow(client, "benchmark_status", run["id"], lambda row: not row["active"])
-            show(await rpc(client, "task_economics", run_id=run["id"], deadline_ms=2000))
+            if args.reference:
+                show(
+                    await rpc(
+                        client,
+                        "task_economics",
+                        run_id=run["id"],
+                        deadline_ms=2000,
+                        baseline=args.reference[0],
+                    )
+                )
         query = await rpc(
             client,
             "quote_inference",

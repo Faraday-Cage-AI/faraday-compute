@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import runpy
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -342,3 +344,37 @@ def test_metrics_expose_validated_history_without_storage_binding():
             assert (await call(op, "training_metrics", {"run_id": run})).is_error
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("references", [[], ["reference"]])
+def test_inventory_example_runs_inference_with_or_without_reference(references, monkeypatch):
+    train = runpy.run_path("examples/mcp_inventory.py")["train"]
+    calls = []
+    phases = iter(["serving", "stopped"])
+    run_id = str(uuid4())
+
+    async def request(name, args, **_):
+        calls.append(name)
+        data = {"workspace_id": "home", "run_id": run_id}
+        if name.startswith("quote_") or name == "plan_benchmark":
+            data.update(total_hold_usd="0.010000", approval_digest="a" * 64)
+        if name == "plan_benchmark":
+            assert args["models"] == ["candidate", *references]
+        if name.startswith("start_"):
+            assert args["approved"] and args["max_hold_usd"] == "0.010000"
+            data["id"] = run_id
+        if name == "training_status":
+            data.update(phase=next(phases), endpoint={"model": "candidate"})
+        if name == "benchmark_status":
+            data["active"] = False
+        if name == "task_economics":
+            assert references and args["baseline"] == references[0]
+        return SimpleNamespace(is_error=False, structured_content=data)
+
+    replies = iter(["0.010000"] * 3 + ["STOP"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(replies))
+    saved = {"dataset": {"id": "a" * 64}, "evaluation": {"environment_id": "b" * 64}}
+    options = SimpleNamespace(instance="auto", reference=references)
+    asyncio.run(train(SimpleNamespace(call_tool=request), saved, "example", options))
+    assert calls.count("task_economics") == bool(references)
+    assert calls[-3:] == ["start_inference", "stop_training", "training_status"]
