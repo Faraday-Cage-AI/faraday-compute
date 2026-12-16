@@ -59,7 +59,7 @@ async def training_catalog(op, args):
             "inference_allowance short_answers auto_recipe session_defaults idle_limit_seconds "
             "save_after_evaluation",
         ),
-        "models": [fields(m, "name sha256 kind methods") for m in catalog["models"]],
+        "models": [fields(m, "name sha256 kind methods repository") for m in catalog["models"]],
         "compute_rate": rate,
         "instance_choices": ["auto", *instances],
         **(

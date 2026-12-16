@@ -72,10 +72,10 @@ export function matchingCatalogEntries(
     );
 }
 
-/** Shows models, playground or benchmarks. Any other value is ignored. */
+/** Shows configured models, open models, the playground or benchmarks. Any other value is ignored. */
 export function selectInferenceView(studio: Studio, view: string): void {
     opening++;
-    if (view !== "models" && view !== "playground" && view !== "benchmarks")
+    if (!["models", "browse", "playground", "benchmarks"].includes(view))
         return;
     studio.inference.view = view;
 }

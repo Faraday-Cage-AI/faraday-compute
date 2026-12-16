@@ -1,5 +1,6 @@
 # Build inside the customer's approved build environment. Push to their private registry.
-FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS toolchain
+ARG DOCKER_LIBRARY=docker.io/library
+FROM ${DOCKER_LIBRARY}/python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS toolchain
 WORKDIR /app
 # TRL's bundled CUDA kernels compile a small native launcher on first use.
 # Install the toolchain at build time; isolated workers cannot fetch packages.

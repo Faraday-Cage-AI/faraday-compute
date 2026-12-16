@@ -38,6 +38,9 @@ from .managed_models import ManagedProfile
 from .managed_runs import ManagedRuns
 from .model_inventory import model_inventory_router
 from .models import Approval, EvaluationSpec, ModelSpec, TrainingSpec
+from .open_models import Results as OpenModelResults
+from .open_models import Search as OpenModelSearch
+from .open_models import search as search_open_models
 from .provider_config import provider_catalog
 from .providers import ProviderComparison
 from .reviewed_uploads import ReviewedUpload
@@ -270,6 +273,11 @@ def create_app(
     @api.post("/v1/plans", status_code=201)
     def create(spec: ModelSpec | EvaluationSpec | TrainingSpec):
         return service.create(spec)
+
+    @api.post("/v1/inference/open-models/search", tags=["Inference"])
+    def open_models(body: OpenModelSearch) -> OpenModelResults:
+        """Search this workspace. No model downloads, endpoint probes or spending."""
+        return search_open_models(body, inference.endpoints(), managed.catalog())
 
     @api.get("/v1/providers")
     def providers():

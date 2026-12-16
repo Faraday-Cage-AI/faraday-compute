@@ -215,6 +215,7 @@ class ManagedRuns:
                     "kind": m.kind,
                     "methods": m.methods,
                     "license_ref": m.license_ref,
+                    **({"repository": m.repository} if m.repository else {}),
                 }
                 for m in self.profile.models
             ],

@@ -42,8 +42,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Use the same pinned Docker Official Images via ECR on shared runners.
       - name: Build the CPU operator
-        run: docker build -f deploy/operator.Dockerfile -t faraday-compute:check .
+        run: >-
+          docker build --build-arg DOCKER_LIBRARY=public.ecr.aws/docker/library
+          -f deploy/operator.Dockerfile -t faraday-compute:check .
       - name: Verify the pinned Kubernetes client without network or credentials
         run: >-
           docker run --rm --network none --read-only --cap-drop ALL
@@ -74,7 +77,9 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build the shared training image toolchain
-        run: docker build --target toolchain -f deploy/training.Dockerfile -t faraday-training:toolchain .
+        run: >-
+          docker build --build-arg DOCKER_LIBRARY=public.ecr.aws/docker/library
+          --target toolchain -f deploy/training.Dockerfile -t faraday-training:toolchain .
       - name: Compile and load a native extension as an isolated unprivileged worker
         run: >-
           docker run --rm --network none --read-only --cap-drop ALL

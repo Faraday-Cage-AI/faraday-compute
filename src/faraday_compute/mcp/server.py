@@ -11,6 +11,8 @@ from pydantic import ValidationError
 
 from .. import __version__
 from ..learning_models import Contract
+from ..open_models import Results as OpenModelResults
+from ..open_models import Search as OpenModelSearch
 from ..source_data import encode
 from ..synthetic_examples import SyntheticExamples
 from ..trace_models import TraceExport
@@ -29,6 +31,15 @@ from . import (
     workflows,
 )
 from .operator import Operator, Page, Problem, Start, Stop
+
+
+async def find_open_models(op, args):
+    """Search by family or exact owner/model, including unlisted private deployments.
+    Use only configured endpoint names with endpoint_readiness and quote_inference.
+    Routes are setup options, not availability. Training needs an explicit host snapshot.
+    """
+    response = await op.request("inference/open-models/search", args.model_dump(mode="json"))
+    return OpenModelResults.model_validate(response).model_dump(mode="json")
 
 
 async def capabilities(op, args):
@@ -75,6 +86,7 @@ async def capabilities(op, args):
                 "stop_training",
             ],
             "predict": [
+                "find_open_models",
                 "list_endpoints",
                 "list_budgets",
                 "quote_inference",
@@ -109,6 +121,7 @@ READS = {
     "estimate_serving_cost": (economics.Scenario, economics.estimate_serving_cost),
     "endpoint_readiness": (inference.Endpoint, inference.endpoint_readiness),
     "capabilities": (Contract, capabilities),
+    "find_open_models": (OpenModelSearch, find_open_models),
     "list_models": (serving.Inventory, serving.list_models),
     "model_status": (training.Run, serving.model_status),
     "training_metrics": (training.Run, serving.training_metrics),

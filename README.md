@@ -24,6 +24,7 @@ system integrations and customer-VPC deployment are optional services.
 [Benchmark frontier models on tasks](docs/frontier-task-benchmarks.md) ·
 [Measure serving margins under bursty traffic](docs/serving-traffic.md) ·
 [Connect an MCP client to Studio](docs/workspace-mcp.md).
+[Find an open model or connect your own chat server](docs/open-models.md).
 
 ## Use Faraday from an MCP client
 
