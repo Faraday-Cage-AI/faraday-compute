@@ -48,6 +48,7 @@ export interface ManagedInferenceAllowance {
 
 /** Decimal strings, so allowances can be computed in exact micro units. */
 export interface ManagedComputeRate {
+    instance_types?: string[];
     hourly_usd: string;
     run_overhead_usd?: string;
     cleanup_seconds?: number;
@@ -95,6 +96,7 @@ export interface ManagedCatalog {
 
 /** What a run was asked to do, as the API echoes it back. */
 export interface ManagedRunRequestRecord {
+    instance_type?: string;
     name: string;
     model: string;
     source?: { kind: string; id: string };

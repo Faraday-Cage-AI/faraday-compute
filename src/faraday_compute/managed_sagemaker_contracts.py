@@ -20,6 +20,10 @@ def instance_order(aws, run, stage):
         allowed = [name for name in allowed if name in L4_TYPES]
         if not allowed:
             raise Conflict("This workspace has no approved L4 instance")
+    if selected := run.get("request", {}).get("instance_type"):
+        if selected not in allowed:
+            raise Conflict("The requested GPU instance is not approved for this run")
+        return [selected]
     if "gpu_rates" not in run:
         return allowed
     rates = run["gpu_rates"][stage]

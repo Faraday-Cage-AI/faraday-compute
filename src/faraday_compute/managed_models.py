@@ -11,11 +11,11 @@ from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from pydantic import Field, create_model, model_validator
+from pydantic import Field, create_model, model_serializer, model_validator
 
 from .inference_budget import USD
 from .learning_models import Digest, Name
-from .managed_sagemaker_models import SageMakerCompute
+from .managed_sagemaker_models import SageMakerCompute, SageMakerInstance
 from .models import Image, KubeName, Slug, StrictModel, TrainingMethod
 from .training_draft_models import TrainingSource
 
@@ -50,7 +50,22 @@ class ManagedRecipe(StrictModel):
         return self
 
 
-class ManagedRunOptions(StrictModel):
+class ManagedPlacement(StrictModel):
+    instance_type: SageMakerInstance | None = Field(
+        default=None,
+        description="Pin training and serving to one approved SageMaker instance type.",
+    )
+
+    @model_serializer(mode="wrap")
+    def preserve_automatic_request(self, handler):
+        # Replaying an automatic launch must keep its pre-placement idempotency digest.
+        value = handler(self)
+        if self.instance_type is None:
+            value.pop("instance_type", None)
+        return value
+
+
+class ManagedRunOptions(ManagedPlacement):
     """Short form for a no-spend LoRA preview. The server resolves the model and allowances."""
 
     id: UUID = Field(default_factory=uuid4)
@@ -111,7 +126,7 @@ class ServeSavedModel(StrictModel):
     l4_only: bool = Field(default=False, strict=True)
 
 
-class ManagedRunCreate(StrictModel):
+class ManagedRunCreate(ManagedPlacement):
     id: UUID = Field(default_factory=uuid4)
     name: Slug
     source: TrainingSource
@@ -161,13 +176,13 @@ ManagedDraftRecipe = create_model(
 )
 ManagedDraftRunCreate = create_model(
     "ManagedDraftRunCreate",
-    __base__=StrictModel,
+    __base__=ManagedPlacement,
     expected_digest=(Digest, ...),
     recipe=(ManagedDraftRecipe, Field(default_factory=ManagedDraftRecipe)),
     **{
         name: (field.annotation, deepcopy(field))
         for name, field in ManagedRunCreate.model_fields.items()
-        if name not in {"name", "source", "model", "recipe"}
+        if name not in {"name", "source", "model", "recipe", "instance_type"}
     },
 )
 

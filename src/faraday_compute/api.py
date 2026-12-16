@@ -102,7 +102,10 @@ def create_app(
     authentication.directory = directory
     if home:
         aws = managed_profile.compute.aws if managed_profile else None
-        directory.synthetic_only = bool(aws and aws.synthetic_only)
+        directory.synthetic_only = bool(
+            (aws and aws.synthetic_only)
+            or (managed_profile and managed_profile.compute.backend == "local-qualification")
+        )
     managed = ManagedRuns(settings, managed_profile, inference)
     controller = ManagedController(managed)
     draining = _draining or Event()

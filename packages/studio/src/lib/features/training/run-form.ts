@@ -18,6 +18,7 @@ import {
     submitManagedRun,
     type ManagedMethod,
 } from "./managed.ts";
+import { gpuOptions } from "./gpu.ts";
 import { openManagedRun } from "./open.ts";
 import {
     compatibleModels,
@@ -118,11 +119,24 @@ export function runFormMethod(
 }
 
 /** The compute rate line: lowest GPU rates first when the catalog lists them. */
-export function runFormRateLabel(catalog: ManagedCatalog): string {
+export function runFormRateLabel(
+    catalog: ManagedCatalog,
+    selected?: unknown,
+): string {
     if (catalog.execution === "local-qualification")
         return "Local CPU · Synthetic data only";
     const rate = catalog.compute_rate;
     const rates = rate?.gpu_rates;
+    if (
+        typeof selected === "string" &&
+        selected &&
+        rate?.instance_types?.includes(selected)
+    ) {
+        if (rates?.training[selected] && rates.serving[selected]) {
+            return `Training ${managedMoney(rates.training[selected])}/h · Serving ${managedMoney(rates.serving[selected])}/h · ${managedMoney(rate.hourly_usd)}/h max`;
+        }
+        return `${selected} · ${managedMoney(rate.hourly_usd)}/h max`;
+    }
     if (!rates) return `${managedMoney(rate?.hourly_usd)} / compute hour`;
     const lowest = (set: Record<string, string>) =>
         managedMoney(Math.min(...Object.values(set).map(Number)));
@@ -182,6 +196,7 @@ export function runFormFields(
     method: string,
 ): FieldSpec[] {
     const rate = catalog.compute_rate ?? { hourly_usd: "0" };
+    const gpu = gpuOptions(catalog);
     const objectives = managedObjectives(catalog);
     const compatible = compatibleModels(catalog, method);
     const defaults = catalog.session_defaults;
@@ -251,6 +266,17 @@ export function runFormFields(
             value: useDefault ? defaults.sft_model : (compatible[0] ?? ""),
             options: compatible.map((value) => ({ value, label: value })),
         },
+        ...(gpu.length
+            ? [
+                  {
+                      name: "instance_type",
+                      label: "GPU",
+                      value: "",
+                      hint: "Choose a specific instance to prevent switching GPUs if capacity runs out.",
+                      options: gpu,
+                  },
+              ]
+            : []),
         {
             ...number("recipe.lora_rank", "LoRA rank", 16, 1, 128),
             advanced: false,

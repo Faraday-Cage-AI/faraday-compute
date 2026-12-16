@@ -12,6 +12,7 @@
         managedMoney,
         submitManagedRun,
     } from "#lib/features/training/managed.ts";
+    import { gpuOptions } from "#lib/features/training/gpu.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
     import AfterEvaluation from "#lib/features/training/after-evaluation.svelte";
     import RecordFields from "./record-fields.svelte";
@@ -53,6 +54,7 @@
         request: ManagedSubmission & {
             source: { id: string; kind: string };
             model: string;
+            instance_type?: string;
             recipe: { method: string; max_steps: number; max_length?: number };
             evaluation: {
                 max_tokens?: number;
@@ -105,6 +107,8 @@
     let busy = $state(false);
     let problem = $state("");
     let selected = $state("");
+    let gpu = $state("");
+    const gpuChoices = $derived(gpuOptions(catalog));
     let humanReviewed = $state(false);
     let offset = $state(0);
     let dataset = $state<DataArtifact | null>(null);
@@ -254,12 +258,14 @@
             origin === "customer" &&
             !!(catalog?.synthetic_only || studio.workspace?.synthetic_only),
     );
+    const local = $derived(catalog?.execution === "local-qualification");
     const blocked = $derived(
         !studio.connected ||
             studio.epoch !== epoch ||
             !!studio.managed.error ||
             !catalog?.available ||
-            catalog.execution !== "aws-sagemaker" ||
+            (catalog.execution !== "aws-sagemaker" &&
+                !(local && origin === "synthetic")) ||
             !catalog.project ||
             (paired && !allowPairs) ||
             !models.includes(model),
@@ -379,6 +385,7 @@
         quick = practice && file === "orders.csv";
         requests = undefined;
         selected = "";
+        gpu = "";
         choice = "";
         name = generatedFile
             ? "synthetic-tasks"
@@ -615,6 +622,7 @@
                           }
                         : {}),
                     model,
+                    ...(gpu ? { instance_type: gpu } : {}),
                     metric: dataset.metric ?? "exact_match",
                     lora_rank: 16,
                     ...(method !== "reward" && requests !== undefined
@@ -632,6 +640,7 @@
                 req.source.id !== dataset.id ||
                 req.source.kind !== "datasets" ||
                 req.model !== model ||
+                (req.instance_type ?? "") !== gpu ||
                 (method !== "reward" &&
                     requests !== undefined &&
                     req.serving_requests !== requests) ||
@@ -667,7 +676,8 @@
             studio.managed.pending ||
             dataset?.project !== catalog?.project ||
             quote.request.recipe.method !== method ||
-            quote.request.model !== model
+            quote.request.model !== model ||
+            (quote.request.instance_type ?? "") !== gpu
         )
             return;
         busy = true;
@@ -747,7 +757,9 @@
                   : checked
                     ? evalOnly
                         ? "Evaluation ready"
-                        : "Review training on AWS"
+                        : local
+                          ? "Review local CPU training"
+                          : "Review training on AWS"
                     : "Check your evals"
               : parsed
                 ? "Check your examples"
@@ -1361,6 +1373,30 @@
                         </option>{/each}
                 </select>
             </label>
+            {#if gpuChoices.length}
+                <label class="mt-4 block max-w-md text-sm">
+                    GPU<select
+                        class="mt-1 block h-9 w-full rounded-md border bg-background px-2"
+                        value={gpu}
+                        disabled={busy}
+                        onchange={(e) => {
+                            gpu = e.currentTarget.value;
+                            quote = null;
+                            problem = "";
+                        }}
+                    >
+                        {#each gpuChoices as item (item.value)}
+                            <option value={item.value}>{item.label}</option>
+                        {/each}
+                    </select>
+                    {#if gpu}<span
+                            class="mt-1 block text-xs text-muted-foreground"
+                        >
+                            Only this instance will be used, even when capacity
+                            is limited.
+                        </span>{/if}
+                </label>
+            {/if}
             {#if method !== "reward" && catalog?.save_after_evaluation}
                 <AfterEvaluation
                     {requests}
@@ -1439,7 +1475,11 @@
                         !!studio.managed.pending}
                     onclick={start}
                 >
-                    {busy ? "Submitting…" : "Start training on AWS"}
+                    {busy
+                        ? "Submitting…"
+                        : local
+                          ? "Start local CPU training"
+                          : "Start training on AWS"}
                 </Button>
             {:else}
                 <Button
@@ -1475,7 +1515,9 @@
             class="mt-5 text-xs text-muted-foreground"
             role="status"
         >
-            Connect AWS to save a dataset and train.
+            {local
+                ? "This local run needs compatible synthetic examples."
+                : "Connect AWS to save a dataset and train."}
             {#if studio.connected && !catalog?.project}Samples work without AWS.{/if}
         </p>{/if}
     {#if problem}<p class="mt-3 text-sm text-destructive" role="alert">

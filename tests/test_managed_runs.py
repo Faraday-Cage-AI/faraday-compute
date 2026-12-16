@@ -593,3 +593,12 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(
         assert retained.status_code == 200, retained.text
         assert retained.content == exported.content
         assert reopened.get("/v1/managed-runs/catalog").json()["available"] is False
+
+
+def test_local_profile_cannot_accept_cloud_placement(managed):
+    runs, request = managed
+    assert "instance_types" not in runs.catalog()["compute_rate"]
+    pinned = request.model_copy(update={"instance_type": "ml.g5.xlarge"})
+    with pytest.raises(Conflict, match="approved GPU"):
+        runs.submit(pinned, "test")
+    assert not runs.list()["items"]

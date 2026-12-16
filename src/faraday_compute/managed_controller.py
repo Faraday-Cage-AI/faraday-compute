@@ -17,7 +17,7 @@ from .managed_files import read_file, write_once
 from .managed_models import ManagedRunCreate
 from .managed_serving import SavedServing, ScheduledStartBlocked, idle_deadline, idle_limit
 from .managed_store import TERMINAL
-from .managed_wait import ProviderWait, ShutdownGuardLost
+from .managed_wait import PlacementMismatch, ProviderWait, ShutdownGuardLost
 from .source_data import encode, sha
 from .store import Conflict
 from .trained_serving import ServingLimits, validate_token
@@ -378,7 +378,7 @@ class ManagedController:
                         self.stopping(identifier, "Serving worker is unavailable")
                     elif getattr(self.backend, "uses_iam", False):
                         self.backend.verify_serving_guard(run)
-        except ScheduledStartBlocked as exc:
+        except (ScheduledStartBlocked, PlacementMismatch) as exc:
             self.stopping(identifier, str(exc))
         except ShutdownGuardLost:
             self.stopping(identifier, "The automatic shutdown schedule is missing or changed")

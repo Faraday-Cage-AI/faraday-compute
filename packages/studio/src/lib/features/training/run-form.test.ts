@@ -301,3 +301,36 @@ it("refuses to open without compute or a base model and while a submission is pe
     );
     expect(h.calls).toHaveLength(0);
 });
+
+it("only pins an approved GPU on explicit selection and keeps the compute ceiling", async () => {
+    const { managedRunRequest } = await import("./run-request.ts");
+    const catalog = sagemakerCatalog({
+        models: [{ name: "tiny", kind: "causal-lm", methods: ["sft"] }],
+        compute_rate: {
+            hourly_usd: "1.7",
+            instance_types: ["ml.g6.xlarge", "ml.g5.xlarge"],
+            gpu_rates: {
+                training: { "ml.g6.xlarge": "1.2", "ml.g5.xlarge": "1.5" },
+                serving: { "ml.g6.xlarge": "1.3", "ml.g5.xlarge": "1.6" },
+            },
+        },
+    });
+    const fields = runFormFields(catalog, [dataset], "sft");
+    const gpu = fields.find((f) => f.name === "instance_type");
+    expect(gpu?.value).toBe("");
+    expect(
+        gpu?.options?.map((o) => (typeof o === "string" ? o : o.value)),
+    ).toEqual(["", "ml.g6.xlarge", "ml.g5.xlarge"]);
+    const values = Object.fromEntries(fields.map((f) => [f.name, f.value]));
+    expect(managedRunRequest(values, "id")).not.toHaveProperty("instance_type");
+    values.instance_type = "ml.g5.xlarge";
+    expect(managedRunRequest(values, "id").instance_type).toBe("ml.g5.xlarge");
+    const label = runFormRateLabel(catalog, values.instance_type);
+    expect(label).toMatch(/1\.50*\/h.*1\.60*\/h.*1\.70*\/h max/);
+    delete catalog.compute_rate?.instance_types;
+    expect(
+        runFormFields(catalog, [dataset], "sft").some(
+            (f) => f.name === "instance_type",
+        ),
+    ).toBe(false);
+});

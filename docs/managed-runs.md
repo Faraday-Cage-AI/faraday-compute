@@ -37,6 +37,39 @@ Drafts and advanced job plans remain accessible below the run list. If managed
 compute is unavailable, Studio offers data preparation and learning drafts without
 claiming a run can start. A local CPU profile is explicitly labeled synthetic-only.
 
+## Choose a GPU
+
+Studio shows **GPU** in the upload review and the training form when SageMaker
+offers approved instances. **Automatic** keeps the operator's priority order or
+tries the lowest reviewed hourly price first for each stage. Select an exact
+instance for a controlled hardware comparison. That limits training, evaluation
+and subsequent serving of these weights to that type. If capacity is unavailable,
+the run cannot switch to another type. The workspace deadline and cleanup reserve
+still use the operator's hourly ceiling.
+
+For the API, read `compute_rate.instance_types` from
+`GET /v1/managed-runs/catalog` in the same workspace. Omit `instance_type`
+for automatic placement. If a listed type fits the model, include it in
+`POST /v1/managed-runs/prepare`. For example, if the list includes
+`ml.g5.xlarge`:
+
+```json
+{
+  "name": "order-check",
+  "dataset": "APPROVED_DATASET_SHA256",
+  "model": "REGISTERED_MODEL_NAME",
+  "method": "sft",
+  "instance_type": "ml.g5.xlarge",
+  "lora_rank": 8
+}
+```
+
+Check the returned `request.instance_type`, training settings and both holds.
+A preview never reserves a GPU. After review submit the returned `request`
+unchanged. Changing placement requires a new request ID. The worker checks
+the actual instance before accepting the training output or using the endpoint.
+A catalog entry does not guarantee live capacity.
+
 ## Use the managed API
 
 Configure `FARADAY_MANAGED_PROFILE` on the operator with the path to a JSON

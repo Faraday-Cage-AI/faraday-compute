@@ -2996,3 +2996,90 @@ def test_quantity_selection_uses_managed_batch_and_single_routes(packed_model, m
     )
     assert {v.request_id for v in values} == {r["id"] for r in service.requests()}
     assert len(service.requests()) == 3
+
+
+def test_instance_selection_is_scoped_and_keeps_existing_holds(aws_managed):
+    from faraday_compute.managed_models import ManagedRunOptions
+
+    runs, _, cloud, request = aws_managed
+    assert runs.catalog()["compute_rate"]["instance_types"] == ["ml.g6.xlarge", "ml.g5.xlarge"]
+    assert "instance_type" not in request.model_dump(mode="json")
+    options = ManagedRunOptions(name="orders", dataset=request.source.id, method="auto")
+    auto = runs.prepare(options)
+    assert "instance_type" not in auto["request"]
+    selected = runs.prepare(options.model_copy(update={"instance_type": "ml.g5.xlarge"}))
+    assert selected["request"]["instance_type"] == "ml.g5.xlarge"
+    for field in ("compute_hold_usd", "inference_hold_usd"):
+        assert selected[field] == auto[field]
+    other = request.model_copy(update={"instance_type": "ml.g6.2xlarge"})
+    with pytest.raises(Conflict, match="approved GPU"):
+        runs.prepare(other)
+    with pytest.raises(Conflict, match="approved GPU"):
+        runs.submit(other, "test")
+    assert not runs.list()["items"] and not cloud.calls
+
+
+def test_pin_is_bound_to_the_run_and_both_aws_stages(aws_managed, monkeypatch):
+    from faraday_compute import aws_inference
+
+    runs, backend, cloud, original = aws_managed
+    request = original.model_copy(update={"instance_type": "ml.g5.xlarge"})
+    run, job = exported((runs, backend, cloud, request))
+    assert job["ResourceConfig"]["InstancePreferences"] == [{"InstanceType": "ml.g5.xlarge"}]
+    assert runs.submit(request, "test")["id"] == run["id"]
+    with pytest.raises(Conflict, match="different choices"):
+        runs.submit(original, "test")
+    for _ in range(6):
+        runs.controller.tick(run["id"])
+        if any(name == "create_endpoint" for name, _ in cloud.calls):
+            break
+    config = next(payload for name, payload in cloud.calls if name == "create_endpoint_config")
+    assert config["ProductionVariants"][0]["InstancePools"] == [
+        {"InstanceType": "ml.g5.xlarge", "Priority": 1}
+    ]
+    key = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
+    endpoint = cloud.objects[key]
+    endpoint["EndpointStatus"] = "InService"
+    endpoint["ProductionVariants"] = [
+        {"InstancePools": [{"InstanceType": "ml.g6.xlarge", "CurrentInstanceCount": 1}]}
+    ]
+    with pytest.raises(Conflict, match="selected GPU"):
+        backend.candidate_ready(runs.journal.get(run["id"]))
+    endpoint["ProductionVariants"][0]["InstancePools"][0]["InstanceType"] = "ml.g5.xlarge"
+    monkeypatch.setattr(
+        aws_inference,
+        "AwsConnection",
+        lambda _: SimpleNamespace(
+            identity=lambda: None, model_access=lambda: {"deployment_sha256": "d" * 64}
+        ),
+    )
+    assert backend.candidate_ready(runs.journal.get(run["id"]))
+
+    # A confirmed mismatch must clean up the owned endpoint, including its run slot.
+    endpoint["ProductionVariants"][0]["InstancePools"][0]["CurrentInstanceCount"] = 2
+    runs.controller.tick(run["id"])
+    stopping = runs.journal.get(run["id"])
+    assert stopping["phase"] == "stopping"
+    assert "selected GPU" in stopping["result"]["reason"]
+    runs.controller.tick(run["id"])
+    assert endpoint["EndpointStatus"] == "Deleting"
+    del cloud.objects[key]
+    for _ in range(6):
+        runs.controller.tick(run["id"])
+    failed = runs.journal.get(run["id"])
+    assert failed["phase"] == "failed" and failed["result"]["cleanup_complete"]
+
+
+def test_wrong_gpu_cannot_publish_training_artifacts(aws_managed):
+    runs, backend, cloud, original = aws_managed
+    request = original.model_copy(update={"instance_type": "ml.g6.xlarge"})
+    run, job = exported((runs, backend, cloud, request))
+    assert job["ResourceConfig"]["SelectedInstanceType"] == "ml.g5.xlarge"
+    runs.controller.tick(run["id"])
+    assert "artifact" not in runs.journal.get(run["id"])["result"]
+    assert runs.get(run["id"])["phase"] == "stopping"
+    for _ in range(4):
+        runs.controller.tick(run["id"])
+    failed = runs.journal.get(run["id"])
+    assert failed["phase"] == "failed" and failed["result"]["cleanup_complete"]
+    assert not any(name == "create_endpoint" for name, _ in cloud.calls)

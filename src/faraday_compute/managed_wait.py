@@ -1,5 +1,11 @@
 """A bounded provider wait, never an instruction to replay uncertain work."""
 
+from .store import Conflict
+
+
+class PlacementMismatch(Conflict):
+    """The provider confirmed ownership but did not verify the requested hardware."""
+
 
 class ProviderWait(Exception):
     def __init__(self, *, retry_create=False):

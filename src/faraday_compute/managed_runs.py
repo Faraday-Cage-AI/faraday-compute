@@ -181,6 +181,11 @@ class ManagedRuns:
                 if (names := self._models_for(method))
             ],
             "compute_rate": {
+                **(
+                    {"instance_types": list(self.profile.compute.aws.instance_types)}
+                    if self.profile.compute.aws
+                    else {}
+                ),
                 **({"gpu_rates": self.rates} if self.rates else {}),
                 "hourly_usd": str(self.profile.compute.full_hourly_usd),
                 "run_overhead_usd": str(self.profile.compute.per_run_overhead_usd),
@@ -349,6 +354,7 @@ class ManagedRuns:
         return ManagedRunCreate.model_validate(
             {
                 "id": options.id,
+                "instance_type": options.instance_type,
                 "name": options.name,
                 "source": {
                     "kind": "environments" if workflow else "datasets",
@@ -549,6 +555,10 @@ class ManagedRuns:
         model = next((m for m in self.profile.models if m.name == request.model), None)
         if model is None or model.kind != "causal-lm" or request.recipe.method not in model.methods:
             raise Conflict("Choose a registered base model with this training method enabled")
+        if request.instance_type is not None:
+            aws = self.profile.compute.aws
+            if not aws or request.instance_type not in aws.instance_types:
+                raise Conflict("Choose an approved GPU instance for this workspace")
         self.controller.require_capabilities(request)
         if request.serving_requests == 0 and (
             self.profile.compute.backend != "aws-sagemaker" or request.recipe.method == "reward"
