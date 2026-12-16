@@ -11,7 +11,7 @@ or use the [Python example](docs/managed-aws.md#run-the-python-example). A previ
 the dataset split and budget holds before submission. For RLHF, [train a reward model
 and use it with GRPO](docs/managed-aws.md#train-from-feedback).
 
-Managed training and hosting use AWS SageMaker on a configured workspace. The
+Managed runs support SageMaker, operator-managed Kubernetes and local CPU checks. The
 [synthetic pilot](docs/managed-cloud-proof-2026-12-12.md) verified SFT, evaluation,
 inference and shutdown. The pilot accepts synthetic data only. Each workspace lists
 its enabled methods and limits at `GET /v1/managed-runs/catalog`. Data preparation,
@@ -28,7 +28,8 @@ system integrations and customer-VPC deployment are optional services.
 
 [Run the inventory example](docs/workspace-mcp.md#try-the-inventory-example) to
 check synthetic data, compare two LoRA runs and try an inference request.
-Call `capabilities` to discover the connected workspace and its approval settings.
+Call [`list_compute_targets`](docs/workspace-mcp.md#choose-compute) to find available
+compute. Use `capabilities` on the selected target to check its approval settings.
 
 ## Capture corrections
 

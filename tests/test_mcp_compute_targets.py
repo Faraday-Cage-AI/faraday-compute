@@ -1,0 +1,224 @@
+"""Exercise target isolation through a real MCP client and independent local operators."""
+
+import asyncio
+import json
+import sys
+from dataclasses import replace
+
+import pytest
+from mcp import Client, StdioServerParameters
+from test_inference import config
+from test_inference import wire as wire
+from test_managed_kube import setup
+from test_synthetic_suites import RECIPE
+from test_workspace_mcp import REVIEW, approval, operator, refused, tool
+
+from faraday_compute.inference import InferenceService
+from faraday_compute.managed_runs import ManagedRuns
+from faraday_compute.mcp.compute import load_targets
+from faraday_compute.mcp.operator import Operator
+
+
+def client(api, settings, targets):
+    filename = settings.data_dir / "targets.json"
+    filename.write_text(json.dumps({"tenant": settings.tenant, "targets": targets}))
+    return Client(
+        StdioServerParameters(
+            command=sys.executable,
+            args=["-m", "faraday_compute.mcp"],
+            env={
+                "FARADAY_URL": str(api.base_url),
+                "FARADAY_API_TOKEN": settings.token,
+                "FARADAY_WORKSPACE": "home",
+                "FARADAY_MCP_TARGETS_FILE": str(filename),
+                "FARADAY_MCP_MAX_HOLD_USD": "0.05",
+            },
+        )
+    )
+
+
+def target(api, settings, limit=None):
+    filename = settings.data_dir / "token"
+    filename.write_text(settings.token)
+    spec = {"url": str(api.base_url), "token_file": str(filename)}
+    if limit is not None:
+        spec["max_hold_usd"] = limit
+    return spec
+
+
+def test_parallel_discovery_isolated_previews_and_per_target_approvals(settings, wire):
+    other = replace(settings, data_dir=settings.data_dir / "second", token="canary" + "b" * 40)
+    wrong = replace(settings, data_dir=settings.data_dir / "third", tenant="wrong")
+    service = InferenceService(settings)
+    service.register(config(wire))
+    service.close()
+
+    async def exercise():
+        targets = {"cluster": target(second, other, "1"), "wrong": target(third, wrong)}
+        async with client(api, settings, targets) as c:
+            tools = {t.name: t.input_schema for t in (await c.list_tools()).tools}
+            assert "compute_target" not in tools["list_compute_targets"]["properties"]
+            for name, schema in tools.items():
+                if name != "list_compute_targets":
+                    assert "compute_target" in schema["required"]
+                    assert schema["properties"]["compute_target"]["enum"] == [
+                        "default",
+                        "cluster",
+                        "wrong",
+                    ]
+            found = await tool(c, "list_compute_targets")
+            assert found["selection_required"] and found["model_requests_made"] == 0
+            rows = found["targets"]
+            assert [r["connected"] for r in rows] == [True, True, False]
+            assert rows[1]["per_action_hold_usd"] == "0.05" and not rows[2]["starts_enabled"]
+            assert not any(x in str(found) for x in ("canary", "127.0.0.1", "token_file"))
+            await refused(c, "workspace")
+            for bad in ("unknown", "wrong", None, str(second.base_url)):
+                await refused(c, "workspace", compute_target=bad)
+            await refused(c, "preview_paste", compute_target="default", content=other.token)
+            a, b = await asyncio.gather(
+                tool(c, "preview_synthetic", **RECIPE, count=16, compute_target="default"),
+                tool(c, "preview_synthetic", **RECIPE, count=16, compute_target="cluster"),
+            )
+            assert a["compute_target"] == "default" and b["compute_target"] == "cluster"
+            body = {**REVIEW, "preview_id": b["preview_id"]}
+            await refused(c, "save_data", compute_target="default", **body)
+            saved = await tool(c, "save_data", compute_target="cluster", **body)
+            assert saved["compute_target"] == "cluster"
+            assert not (await tool(c, "workspace", compute_target="default"))["items"]
+            assert (await tool(c, "workspace", compute_target="cluster"))["items"]
+            plan = await tool(
+                c,
+                "quote_inference",
+                compute_target="default",
+                model="test-model",
+                prompts=["hello"],
+                max_tokens=8,
+            )
+            await refused(c, "start_inference", compute_target="cluster", **approval(plan))
+            assert not wire["requests"]
+            result = await tool(c, "start_inference", compute_target="default", **approval(plan))
+            assert result["compute_target"] == "default" and len(wire["requests"]) == 1
+
+    with operator(settings) as api, operator(other) as second, operator(wrong) as third:
+        asyncio.run(exercise())
+
+
+def test_target_config_fails_closed(tmp_path, monkeypatch):
+    token = tmp_path / "key"
+    token.write_text("t" * 48)
+    spec = {"url": "https://compute.test", "token_file": str(token)}
+    filename = tmp_path / "targets.json"
+    monkeypatch.setenv("FARADAY_MCP_TARGETS_FILE", str(filename))
+    op = Operator("https://primary.test", "p" * 48, "ws-" + "a" * 16, "0.04")
+    for alias, changes in (
+        ("default", {}),
+        (" compute", {}),
+        ("bad/path", {}),
+        ("cluster", {"url": "https://primary.test/"}),
+        ("cluster", {"url": "http://compute.test"}),
+        ("cluster", {"token": "canary"}),
+        ("cluster", {"token_file": "relative"}),
+        ("cluster", {"token_file": str(tmp_path / "missing")}),
+        ("cluster", {"max_hold_usd": "-1"}),
+    ):
+        filename.write_text(
+            json.dumps({"tenant": op.workspace, "targets": {alias: spec | changes}})
+        )
+        with pytest.raises(SystemExit, match="FARADAY_MCP_TARGETS_FILE"):
+            load_targets(op)
+    filename.write_text(json.dumps({"tenant": "wrong", "targets": {"cloud": spec}}))
+    with pytest.raises(SystemExit):
+        load_targets(op)
+    filename.write_text('{"tenant":"demo","tenant":"demo","targets":{}}')
+    with pytest.raises(SystemExit):
+        load_targets(op)
+    asyncio.run(op.http.aclose())
+
+
+def test_cluster_compute_catalog_exposes_capabilities_without_mounts(settings):
+    backend, _, _ = setup(settings)
+    service = InferenceService(settings)
+    try:
+        runs = ManagedRuns(settings, backend.profile, service)
+        row = runs.catalog()
+        assert row["execution"] == "kubernetes"
+        assert row["compute"]["device"] == "gpu" and row["compute"]["gpu_count"] == 1
+        assert not row["compute"]["serve_saved"]
+        assert len(row["compute"]["profile_sha256"]) == 64
+        assert str(backend.compute.shared_root) not in str(row)
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_cluster_upload_to_lora_quote_without_gpu(settings, monkeypatch, allow):
+    from test_managed_runs import create_budget
+    from test_reviewed_uploads import upload
+
+    from faraday_compute.managed_controller import ManagedController
+    from faraday_compute.managed_models import ManagedProfile
+
+    # Exercise the real authenticated API and quote. No controller or GPU calls in CI.
+    backend, _, _ = setup(settings)
+    profile = backend.profile.model_dump(mode="json")
+    assert "kubernetes_customer_uploads" not in profile["compute"]
+    profile["compute"]["kubernetes_customer_uploads"] = allow
+    profile = ManagedProfile.model_validate(profile)
+    file = settings.data_dir / "cluster.json"
+    file.write_text(profile.model_dump_json())
+    settings = replace(backend.settings, managed_profile=file)
+    create_budget(settings).close()
+    monkeypatch.setattr(ManagedController, "start", lambda self: None)
+    monkeypatch.setattr(ManagedController, "accepting", lambda self: True)
+    for changes in (
+        {"network_policy_verified": False},
+        {"apply_enabled": False},
+        {"context": "other"},
+    ):
+        assert not profile.compute.customer_uploads_enabled(replace(settings, **changes))
+    assert profile.compute.customer_uploads_enabled(settings) is allow
+
+    async def exercise():
+        from test_workspace_mcp import stdio
+
+        async with stdio(api, settings) as c:
+            row = (await tool(c, "list_compute_targets"))["targets"][0]
+            assert row["customer_uploads"] is allow and row["execution"] == "kubernetes"
+            assert row["instance_choices"] == ["auto"]
+            content = json.dumps(
+                [
+                    dict(
+                        id=str(i),
+                        prompt="Synthetic order " + str(i),
+                        answer="ship" if i % 2 else "hold",
+                    )
+                    for i in range(40)
+                ]
+            )
+            for kind in ("synthetic", "customer"):
+                preview = await tool(
+                    c, "preview_paste", content=content, format="json", evidence_kind=kind
+                )
+                body = {**REVIEW, "preview_id": preview["preview_id"], "project": row["project"]}
+                if kind == "customer" and not allow:
+                    await refused(c, "save_data", **body)
+                    assert api.post("/v1/data/reviewed-uploads", json=upload()).status_code == 409
+                    continue
+                saved = await tool(c, "save_data", **body)
+                quote = await tool(
+                    c,
+                    "quote_training",
+                    name="order-check",
+                    method="sft",
+                    model="tiny",
+                    dataset=saved["dataset"]["id"],
+                    serving_requests=4,
+                )
+                assert quote["execution"] == "kubernetes" and not quote["reserved"]
+                assert quote["compute"] == row["compute"] and quote["data_origin"] == kind
+                assert quote["request"]["recipe"]["method"] == "sft"
+            assert not api.get("/v1/managed-runs").json()["items"]
+
+    with operator(settings) as api:
+        asyncio.run(exercise())

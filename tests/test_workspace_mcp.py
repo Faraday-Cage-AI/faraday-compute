@@ -199,6 +199,14 @@ def test_stdio_training_admission_binds_the_expanded_request(settings):
             await refused(client, "quote_training", **opts, instance_type="ml.g6.xlarge")
             quote = await tool(client, "quote_training", **opts, instance_type="auto")
             assert "instance_type" not in quote["request"]
+            assert quote["compute"] == catalog["compute"]
+            assert quote["compute"]["device"] == "cpu" and quote["compute"]["gpu_count"] == 0
+            mismatch = api.post(
+                "/v1/managed-runs",
+                json=quote["request"],
+                headers={"X-Faraday-Profile-SHA256": "0" * 64},
+            )
+            assert mismatch.status_code == 409
             assert not quote["reserved"] and quote["total_hold_usd"] == "0.050000"
             for bad in (
                 {"approved": False},
@@ -372,12 +380,12 @@ def test_no_fallback_no_error_echo(settings, mode):
     asyncio.run(exercise())
 
 
-def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(settings):
+@pytest.mark.parametrize("pin", ["ml.g6.xlarge", "pool.h100-80GB"])
+def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(settings, pin):
     """Unit contract for operators advertising the optional instance selector."""
     from test_managed_runs import request_for
 
     dataset = "a" * 64
-    pin = "ml.g6.xlarge"
     advertised = [pin]
     prepared = []
     submitted = []

@@ -1,4 +1,4 @@
-"""One fixed origin, operator identity and workspace per stdio process."""
+"""One fixed origin, operator identity and workspace per compute target."""
 
 import asyncio
 import os
@@ -66,6 +66,8 @@ class Operator:
             raise ValueError("Use a trusted HTTPS origin or loopback HTTP")
         if not re.fullmatch(r"[!-~]{32,4096}", token):
             raise ValueError("Missing or invalid operator token")
+        self.target = "default"
+        self.targets = {self.target: self}
         self.workspace = workspace
         self.tenant = None
         self.max_hold = money(max_hold) if max_hold is not None else None
@@ -96,8 +98,10 @@ class Operator:
             ) from None
 
     def contains_token(self, encoded):
-        token = self.http.headers["Authorization"].removeprefix("Bearer ")
-        return encode(token)[1:-1] in encoded
+        return any(
+            encode(op.http.headers["Authorization"].removeprefix("Bearer "))[1:-1] in encoded
+            for op in self.targets.values()
+        )
 
     async def check_session(self):
         session = await self.request("session")
@@ -112,9 +116,13 @@ class Operator:
             raise Problem("Unexpected operator identity or workspace. Check the connection.")
         self.tenant = tenant
 
-    async def request(self, route, payload=None, *, key=None):
+    async def request(self, route, payload=None, *, key=None, profile_sha256=None):
         # Routes are constants, optionally extended with validated UUIDs, digests or slugs.
         headers = {"Idempotency-Key": str(key)} if key else {}
+        if profile_sha256 is not None:
+            headers["X-Faraday-Profile-SHA256"] = TypeAdapter(Digest).validate_python(
+                profile_sha256
+            )
         async with self.http.stream(
             "GET" if payload is None else "POST", route, json=payload, headers=headers
         ) as response:

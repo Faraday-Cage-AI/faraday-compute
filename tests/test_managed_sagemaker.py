@@ -611,6 +611,8 @@ def test_personal_or_static_credentials_cannot_provision(aws_managed, method):
 def test_catalog_exposes_profile_scoped_headroom_and_prevents_unfunded_gpu(aws_managed):
     runs, _, cloud, request = aws_managed
     prior = runs.catalog()
+    assert prior["compute"]["device"] == "gpu" and prior["compute"]["gpu_count"] == 1
+    assert prior["compute"]["serve_saved"] and prior["customer_uploads"]
     assert prior["compute_allowance"]["active_runs"] == 0
     assert prior["inference_allowance"]["remaining_requests"] == 1000
     assert "approval_ref" not in str(prior)

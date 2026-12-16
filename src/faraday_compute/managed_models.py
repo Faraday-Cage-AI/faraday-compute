@@ -226,9 +226,33 @@ class ManagedCompute(StrictModel):
     per_run_overhead_usd: USD = Decimal("0")
     price_ref: str = Field(min_length=1, max_length=1000)
     network_policy_verified: bool = False
+    kubernetes_customer_uploads: bool = Field(default=False, strict=True)
+
+    @model_serializer(mode="wrap")
+    def preserve_existing_profile(self, handler):
+        # Existing deployment and recovery journals pin the complete profile digest.
+        value = handler(self)
+        if not self.kubernetes_customer_uploads:
+            value.pop("kubernetes_customer_uploads", None)
+        return value
+
+    def customer_uploads_enabled(self, settings):
+        if self.backend == "kubernetes":
+            return (
+                self.kubernetes_customer_uploads
+                and self.network_policy_verified
+                and settings.network_policy_verified
+                and settings.apply_enabled
+                and settings.context == self.context
+            )
+        return self.aws is not None and not self.aws.synthetic_only
 
     @model_validator(mode="after")
     def explicit_backend(self):
+        if self.kubernetes_customer_uploads and (
+            self.backend != "kubernetes" or not self.network_policy_verified
+        ):
+            raise ValueError("Customer uploads need a verified Kubernetes compute profile")
         if not self.shared_root.is_absolute():
             raise ValueError("Use an absolute, operator-owned artifact mount")
         cloud = (

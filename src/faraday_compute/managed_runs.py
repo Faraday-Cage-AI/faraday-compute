@@ -122,6 +122,11 @@ class ManagedRuns:
             raise Conflict("Source permissions or the approved data version changed")
         return source
 
+    def profile_sha256(self):
+        if not self.profile:
+            return None
+        return sha(encode(self.profile.model_dump(mode="json")))
+
     def catalog(self):
         if not self.profile:
             return {"available": False, "reason": "Managed compute is not configured", "models": []}
@@ -164,8 +169,16 @@ class ManagedRuns:
             "auto_recipe": True,
             "synthetic_only": self.profile.compute.backend == "local-qualification"
             or bool(self.profile.compute.aws and self.profile.compute.aws.synthetic_only),
+            "customer_uploads": self.profile.compute.customer_uploads_enabled(self.settings),
             "profile": self.profile.name,
             "execution": self.profile.compute.backend,
+            "compute": {
+                "profile_sha256": self.profile_sha256(),
+                "device": "gpu" if self.profile.compute.gpu_count else "cpu",
+                "gpu_count": self.profile.compute.gpu_count,
+                "serve_saved": self.profile.compute.aws is not None,
+                "workflow_training": self.harbor_enabled(),
+            },
             "project": self.profile.project,
             "reward_models": self.reward_choices(),
             "training_options": [

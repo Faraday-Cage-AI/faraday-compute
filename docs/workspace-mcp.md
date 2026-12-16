@@ -2,7 +2,7 @@
 
 The `faraday-mcp` process speaks MCP over stdio and calls the same authenticated
 operator REST routes as [Studio](studio.md). It opens no listening port. Use one
-process per workspace. Select the same workspace in Studio to see saved datasets,
+process per workspace. Open Studio on the selected operator to see saved datasets,
 environments, training jobs and comparisons by ID. Switching browser tabs or
 changing the Studio selection leaves the MCP process pinned to its original workspace.
 
@@ -63,6 +63,72 @@ not reduce the token's privileges outside this process.
 Call `workspace` to check the ID, tenant, name, available datasets and environments.
 Use `training_catalog` and `list_endpoints` to inspect compute and inference separately.
 New workspaces start without managed compute or registered endpoints.
+
+## Choose compute
+
+Start with `list_compute_targets` (no arguments). Each row identifies an operator,
+its connection status, training availability, project, methods, placements and
+per-action limit. Newer operators also report the device, GPU count, profile digest,
+company upload policy and support for workflow training and saved-model serving.
+Discovery makes no model calls and reserves no compute. A connected target can be
+inference-only. Check `list_endpoints` there. Capacity can change after discovery.
+
+| Operator profile | Where the work runs | Placement |
+| --- | --- | --- |
+| `local-qualification` | Local CPU, synthetic data only | `auto` |
+| `kubernetes` | The operator's verified GPU cluster and storage | Operator's configured training and inference pools |
+| `aws-sagemaker` | SageMaker in the configured AWS account | `auto` or a choice returned in `instance_choices` |
+
+One operator works with the original configuration. Its target name is `default`
+and callers can omit `compute_target`. To add operators, set
+`FARADAY_MCP_TARGETS_FILE` to the absolute path of a private JSON file on the MCP
+host and restart the process. Use a different trusted operator origin per entry,
+with a dedicated credential file. Replace the sample tenant with the exact tenant
+from `workspace` on the default operator.
+
+```json
+{
+  "tenant": "demo",
+  "targets": {
+    "cluster": {
+      "url": "https://operator.example.org",
+      "token_file": "/run/secrets/cluster-operator",
+      "max_hold_usd": "0.50"
+    }
+  }
+}
+```
+
+- Configure up to seven additional operators belonging to the same tenant.
+  A named workspace must have the same ID on each operator. For `home`, each
+  operator must report the configured tenant. Check ownership separately before
+  connecting installations that happen to share a tenant name.
+- With multiple targets, pass e.g. `{"compute_target":"cluster"}` to
+  `training_catalog` and include that field in **every** call except discovery.
+  A missing, wrong or unavailable target stops that call. No automatic failover.
+- Choose a target **before** importing data. Datasets, approvals, budgets, run IDs
+  and endpoint registries stay on their original operator. A second operator
+  needs its own approved dataset. A comparison uses endpoints registered together
+  on one operator. Review each reference destination before sharing prompts.
+- For additional targets, both the global and target hold limits must be present
+  to start quoted work. The lower limit applies. This is a per-action check.
+  Simultaneous jobs on distinct installations do not share a billing ledger.
+- A new operator returns `compute.profile_sha256`. At training submission MCP
+  rechecks the quote and sends this digest to the operator for a final check
+  before admission. An older operator can only support the client-side recheck.
+
+Try discovery and a synthetic preview from the same environment.
+
+```sh
+uv run --locked --extra mcp python examples/mcp_inventory.py --list-targets
+uv run --locked --extra mcp python examples/mcp_inventory.py --compute-target cluster
+```
+
+The [managed-run guide](managed-runs.md) covers Kubernetes setup and data policy.
+The MCP client connects to approved operators. It does not provision a cloud
+account or take arbitrary provider keys, cluster credentials or URLs from prompts.
+Only select methods in the target's catalog. Packed requests, restarting saved
+weights and Harbor workflow training still require compatible SageMaker profiles.
 
 ## Try the inventory example
 
@@ -146,7 +212,8 @@ separate boolean `approve_retained_copy`.
   environment. Check the returned development grader controls and `environment_id`.
   Without managed compute use project `workspace`.
 - With copy approval set to false, the operator's `/data/reviewed-uploads` route
-  requires a matching AWS project. Use the project from `training_catalog`.
+  requires a managed profile. Use the project from `training_catalog`.
+  Check `customer_uploads` before bringing company data.
 - For a saved dataset, `check_dataset` accepts `dataset_id` and returns
   `dev_sha256`. To keep a separate evaluation copy, call `retain_evaluation` with
   that digest as `expected_dev_sha256`, the dataset ID and explicit copy approval.
@@ -238,12 +305,18 @@ model requests. A successful replay verifies the task package, not model quality
   remaining limits. Only `start` offers a new approval. Confirm the quoted
   limits and holds before `start_serving`. Check the returned run ID via
   `training_status`. Use `stop_training` on the serving run ID to request cleanup.
-- `endpoint_readiness` checks an AWS endpoint without invoking a model.
-  For a prediction, call `quote_inference` with a registered `model`, a list of
-  approved non-sensitive `prompts` and `max_tokens`. Review the destination,
-  capture policy, request IDs, budget and total hold. Use one prompt unless the
-  endpoint supports a managed SageMaker batch. A batch shares one session and
-  includes one receipt per item. A hold covers all items.
+- `endpoint_readiness` makes no model requests. AWS adds identity, entitlement
+  and route checks. For other endpoints, `configuration_only` means the operator
+  checked credentials, limits and budget locally. Confirm connectivity with one
+  approved request before relying on the endpoint.
+- Call `quote_inference` with a registered `model`, approved non-sensitive
+  `prompts` and `max_tokens`. Review the destination, capture policy, request IDs,
+  budget and total hold. Default delivery accepts a single prompt or a packed
+  batch on compatible managed SageMaker endpoints. Use `"delivery": "sequential"`
+  for independent prompts on any supported endpoint. Each gets its own request ID
+  and receipt. MCP rechecks the session, quote and remaining allowance between
+  calls and stops at the first error. Earlier calls can already have incurred
+  charges. Keep the client timeout long enough for the entire sequence.
 - Approve `start_serving` and `start_inference` with the same four fields as
   training. An altered quote requires fresh approval. Never retry a write on a
   timeout. Check each inference ID with `inference_status` and look up the

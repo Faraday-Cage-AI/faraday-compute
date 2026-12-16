@@ -184,7 +184,25 @@ async def save_data(op, args):
         payload["approve_retained_copy"] = True
     if len(encode(payload)) > MAX_UPLOAD:
         raise Problem("Reduce the reviewed upload to at most 2 MiB.")
-    op.pending.pop(args.preview_id)
+    if body.evidence_kind == "customer":
+        # Do this before sending the first example, including for a retained eval copy.
+        catalog = await op.request("managed-runs/catalog")
+        if (
+            catalog.get("synthetic_only")
+            or catalog.get("customer_uploads") is False
+            or (
+                catalog.get("execution") == "kubernetes"
+                and catalog.get("customer_uploads") is not True
+            )
+            or (catalog.get("project") and catalog["project"] != body.project)
+        ):
+            raise Problem("Check customer upload permissions and project on this compute target.")
+        if not catalog.get("project"):
+            workspace = await op.request("data/workspace")
+            if workspace.get("tenant") != op.tenant or workspace.get("synthetic_only") is not False:
+                raise Problem("Customer uploads are unavailable in this workspace.")
+    if op.pending.pop(args.preview_id, None) is None:
+        raise Problem("Missing, expired or used preview. Check Studio before saving again.")
     saved = await op.request(route, payload)
     result = {k: fields(saved[k], SUMMARY) for k in ("snapshot", "dataset")}
     if "evaluation" in saved:

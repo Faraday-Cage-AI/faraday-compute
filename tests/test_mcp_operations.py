@@ -378,3 +378,50 @@ def test_inventory_example_runs_inference_with_or_without_reference(references, 
     asyncio.run(train(SimpleNamespace(call_tool=request), saved, "example", options))
     assert calls.count("task_economics") == bool(references)
     assert calls[-3:] == ["start_inference", "stop_training", "training_status"]
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_sequential_inference_respects_capacity_receipts_and_stops(settings, wire, failure):
+    service = InferenceService(settings)
+    service.register(
+        config(wire, limits={"max_requests": 3, "max_concurrency": 1, "max_output_tokens": 64})
+    )
+    service.close()
+    prompts = ["ticket one", "ticket two", "ticket three"]
+
+    def respond(body):
+        if failure:
+            wire["status"] = 503
+        return {
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": wire["usage"],
+        }
+
+    wire["responder"] = respond
+
+    async def exercise():
+        async with stdio(api, settings) as client:
+            ready = await tool(client, "endpoint_readiness", model="test-model")
+            assert ready["check"] == "configuration_only" and ready["ready_for_smoke_test"]
+            req = {"model": "test-model", "max_tokens": 8, "prompts": prompts}
+            await refused(client, "quote_inference", **req)
+            plan = await tool(client, "quote_inference", **req, delivery="sequential")
+            assert plan["delivery"] == "sequential" and plan["total_hold_usd"] == "0.030000"
+            await refused(client, "start_inference", **approval(plan, max_hold_usd="0.02"))
+            assert not wire["requests"]
+            if failure:
+                await refused(client, "start_inference", **approval(plan))
+                assert len(wire["requests"]) == 2
+            else:
+                answer = await tool(client, "start_inference", **approval(plan))
+                assert [item["receipt"]["id"] for item in answer["items"]] == plan["request_ids"]
+                assert answer["delivery"] == "sequential"
+                state = await tool(client, "endpoint_readiness", model="test-model")
+                assert not state["ready_for_smoke_test"]
+            await refused(client, "start_inference", **approval(plan))
+            assert [row[1]["messages"][0]["content"] for row in wire["requests"]] == (
+                prompts[:2] if failure else prompts
+            )
+
+    with operator(settings) as api:
+        asyncio.run(exercise())

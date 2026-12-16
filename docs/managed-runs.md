@@ -264,7 +264,15 @@ SQLite journal on its local block volume, separate from shared artifact storage.
 Enable the existing write and network-isolation gates only after qualification.
 Required namespaced permissions cover Jobs, ConfigMaps, Secrets, Services, policies,
 PVC reads and pod observation; namespace ownership must also be readable.
-Use [the AWS setup bundle and doctor](managed-aws-setup.md) to prepare that wiring.
+On AWS, use [the setup bundle and doctor](managed-aws-setup.md) to prepare that wiring.
+
+Kubernetes supports reviewed synthetic uploads for the matching project.
+For company examples, explicitly enable `compute.kubernetes_customer_uploads`
+in a reviewed profile. The profile and operator must both attest network
+isolation. Operator writes must be enabled and the context must match. Check
+`customer_uploads` in the catalog before sending rows. This switch controls new
+reviewed uploads. Existing dataset permissions still govern access to stored data.
+The [MCP setup guide](workspace-mcp.md#choose-compute) covers target selection.
 
 Training pods mount only their model and training partition read-only, and their
 output directory writable. They never receive the held-out dataset. Candidate pods
