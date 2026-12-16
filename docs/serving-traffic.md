@@ -64,3 +64,26 @@ The Python `margin` function can also charge one measured `startup_s` to the
 window or spread it over `session_s` seconds of productive service. Keep
 training, packaging, rental setup and idle time outside the measured window
 in a separate reconciliation. Avoid billing the same seconds twice.
+
+## Measure two ways to lower cost
+
+Use `--mixed --compact` to constrain the lookup output to a compact JSON array.
+Only syntax is constrained. SKUs and quantities still have to come from the model.
+The instruction, answer key and token limit stay fixed. The server must support
+vLLM regular expression structured outputs. Compare exact accuracy, cost per
+correct answer and p95 against the same seed without `--compact`. A shorter
+answer can reduce total generation while increasing cost per token.
+
+To compare four dedicated workers with one shared worker, repeat the command
+with `--pool-test 1`, `2`, `3`, `4` and `together` in separate runs. Use a
+different output path each time. RPS in this mode is **per tenant**. Each
+tenant has an independent stream and staggered bursts. The combined run
+replays the identical four streams at their original offsets. With `--reuse`
+the four tenants still have different cache salts.
+
+For example, use `--seed 755104 --seconds 12 --rps 8 --mixed --reuse` for a
+combined 32 requests per second. Compare the sum of the four dedicated
+costs with the combined cost. Compute dedicated p95 from the union of individual
+request latencies. Do not average percentiles. This models separate time-based
+leases without minimums. Synchronized peaks, multi-model workers, setup and
+redundancy can change the result.

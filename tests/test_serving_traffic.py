@@ -1,6 +1,7 @@
 import asyncio
 import json
 import math
+import re
 
 import httpx
 import pytest
@@ -13,7 +14,7 @@ from faraday_compute.efficiency.traffic import (
     replay,
     summarize,
 )
-from faraday_compute.efficiency.traffic_cli import Case, cases, matches, measure
+from faraday_compute.efficiency.traffic_cli import Case, cases, matches, measure, workload
 
 
 def test_trace_is_seeded_with_lulls_and_different_request_shapes():
@@ -164,3 +165,57 @@ def test_unreported_cache_and_bad_responses_preserve_replay():
     result, records = asyncio.run(go())
     assert result["completed"] == 1 and result["cached"] is None and result["failed"] == 4
     assert all(item.get("error") == "invalid_response" for item in records[1:])
+
+
+def test_compact_changes_lookup_syntax_without_encoding_the_answer():
+    items = [
+        Case(
+            "lookup", "order lines", '[{"sku":"A-75","units":9},{"sku":"AB-3","units":19}]', 96, 0
+        ),
+        Case("available", "stock", "hold", 8, 0),
+    ]
+
+    def handler(request):
+        body = json.loads(request.content)
+        lookup = body["messages"][0]["content"] == "order lines"
+        if lookup:
+            regex = body["structured_outputs"]["regex"]
+            assert re.fullmatch(regex, items[0].answer)
+            assert re.fullmatch(regex, items[0].answer.replace("A-75", "other").replace("19", "32"))
+            assert not re.fullmatch(regex, "[]")
+            assert "A-75" not in json.dumps(body)
+        else:
+            assert "structured_outputs" not in body
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": items[0 if lookup else 1].answer},
+                    }
+                ],
+                "usage": {"prompt_tokens": 2, "completion_tokens": 1},
+            },
+        )
+
+    async def go():
+        async with httpx.AsyncClient(
+            base_url="http://127.0.0.1", transport=httpx.MockTransport(handler)
+        ) as client:
+            return await measure(client, "model", items, [0, 0], 1, True, "salt", compact=True)
+
+    result, _ = asyncio.run(go())
+    assert result["accuracy"] == 1
+
+
+def test_pool_reuses_exact_arrivals_and_requests():
+    times, together = workload(12, 8, 755104, True, "together")
+    assert len(times) == 384 and times == sorted(times)
+    for t in range(4):
+        offsets, cases_for_tenant = workload(12, 8, 755104, True, str(t + 1))
+        assert [(a, c) for a, c in zip(times, together, strict=True) if c.tenant == t] == list(
+            zip(offsets, cases_for_tenant, strict=True)
+        )
+    with pytest.raises(ValueError):
+        workload(60, 500, 1, True, "together")
