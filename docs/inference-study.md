@@ -47,14 +47,20 @@ base = Path("/private/models/qwen3-4b")
 adapter = Path("/private/adapter")
 tenant = "demo"
 model = dict(
-    name="qwen3-4b", base=str(base), adapter=str(adapter),
+    name="qwen3-4b",
+    base=str(base),
+    adapter=str(adapter),
     base_sha256=inspect_model(base)["sha256"],
     weights_sha256=digest(adapter / "adapter_model.safetensors"),
     config_sha256=digest(adapter / "adapter_config.json"),
 )
 manifest = dict(
-    tenant=tenant, evidence_kind="synthetic", backend="cuda", hourly_usd=None,
-    checkpoints=[model], max_tokens=8,
+    tenant=tenant,
+    evidence_kind="synthetic",
+    backend="cuda",
+    hourly_usd=None,
+    checkpoints=[model],
+    max_tokens=8,
     prompts_sha256=digest(folder / "prompts.jsonl"),
     answers_sha256=digest(folder / "answers.jsonl"),
 )
