@@ -206,12 +206,20 @@ class OperatorAuthentication:
             if self.directory
             else ("admin" if email in self.emails else None)
         )
+        can_choose = False
         if self.directory and self.space == HOME and binding is None:
             # Directory writes check membership again inside their transaction.
             listing = path == "/v1/workspaces" or path.startswith("/v1/workspaces/")
-            chooser = path == "/v1/session" and (not role or request.query_params.get("choose"))
+            explicit = request.query_params.get("choose") == "1"
+            chooser = path == "/v1/session" and (not role or explicit)
             if (listing or chooser) and self.directory.listing(email)["workspaces"]:
-                return principal if listing else {**principal, "role": "chooser"}
+                if listing:
+                    return principal
+                if explicit:
+                    return {**principal, "role": "chooser"}
+                # The chat page uses the ordinary session route. A named workspace or
+                # pending invitation must not take precedence over its chat grant.
+                can_choose = True
         if role:
             if binding is not None:
                 raise HTTPException(403, "Sign-in changed. Reload Studio.")
@@ -247,4 +255,6 @@ class OperatorAuthentication:
                     "credential_id": identifier,
                     "expires_at": min(expires, claims["exp"]),
                 }
+        if can_choose:
+            return {**principal, "role": "chooser"}
         raise HTTPException(403, "This company identity is not allowed to use this workspace.")

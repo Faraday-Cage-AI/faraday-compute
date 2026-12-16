@@ -109,6 +109,28 @@ def test_company_member_calls_only_pinned_models_and_reads_only_own_receipts(tea
     assert api.get(receipt, headers=one).status_code == 404
 
 
+def test_named_workspace_does_not_displace_chat_session(team):
+    _, _, api, headers = team
+    operator = headers("operator@example.com")
+    chat = headers("one@example.com")
+    assert grant(team).status_code == 201
+    space = api.post("/v1/workspaces", headers=operator, json={"name": "Lab"}).json()["id"]
+    base = f"/v1/workspaces/{space}/invitations"
+    invitation = api.post(
+        base, headers=operator, json={"email": "one@example.com", "role": "viewer"}
+    ).json()["id"]
+    for accepted in (False, True):
+        if accepted:
+            assert api.post(f"{base}/{invitation}/accept", headers=chat).status_code == 200
+        assert api.get("/v1/session", headers=chat).json()["role"] == "member"
+        assert api.get("/v1/session?choose=1", headers=chat).json()["role"] == "chooser"
+        assert api.get("/v1/inference/credentials/self", headers=chat).status_code == 200
+        assert api.get("/v1/data/workspace", headers=chat).status_code == 403
+        assert api.get(f"/w/{space}/v1/data/workspace", headers=chat).status_code == (
+            200 if accepted else 403
+        )
+
+
 def test_member_access_is_scoped_to_tenant_and_access_application(team, tmp_path, access):
     settings, _, api, headers = team
     assert grant(team).status_code == 201

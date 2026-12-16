@@ -304,6 +304,11 @@
             (!blocked || practice || evalOnly) &&
             !busy,
     );
+    // The upload, paste and generation controls are inline, outside FormDialog.
+    // Keep their local edits until the reviewer closes the flow or saves the rows.
+    $effect(() => {
+        if (!dataset) return untrack(() => studio.trackForm());
+    });
     const step = $derived(dataset || report?.practice ? 3 : parsed ? 2 : 1);
     const pageSize = 4;
     function invalidate() {

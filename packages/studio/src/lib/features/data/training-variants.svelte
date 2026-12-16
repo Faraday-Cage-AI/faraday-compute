@@ -1,6 +1,6 @@
 <script lang="ts">
     import { SvelteSet } from "svelte/reactivity";
-    import { onDestroy } from "svelte";
+    import { onDestroy, untrack } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { useStudio } from "#lib/state/context.ts";
     import RecordFields from "./record-fields.svelte";
@@ -44,6 +44,9 @@
         useDataset: (dataset: DataArtifact) => Promise<void>;
     } = $props();
     const studio = useStudio();
+    $effect(() => {
+        if (reviewing) return untrack(() => studio.trackForm());
+    });
     const pageSize = 4;
     let pending = $state(false);
     let showInput = $state(false);

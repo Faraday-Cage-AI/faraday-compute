@@ -50,6 +50,11 @@ test("create a workspace, generate reviewed examples and keep its evals separate
     await expect(page.getByText(/50 examples · 15 edge cases/)).toBeVisible();
     await button("Review all 50 examples").click();
     await expect(page.getByText("50 ready")).toBeVisible();
+    await button("Workspaces · " + name).click();
+    await expect(button("Open studio-e2e")).toBeDisabled();
+    await expect(button("New workspace")).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(page.getByText("50 ready")).toBeVisible();
     const approval = page.getByRole("checkbox", {
         name: /I reviewed these examples/,
     });
