@@ -64,6 +64,8 @@ not reduce the token's privileges outside this process.
   assertion. The MCP server cannot authenticate a person sitting at the client.
 
 Call `workspace` to check the ID, tenant, name, available datasets and environments.
+Call [`find_open_models`](open-models.md) with a family like `Inkling` or an exact
+`owner/model` ID to see setup options, registered endpoints and approved training snapshots.
 Use `training_catalog` and `list_endpoints` to inspect compute and inference separately.
 New workspaces start without managed compute or registered endpoints.
 

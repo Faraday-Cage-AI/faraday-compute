@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import typer
@@ -13,9 +14,10 @@ from .config import Settings
 from .inference import InferenceService
 from .inference_aliases import AliasCreate, AliasPromote, AliasRollback, AliasState
 from .inference_budget import BudgetState, InferenceBudget, ReconcileCharge
-from .inference_models import ChatRequest, InferenceEndpoint
+from .inference_models import ChatRequest, InferenceEndpoint, InferenceSetup
 from .inference_recovery import UnknownOutcomeReview
 from .inference_setups import SetupCreate, SetupReview, SetupUpdate
+from .open_models import repository, routes
 from .validation import schema_fields, validation_details
 
 inference = typer.Typer(
@@ -157,6 +159,69 @@ def alias_state(
             ),
         )
     )
+
+
+@setup.command("from-model")
+@handled
+def from_model(
+    model_id: str,
+    name: Annotated[str, typer.Option()],
+    revision: Annotated[str, typer.Option()],
+    data_policy_ref: Annotated[str, typer.Option()],
+    provider: Annotated[str, typer.Option(help="custom, bedrock or fireworks")] = "custom",
+    base_url: Annotated[str | None, typer.Option()] = None,
+    api_key_env: Annotated[str | None, typer.Option()] = None,
+    region: Annotated[str | None, typer.Option()] = None,
+    aws_account: Annotated[str | None, typer.Option()] = None,
+    aws_profile: Annotated[str | None, typer.Option()] = None,
+    budget: Annotated[str | None, typer.Option()] = None,
+):
+    """Print an endpoint config for review. No downloads, registration or model calls."""
+    try:
+        repo = repository.validate_python(model_id)
+    except ValidationError:
+        raise ValueError("Use an exact owner/model identifier") from None
+    route = next((r for r in routes(repo) if r.provider == provider), None)
+    if not route:
+        raise ValueError("No matching hosted preset. Choose an explicit compatible server.")
+    if provider == "custom":
+        if not base_url:
+            raise ValueError("Supply the base URL of your compatible chat server")
+        url = urlsplit(base_url)
+        if url.scheme != "https" and url.hostname not in {"127.0.0.1", "localhost", "::1"}:
+            raise ValueError("Use HTTPS for a remote model server")
+        api_key_env = api_key_env or "PRIVATE_MODEL_API_KEY"
+    elif base_url:
+        raise ValueError("Use custom to provide a base URL")
+    aws = None
+    if provider == "bedrock":
+        if not (aws_account and region) or api_key_env:
+            raise ValueError("Bedrock requires --aws-account and --region for IAM")
+        aws = dict(
+            account_id=aws_account, region=region, profile=aws_profile, bedrock_api="converse"
+        )
+    elif region or aws_account or aws_profile:
+        raise ValueError("AWS settings are only valid for Bedrock")
+    request = validated(
+        InferenceSetup,
+        dict(
+            name=name,
+            model=route.model,
+            provider=provider,
+            model_revision=revision,
+            data_policy_ref=data_policy_ref,
+            budget=budget,
+            base_url=base_url,
+            api_key_env=api_key_env,
+            aws=aws,
+            temperature=None,
+        ),
+    )
+    try:
+        config = request.endpoint()
+    except ValueError:
+        raise ValueError("Check the model destination and its credential variable name") from None
+    output(config.model_dump(mode="json"))
 
 
 @setup.command("save")

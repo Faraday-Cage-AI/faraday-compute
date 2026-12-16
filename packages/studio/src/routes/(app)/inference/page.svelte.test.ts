@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
+import { providerCatalog } from "#lib/features/developer/testing/fixtures.ts";
 import { inferenceClientExamples } from "#lib/codegen/inference-client.js";
 import { startModelComparison } from "#lib/features/environments/comparisons/actions.ts";
 import {
@@ -606,4 +607,49 @@ it("says when the instance has no record of an interrupted attempt and offers a 
         (h.studio.inference.interrupted as { reviewed: boolean }).reviewed,
     ).toBe(true);
     expect(h.studio.detail).toBeNull();
+});
+it("opens a private server draft for an unlisted ID without saving or sending a prompt", async () => {
+    const h = await show({
+        route: (path, options) => {
+            if (path === "/v1/providers")
+                return Response.json(providerCatalog());
+            if (path === "/v1/inference/budgets") return Response.json([]);
+            if (path === "/v1/inference/open-models/search") {
+                const { query } = JSON.parse(String(options.body));
+                const repo = query || "thinkingmachines/Inkling";
+                return Response.json({
+                    items: [
+                        {
+                            repository: repo,
+                            source: query ? "unlisted" : "preset",
+                            endpoints: [],
+                            training: [],
+                            routes: [{ provider: "custom", model: repo }],
+                        },
+                    ],
+                    next_offset: null,
+                    training_available: false,
+                });
+            }
+        },
+    });
+    await page.getByRole("tab", { name: "Browse" }).click();
+    await expect.element(card("thinkingmachines/Inkling")).toBeVisible();
+    await page
+        .getByRole("searchbox", { name: "Find open models" })
+        .fill("example-lab/Acme-7B");
+    const item = card("example-lab/Acme-7B");
+    await expect.element(item.getByText(/Unverified ID/)).toBeVisible();
+    await item.getByRole("button", { name: "Connect server" }).click();
+    await expect
+        .poll(() => h.studio.form?.state?.values.model)
+        .toBe("example-lab/Acme-7B");
+    expect(h.studio.form?.state?.values).toMatchObject({
+        provider: "custom",
+        name: "acme-7b-private",
+        api_key_env: "PRIVATE_MODEL_API_KEY",
+    });
+    expect(
+        writes(h).every((c) => c.path === "/v1/inference/open-models/search"),
+    ).toBe(true);
 });

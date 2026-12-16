@@ -17,6 +17,7 @@ from .inference_budget import USD
 from .learning_models import Digest, Name
 from .managed_sagemaker_models import SageMakerCompute, SageMakerInstance
 from .models import Image, KubeName, Slug, StrictModel, TrainingMethod
+from .open_models import Repository
 from .training_draft_models import TrainingSource
 
 
@@ -189,11 +190,19 @@ ManagedDraftRunCreate = create_model(
 
 class ManagedModel(StrictModel):
     name: Name
+    repository: Repository | None = None
     sha256: Digest
     license_ref: str = Field(min_length=1, max_length=1000)
     methods: list[TrainingMethod] = Field(min_length=1, max_length=6)
     kind: Literal["causal-lm", "reward-model"] = "causal-lm"
     reward_sha256: Digest | None = None
+
+    @model_serializer(mode="wrap")
+    def preserve_profile_digest(self, handler):
+        data = handler(self)
+        if self.repository is None:
+            data.pop("repository", None)
+        return data
 
     @model_validator(mode="after")
     def unique_methods(self):

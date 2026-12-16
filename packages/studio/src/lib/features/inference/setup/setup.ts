@@ -16,6 +16,7 @@ import {
 } from "./form.ts";
 import type {
     SetupConfig,
+    SetupDraft,
     SetupRecord,
     SetupSave,
     SetupState,
@@ -38,9 +39,12 @@ const statusOf = (error: unknown) => (error as ApiError | null)?.status;
 const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 /** Starts a new endpoint setup, AWS first, forgetting any earlier draft or edit. */
-export function startInferenceSetup(studio: Studio): Promise<boolean> {
+export function startInferenceSetup(
+    studio: Studio,
+    draft: SetupDraft | null = null,
+): Promise<boolean> {
     Object.assign(studio.inference, {
-        setupDraft: null,
+        setupDraft: draft,
         setupEditing: null,
         setupSave: null,
     });
