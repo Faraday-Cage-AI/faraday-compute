@@ -37,6 +37,7 @@ def test_discovery_and_loopback_inference(settings, wire):
             for bad in (
                 {"model": "../other"},
                 {"prompts": ["a", "b"]},
+                {"prompts": ["a", "b"], "delivery": "auto"},
                 {"max_tokens": 65},
                 {"prompts": ["datta@example.org"]},
                 {"api_key": "canary"},
@@ -308,6 +309,98 @@ def test_batch_requires_revalidated_approval_and_one_receipt_per_item():
             assert [x["id"] for x in writes[0]["items"]] == plan["request_ids"]
             assert (await call(op, "start_inference", approval(plan))).is_error
             assert len(writes) == 1
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("failure", [None, "budget", "changed", "wrong-receipt", "busy"])
+def test_auto_batches_quote_every_dispatch_and_restore_order(failure):
+    model = "managed-" + uuid4().hex
+    prompts = ["order " * 10, "b", "f" * 61, "dd", "e" * 62]
+    writes = []
+    endpoint = {
+        "enabled": True,
+        "requests_remaining": 5,
+        "pending": 0,
+        "digest": "a" * 64,
+        "config": {
+            "name": model,
+            "model": model,
+            "aws": {"service": "sagemaker"},
+            "base_url": "https://example.org/v1",
+            "limits": {"max_concurrency": 4, "max_output_tokens": 20, "max_input_chars": 128},
+        },
+        "budget": {
+            "can_dispatch": True,
+            "pending": 0,
+            "available_usd": "0.50",
+            "digest": "b" * 64,
+            "config": {"max_concurrency": 2, "reserve_per_request_usd": "0.1", "name": "demo"},
+        },
+    }
+
+    def reply(key, text):
+        return {
+            "id": key,
+            "faraday": {
+                "id": key,
+                "endpoint": model,
+                "endpoint_digest": endpoint["digest"],
+                "status": "completed",
+            },
+            "choices": [{"message": {"role": "assistant", "content": text[0]}}],
+        }
+
+    def handler(req):
+        if req.method == "GET":
+            assert req.url.path == f"/v1/inference/endpoints/{model}"
+            return endpoint
+        payload = json.loads(req.content)
+        if req.url.path == "/v1/chat/completions":
+            assert "items" not in payload
+            rows = [
+                {"id": req.headers["Idempotency-Key"], "prompt": payload["messages"][0]["content"]}
+            ]
+        else:
+            assert req.url.path == "/v1/inference/batches"
+            rows = payload["items"]
+            assert len(rows) == 2
+        writes.append(rows)
+        endpoint["requests_remaining"] -= len(rows)
+        endpoint["budget"]["available_usd"] = f"0.{endpoint['requests_remaining']}"
+        results = [reply(row["id"], row["prompt"]) for row in rows]
+        if failure == "budget":
+            endpoint["budget"]["available_usd"] = "0.29"
+        elif failure == "busy":
+            endpoint["pending"] = 1
+        elif failure == "changed":
+            endpoint["budget"]["digest"] = "e" * 64
+        elif failure == "wrong-receipt":
+            results.reverse()
+        return {"items": results} if len(rows) > 1 else results[0]
+
+    async def exercise():
+        op = make_op(handler)
+        req = dict(model=model, prompts=prompts, max_tokens=4)
+        async with op.http:
+            assert (await call(op, "quote_inference", req)).is_error
+            quote = await call(op, "quote_inference", dict(req, delivery="auto"))
+            assert not quote.is_error and not writes
+            plan = quote.structured_content
+            assert plan["total_hold_usd"] == "0.500000"
+            assert plan["dispatches"] == [[1, 3], [0, 2], [4]]
+            assert plan["delivery"] == "auto" and prompts[0] not in str(plan)
+            assert (await call(op, "start_inference", approval(plan, max_hold_usd="0.4"))).is_error
+            assert not writes
+            result = await call(op, "start_inference", approval(plan))
+            assert (await call(op, "start_inference", approval(plan))).is_error
+            if failure:
+                assert result.is_error and len(writes) == 1
+                return
+            assert not result.is_error and [len(batch) for batch in writes] == [2, 2, 1]
+            items = result.structured_content["items"]
+            assert [x["receipt"]["id"] for x in items] == plan["request_ids"]
+            assert [x["output"] for x in items] == [p[0] for p in prompts]
 
     asyncio.run(exercise())
 
