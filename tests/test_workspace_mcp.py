@@ -300,6 +300,13 @@ def test_stdio_bounded_comparison_reports_only_saved_aggregates(settings, wire):
             assert recent["items"][0]["id"] == run["id"]
             paired = await tool(client, "compare_results", run_id=run["id"], baseline="reference")
             assert paired["state"] == "analysed" and paired["models"] == models
+            economics = await tool(
+                client, "task_economics", run_id=run["id"], baseline="reference", deadline_ms=10000
+            )
+            assert economics["run_id"] == run["id"] and economics["model_requests_made"] == 0
+            costs = await tool(client, "cost_plan", run_id=run["id"])
+            assert costs["basis"]["run_id"] == run["id"]
+            assert "canary" not in str(costs) and "canary" not in str(economics)
             assert not report["active"]
             assert report["responses_received"] == report["request_accounting"]["completed"] == 2
             assert report["request_accounting"]["pending"] == 0

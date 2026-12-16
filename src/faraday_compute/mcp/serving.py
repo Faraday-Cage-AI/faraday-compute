@@ -1,0 +1,165 @@
+"""Saved model inventory and one-shot, warm-first serving quotes."""
+
+from decimal import Decimal
+from urllib.parse import urlencode
+from uuid import UUID, uuid4
+
+from pydantic import Field, StrictBool, TypeAdapter
+
+from ..learning_models import Contract, Digest
+from ..managed_models import ServeSavedModel
+from ..source_data import encode, sha
+from ..training_metrics import MetricsSnapshot
+from .operator import Problem, dollars, fields, money
+from .training import Run, status
+
+SESSION = (
+    "session_id session_phase model available state expires_at idle_seconds idle_expires_at "
+    "instance hourly_usd startup_ms requests_remaining budget_requests_remaining "
+    "request_hold_usd max_output_tokens max_concurrency max_batch_size in_flight ready_at l4_only"
+)
+
+
+class Inventory(Contract):
+    before: int | None = Field(None, strict=True, ge=1, le=2**63 - 1)
+    limit: int = Field(20, strict=True, ge=1, le=50)
+
+
+class Serving(Run):
+    serving_seconds: int = Field(900, ge=1, le=86400, strict=True)
+    serving_requests: int = Field(1, ge=1, le=9999, strict=True)
+    idle_seconds: int = Field(0, ge=0, le=86400, strict=True)
+    ready_at: int | None = Field(None, ge=1, le=4102444800, strict=True)
+    l4_only: StrictBool = False
+
+
+def model_info(info):
+    return {
+        **fields(
+            info,
+            "id name created_at updated_at phase base_model method kind "
+            "artifact_sha256 model_sha256 original_startup_ms serving_session "
+            "serving_from files_verified_now",
+        ),
+        "access": fields(info["access"], "allowed state"),
+        "source": fields(info["source"], "id kind name evidence_kind"),
+        "training": fields(info["training"], "steps training_loss learning_kind"),
+        "evaluation": fields(
+            info.get("evaluation") or {}, "metric total passed errors score min_score gate_passed"
+        ),
+        "serving": fields(info["serving"], SESSION),
+    }
+
+
+async def list_models(op, args):
+    """List trained models and serving capacity. Page with before=next_cursor. No GPU start."""
+    result = await op.request("trained-models?" + urlencode(args.model_dump(exclude_none=True)))
+    return {
+        "items": [model_info(m) for m in result["items"]],
+        "integrity_errors": len(result["errors"]),
+        **fields(result, "next_cursor checked_at"),
+    }
+
+
+async def model_status(op, args):
+    """Check a saved model's evaluation, eligibility, active session, idle limit and batch size."""
+    result = await op.request(f"trained-models/{args.run_id}")
+    if UUID(result["id"]) != args.run_id:
+        raise Problem("Model ID mismatch. Check the workspace.")
+    return model_info(result)
+
+
+async def training_metrics(op, args):
+    """Read training metrics by run ID. Missing metrics are not evidence of a completed run."""
+    data = await op.request(f"managed-runs/{args.run_id}/metrics")
+    if UUID(data["run_id"]) != args.run_id:
+        raise Problem("Unexpected metrics for this run.")
+    result = fields(data, "run_id run_revision phase state")
+    if data.get("snapshot") is not None:
+        snapshot = MetricsSnapshot.model_validate(data["snapshot"])
+        result["snapshot"] = snapshot.model_dump(mode="json", exclude={"binding"})
+    return result
+
+
+async def serving_plan(op, args):
+    options = args.model_dump(exclude={"run_id"}, exclude_none=True)
+    params = urlencode({**options, "prefer_warm": "true"})
+    quote = await op.request(f"managed-runs/{args.run_id}/serve?{params}")
+    if UUID(quote["run_id"]) != args.run_id:
+        raise Problem("Serving quote refers to a different model.")
+    action = quote["action"]
+    source = {
+        "training_run_id": str(args.run_id),
+        "action": action,
+        "artifact_sha256": TypeAdapter(Digest).validate_python(quote["artifact_sha256"]),
+    }
+    if action in {"wait", "reuse"}:
+        # An existing session keeps its own limits. Do not mint another launch token.
+        return {
+            **source,
+            "serving": fields(quote["serving"], SESSION),
+            "additional_compute_hold_usd": "0.000000",
+            "run_id": None,
+        }
+    if action != "start" or any(
+        quote.get(k, 0) != v for k, v in options.items() if k != "idle_seconds" or v != 0
+    ):
+        raise Problem("Review changed serving limits in Studio.")
+    per_request = money(quote["inference_reserve_per_request_usd"])
+    inference = per_request * args.serving_requests
+    compute = money(quote["max_serving_usd"])
+    if per_request <= 0:
+        raise Problem("Missing serving request allowance.")
+    return {
+        **source,
+        **fields(
+            quote,
+            "serving_seconds serving_requests idle_seconds ready_at "
+            "prewarm_at l4_only max_concurrency max_output_tokens instance_type hourly_usd "
+            "original_startup_ms cleanup_seconds inference_reserve_per_request_usd "
+            "gpu_rates",
+        ),
+        "quote_sha256": TypeAdapter(Digest).validate_python(quote["quote_sha256"]),
+        "compute_hold_usd": dollars(compute),
+        "inference_hold_usd": dollars(inference),
+        "total_hold_usd": dollars(compute + inference),
+    }
+
+
+async def quote_serving(op, args):
+    """Prefer reuse of a warm model. Use the original training run ID. Only start needs approval.
+    No compute is reserved. Review the idle limit, optional ready_at (Unix seconds), and holds.
+    """
+    plan = await serving_plan(op, args)
+    if plan["action"] != "start":
+        return plan
+    identifier = uuid4()
+    plan["run_id"] = str(identifier)
+    plan["approval_digest"] = sha(encode([op.workspace, op.tenant, plan]))
+    op.remember("serving", {"args": args, **plan}, identifier)
+    return plan
+
+
+async def start_serving(op, args):
+    """May start a paid session. Approve the exact quote_serving preview. Poll training_status."""
+    entry = op.approve("serving", args)
+    options = entry["args"]
+    current = await serving_plan(op, options)
+    if (
+        current["action"] != "start"
+        or sha(encode([op.workspace, op.tenant, {**current, "run_id": str(args.run_id)}]))
+        != args.approval_digest
+    ):
+        raise Problem("Serving terms or availability changed. Request a new quote.")
+    body = ServeSavedModel(
+        id=args.run_id,
+        quote_sha256=current["quote_sha256"],
+        max_serving_usd=Decimal(current["compute_hold_usd"]),
+        **options.model_dump(exclude={"run_id"}),
+    )
+    result = await op.request(
+        f"managed-runs/{options.run_id}/serve", body.model_dump(mode="json", exclude_none=True)
+    )
+    if UUID(result["id"]) != args.run_id:
+        raise Problem("Serving session ID mismatch.")
+    return status(result)

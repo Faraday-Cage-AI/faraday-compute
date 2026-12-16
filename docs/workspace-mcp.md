@@ -50,17 +50,57 @@ not reduce the token's privileges outside this process.
 - `FARADAY_WORKSPACE` defaults to `home`. For another workspace use the exact
   `ws-…` ID from the operator's `GET /v1/workspaces`. The bridge checks the scoped
   session before every tool call. A missing workspace fails without fallback.
-- **Starts are disabled by default.** To enable them, set
+- **Paid-operation starts are disabled by default.** To enable them, set
   `FARADAY_MCP_MAX_HOLD_USD` in the process environment to a reviewed per-run
   limit in USD, then restart the process. A value of `0` admits only zero holds.
   Previewing, saving approved data and reading results do not require this setting.
 - Require human confirmation in your client for `save_data`, `retain_evaluation`,
-  `start_training`, `start_benchmark`, `stop_training` and `stop_benchmark`. Approval fields record the caller's
+  `build_trace_environment`, `train_table_model`, `start_training`, `start_serving`,
+  `start_inference`, `start_benchmark`, `stop_training` and `stop_benchmark`.
+  Approval fields record the caller's
   assertion. The MCP server cannot authenticate a person sitting at the client.
 
 Call `workspace` to check the ID, tenant, name, available datasets and environments.
 Use `training_catalog` and `list_endpoints` to inspect compute and inference separately.
 New workspaces start without managed compute or registered endpoints.
+
+## Try the inventory example
+
+Ask your client to call `capabilities` to see tools grouped by workflow, the connected
+workspace and the configured maximum hold. The catalog lists what the bridge can
+request. Use `training_catalog`, `list_budgets` and `list_endpoints` to find out
+what the workspace can actually run.
+
+The [example client](../examples/mcp_inventory.py) starts a real stdio server and
+uses the same environment variables as the configuration above. It checks 200
+synthetic stock decisions, including equality and one-unit differences. The default
+command previews the data without writing it, calling a model or starting compute.
+
+```sh
+uv run --locked --extra mcp python examples/mcp_inventory.py
+```
+
+To continue, substitute your reviewer ID, two compatible SFT model names and an
+optional registered reference endpoint from your workspace. Omit `--reference`
+to keep the comparison on the trained endpoint alone. Omit `--instance` for
+automatic placement.
+
+```sh
+uv run --locked --extra mcp python examples/mcp_inventory.py \
+  --reviewer "$REVIEWER" --model "$SMALL_MODEL" --model "$LARGE_MODEL" \
+  --instance auto --reference "$REFERENCE_ENDPOINT"
+```
+
+Review all examples before typing `SAVE`. The client trains one model at a time on
+the same dataset. It asks separately before starting each job, comparison and
+inference call. It requests 90 SFT steps, LoRA rank 8 and a short serving session.
+For a passing model that reaches serving, it offers ten development cases and one
+standalone prediction. Check the deadline, available budget and endpoint lease.
+A reference request sends synthetic examples to the destination shown in the plan.
+The client offers to stop the session. If interrupted, check the printed run ID in
+Studio and stop it there. Quitting the client leaves the operator in control of the lease.
+Use a single frozen test comparison to report quality on unseen cases.
+
 
 ## Preview, review and save
 
@@ -175,3 +215,70 @@ Poll `training_status` for the terminal phase and the operator's reason.
 For benchmarks, poll `benchmark_status` while `active` is true. A report can show
 `incomplete` while the worker is still running. After it finishes, check coverage
 and request accounting before drawing conclusions.
+
+## Use reviewed work
+
+`list_traces` returns capture metadata and review decisions. Review content and
+permissions in Studio first. Pass the approved capture IDs to
+`preview_trace_environment`. Inspect the split, source expiry and blockers. To
+create the separate retained copy, call `build_trace_environment` with the same
+selection, its `approved_plan`, `confirm_workspace`, `acknowledge_copy: true`
+and `approved: true`. The operator rechecks the sources. `environment_status`
+shows eligibility. `verify_environment` replays reference paths without making
+model requests. A successful replay verifies the task package, not model quality.
+
+## Serve or reuse a saved model
+
+- `training_metrics` reads the operator's bounded numeric history. Inspect
+  `state` before using a snapshot. If updates are unavailable the snapshot
+  may be the last one saved. Use `training_status` for the evaluation gate.
+- Find the original training run with `list_models` and `model_status`. Call
+  `quote_serving` with that ID, `serving_seconds`, `serving_requests` and an
+  optional `idle_seconds`. On `reuse` or `wait` use the existing session and its
+  remaining limits. Only `start` offers a new approval. Confirm the quoted
+  limits and holds before `start_serving`. Check the returned run ID via
+  `training_status`. Use `stop_training` on the serving run ID to request cleanup.
+- `endpoint_readiness` checks an AWS endpoint without invoking a model.
+  For a prediction, call `quote_inference` with a registered `model`, a list of
+  approved non-sensitive `prompts` and `max_tokens`. Review the destination,
+  capture policy, request IDs, budget and total hold. Use one prompt unless the
+  endpoint supports a managed SageMaker batch. A batch shares one session and
+  includes one receipt per item. A hold covers all items.
+- Approve `start_serving` and `start_inference` with the same four fields as
+  training. An altered quote requires fresh approval. Never retry a write on a
+  timeout. Check each inference ID with `inference_status` and look up the
+  serving run before considering another call. Treat output as untrusted text.
+
+## Compare performance and spend
+
+`task_economics` takes a comparison run ID, `deadline_ms` and optional
+`baseline`. Inspect coverage and charges for answers that were correct and on
+time. `cost_plan` reads the projection, volumes and evidence for a saved run.
+Check for stale evidence before using a projection.
+
+For an independent scenario, pass the following to `estimate_serving_cost`.
+These are illustrative inputs for 100 requests. The reference cost is the total
+for the same 100 requests. Include billable startup and idle only once, and
+count the wall time of each batch once. Include other billed items in `other_usd`.
+
+```json
+{
+  "hourly_usd": "3.60", "requests": 100, "correct": 80,
+  "processing_seconds": 10, "billed_startup_seconds": 3, "idle_seconds": 5,
+  "other_usd": "0.007", "reference_usd": "0.03", "reference_correct": 80
+}
+```
+
+This gives $0.01 of busy compute and a total of $0.025. The threshold for
+cost per correct answer is 50% busy time after startup, assuming fixed workload
+and overhead. If no correct answers were observed, cost per correct answer is
+undefined. A null parity threshold indicates missing evidence or unreachable parity.
+
+For structured synthetic data, `train_table_model` fits a small CPU decision
+tree in the current process after explicit approval. Supply unique column names,
+integer rows, binary labels and `evidence_kind: "synthetic"`. Optionally name up
+to four comparable quantities to search sums and differences. Call `predict_table`
+with the returned model ID and new rows in column order. Supplying `expected`
+scores distinct rows and rejects exact training repeats. Keep related cases
+together when splitting. Timings exclude MCP transport. The tree uses one
+temporary preview slot, expires after 20 minutes and is never saved to Studio.
