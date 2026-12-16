@@ -87,3 +87,18 @@ costs with the combined cost. Compute dedicated p95 from the union of individual
 request latencies. Do not average percentiles. This models separate time-based
 leases without minimums. Synchronized peaks, multi-model workers, setup and
 redundancy can change the result.
+
+## Reproduce the serving assumptions
+
+* Try `--concurrency 32` against the default 256 with identical seeds. Only
+  in-flight requests are limited. A waiting request still accrues latency.
+* Set `--startup-seconds` to the observed time to start a prepared model.
+  Add `--session-seconds 3600` to spread it over an hour. With no duration
+  override the entire start is charged to one replay.
+* Add `--correct-only` to estimate the effect of refunding wrong answers.
+  The time and cost of every attempt still count.
+* To exclude model-specific chat templates and stop tokens, use
+  `uv run --with tiktoken python -m faraday_compute.efficiency.traffic_cli`
+  with the same arguments and `--visible-tokens`. The first use may download
+  the public o200k_base vocabulary. Encoding runs locally, outside the timer.
+  The raw endpoint counts stay in the summary alongside the pricing counts.

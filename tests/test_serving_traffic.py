@@ -14,7 +14,14 @@ from faraday_compute.efficiency.traffic import (
     replay,
     summarize,
 )
-from faraday_compute.efficiency.traffic_cli import Case, cases, matches, measure, workload
+from faraday_compute.efficiency.traffic_cli import (
+    Case,
+    cases,
+    matches,
+    measure,
+    pricing_usage,
+    workload,
+)
 
 
 def test_trace_is_seeded_with_lulls_and_different_request_shapes():
@@ -219,3 +226,19 @@ def test_pool_reuses_exact_arrivals_and_requests():
         )
     with pytest.raises(ValueError):
         workload(60, 500, 1, True, "together")
+
+
+def test_pricing_keeps_delivered_and_correct_only_separate():
+    items = [Case("available", "a b", "ship", 8, 0)] * 3
+    rows = [
+        {"result": {"correct": True, "prompt": 7, "output": 2}, "text": "ship"},
+        {"result": None, "text": "hold"},
+        {"result": {"correct": False, "prompt": 7, "output": 3}, "text": "bad data"},
+    ]
+    assert pricing_usage(items, rows) == {"prompt": 14, "output": 5}
+    assert pricing_usage(items, rows, correct_only=True) == {"prompt": 7, "output": 2}
+    assert pricing_usage(items, rows, encode=str.split) == {"prompt": 4, "output": 3}
+    assert pricing_usage(items, rows, correct_only=True, encode=str.split) == {
+        "prompt": 2,
+        "output": 1,
+    }

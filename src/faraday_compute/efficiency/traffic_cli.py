@@ -94,7 +94,9 @@ _ITEM = r'\{"sku":"[A-Za-z0-9-]+","units":(0|[1-9][0-9]*)\}'
 _LOOKUP = rf"\[{_ITEM},{_ITEM}\]"
 
 
-async def measure(client, model, items, offsets, seconds, reuse, salt, *, compact=False):
+async def measure(
+    client, model, items, offsets, seconds, reuse, salt, *, compact=False, concurrency=256
+):
     """Only share prompt cache blocks inside a single synthetic tenant and run."""
     import httpx
 
@@ -137,7 +139,7 @@ async def measure(client, model, items, offsets, seconds, reuse, salt, *, compac
             details[i]["error"] = "invalid_response"
             return None
 
-    rows = await replay(offsets, send)
+    rows = await replay(offsets, send, concurrency=concurrency)
     summary = summarize(rows, seconds)
     summary["false_ship"] = sum(
         row.result is not None
@@ -181,6 +183,22 @@ def workload(seconds: int, rps: int, seed: int, mixed: bool, pool_test: str | No
     return [t for t, _ in streams], [case for _, case in streams]
 
 
+def pricing_usage(items, records, *, correct_only=False, encode=None):
+    """Use one visible-text encoder across models or the endpoint's delivered counts."""
+    prompt = output = 0
+    for case, row in zip(items, records, strict=True):
+        result = row["result"]
+        if result is None or (correct_only and result["correct"] is not True):
+            continue
+        if encode is None:
+            prompt += result["prompt"]
+            output += result["output"]
+        else:
+            prompt += len(encode(case.prompt))
+            output += len(encode(row["text"]))
+    return {"prompt": prompt, "output": output}
+
+
 async def main():
     import secrets
 
@@ -200,6 +218,20 @@ async def main():
         choices=["1", "2", "3", "4", "together"],
         help="One dedicated tenant or all four together. RPS is per tenant.",
     )
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=256,
+        help="In-flight limit. Queue time still counts toward latency.",
+    )
+    parser.add_argument("--startup-seconds", type=float, default=0)
+    parser.add_argument("--session-seconds", type=float)
+    parser.add_argument("--correct-only", action="store_true", help="Bill exact answers only")
+    parser.add_argument(
+        "--visible-tokens",
+        action="store_true",
+        help="Reprice user text with o200k_base. Requires tiktoken.",
+    )
     parser.add_argument("--gpu-hour", type=float, required=True)
     parser.add_argument("--other-hour", type=float, required=True)
     parser.add_argument("--reference-input", type=float, required=True)
@@ -211,8 +243,21 @@ async def main():
     seconds = args.seconds
     if args.compact and not args.mixed:
         parser.error("--compact requires --mixed")
+    if not 1 <= args.concurrency <= 256:
+        parser.error("--concurrency must be between 1 and 256")
+    if args.session_seconds is not None and args.startup_seconds <= 0:
+        parser.error("--session-seconds requires a positive --startup-seconds")
+    encode = None
+    if args.visible_tokens:
+        try:
+            import tiktoken
+        except ImportError:
+            parser.error("--visible-tokens requires tiktoken. Use uv run --with tiktoken.")
+        encode = tiktoken.get_encoding("o200k_base").encode_ordinary
     offsets, items = workload(seconds, args.rps, args.seed, args.mixed, args.pool_test)
     rates = dict(
+        startup_s=args.startup_seconds,
+        session_s=args.session_seconds,
         gpu_hour=args.gpu_hour,
         other_hour=args.other_hour,
         reference_input=args.reference_input,
@@ -234,8 +279,13 @@ async def main():
             args.reuse,
             secrets.token_hex(16),
             compact=args.compact,
+            concurrency=args.concurrency,
         )
-    summary["economics"] = margin(summary, **rates)
+    usage = pricing_usage(items, records, correct_only=args.correct_only, encode=encode)
+    summary["pricing_usage"] = dict(
+        **usage, token_basis="o200k_base" if encode else "engine", correct_only=args.correct_only
+    )
+    summary["economics"] = margin(dict(seconds=summary["seconds"], **usage), **rates)
     print(json.dumps(summary, indent=2))
     if args.save:
         with args.save.open("x") as out:
