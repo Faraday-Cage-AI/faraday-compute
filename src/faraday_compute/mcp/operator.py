@@ -1,0 +1,158 @@
+"""One fixed origin, operator identity and workspace per stdio process."""
+
+import asyncio
+import os
+import re
+from decimal import Decimal
+from uuid import UUID, uuid4
+
+import httpx
+from pydantic import Field, StrictBool, TypeAdapter
+
+from ..config import Settings
+from ..connectors import strict_json
+from ..inference_budget import USD
+from ..learning_models import Contract, Digest
+from ..source_data import encode
+
+money = TypeAdapter(USD).validate_python
+
+
+class Problem(Exception):
+    """Only messages safe for the MCP client belong here."""
+
+
+class Page(Contract):
+    offset: int = Field(default=0, ge=0, strict=True)
+    limit: int = Field(default=20, ge=1, le=50, strict=True)
+
+    def select(self, rows):
+        end = self.offset + self.limit
+        return {"items": rows[self.offset : end], "next_offset": end if end < len(rows) else None}
+
+
+class Start(Contract):
+    run_id: UUID
+    approval_digest: Digest
+    approved: StrictBool
+    max_hold_usd: USD
+
+
+def fields(record, names):
+    return {key: record[key] for key in names.split() if key in record}
+
+
+class Operator:
+    def __init__(self, origin, token, workspace, max_hold=None, *, transport=None):
+        if not re.fullmatch(r"home|ws-[0-9a-f]{16}", workspace):
+            raise ValueError("Invalid workspace")
+        url = httpx.URL(origin)
+        if (
+            not re.fullmatch(r"https?://[^\s/@?#\\]+/?", origin)
+            or not url.host
+            or url.userinfo
+            or (url.scheme != "https" and url.host not in {"127.0.0.1", "::1", "localhost"})
+        ):
+            raise ValueError("Use a trusted HTTPS origin or loopback HTTP")
+        if not re.fullmatch(r"[!-~]{32,4096}", token):
+            raise ValueError("Missing or invalid operator token")
+        self.workspace = workspace
+        self.tenant = None
+        self.max_hold = money(max_hold) if max_hold is not None else None
+        prefix = "" if workspace == "home" else f"/w/{workspace}"
+        self.http = httpx.AsyncClient(
+            base_url=str(url).rstrip("/") + prefix + "/v1/",
+            headers={"Authorization": "Bearer " + token},
+            follow_redirects=False,
+            trust_env=False,
+            transport=transport,
+            timeout=90,
+        )
+        self.pending = {}
+
+    @classmethod
+    def from_env(cls):
+        try:
+            return cls(
+                os.getenv("FARADAY_URL", "http://127.0.0.1:8080"),
+                Settings.from_env().token,
+                os.getenv("FARADAY_WORKSPACE", "home"),
+                os.getenv("FARADAY_MCP_MAX_HOLD_USD"),
+            )
+        except (ValueError, httpx.InvalidURL, OSError):
+            raise SystemExit(
+                "Check FARADAY_URL, FARADAY_WORKSPACE, FARADAY_API_TOKEN or its _FILE, "
+                "and optional FARADAY_MCP_MAX_HOLD_USD."
+            ) from None
+
+    def contains_token(self, encoded):
+        token = self.http.headers["Authorization"].removeprefix("Bearer ")
+        return encode(token)[1:-1] in encoded
+
+    async def check_session(self):
+        session = await self.request("session")
+        tenant = session.get("tenant")
+        if (
+            session.get("method") != "operator_token"
+            or session.get("role") != "operator"
+            or not tenant
+            or (self.workspace != "home" and tenant != self.workspace)
+            or self.tenant not in {None, tenant}
+        ):
+            raise Problem("Unexpected operator identity or workspace. Check the connection.")
+        self.tenant = tenant
+
+    async def request(self, route, payload=None, *, key=None):
+        # Routes are constants, optionally extended with validated UUIDs, digests or slugs.
+        headers = {"Idempotency-Key": str(key)} if key else {}
+        async with self.http.stream(
+            "GET" if payload is None else "POST", route, json=payload, headers=headers
+        ) as response:
+            if not response.is_success:
+                # Error pages, validation details and provider failures can include private inputs.
+                hint = {
+                    401: "Check the installation token.",
+                    403: "Access denied.",
+                    404: "Check the workspace and resource ID.",
+                    409: "Check existing records, permissions, capacity and budgets in Studio.",
+                    413: "Reduce the input size.",
+                    422: "Check the fields and operator version.",
+                }.get(response.status_code, "Check the operator connection and health.")
+                raise Problem(f"Operator HTTP {response.status_code}. {hint}")
+            raw = bytearray()
+            async for chunk in response.aiter_bytes():
+                if len(raw) + len(chunk) > 16 * 1024 * 1024:
+                    raise Problem("Operator reply too large. Look up an individual run in Studio.")
+                raw.extend(chunk)
+        return strict_json(raw.decode())
+
+    def remember(self, kind, value, identifier=None):
+        # Bound both the number and lifetime of in-memory previews, including while idle.
+        identifier = identifier or uuid4()
+        if len(self.pending) >= 8:
+            self.pending.pop(next(iter(self.pending)))
+        self.pending[identifier] = (kind, value)
+        asyncio.get_running_loop().call_later(1200, self.pending.pop, identifier, None)
+        return str(identifier)
+
+    def review(self, kind, identifier):
+        entry = self.pending.get(identifier)
+        if not entry or entry[0] != kind:
+            raise Problem("Missing, expired or used preview. Check Studio before starting again.")
+        return entry[1]
+
+    def approve(self, kind, args: Start):
+        preview = self.review(kind, args.run_id)
+        if not args.approved or args.approval_digest != preview["approval_digest"]:
+            raise Problem("Review and approve this exact preview before starting.")
+        if self.max_hold is None:
+            raise Problem("Starts disabled. Configure FARADAY_MCP_MAX_HOLD_USD on the MCP host.")
+        if money(preview["total_hold_usd"]) > min(self.max_hold, args.max_hold_usd):
+            raise Problem("The quoted hold exceeds the approved or host limit.")
+        # Consume before the first await. A lost response must never trigger another dispatch.
+        self.pending.pop(args.run_id)
+        return preview
+
+
+def dollars(amount: Decimal):
+    return format(amount, ".6f")
