@@ -19,6 +19,7 @@ from faraday_compute.efficiency.traffic_cli import (
     cases,
     matches,
     measure,
+    missed_targets,
     pricing_usage,
     workload,
 )
@@ -242,3 +243,85 @@ def test_pricing_keeps_delivered_and_correct_only_separate():
         "prompt": 2,
         "output": 1,
     }
+
+
+def test_capacity_and_duration_at_the_margin_threshold():
+    rates = dict(gpu_hour=1.25, other_hour=0.25, reference_input=2, reference_output=10)
+    run = dict(seconds=3600, prompt=8_000_000, output=400_000)
+    # $20 reference, $10 revenue, $3 budget and $1.50 per serving hour.
+    result = margin(run, startup_s=90, session_s=3600, **rates)
+    assert result["minimum_session_s"] == pytest.approx(90)
+    assert result["max_cost_per_million"] == pytest.approx(3 / 8.4)
+    assert result["required_throughput_ratio"] == pytest.approx(1.025 / 2)
+    assert not margin(run, startup_s=90, session_s=89, **rates)["meets_cost_target"]
+    assert margin(run, startup_s=90, session_s=91, **rates)["meets_cost_target"]
+    assert margin(run, **rates)["minimum_session_s"] == 0
+    # A warm tie has no surplus for startup. A cheaper reference needs more traffic.
+    tied = dict(run, seconds=7200)
+    assert margin(tied, startup_s=90, **rates)["minimum_session_s"] is None
+    assert margin(tied, **rates)["minimum_session_s"] == 0
+    slow = margin(dict(run, seconds=14400), **rates)
+    assert slow["minimum_session_s"] is None
+    assert slow["required_throughput_ratio"] == pytest.approx(2)
+    empty = margin(dict(run, prompt=0, output=0), **rates)
+    for key in ("max_cost_per_million", "minimum_session_s", "required_throughput_ratio"):
+        assert empty[key] is None
+
+
+def test_guardrails_are_independent_and_opt_in():
+    row = dict(
+        failed=0, accuracy=0.9, p95_ms=750, false_ship=1, economics={"meets_cost_target": False}
+    )
+    assert missed_targets(row) == []
+    assert missed_targets(row, min_accuracy=0.9, max_p95_ms=750) == []
+    targets = dict(require_margin=True, min_accuracy=0.95, max_p95_ms=500, no_false_ships=True)
+    assert missed_targets(row, **targets) == ["margin", "accuracy", "p95_ms", "false_ship"]
+    row.update(economics={"meets_cost_target": True}, accuracy=None, p95_ms=50, false_ship=0)
+    assert missed_targets(row, **targets) == ["accuracy"]
+    row.update(failed=1)
+    assert missed_targets(row) == ["failed_requests"]
+
+
+def test_cli_keeps_evidence_on_missed_targets(tmp_path, monkeypatch):
+    from faraday_compute.efficiency import traffic_cli
+
+    async def measured(*args, **kwargs):
+        summary = dict(seconds=1, failed=0, accuracy=0, false_ship=1, p95_ms=200)
+        return summary, [{"result": {"correct": False, "prompt": 10, "output": 1}}]
+
+    path = tmp_path / "result.json"
+    monkeypatch.setattr(traffic_cli, "measure", measured)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "replay",
+            "--model",
+            "test",
+            "--gpu-hour",
+            "1",
+            "--other-hour",
+            "0",
+            "--reference-input",
+            "2",
+            "--reference-output",
+            "10",
+            "--rps",
+            "1",
+            "--seconds",
+            "1",
+            "--require-margin",
+            "--min-accuracy",
+            ".9",
+            "--max-p95-ms",
+            "100",
+            "--no-false-ships",
+            "--save",
+            str(path),
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(traffic_cli.main())
+    assert exc.value.code == 1
+    record = json.loads(path.read_text())
+    assert record["summary"]["missed_targets"] == ["margin", "accuracy", "p95_ms", "false_ship"]
+    assert record["records"][0]["result"]["correct"] is False

@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import math
 import random
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -199,6 +200,26 @@ def pricing_usage(items, records, *, correct_only=False, encode=None):
     return {"prompt": prompt, "output": output}
 
 
+def missed_targets(
+    summary, *, require_margin=False, min_accuracy=None, max_p95_ms=None, no_false_ships=False
+):
+    """Keep transport failures separate from the explicit serving requirements."""
+    missed = []
+    if summary["failed"]:
+        missed.append("failed_requests")
+    if require_margin and not summary["economics"]["meets_cost_target"]:
+        missed.append("margin")
+    if min_accuracy is not None and (
+        summary["accuracy"] is None or summary["accuracy"] < min_accuracy
+    ):
+        missed.append("accuracy")
+    if max_p95_ms is not None and summary["p95_ms"] > max_p95_ms:
+        missed.append("p95_ms")
+    if no_false_ships and summary["false_ship"]:
+        missed.append("false_ship")
+    return missed
+
+
 async def main():
     import secrets
 
@@ -227,6 +248,10 @@ async def main():
     parser.add_argument("--startup-seconds", type=float, default=0)
     parser.add_argument("--session-seconds", type=float)
     parser.add_argument("--correct-only", action="store_true", help="Bill exact answers only")
+    parser.add_argument("--require-margin", action="store_true", help="Require 70%% at half price")
+    parser.add_argument("--min-accuracy", type=float, help="Minimum fraction correct, from 0 to 1")
+    parser.add_argument("--max-p95-ms", type=float, help="Maximum p95 including queue time")
+    parser.add_argument("--no-false-ships", action="store_true", help="Fail on any false ship")
     parser.add_argument(
         "--visible-tokens",
         action="store_true",
@@ -238,6 +263,10 @@ async def main():
     parser.add_argument("--reference-output", type=float, required=True)
     parser.add_argument("--save", type=Path)
     args = parser.parse_args()
+    if args.min_accuracy is not None and not 0 <= args.min_accuracy <= 1:
+        parser.error("--min-accuracy must be between 0 and 1")
+    if args.max_p95_ms is not None and (not math.isfinite(args.max_p95_ms) or args.max_p95_ms <= 0):
+        parser.error("--max-p95-ms must be positive and finite")
     if args.save and args.save.exists():
         parser.error("choose a new file for --save")
     seconds = args.seconds
@@ -286,13 +315,20 @@ async def main():
         **usage, token_basis="o200k_base" if encode else "engine", correct_only=args.correct_only
     )
     summary["economics"] = margin(dict(seconds=summary["seconds"], **usage), **rates)
+    summary["missed_targets"] = missed_targets(
+        summary,
+        require_margin=args.require_margin,
+        min_accuracy=args.min_accuracy,
+        max_p95_ms=args.max_p95_ms,
+        no_false_ships=args.no_false_ships,
+    )
     print(json.dumps(summary, indent=2))
     if args.save:
         with args.save.open("x") as out:
             json.dump(
                 {"config": vars(args), "summary": summary, "records": records}, out, default=str
             )
-    if summary["failed"]:
+    if summary["missed_targets"]:
         raise SystemExit(1)
 
 
