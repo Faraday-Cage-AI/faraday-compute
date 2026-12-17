@@ -4,11 +4,13 @@
 
     let {
         model,
+        variant,
         archive,
         predict,
         predictBatch,
     }: {
         model: string;
+        variant?: string;
         archive: string;
         predict: (
             archive: string,
@@ -195,7 +197,7 @@
 
 <details class="rounded-lg border p-3">
     <summary class="cursor-pointer font-semibold">
-        Try {label(model)} on the operator CPU
+        Try {label(model)}{variant ? " · " + variant : ""} on the operator CPU
     </summary>
     <form
         class="mt-3 grid gap-3"

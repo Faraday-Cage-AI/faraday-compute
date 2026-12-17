@@ -386,3 +386,12 @@ The operator reads the bounded report on each request and reuses validation
 only for identical bytes. It verifies the selected package hash once per
 batch. Batch latency includes any time spent waiting to collect examples
 at the caller. The operator adds no waiting window of its own.
+
+To try a newly compiled version before paying for cloud qualification,
+the operator can add a `candidates` list to the private replay file. Each
+entry has a `model` already present in the GPU rows, a distinct `archive`
+SHA-256 and a `method` of `direct`, `ensemble` or `expanded`. Install the
+matching file under the same hash in the package directory. Studio lists
+these separately as **Local candidates**. The API and MCP identify their
+source as `local_candidate`. They never inherit another package's pricing,
+latency, or accuracy. Remove a candidate from the report to revoke it.

@@ -436,6 +436,20 @@ def test_local_package_is_tenant_scoped_pinned_and_read_only(settings, tmp_path,
             bad = dict(batch, examples=[args["example"], invalid])
             assert api.post(route, json=bad).status_code == 422
         asyncio.run(invoke())
+        candidate = dict(model="qwen3-8b", archive=digest, method="expanded")
+        local = dict(doc, functions=[], candidates=[candidate])
+        report.write_text(json.dumps(local))
+        assert api.get(src + "/heads").json() == [dict(candidate, source="local_candidate")]
+        result = api.post(route, json=batch).json()
+        assert result["source"] == "local_candidate" and result["predictions"] == expected_batch
+        assert not api.get(VIEW).json().get("functions")
+        for bad in (
+            dict(doc, candidates=[candidate]),
+            dict(local, candidates=[candidate] * 2),
+            dict(local, candidates=[dict(candidate, model="missing")]),
+        ):
+            report.write_text(json.dumps(bad))
+            assert api.post(route, json=batch).status_code == 409
         # A digest that agrees with the replay still cannot authorize a
         # checkpoint built with a different numeric encoding.
         other = io.BytesIO()

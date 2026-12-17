@@ -1,4 +1,5 @@
 <script lang="ts">
+    import TryHead from "./try-head.svelte";
     import OnDemand from "./on-demand.svelte";
     import { untrack } from "svelte";
     import { SvelteURLSearchParams } from "svelte/reactivity";
@@ -38,7 +39,14 @@
     const field =
         "bg-background rounded-md border border-input text-sm px-2 h-9 w-full";
     let token = 0;
+    type Head = {
+        archive: string;
+        source: "aws_replay" | "local_candidate";
+        model: string;
+        method: "expanded" | "ensemble" | "direct";
+    };
     let installed = $state<string[]>([]);
+    let candidates = $state<Head[]>([]);
     type Answer = string | { sku: string; units: number }[];
     function describe(answer: Answer) {
         return typeof answer === "string"
@@ -101,16 +109,16 @@
                 "/v1/operator/inference-study/economics" +
                     (query.size ? "?" + query.toString() : ""),
             );
-            const heads =
-                r.available && r.functions?.length
-                    ? await studio
-                          .api<{ archive: string }[]>(
-                              "/v1/operator/inference-study/heads",
-                          )
-                          .catch(() => [])
-                    : [];
+            const heads = r.available
+                ? await studio
+                      .api<Head[]>("/v1/operator/inference-study/heads")
+                      .catch(() => [])
+                : [];
             if (epoch !== studio.epoch || version !== token) return;
-            installed = heads.map((x) => x.archive);
+            installed = heads
+                .filter((x) => x.source !== "local_candidate")
+                .map((x) => x.archive);
+            candidates = heads.filter((x) => x.source === "local_candidate");
             report = r.available ? r : null;
             onavailable(r.available);
             if (r.available) {
@@ -504,6 +512,26 @@
                     use a LoRA classifier and formatted replies. Free-form generation
                     is untested here.
                 </p>
+            </div>
+        {/if}
+        {#if candidates.length}
+            <div class="space-y-2 border-t pt-4">
+                <h4 class="text-sm font-medium">Local candidates</h4>
+                <p class="text-xs text-muted-foreground">
+                    These versions have no AWS measurements. The results above
+                    apply only to the recorded runs.
+                </p>
+                {#each candidates as candidate (candidate.archive)}
+                    <TryHead
+                        model={candidate.model}
+                        archive={candidate.archive}
+                        variant={candidate.method +
+                            " · " +
+                            candidate.archive.slice(0, 8)}
+                        {predict}
+                        {predictBatch}
+                    />
+                {/each}
             </div>
         {/if}
     </section>

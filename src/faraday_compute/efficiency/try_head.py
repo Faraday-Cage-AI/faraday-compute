@@ -14,10 +14,10 @@ from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
-from ..learning_models import Digest, Name
+from ..learning_models import Digest
 from ..models import StrictModel
 from .compiled import Compiled, package
-from .ledger import Evidence
+from .ledger import Candidate, Evidence
 
 Quantity = Annotated[int, Field(strict=True, ge=0, le=10**9)]
 Sku = Annotated[str, Field(pattern=r"^SKU-[0-9]{5}-[0-9]{1,4}$")]
@@ -109,10 +109,8 @@ class BatchTrial(StrictModel):
     examples: list[Example] = Field(min_length=1, max_length=32)
 
 
-class Head(StrictModel):
-    archive: Digest
-    model: Name
-    method: Literal["direct", "ensemble", "expanded"]
+class Head(Candidate):
+    source: Literal["aws_replay", "local_candidate"] = "aws_replay"
 
 
 class Item(StrictModel):
@@ -163,17 +161,24 @@ def _prompt(row: Example) -> str:
     return row.model_dump_json(exclude={"task"})
 
 
+def _head(evidence: Evidence, archive: str) -> Head:
+    for candidate in evidence.candidates:
+        if candidate.archive == archive:
+            return Head(**candidate.model_dump(), source="local_candidate")
+    for run in reversed(evidence.functions):
+        if run.archive == archive:
+            return Head(archive=archive, model=run.model, method=run.method)
+    raise ValueError("Unknown model")
+
+
 def available(root: Path | None, evidence: Evidence | None) -> dict[str, Head]:
     if not root or not evidence:
         return {}
     allowed = {}
-    for run in evidence.functions:
-        if run.archive in allowed:
-            allowed[run.archive] = Head(archive=run.archive, model=run.model, method=run.method)
-            continue
-        path = root / (run.archive + ".zip")
+    for archive in dict.fromkeys(x.archive for x in (*evidence.functions, *evidence.candidates)):
+        path = root / (archive + ".zip")
         if not path.is_symlink() and path.is_file():
-            allowed[run.archive] = Head(archive=run.archive, model=run.model, method=run.method)
+            allowed[archive] = _head(evidence, archive)
     return allowed
 
 
@@ -209,10 +214,7 @@ def _decode(verified: bytes) -> Compiled:
 def _load(root: Path | None, evidence: Evidence | None, archive: str) -> tuple[Head, Compiled]:
     if root is None or evidence is None:
         raise ValueError("Unknown model")
-    run = next((row for row in reversed(evidence.functions) if row.archive == archive), None)
-    if run is None:
-        raise ValueError("Unknown model")
-    info = Head(archive=run.archive, model=run.model, method=run.method)
+    info = _head(evidence, archive)
     path = root / (info.archive + ".zip")
     if path.is_symlink() or not path.is_file():
         raise ValueError("Unknown model")
