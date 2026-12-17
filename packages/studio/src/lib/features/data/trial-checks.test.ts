@@ -1,7 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { readChecks, verifyChecks } from "./trial-checks.ts";
+import { readChecks, verifyChecks, reviewOrder } from "./trial-checks.ts";
 
 describe("fresh prediction checks", () => {
+    it("surfaces new errors first without reordering saved cases", () => {
+        const rows = [
+            [false, true],
+            [true, true],
+            [true, false],
+            [false, false],
+            [true, false],
+        ].map(([baseline_correct, candidate_correct], i) => ({
+            baseline_correct,
+            candidate_correct,
+            i,
+        }));
+        expect(reviewOrder(rows).map((r) => r.i)).toEqual([2, 4, 3, 0, 1]);
+        expect(
+            reviewOrder(
+                rows.filter((r) => r.candidate_correct !== r.baseline_correct),
+            ).map((r) => r.i),
+        ).toEqual([2, 4, 0]);
+        expect(rows.map((r) => r.i)).toEqual([0, 1, 2, 3, 4]);
+    });
     const cases = [{ prompt: "Order 702", answer: "ship" }];
     it("requires clean independent cases and only keeps selected fields", () => {
         expect(

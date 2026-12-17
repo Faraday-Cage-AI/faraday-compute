@@ -5,7 +5,7 @@
     import { Button } from "#lib/components/ui/button/index.js";
     import { useStudio } from "#lib/state/context.ts";
     import TrialChecks from "./trial-checks.svelte";
-    import { verifyChecks } from "./trial-checks.ts";
+    import { verifyChecks, reviewOrder } from "./trial-checks.ts";
     import { hashGroup } from "./upload.ts";
     import type { EvalCheck } from "./eval-check.ts";
     import type { Trial } from "./cpu-trial.ts";
@@ -264,8 +264,10 @@
         </div>
     {:else}
         {@const scores = preview.comparison}
-        {@const changes = scores.examples.filter(
-            (row) => row.baseline_correct !== row.candidate_correct,
+        {@const changes = reviewOrder(
+            scores.examples.filter(
+                (row) => row.baseline_correct !== row.candidate_correct,
+            ),
         )}
         {#if preview.validation}
             <TrialChecks

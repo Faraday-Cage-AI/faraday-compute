@@ -2,6 +2,22 @@ import { cleanUpload, independent, parseUpload, suggest } from "./upload.ts";
 import type { Addition } from "./trial-revision.ts";
 import type { TrialCase } from "./cpu-trial.ts";
 
+type Decision = Pick<TrialCase, "baseline_correct" | "candidate_correct">;
+
+// List regressions first, then remaining misses, fixes and stable successes.
+// Keep original order within each outcome and leave the comparison intact.
+export function reviewOrder<T extends Decision>(rows: T[]) {
+    const priority = (r: Decision) =>
+        r.candidate_correct
+            ? r.baseline_correct
+                ? 3
+                : 2
+            : r.baseline_correct
+              ? 0
+              : 1;
+    return [...rows].sort((a, b) => priority(a) - priority(b));
+}
+
 export type Validation = {
     count: number;
     before: number;

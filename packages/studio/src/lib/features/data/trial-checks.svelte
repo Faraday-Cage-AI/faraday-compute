@@ -1,7 +1,11 @@
 <script lang="ts">
     import { onDestroy } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
-    import { readChecks, type Validation } from "./trial-checks.ts";
+    import {
+        readChecks,
+        reviewOrder,
+        type Validation,
+    } from "./trial-checks.ts";
     import type { Addition } from "./trial-revision.ts";
 
     let {
@@ -17,21 +21,7 @@
         onchange: (rows: Addition[] | null) => void;
         validation?: Validation;
     } = $props();
-    // Review regressions first, then remaining misses, fixes and stable successes.
-    function priority(row: Validation["outcomes"][number]) {
-        return row.candidate_correct
-            ? row.baseline_correct
-                ? 3
-                : 2
-            : row.baseline_correct
-              ? 0
-              : 1;
-    }
-    const ordered = $derived(
-        [...(validation?.outcomes ?? [])].sort(
-            (a, b) => priority(a) - priority(b),
-        ),
-    );
+    const ordered = $derived(reviewOrder(validation?.outcomes ?? []));
     let problem = $state("");
     let selection = $state("");
     let request = 0;
