@@ -313,6 +313,10 @@ def test_mcp_document_readout_is_pinned_and_scoped(study, monkeypatch):
             assert data["items"][0]["correct"] == 0 and data["reader"]["correct"] == 4
             assert data["items"][0]["wording"]["known"] == dict(count=4, correct=0)
             assert data["reader"]["wording"]["known"] == dict(count=4, correct=4)
+            overview = await tool(client, "inference_study")
+            summary = next(x["reader"] for x in overview["items"] if x["id"] == job["run_id"])
+            assert summary["correct"] == 4 and summary["wording"] == data["reader"]["wording"]
+            assert "sha256" not in summary and "AB-18493" not in str(overview)
             params = dict(
                 run_id=job["run_id"],
                 sha256=data["reader"]["sha256"],
@@ -612,6 +616,12 @@ def test_mcp_glossary_never_exposes_field_names_and_requires_valid_pins(study, t
             assert q["parameters"]["document_layers"] == 10
             assert q["parameters"]["field_kernel"] == "glossary"
             assert q["approval_digest"] != fast["approval_digest"]
+            params = dict(args, field_kernel="roles")
+            by_role = await tool(client, "quote_local_documents", **params, document_layers=10)
+            assert by_role["parameters"]["field_kernel"] == "roles"
+            assert by_role["approval_digest"] != q["approval_digest"]
+            assert "warranty" not in json.dumps(by_role)
+            await refused(client, "quote_local_documents", **params, document_layers=1)
             assert "warranty" not in json.dumps(q)
             await refused(client, "quote_local_documents", **args, document_layers=3)
             await refused(
@@ -691,3 +701,71 @@ def test_simultaneous_misses_cannot_evict_the_wrong_model(monkeypatch):
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert list(pool.map(cache, rows)) == [json.loads(r) for r in rows]
     assert len(cache.entries) == 2
+
+
+def test_field_roles_fit_only_annotations_and_round_trip_on_cpu(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from faraday_compute.efficiency import phrases
+
+    np = pytest.importorskip("numpy")
+    seen = set()
+
+    def encode(engine, tokenizer, terms, backend):
+        seen.update(terms)
+        return (
+            np.stack([np.random.default_rng(list(t.encode())).normal(size=80) for t in terms]),
+            len(terms),
+            0,
+        )
+
+    monkeypatch.setattr(phrases, "encode", encode)
+    # The second and third quantities are interchangeable in a shipment.
+    rows = [
+        (
+            records.Record.parse(x["input"].replace(" shipped", " | shipped")),
+            x["operation"],
+            x["slots"],
+        )
+        for x in examples()
+    ]
+    engine = SimpleNamespace(head=operands.EarlyReadout(10, "roles"))
+    reader = operands.train(engine, None, rows, "test")
+    assert reader.associations["shipment"]["2"] == [0, 0.5, 0.5]
+    assert reader.associations["inspection"]["3"] != reader.associations["shipment"]["2"]
+    assert "warranty" not in seen
+    glossary = phrases.compile_dictionary(engine, None, reader, "test", terms=["warranty"])
+    assert "warranty" in seen
+    prompts = [
+        "QA-49000 order revised 61 | shipped 3 boxes of 4",
+        "QA-49001 order revised 60 | shipped 5 boxes of 2",
+    ]
+    gpu = operands.measure(engine, None, prompts, 2, reader, "test")
+    raw = record_cpu.control(
+        tmp_path,
+        rows,
+        prompts,
+        vocabulary=reader.vocabulary,
+        associations=reader.associations,
+        dictionary=glossary,
+    )
+    assert [x["units"] for x in raw["predictions"]] == [49, 50]
+    assert [json.loads(x["output"]) for x in gpu["answers"]] == raw["predictions"]
+    data = (tmp_path / "reader.json").read_bytes()
+    portable = record_cpu._decode(data)
+    assert len(portable["vocabulary"]["warranty"]) == 32
+    assert record_cpu._matches(portable, "roles")
+    assert not record_cpu._matches(portable, "glossary")
+    assert record_cpu.predict("QA-49002 unknown 20 | unknown 2", portable) is None
+    bad = json.loads(data)
+    bad["associations"]["parts"] = {"4": [1, 2]}
+    with pytest.raises(ValueError, match="role weights"):
+        record_cpu._decode(json.dumps(bad))
+    with pytest.raises(ValueError, match="scores"):
+        phrases.expand(glossary)
+
+
+def test_field_roles_require_ten_layers():
+    for depth in (None, 1, 3, 6, 15):
+        assert not records.supported_depth("roles", depth)
+    assert records.supported_depth("roles", 10)

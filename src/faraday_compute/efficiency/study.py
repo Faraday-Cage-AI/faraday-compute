@@ -138,12 +138,15 @@ class Request(StrictModel):
     distill: StrictBool = False
     classifier_layers: ClassifierLayers | None = None
     document_layers: Literal[1, 3, 6, 10, 15] | None = None
-    field_kernel: Literal["compact", "attention", "phrases", "dictionary", "glossary"] | None = None
+    field_kernel: records.FieldKernel | None = None
 
     @model_validator(mode="after")
     def distinct(self):
         if not records.supported_depth(self.field_kernel, self.document_layers):
-            raise ValueError("Use one layer for field kernels or one or ten for a glossary")
+            raise ValueError(
+                "Choose ten layers for field roles, one or ten for a glossary, "
+                "or one layer for other field kernels"
+            )
         if self.document_layers is not None and any(v.mode != "operands" for v in self.variants):
             raise ValueError("A shortened document model can only extract fields")
         if self.calibrate and any(v.mode == "operands" for v in self.variants):

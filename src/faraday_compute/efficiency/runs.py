@@ -275,7 +275,7 @@ def start(folder, tenant, req: Request):
     if not req.approved or req.study != stamp:
         raise ValueError("Stale or unapproved request")
     study.checkpoint(req.model)
-    if req.field_kernel == "glossary":
+    if req.field_kernel in records.GLOSSARY_KERNELS:
         records.glossary(folder, study)
     expected = labels(folder, study)
     if any(v.mode == "operands" for v in req.variants) and not study.operations_sha256:

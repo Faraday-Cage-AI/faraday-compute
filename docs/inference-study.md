@@ -121,6 +121,20 @@ encode unfamiliar words while reading a record. Both perform the same
 four calculations. Compare their accuracy and setup times separately.
 The new wording column tracks terms outside training, including approved words.
 
+Choose **10 layers · field roles** for a second fit on the same glossary.
+The reader predicts the operation from the form. It learns a common set of
+field scores and a separate set for each operation, with equal weight on
+each. Annotations determine how often quantities in one clause belong
+together. The two factors of a shipment and the two sources of usable parts
+are interchangeable. The numeric values stay out of training. The scoring
+pass checks the complete result, including the integer quantity.
+
+Open **Compare CPU readers** to check the fitted exports on the same records.
+The time column measures mean in-memory prediction time. It excludes loading,
+network and queueing. Use a timed serving replay to estimate margins. The
+reader only supports the four synthetic operations and may misassign fields
+on unfamiliar forms. Review each task before using its results.
+
 Use your operator's tenant in place of `demo`. Restart the local operator
 with the new directory. This creates 128 annotations and 48 test records.
 The script copies the model pins, hourly rate and backend settings. It

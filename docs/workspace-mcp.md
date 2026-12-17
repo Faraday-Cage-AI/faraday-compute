@@ -634,6 +634,14 @@ The operator installs the approved field names with
 [`--glossary`](inference-study.md). MCP never accepts a glossary path.
 The same prediction tool runs the resulting CPU reader.
 
+For forms with several quantities, also preview `field_kernel="roles"` with
+`document_layers=10` and `compare_generation=false`. Approve that quote
+separately. List `inference_study` again and compare the completed runs'
+`reader.correct`, `reader.count` and `reader.wording.new`. The reader's
+`seconds` is total in-memory prediction time. Pass the chosen `run_id` to
+retrieve the reader hash and task breakdown. Use the same pinned study
+for both runs. Accelerator measurements are separate.
+
 To queue a new AWS sweep, choose one ready job, keep the compute target fixed
 and call `quote_inference_study` with its `job`. The operator must already have
 reserved the budget, staged the exact job and started its worker. The client

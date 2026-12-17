@@ -100,7 +100,9 @@ def metrics(row, keys):
 
 async def inference_study(op, args):
     """List synthetic Studio runs and prepared AWS jobs. Pass a Studio run_id to page through
-    aggregate measurements. Warm costs exclude idle time. Job cost covers the entire sweep.
+    aggregate measurements. Completed document runs include CPU reader counts,
+    time in memory and new wording results. Warm costs exclude idle time.
+    Job cost covers the entire sweep.
     """
     info = await current(op, args.run_id)
     if not info["available"]:
@@ -114,7 +116,14 @@ async def inference_study(op, args):
     )
     if args.run_id is None:
         result["offers"] = [fields(x, OFFER) for x in info["offers"]]
-        rows = [{**fields(r, RUN), "passes": len(r["rows"])} for r in info["runs"]]
+        rows = []
+        for run in info["runs"]:
+            item = {**fields(run, RUN), "passes": len(run["rows"])}
+            if run.get("reader") and run["state"] == "completed" and run["study"] == info["study"]:
+                item["reader"] = metrics(
+                    run["reader"], "count correct seconds worst_task_accuracy wording"
+                )
+            rows.append(item)
     else:
         selected = [r for r in info["runs"] if r["id"] == str(args.run_id)]
         if len(selected) != 1 or selected[0]["study"] != info["study"]:
@@ -290,7 +299,7 @@ class Documents(Contract):
     width: Literal[1, 4, 8, 16]
     compare_generation: StrictBool
     document_layers: Literal[1, 3, 6, 10, 15] | None = None
-    field_kernel: Literal["compact", "attention", "phrases", "dictionary", "glossary"] | None = None
+    field_kernel: records.FieldKernel | None = None
     repeats: int = Field(default=1, ge=1, le=5, strict=True)
 
 
@@ -302,7 +311,10 @@ async def document_plan(op, args):
         or info.get("can_extract") is not True
         or (args.document_layers is not None and args.compare_generation)
         or not records.supported_depth(args.field_kernel, args.document_layers)
-        or (args.field_kernel == "glossary" and info.get("can_use_glossary") is not True)
+        or (
+            args.field_kernel in records.GLOSSARY_KERNELS
+            and info.get("can_use_glossary") is not True
+        )
         or args.model not in info["models"]
     ):
         raise Problem("Choose an installed document study and checkpoint.")
@@ -317,7 +329,9 @@ async def quote_local_documents(op, args):
     classifiers. "phrases" compiles training words for CPU use and uses attention
     for new words on GPU. "dictionary" adds up to 24,000 tokenizer words to the
     CPU reader at setup. When can_use_glossary is true, "glossary" uses approved
-    field names at 1 or 10 layers. CPU variants ignore missing words.
+    field names at 1 or 10 layers. With that same glossary, "roles" at 10 layers
+    learns how to choose quantities separately for each operation. Compare its
+    results with "glossary" on the same records. CPU variants ignore missing words.
     An unpriced device gives zero hold and unknown
     operating cost. Show the model, settings and maximum hold before requesting approval.
     """

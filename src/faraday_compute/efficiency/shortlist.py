@@ -9,6 +9,7 @@ from pydantic import Field
 
 from ..learning_models import Digest, Name
 from ..models import StrictModel
+from .records import FieldKernel
 from .study import ClassifierLayers, Variant
 
 
@@ -27,7 +28,7 @@ class Result(Variant):
     calibrated: bool = False
     classifier_layers: ClassifierLayers | None = None
     document_layers: int | None = Field(default=None, ge=1, le=128)
-    field_kernel: Literal["compact", "attention", "phrases", "dictionary", "glossary"] | None = None
+    field_kernel: FieldKernel | None = None
     total_layers: int | None = Field(default=None, ge=1, le=512)
     repeats: int = Field(gt=0)
     correct: int = Field(ge=0)

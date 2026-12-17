@@ -1,4 +1,5 @@
 <script lang="ts">
+    import Readers from "./readers.svelte";
     import DocumentReader from "./document-reader.svelte";
     import Capacity from "./capacity.svelte";
     import StudentCard from "./efficiency-student.svelte";
@@ -15,6 +16,8 @@
         precision,
         presets,
         type Column,
+        type FieldKernel,
+        readerName,
         type Study,
         type Offer,
     } from "./efficiency.ts";
@@ -27,16 +30,9 @@
     let distill = $state(false);
     let calibrate = $state(false);
     let layers = $state<number | "all" | null>(null);
-    let documentLayers = $state<
-        | number
-        | "compact"
-        | "attention"
-        | "phrases"
-        | "dictionary"
-        | "glossary"
-        | "deepGlossary"
-        | null
-    >(null);
+    let documentLayers = $state<number | FieldKernel | "deepGlossary" | null>(
+        null,
+    );
     let preset = $state("compare"),
         width = $state(32),
         repeats = $state(2);
@@ -94,6 +90,9 @@
         precision[bits].flatMap((b) =>
             presets[preset].map((mode) => ({ mode, width, bits: b })),
         ),
+    );
+    const passCount = $derived(
+        variants.length * repeats * (study?.can_calibrate && calibrate ? 2 : 1),
     );
     const field =
         "border-input bg-background h-9 w-full rounded-md border px-2 text-sm font-normal";
@@ -186,8 +185,15 @@
                 ...(study.can_extract &&
                 preset === "operands" &&
                 documentLayers !== null
-                    ? documentLayers === "deepGlossary"
-                        ? { document_layers: 10, field_kernel: "glossary" }
+                    ? documentLayers === "roles" ||
+                      documentLayers === "deepGlossary"
+                        ? {
+                              document_layers: 10,
+                              field_kernel:
+                                  documentLayers === "roles"
+                                      ? "roles"
+                                      : "glossary",
+                          }
                         : typeof documentLayers === "string"
                           ? { document_layers: 1, field_kernel: documentLayers }
                           : { document_layers: documentLayers }
@@ -396,6 +402,9 @@
                                 <option value="deepGlossary">
                                     10 layers · approved words
                                 </option>
+                                <option value="roles">
+                                    10 layers · field roles
+                                </option>
                             {/if}
                             <option value="dictionary">
                                 Layer 1 · expanded vocabulary
@@ -405,7 +414,13 @@
                             {/each}
                         </select>
                     </label>
-                    {#if documentLayers === "glossary" || documentLayers === "deepGlossary"}
+                    {#if documentLayers === "roles"}
+                        <p class="mt-2 text-sm text-muted-foreground">
+                            Learn which quantities belong together, such as
+                            boxes shipped and units per box. Uses your approved
+                            field names.
+                        </p>
+                    {:else if documentLayers === "glossary" || documentLayers === "deepGlossary"}
                         <p class="mt-2 text-sm text-muted-foreground">
                             The CPU reader learns the field names in your
                             glossary up front. Compare accuracy on new forms
@@ -547,10 +562,9 @@
                 >
                     <p class="text-sm text-muted-foreground" aria-live="polite">
                         {#if busy}Running {busy.model} · {busy.rows.length} of {busy.expected}
-                            passes saved
-                        {:else}{variants.length *
-                                repeats *
-                                (study.can_calibrate && calibrate ? 2 : 1)} passes
+                            {busy.expected === 1 ? "pass" : "passes"} saved
+                        {:else}{passCount}
+                            {passCount === 1 ? "pass" : "passes"}
                             · Local {study.backend === "metal"
                                 ? "Apple"
                                 : "CUDA"} GPU · {study.hourly_usd === null
@@ -620,6 +634,9 @@
                 {/each}
             </section>
         {/if}
+        {#if study.can_extract}
+            <Readers {runs} count={study.count} select={showResult} />
+        {/if}
         {#if active}
             <div class="flex flex-wrap items-center justify-between gap-3">
                 <label
@@ -641,9 +658,7 @@
                                               : run.document_layers +
                                                 " layers") +
                                           " · " +
-                                          (run.field_kernel === "glossary"
-                                              ? "approved words"
-                                              : run.field_kernel)
+                                          readerName(run.field_kernel)
                                         : run.document_layers === 1
                                           ? "Layer 1"
                                           : run.document_layers + " layers"} ·

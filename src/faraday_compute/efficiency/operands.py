@@ -29,10 +29,18 @@ class EarlyReadout:
     kernel: str | None = None
 
     def trim(self, net):
-        if self.kernel not in (None, "compact", "attention", "phrases", "dictionary", "glossary"):
+        if self.kernel not in (
+            None,
+            "compact",
+            "attention",
+            "phrases",
+            "dictionary",
+            "glossary",
+            "roles",
+        ):
             raise ValueError("Unknown field kernel")
         if not supported_depth(self.kernel, self.depth):
-            raise ValueError("Use one layer for field kernels or one or ten for a glossary")
+            raise ValueError("Unsupported layer count for this field reader")
         total = len(net.model.layers)
         if not 1 <= self.depth < total:
             raise ValueError("Expected an intermediate layer")
@@ -206,12 +214,14 @@ def predict(model, records, states):
 def train(engine, tok, examples, backend):
     import numpy as np
 
-    if getattr(getattr(engine, "head", None), "kernel", None) in (
+    kernel = getattr(getattr(engine, "head", None), "kernel", None)
+    if kernel in (
         "phrases",
         "dictionary",
         "glossary",
+        "roles",
     ):
-        return phrases.fit(engine, tok, examples, backend)
+        return phrases.fit(engine, tok, examples, backend, by_operation=kernel == "roles")
     records = [x[0] for x in examples]
     blocks = [batch[0] for batch in _blocks(engine, tok, records, backend, 16)]
     return fit(examples, np.vstack(blocks))
