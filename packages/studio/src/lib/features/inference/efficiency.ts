@@ -184,8 +184,11 @@ export function aggregate(runs: Run[]) {
             passes.reduce((s, p) => s + get(p), 0);
         const correct = sum((p) => p.correct),
             rows = sum((p) => p.count);
-        const spend =
-            first.hourly_usd === null ? null : sum((p) => p.warm_usd ?? 0);
+        const spend = passes.every(
+            (p) => p.hourly_usd != null && p.warm_usd != null && p.warm_usd > 0,
+        )
+            ? sum((p) => p.warm_usd ?? 0)
+            : null;
         const steps = passes.every(
             (p) => p.decode_steps != null && p.finished_steps != null,
         )

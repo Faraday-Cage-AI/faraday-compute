@@ -518,6 +518,15 @@ temporary preview slot, expires after 20 minutes and is never saved to Studio.
 
 ## Inspect a Studio inference study
 
+Call `compare_inference_runs` on the home operator to rank completed runs
+on the same case set. For example, use
+`{"rank_by":"cost","minimum_accuracy_pct":95,"maximum_p95_ms":250}`
+to find the lowest warm cost per 1,000 correct answers within those limits.
+The result includes one configuration per model and method. It combines
+repeats within a run and uses the slowest repeat's p95. Startup, idle time
+and fitting are excluded. Unpriced results appear only when ranking by
+`accuracy` or `latency`. This read-only call starts no compute.
+
 On the home operator, call `inference_study` without a run ID to list the latest
 [synthetic benchmark runs](inference-study.md) and prepared SageMaker jobs.
 Select a Studio result by passing `run_id`. Page using `offset` and `limit`.
