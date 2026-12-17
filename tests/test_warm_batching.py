@@ -13,6 +13,7 @@ from faraday_compute.aws_inference import AwsCompleter
 from faraday_compute.inference_credentials import InferenceCredentialError, InferenceCredentialSpec
 from faraday_compute.inference_models import ChatRequest, InferenceError
 from faraday_compute.inference_queue import InferenceQueue
+from faraday_compute.portability import Completion
 from faraday_compute.trace_context import TraceContext
 
 
@@ -37,7 +38,7 @@ def application(service, model, concurrency=4):
     return str(grant.request_id)
 
 
-def offer(queue, service, batch, item, credential, *, history=(), **options):
+def offer(queue, service, batch, item, credential, *, history=(), window=12, **options):
     request = SimpleNamespace(
         state=SimpleNamespace(
             principal={"method": "inference_credential", "credential_id": credential}
@@ -55,7 +56,7 @@ def offer(queue, service, batch, item, credential, *, history=(), **options):
         body,
         str(item.id),
         2,
-        window=12,
+        window=window,
         application=credential,
         parent=TraceContext.new(),
         expected_alias_digest=None,
@@ -63,13 +64,30 @@ def offer(queue, service, batch, item, credential, *, history=(), **options):
     )
 
 
-def test_concurrent_chat_has_one_dispatch_and_independent_receipts(packed_model):
+@pytest.mark.parametrize("window", [12, "auto"])
+def test_concurrent_chat_has_one_dispatch_and_independent_receipts(
+    packed_model, window, monkeypatch
+):
     service, batch, calls = packed_model
     app = application(service, batch.model)
     queue = InferenceQueue(threading.Event())
 
     async def execute():
-        return await asyncio.gather(*(offer(queue, service, batch, i, app) for i in batch.items))
+        # Start collection together. A slow route lookup can otherwise arrive after
+        # the leader's deadline, which correctly results in a different dispatch.
+        ready = asyncio.Barrier(len(batch.items))
+        width = queue.batches.width
+
+        async def together(*args):
+            size = await width(*args)
+            async with asyncio.timeout(2):
+                await ready.wait()
+            return size
+
+        monkeypatch.setattr(queue.batches, "width", together)
+        return await asyncio.gather(
+            *(offer(queue, service, batch, i, app, window=window) for i in batch.items)
+        )
 
     results = asyncio.run(execute())
     assert len(calls) == 1 and len(calls[0]) == 4
@@ -80,6 +98,34 @@ def test_concurrent_chat_has_one_dispatch_and_independent_receipts(packed_model)
         assert service.request(str(item.id))["batch_size"] == 4
     assert len(service.requests()) == 4
     assert service.credentials.get(app)["used"] == 4
+
+
+@pytest.mark.parametrize("window", [12, "auto"])
+def test_arrivals_after_window_get_one_receipt_each(packed_model, window, monkeypatch):
+    service, batch, calls = packed_model
+    app = application(service, batch.model)
+    queue = InferenceQueue(threading.Event())
+    singles = []
+
+    def single(client, endpoint, messages):
+        text = messages[0]["content"]
+        singles.append(text)
+        return Completion(text=text, finish_reason="stop", prompt_tokens=2, completion_tokens=2)
+
+    monkeypatch.setattr(AwsCompleter, "__call__", single)
+
+    async def execute():
+        for item in batch.items[:2]:
+            reply = await offer(queue, service, batch, item, app, window=window)
+            assert reply["id"] == str(item.id)
+            assert reply["choices"][0]["message"]["content"] == item.prompt
+            receipt = service.request(str(item.id))
+            assert receipt["status"] == "completed" and not receipt.get("batch_id")
+            assert not queue.batches.collecting
+
+    asyncio.run(execute())
+    assert singles == [item.prompt for item in batch.items[:2]] and not calls
+    assert len(service.requests()) == service.credentials.get(app)["used"] == 2
 
 
 def test_warm_followups_keep_each_history_and_receipt_separate(packed_model):

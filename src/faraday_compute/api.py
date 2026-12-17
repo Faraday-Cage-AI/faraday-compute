@@ -328,7 +328,7 @@ def create_app(
         return service.release_check(model_id, evaluation_id, baseline_id)
 
     api.include_router(learning_router(LearningService(settings)))
-    api.include_router(inference_router(inference, draining))
+    api.include_router(inference_router(inference, draining, traces))
     api.include_router(
         environment_router(
             environments, comparisons, EnvironmentActivity(environments, training_drafts)

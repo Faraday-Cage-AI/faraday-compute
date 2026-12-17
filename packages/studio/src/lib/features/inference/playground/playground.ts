@@ -268,7 +268,7 @@ export async function sendInference(
                     ...(!stream &&
                     !endpoint.alias &&
                     model.startsWith("managed-")
-                        ? { "X-Faraday-Batch-Window-Ms": "8" }
+                        ? { "X-Faraday-Batch-Window-Ms": "auto" }
                         : {}),
                     ...(endpoint.alias?.digest
                         ? { "X-Faraday-Alias-Digest": endpoint.alias.digest }

@@ -22,6 +22,7 @@ import {
 import DetailHost from "#lib/shell/detail-host.svelte";
 import { studioContext } from "#lib/state/context.ts";
 import { connectHarness, createHarness } from "#lib/test/studio-harness.ts";
+import "../../layout.css";
 import Page from "./+page.svelte";
 
 vi.mock("#lib/features/environments/comparisons/actions.ts", () => ({
@@ -652,4 +653,118 @@ it("opens a private server draft for an unlisted ID without saving or sending a 
     expect(
         writes(h).every((c) => c.path === "/v1/inference/open-models/search"),
     ).toBe(true);
+});
+
+it("shows reviewed quality separately from delivery and previews only eligible examples", async () => {
+    const trace = "f33852e6-5202-48f0-926d-a9d7cf291346";
+    const h = await show({
+        data: { endpoints: [orders()] },
+        route: (path, options) => {
+            if (path.startsWith("/v1/inference/endpoints/orders-v1/monitor?")) {
+                const target_ms = Number(
+                    new URL(path, "https://example.org").searchParams.get(
+                        "target_ms",
+                    ),
+                );
+                return Response.json({
+                    endpoint: "orders-v1",
+                    endpoint_digest: "a".repeat(64),
+                    requests: 25,
+                    completed: 22,
+                    failed: 2,
+                    pending: 0,
+                    unknown: 1,
+                    grouped: 12,
+                    batch_groups: 3,
+                    p50_ms: 30,
+                    p95_ms: 102,
+                    target_ms,
+                    above_target: target_ms < 102 ? 2 : 0,
+                    priced: 14,
+                    estimated_token_usd: 0.0009,
+                    token_usd_per_1000_correct: null,
+                    reviewed: 9,
+                    correct: 8,
+                    reported_failures: 1,
+                    trace_coverage: 13,
+                    adaptive_supported: true,
+                    flagged: 1,
+                    attention: [
+                        {
+                            request_id: trace,
+                            trace_id: trace,
+                            reasons: ["correction"],
+                            elapsed_ms: 112,
+                        },
+                    ],
+                    approved_trace_ids: {
+                        exact_match: [trace],
+                        json_match: ["abafced4-293f-424b-91d1-2274dc03a91c"],
+                    },
+                });
+            }
+            if (path === "/v1/traces/environment-plan")
+                return Response.json({
+                    digest: "d".repeat(64),
+                    selection: JSON.parse(String(options.body)),
+                    ready: false,
+                });
+        },
+    });
+    await page.getByRole("tab", { name: "Monitor" }).click();
+    await expect.element(page.getByText("22 / 25")).toBeVisible();
+    await expect.element(page.getByText("8 / 9")).toBeVisible();
+    await expect.element(page.getByText("Expert correction")).toBeVisible();
+    await page.viewport(390, 844);
+    try {
+        const endpointBox = page
+            .getByRole("combobox", { name: "Endpoint", exact: true })
+            .element()
+            .getBoundingClientRect();
+        const recentBox = page
+            .getByRole("combobox", { name: "Recent requests" })
+            .element()
+            .getBoundingClientRect();
+        expect(endpointBox.width).toBeGreaterThan(240);
+        expect(endpointBox.bottom).toBeLessThanOrEqual(recentBox.top);
+    } finally {
+        await page.viewport(1280, 900);
+    }
+    await expect
+        .element(page.getByText(/X-Faraday-Batch-Window-Ms: auto/))
+        .toBeVisible();
+    await page
+        .getByRole("combobox", { name: "Latency target" })
+        .selectOptions("100");
+    await expect.element(page.getByText(/2 over target/)).toBeVisible();
+    expect(writes(h)).toHaveLength(0);
+    await page
+        .getByRole("button", { name: /Preview training and evals .*exact/ })
+        .click();
+    await vi.waitFor(() =>
+        expect(h.studio.traceEnvironmentPreview?.plan.selection).toEqual({
+            name: "orders-v1-review",
+            trace_ids: [trace],
+        }),
+    );
+    expect(writes(h)).toHaveLength(1);
+    expect(h.studio.traceEnvironmentPreview?.started).toBe(false);
+});
+
+it("discards a monitor response with a different endpoint digest", async () => {
+    const h = await show({
+        data: { endpoints: [orders()] },
+        route: (path) =>
+            path.includes("/monitor?")
+                ? Response.json({
+                      endpoint: "orders-v1",
+                      endpoint_digest: "f".repeat(64),
+                      requests: 0,
+                      target_ms: 1000,
+                  })
+                : undefined,
+    });
+    await page.getByRole("tab", { name: "Monitor" }).click();
+    await expect.element(page.getByRole("alert")).toBeVisible();
+    expect(writes(h)).toHaveLength(0);
 });

@@ -316,7 +316,7 @@ send a separate UUID and these two headers on each concurrent request.
 
 ```http
 X-Faraday-Queue-Seconds: 15
-X-Faraday-Batch-Window-Ms: 8
+X-Faraday-Batch-Window-Ms: auto
 ```
 
 The operator can combine up to 32 compatible requests for the same caller,
@@ -324,7 +324,13 @@ application, endpoint, window and token cap in one worker call. Each request
 keeps its own system instructions, conversation history and response. Send the
 full history on follow-up turns. Native tool calls use the ordinary queue.
 The model, application and budget concurrency limits can lower the group size.
-The window is optional (0–25 ms). A full group can dispatch immediately.
+Choose a fixed window of 0–25 ms or use `auto`. Omitting the header disables
+grouping. In auto mode the first arrival after a gap over 24 ms waits up to
+2 ms. An arrival within 24 ms of another compatible arrival may open a group
+for up to 24 ms. The leader sets the deadline. Additional arrivals cannot extend
+it. A full group can dispatch immediately. This is a bounded heuristic, with
+one recent arrival time per key and at most 128 keys per process. It uses no
+prompt content. Neither grouping mode changes the selected model.
 If the GPU is busy,
 adjacent compatible requests can batch together when capacity returns. Each
 still uses one queue slot and keeps its original deadline, permission check,

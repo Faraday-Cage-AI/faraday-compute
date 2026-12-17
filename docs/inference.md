@@ -490,3 +490,35 @@ Endpoint configurations can include an explicit `trace` workload policy. It is o
 by default; metadata capture can be selected in Studio setup. A reviewed field-level
 consent is required for content. Capture uses a finite background queue independent
 of inference dispatch and budget accounting. [Configuration, SDK and limits](trace-sdk.md).
+
+## Monitor an endpoint
+
+Choose **Inference → Monitor** in Studio or call
+`GET /v1/inference/endpoints/{name}/monitor?limit=100&target_ms=1000`
+with workspace access. Choose the underlying endpoint when using an alias.
+Application keys cannot read this report. Refresh takes another snapshot of
+the most recent 1–256 admissions. The monitor makes no model calls, adds no
+trace retention and leaves routing unchanged.
+
+- Latency uses the nearest rank among completed requests with measured
+  durations after admission. Waiting before admission adds client latency.
+  Counts include failed, unknown and pending receipts. A batch can straddle
+  the window boundary. Group sizes alone cannot establish cost savings.
+- Token spend covers only priced responses. The price per 1,000 correct
+  answers is available when the entire sample has prices and approved grades
+  and at least one answer passed. GPU leases, idle time and training are
+  separate. See [serving economics](serving-traffic.md).
+- Quality compares explicitly captured outputs against approved answers with
+  evaluation permission using the chosen exact or JSON grader. The primary
+  metric describes this reviewed sample. A reported failure is a separate
+  signal. Replaced outcomes no longer count. Later evidence invalidates an
+  earlier grade for this report. Revocation and expiry remove links and grades
+  on refresh. The newest 12 flagged receipts appear with slow-only cases last.
+- Open a linked trace to check the evidence. Preview up to 100 approved examples per grading method
+  with training and evaluation rights. Repeated inputs are left out of the
+  selection. Review independent train, dev and test groups before creating
+  any separate retained copy. The monitor never approves, trains or deploys.
+- Use [adaptive batching](training-loop.md#reuse-a-warm-session-and-collect-corrections)
+  for concurrent nonstreaming conversations on direct managed endpoints. Compare
+  client latency, cost and reviewed quality at the same load. Use a fixed
+  smaller window when a tighter latency budget matters more than grouping.

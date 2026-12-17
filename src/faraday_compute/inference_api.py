@@ -1,11 +1,11 @@
 """Authenticated inference with operator or single-request provider credentials."""
 
 import sqlite3
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from starlette.concurrency import run_in_threadpool
 
 from .aws_inference import access_plan as aws_access_plan
@@ -13,6 +13,7 @@ from .inference import InferenceService
 from .inference_aliases import AliasCreate, AliasPromote, AliasRollback, AliasState
 from .inference_budget import BudgetBinding, BudgetState, InferenceBudget, ReconcileCharge
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceSetup
+from .inference_monitor import Monitor, inspect_endpoint
 from .inference_packed import PromptBatch
 from .inference_queue import InferenceQueue
 from .inference_recovery import UnknownOutcomeReview
@@ -36,7 +37,7 @@ def read_personal_key(provider: str, values: list[str]) -> SecretStr:
     return SecretStr(values[0])
 
 
-def inference_router(service: InferenceService, draining) -> APIRouter:
+def inference_router(service: InferenceService, draining, traces=None) -> APIRouter:
     router = APIRouter(prefix="/v1", tags=["Inference"])
     queue = InferenceQueue(draining)
 
@@ -159,6 +160,15 @@ def inference_router(service: InferenceService, draining) -> APIRouter:
     @router.get("/inference/endpoints/{name}")
     def endpoint(name: str):
         return service.endpoint(name)
+
+    @router.get("/inference/endpoints/{name}/monitor")
+    def monitor(
+        name: str,
+        limit: Annotated[int, Query(ge=1, le=256)] = 100,
+        target_ms: Annotated[int, Query(ge=1, le=600000)] = 1000,
+    ) -> Monitor:
+        """Inspect recent receipts and consented reviews without invoking a model."""
+        return inspect_endpoint(service, traces, name, limit, target_ms)
 
     @router.post("/inference/endpoints/{name}/budget")
     def attach_budget(name: str, body: BudgetBinding):
@@ -308,8 +318,8 @@ def inference_router(service: InferenceService, draining) -> APIRouter:
         idempotency_key: Annotated[UUID | None, Header()] = None,
         x_faraday_alias_digest: Annotated[str | None, Header(pattern=r"^[a-f0-9]{64}$")] = None,
         x_faraday_batch_window_ms: Annotated[
-            int,
-            Header(ge=0, le=25, description="Group queued text conversations on one managed GPU."),
+            Annotated[int, Field(ge=0, le=25)] | Literal["auto"],
+            Header(description="Collect compatible requests for 0–25 ms or adapt to arrival gaps."),
         ] = 0,
         x_faraday_queue_seconds: Annotated[
             int,

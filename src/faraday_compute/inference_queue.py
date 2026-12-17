@@ -156,6 +156,9 @@ class InferenceQueue:
         if key:
             width = await self.batches.width(service, body, options["application"])
             key = (*key, width) if width > 1 else None
+        if key and window == "auto":
+            # Keep the stable "auto" grouping key. The leader owns each deadline.
+            window = self.batches.window_ms(key, time.monotonic())
         slot = _Waiter(owner, target.model, batch_key=key)
 
         check = self.admission_check(principal, deadline)

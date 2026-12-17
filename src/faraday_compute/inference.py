@@ -40,6 +40,8 @@ class InferenceService:
                 );
                 CREATE INDEX IF NOT EXISTS inference_endpoint_requests
                     ON inference_requests(endpoint, status);
+                CREATE INDEX IF NOT EXISTS inference_recent_requests
+                    ON inference_requests(endpoint);
                 CREATE TABLE IF NOT EXISTS managed_endpoints (
                     endpoint TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE
                 );
