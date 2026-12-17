@@ -13,7 +13,13 @@
         goal = "auto",
         setup = false,
         palette = false,
-    }: { goal?: Goal; setup?: boolean; palette?: boolean } = $props();
+        runId,
+    }: {
+        goal?: Goal;
+        setup?: boolean;
+        palette?: boolean;
+        runId?: string;
+    } = $props();
     const studio = useStudio();
     let epoch = $state<number>();
     let reveal = $state(false);
@@ -28,6 +34,7 @@
             studio.workspaceId,
             studio.workspace?.tenant ?? "",
             selected,
+            runId,
         ),
     );
     const text = $derived(
@@ -108,7 +115,7 @@
                             class="grid gap-3 rounded-xl border bg-muted/60 p-4"
                         >
                             <p class="text-base leading-relaxed">
-                                {tasks[selected][1]}
+                                {config.request}
                             </p>
                             <p
                                 class="flex items-center gap-1 text-sm text-muted-foreground"
@@ -117,13 +124,25 @@
                                 Read only. No model requests or charges.
                             </p>
                         </div>
-                        <p class="text-sm text-muted-foreground">
-                            Paste the prompt in your connected client. If it
-                            supports MCP prompts, choose
-                            <code class="text-foreground">
-                                faraday-{selected}
-                            </code> there instead.
-                        </p>
+                        {#if config.args.run_id}
+                            <p class="text-sm text-muted-foreground">
+                                Paste the prompt into your client to check this
+                                run.
+                                <code
+                                    class="mt-1 block break-all text-foreground"
+                                >
+                                    {config.args.run_id}
+                                </code>
+                            </p>
+                        {:else}
+                            <p class="text-sm text-muted-foreground">
+                                Paste the prompt in your connected client. If it
+                                supports MCP prompts, choose
+                                <code class="text-foreground">
+                                    faraday-{selected}
+                                </code> there instead.
+                            </p>
+                        {/if}
                         <details bind:open={reveal}>
                             <summary class="cursor-pointer font-medium">
                                 Full prompt

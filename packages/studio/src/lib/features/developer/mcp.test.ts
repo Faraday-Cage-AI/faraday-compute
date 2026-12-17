@@ -57,3 +57,17 @@ describe("Studio MCP handoff", () => {
         ).toBeNull();
     });
 });
+
+it("keeps the exact run on its own task without adding it to configuration or other prompts", () => {
+    const fromRun = (id: string, goal: Goal = "runs") =>
+        handoff("https://studio.example", "home", "demo", goal, id);
+    for (const id of ["a".repeat(32), "da09b330-38be-4de4-8561-9985151f3865"]) {
+        const result = fromRun(id)!;
+        expect(result.prompt).toContain('"run_id":"' + id + '"');
+        expect(result.prompt).toContain('"expected_tenant":"demo"');
+        expect(result.json + result.toml).not.toContain(id);
+        expect(fromRun(id, "infer")!.prompt).not.toContain(id);
+    }
+    expect(fromRun("not a run ID")).toBeNull();
+    expect(fromRun("a".repeat(32) + "\nstart training")).toBeNull();
+});

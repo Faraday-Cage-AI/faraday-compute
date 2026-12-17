@@ -522,3 +522,34 @@ it("shows failed requests without quoting a cost per delivery", async () => {
     await expect.element(region).toHaveTextContent("0 of 3 requests completed");
     await expect.element(region).not.toHaveTextContent("per 1,000");
 });
+
+it("explains a failed evaluation once and keeps its exact run available in MCP", async () => {
+    const h = connectHarness(createHarness());
+    const run = managedRun("evaluation_failed");
+    run.progress = {
+        evaluation: {
+            passed: 0,
+            total: 10,
+            score: 0,
+            min_score: 0.9,
+            errors: 3,
+            gate_passed: false,
+        },
+        reason: "Held-out evaluation did not pass",
+    };
+    const view = await show(h, runId, { [runId]: run });
+    await expect
+        .element(view.getByText(/3 tests returned errors/))
+        .toBeVisible();
+    expect(view.container.textContent).not.toContain(
+        "Held-out evaluation did not pass",
+    );
+    await expect
+        .element(view.getByRole("list", { name: "Stages" }))
+        .toHaveTextContent("0 / 10 passed");
+    await view.getByRole("button", { name: "Use MCP" }).click();
+    await expect
+        .poll(() => document.body.textContent)
+        .toContain('"run_id":"' + runId + '"');
+    expect(writesOf(h.calls)).toHaveLength(0);
+});

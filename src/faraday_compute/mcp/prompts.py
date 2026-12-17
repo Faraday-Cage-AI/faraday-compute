@@ -1,6 +1,7 @@
 """MCP prompt picker. Listing and opening a task never touches a workspace."""
 
 import json
+from uuid import UUID
 
 from mcp import MCPError, types
 
@@ -35,17 +36,41 @@ def handlers(op):
     async def listing(ctx, params):
         return types.ListPromptsResult(
             prompts=[
-                types.Prompt(name=f"faraday-{goal}", title=title, description=detail)
+                types.Prompt(
+                    name=f"faraday-{goal}",
+                    title=title,
+                    description=detail,
+                    arguments=[
+                        types.PromptArgument(
+                            name="run_id",
+                            description="Optional run UUID from Studio or list_runs.",
+                            required=False,
+                        )
+                    ]
+                    if goal == "runs"
+                    else None,
+                )
                 for goal, (title, detail) in TASKS.items()
             ]
         )
 
     async def get(ctx, params):
         goal = params.name.removeprefix("faraday-")
-        if params.arguments or not params.name.startswith("faraday-") or goal not in TASKS:
-            raise MCPError(types.INVALID_PARAMS, "Choose a Faraday prompt without arguments.")
+        if not params.name.startswith("faraday-") or goal not in TASKS:
+            raise MCPError(types.INVALID_PARAMS, "Choose a Faraday prompt.")
         title, detail = TASKS[goal]
-        inputs = json.dumps({"goal": goal, "expected_workspace": op.workspace})
+        args = {"goal": goal, "expected_workspace": op.workspace}
+        if params.arguments:
+            if goal != "runs" or set(params.arguments) != {"run_id"}:
+                raise MCPError(types.INVALID_PARAMS, "Only Check a run accepts a run ID.")
+            try:
+                args["run_id"] = str(UUID(params.arguments["run_id"]))
+            except (TypeError, ValueError, AttributeError):
+                raise MCPError(
+                    types.INVALID_PARAMS, "Use a run UUID from Studio or list_runs."
+                ) from None
+            detail = "Explain this run’s progress, evaluation and serving status."
+        inputs = json.dumps(args)
         target = (
             "Use list_compute_targets and ask me to choose. Keep that compute_target fixed. "
             if len(op.targets) > 1

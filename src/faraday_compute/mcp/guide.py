@@ -1,6 +1,7 @@
 """Small, read-only entry point to the existing workspace tools."""
 
 from typing import Literal
+from uuid import UUID
 
 from pydantic import Field
 
@@ -15,6 +16,9 @@ class Guide(Contract):
     goal: Literal["auto", "sample", "train", "runs", "infer", "compare", "performance"] = Field(
         default="auto",
         description="Auto resumes active work first. Sample needs no data or compute.",
+    )
+    run_id: UUID | None = Field(
+        default=None, description="For runs only. Use the exact run ID from Studio or list_runs."
     )
     expected_tenant: Slug | None = Field(
         default=None, description="Optional tenant check for Studio handoffs."
@@ -130,19 +134,19 @@ async def prepare(op, goal):
             [check],
         )
     catalog = await training.training_catalog(op, None)
+    if catalog["available"] is not True or not catalog.get("project"):
+        return (
+            "Check your dataset",
+            "Managed training is unavailable. You can still check the evaluation split.",
+            "data",
+            [check, ("training_catalog", {})],
+        )
     if datasets[0].get("project") and datasets[0]["project"] != catalog.get("project"):
         return (
             "Choose training data",
             "The saved dataset belongs to another project. Check the training project first.",
             "data",
             [("training_catalog", {}), ("workspace", {})],
-        )
-    if catalog["available"] is not True:
-        return (
-            "Check your dataset",
-            "Managed training is unavailable. You can still check the evaluation split.",
-            "data",
-            [check, ("training_catalog", {})],
         )
     return (
         "Check data and preview LoRA training",
@@ -155,6 +159,16 @@ async def prepare(op, goal):
                 {"dataset": dataset, "method": "auto", "name": "first-run"},
             ),
         ],
+    )
+
+
+def inspect_run(identifier):
+    return (
+        "Check this run",
+        "Report the phase, evaluation score and required score, errors and serving status. "
+        "Explain any blocker before suggesting another run.",
+        "training",
+        [("training_status", {"run_id": str(identifier)})],
     )
 
 
@@ -187,6 +201,17 @@ async def plan(op, goal):
                 "training",
                 [("training_status", {"run_id": active[0]["id"]})],
             )
+        if history["next_offset"] is None and len(history["items"]) == 1:
+            only = history["items"][0]
+            if goal == "runs" or only["phase"] == "evaluation_failed":
+                return inspect_run(only["id"])
+        if goal == "runs" and not history["items"] and history["next_offset"] is None:
+            return (
+                "No training runs yet",
+                "Preview a dataset and review the training estimate before starting a run.",
+                "training",
+                [("workspace", {})],
+            )
         if active or history["next_offset"] is not None or (history["items"] and goal == "runs"):
             return (
                 "Review training runs",
@@ -205,7 +230,12 @@ async def next_step(op, args):
         raise Problem("Workspace mismatch. Check FARADAY_WORKSPACE and reconnect.")
     if args.expected_tenant is not None and args.expected_tenant != op.tenant:
         raise Problem("Tenant mismatch. Check the Studio instance and compute target.")
-    title, detail, page, calls = await plan(op, args.goal)
+    if args.run_id is not None:
+        if args.goal != "runs":
+            raise Problem("Choose the runs task to check a specific run.")
+        title, detail, page, calls = inspect_run(args.run_id)
+    else:
+        title, detail, page, calls = await plan(op, args.goal)
     return {
         "title": title,
         "detail": detail,

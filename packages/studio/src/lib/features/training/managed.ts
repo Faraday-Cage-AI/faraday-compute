@@ -366,7 +366,7 @@ const phaseMessages: Record<string, string> = {
     evaluating: "Testing held-out examples before enabling inference.",
     serving: "Evaluation passed. Your model is accepting requests.",
     evaluation_failed:
-        "The model missed the quality threshold. Weights are available; inference was not enabled.",
+        "Inference stayed off. Review the evaluation before retraining.",
     artifact_ready:
         "Reward model saved. Choose GRPO with the same dataset and base model to train a policy.",
     stopped:
@@ -380,6 +380,14 @@ const phaseMessages: Record<string, string> = {
 /** The sentence under the run's status, explaining what happens now. */
 export function managedRunMessage(run: Partial<ManagedRun>): string {
     const phase = run.phase ?? "";
+    if (phase === "evaluation_failed") {
+        const result = run.progress?.evaluation;
+        const errors = result?.errors ?? 0;
+        if (errors > 0)
+            return `Inference stayed off. ${errors} ${errors === 1 ? "test returned an error" : "tests returned errors"}. Check Activity before retraining.`;
+        if (result && result.total > 0 && result.min_score != null)
+            return `Inference stayed off. The required score is ${Number((result.min_score * 100).toFixed(2))}%. Review the evaluation before retraining.`;
+    }
     if (
         phase === "queued" &&
         run.prewarm_at &&

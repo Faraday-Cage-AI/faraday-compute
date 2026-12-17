@@ -8,6 +8,9 @@
 -->
 <script lang="ts">
     import { onMount, untrack } from "svelte";
+    import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
+    import CheckCircleIcon from "@lucide/svelte/icons/circle-check";
+    import AlertCircleIcon from "@lucide/svelte/icons/circle-alert";
     import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import KeyValues from "#lib/components/studio/key-values.svelte";
@@ -229,26 +232,46 @@
                     {/each}
                 </dl>
             {/if}
-            {#if progress.reason}
+            {#if progress.reason && !(run.phase === "evaluation_failed" && progress.reason === "Held-out evaluation did not pass")}
                 <Alert.Root variant="destructive">
                     <Alert.Description>{progress.reason}</Alert.Description>
                 </Alert.Root>
             {/if}
             <ol
                 aria-label="Stages"
-                class="grid grid-cols-2 gap-2 sm:grid-cols-4"
+                class="grid grid-cols-2 overflow-hidden rounded-xl border bg-muted/20 sm:grid-cols-4"
             >
                 {#each managedStages(run, Boolean(actions?.warm)) as stage (stage.label)}
+                    {@const missed =
+                        stage.label === "Evaluation" &&
+                        run.phase === "evaluation_failed"}
                     <li
-                        class={cn(
-                            "flex flex-col gap-0.5 rounded-lg border p-2",
-                            stage.done && "border-primary/40 bg-primary/5",
-                        )}
+                        class="grid gap-1 px-3 py-2.5 even:border-l nth-[n+3]:border-t sm:not-first:border-l sm:nth-[n+3]:border-t-0"
                     >
-                        <small class="text-xs text-muted-foreground">
+                        <small
+                            class="flex items-center gap-1.5 text-xs text-muted-foreground"
+                        >
+                            {#if missed}
+                                <AlertCircleIcon
+                                    aria-hidden="true"
+                                    class="size-3.5 text-destructive"
+                                />
+                            {:else if stage.done}
+                                <CheckCircleIcon
+                                    aria-hidden="true"
+                                    class="size-3.5 text-success"
+                                />
+                            {/if}
                             {stage.label}
                         </small>
-                        <strong>{stage.value}</strong>
+                        <strong
+                            class={cn(
+                                "text-sm font-medium tabular-nums",
+                                missed && "text-destructive",
+                            )}
+                        >
+                            {stage.value}
+                        </strong>
                     </li>
                 {/each}
             </ol>
@@ -304,6 +327,7 @@
                     <ActionButton variant="outline" action={showActivity}>
                         Activity
                     </ActionButton>
+                    <McpLauncher goal="runs" runId={run.id} />
                     {#if actions.stop}
                         <ActionButton
                             variant="ghost"
