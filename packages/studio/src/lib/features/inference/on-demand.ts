@@ -3,7 +3,7 @@ import type { Score } from "./replay.ts";
 
 export type FunctionRow = Score & {
     model: string;
-    method: "direct" | "ensemble";
+    method: "direct" | "ensemble" | "expanded";
     traffic: string;
     group: string;
     receipt: string;

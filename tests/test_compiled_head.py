@@ -86,3 +86,43 @@ for bad in ([], [['release', 'abc', 'hold']], [['chat', 'x']], [['release','x']]
     del scores[feature]
     with pytest.raises(ValueError):
         compile_scores(scores)
+
+
+def test_expanded_view_preserves_order_flags_and_pointers():
+    from faraday_compute.efficiency.expanded import spread
+
+    keys = set(domain())
+    changed = False
+    for k in keys:
+        v = spread(k)
+        assert v in keys and v[:2] == k[:2]
+        if k.startswith("L"):
+            assert v == k
+            continue
+        assert (k[2] == k[3]) == (v[2] == v[3])
+        assert (k[2] < k[3]) == (v[2] < v[3])
+        assert spread(k[:2] + k[:1:-1])[2:] == v[:1:-1]
+        changed |= k != v
+    assert changed
+
+
+def test_extra_evidence_can_change_prediction_without_changing_runtime():
+    from faraday_compute.efficiency.expanded import compile_expanded, spread
+
+    prompt = "Available = 116, Required = 100"
+    key = encode("available", prompt).features[0]
+    other = spread(key)
+    scores = dict.fromkeys(domain(), [1.0, 0.0, 0.0])
+    counts = {other: 100}
+    with pytest.raises(ValueError):
+        compile_expanded(scores, {})
+    with pytest.raises(ValueError):
+        compile_expanded(scores, {"other": 1})
+
+    def decide(blob):
+        return Compiled(blob, hashlib.sha256(blob).hexdigest()).infer("available", prompt)
+
+    assert decide(compile_expanded(scores, counts)) == "hold"
+    scores[other] = [0.0, 1.0, 0.0]
+    assert decide(compile_scores(scores, support=counts)) == "hold"
+    assert decide(compile_expanded(scores, counts)) == "ship"

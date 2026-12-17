@@ -127,3 +127,16 @@ it("sends only the selected example and clears stale answers", async () => {
         .element(page.getByRole("button", { name: "Run example" }))
         .not.toBeInTheDocument();
 });
+
+it("distinguishes an expanded comparison from the earlier average", async () => {
+    const record = fixture("luciole-23b", "c");
+    record.method = "expanded";
+    render(OnDemand, { records: [record], other: 0.25, build: 0 });
+    await expect
+        .element(page.getByRole("button", { name: /Luciole 23B.*Expanded/ }))
+        .toBeVisible();
+    await page.getByText("AWS usage and accuracy").click();
+    await expect
+        .element(page.getByText(/Direct scores/))
+        .toHaveTextContent("shifted and rescaled inputs");
+});

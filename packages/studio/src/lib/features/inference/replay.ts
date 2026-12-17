@@ -71,6 +71,7 @@ export const fmt = (n: number | null, digits = 1) =>
 export function label(value: string) {
     const named: Record<string, string> = {
         "final-32": "New holdout · 32 req/s",
+        "short-wait-128": "10 ms batching · 128 req/s",
         "blind-32": "Development check · 32 req/s",
         "original-32": "Original orders · 32 req/s",
         "frontier-64": "Frontier match · 64 orders",

@@ -30,6 +30,11 @@
         receipt = $state(""),
         metric = $state<Key>("margin"),
         up = $state(false);
+    const methods = {
+        direct: "Direct",
+        ensemble: "Averaged",
+        expanded: "Expanded",
+    };
     const keys = Object.keys(stats) as Key[];
     const choices = $derived(
         records
@@ -123,10 +128,9 @@
                                         aria-pressed={picked === row}
                                         onclick={() => (receipt = row.receipt)}
                                     >
-                                        {label(row.model)} · {row.method ===
-                                        "direct"
-                                            ? "Direct"
-                                            : "Averaged"}
+                                        {label(row.model)} · {methods[
+                                            row.method
+                                        ]}
                                         <span class="sr-only">
                                             · {row.checkpoints} active
                                         </span>
@@ -217,9 +221,11 @@
                           fmt(picked.build_usd, 7) +
                           "."}
                 </p>
-                {#if picked.method === "ensemble"}<p>
+                {#if picked.method !== "direct"}<p>
                         Direct scores got {fmt(picked.direct_correct, 0)} correct
-                        locally. Averaging equivalent inputs got {fmt(
+                        locally. {picked.method === "expanded"
+                            ? "Averaging shifted and rescaled inputs"
+                            : "Averaging equivalent inputs"} got {fmt(
                             picked.correct,
                             0,
                         )} correct on AWS.
