@@ -39,7 +39,7 @@
     let minimum = $state<number>();
     let maximum = $state<number>();
     let snapshot = $state.raw<
-        (Report & { version: string; filters: Limits }) | null
+        (Report & { scope: string; version: string; filters: Limits }) | null
     >(null);
     const filters = $derived({
         rank_by: rank,
@@ -54,18 +54,39 @@
     );
     const field =
         "block h-9 w-full min-w-0 rounded-md border bg-background px-2 text-sm font-normal tabular-nums";
-    const version = $derived(
+    const scope = $derived(
         JSON.stringify([
             studio.workspaceId,
             studio.workspace?.tenant,
             study.study,
             study.count,
+        ]),
+    );
+    const version = $derived(
+        JSON.stringify([
+            scope,
             study.runs.map((r) => [r.id, r.state, r.rows.length]),
         ]),
     );
-    // Keep the last plot in place while editing filters, never across studies.
-    const report = $derived(snapshot?.version === version ? snapshot : null);
-    const updating = $derived(report !== null && report.filters !== filters);
+    function present(choice: Row) {
+        return study.runs.some(
+            (run) =>
+                run.id === choice.run_id &&
+                run.state === "completed" &&
+                run.model === choice.model,
+        );
+    }
+    // Keep the current pair during filter changes and new arrivals, never across
+    // workspaces, studies or removal of a displayed run.
+    const report = $derived(
+        snapshot?.scope === scope && snapshot.choices.every(present)
+            ? snapshot
+            : null,
+    );
+    const updating = $derived(
+        report !== null &&
+            (report.filters !== filters || report.version !== version),
+    );
     $effect(() => {
         const applied = filters;
         const params = new SvelteURLSearchParams({
@@ -92,18 +113,16 @@
                     new Set(result.choices.map((r) => r.run_id + "-" + r.path))
                         .size !== result.choices.length ||
                     !result.choices.every(
-                        (choice) =>
-                            validPoint(choice) &&
-                            study.runs.some(
-                                (run) =>
-                                    run.id === choice.run_id &&
-                                    run.state === "completed" &&
-                                    run.model === choice.model,
-                            ),
+                        (choice) => validPoint(choice) && present(choice),
                     )
                 )
                     throw new Error();
-                snapshot = { ...result, version: requested, filters: applied };
+                snapshot = {
+                    ...result,
+                    scope,
+                    version: requested,
+                    filters: applied,
+                };
             } catch {
                 if (live) error = true;
             }

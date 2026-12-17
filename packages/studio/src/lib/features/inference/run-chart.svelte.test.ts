@@ -3,6 +3,7 @@ import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import type { Row } from "./comparison.ts";
 import RunChart from "./run-chart.svelte";
+import type { Study } from "./efficiency.ts";
 import Shortlist from "./shortlist.svelte";
 
 function item(n: number, cost: number | null): Row {
@@ -103,27 +104,28 @@ it("keeps the chart in place but disables stale actions while a new ranking load
     const load = vi.fn((url: string) =>
         url.includes("rank_by=cost") ? next : Promise.resolve(report),
     );
-    await render(Shortlist, {
+    const study: Study = {
+        available: true,
+        can_run: false,
+        study: report.study,
+        count: 100,
+        backend: "cuda",
+        hourly_usd: null,
+        max_tokens: 8,
+        models: rows.map((r) => r.model),
+        runs: rows.map((r) => ({
+            id: r.run_id,
+            model: r.model,
+            started: "2026-07-01T00:00:00Z",
+            source: r.source,
+            state: "completed" as const,
+            rows: [],
+        })),
+    };
+    const { rerender } = await render(Shortlist, {
         select: vi.fn(),
         load,
-        study: {
-            available: true,
-            can_run: false,
-            study: report.study,
-            count: 100,
-            backend: "cuda",
-            hourly_usd: null,
-            max_tokens: 8,
-            models: rows.map((r) => r.model),
-            runs: rows.map((r) => ({
-                id: r.run_id,
-                model: r.model,
-                started: "2026-07-01T00:00:00Z",
-                source: r.source,
-                state: "completed" as const,
-                rows: [],
-            })),
-        },
+        study,
     });
     const plot = page.getByRole("group", { name: "Accuracy by p95 latency" });
     await expect.element(plot).toBeVisible();
@@ -140,4 +142,20 @@ it("keeps the chart in place but disables stale actions while a new ranking load
     await expect
         .element(page.getByRole("combobox", { name: "Inspect" }))
         .toHaveValue(rows[1].run_id + "-Generation");
+
+    const selected = page.getByRole("combobox", { name: "Inspect" });
+    await selected.selectOptions(rows[0].run_id + "-Generation");
+    const extra = { ...study.runs[0], id: item(3, null).run_id };
+    await rerender({ study: { ...study, runs: [extra, ...study.runs] } });
+    expect(original.isConnected).toBe(true);
+    await expect
+        .element(page.getByText("Updating comparison…"))
+        .not.toBeInTheDocument();
+    expect(load).toHaveBeenCalledTimes(3);
+    await expect.element(selected).toHaveValue(rows[0].run_id + "-Generation");
+    await rerender({ study: { ...study, runs: study.runs.slice(1) } });
+    expect(original.isConnected).toBe(false);
+    await expect
+        .element(page.getByText(/Measurements could not be matched/))
+        .toBeVisible();
 });
