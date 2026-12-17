@@ -1,7 +1,6 @@
 """Serve a standalone span selector or a vocabulary compiled from a phrase reader."""
 
 import hashlib
-import itertools
 import json
 import math
 import random
@@ -141,18 +140,30 @@ def decode_phrases(r, pair):
 def execute(r, op, rank):
     # Each role only needs its first three candidates, since at most two can be occupied.
     size = 2 if op == 0 else 3
+    if len(rank) < size:
+        return None
     top = [
         sorted(range(len(rank)), key=lambda n: rank[n][j], reverse=True)[:size] for j in range(size)
     ]
     best = None
     winner = None
-    for slots in itertools.product(*top):
-        if len(set(slots)) != size:
-            continue
-        v = sum(rank[i][j] for j, i in enumerate(slots))
-        if best is None or v > best:
-            best = v
-            winner = slots
+    # Once the earlier roles are fixed, the first free candidate for the
+    # last role wins. Stable sorting and strict comparison preserve ties.
+    for a in top[0]:
+        for b in top[1]:
+            if a == b:
+                continue
+            if size == 2:
+                v = rank[a][0] + rank[b][1]
+                if best is None or v > best:
+                    best, winner = v, (a, b)
+                break
+            for c in top[2]:
+                if c != a and c != b:
+                    v = sum((rank[a][0], rank[b][1], rank[c][2]))
+                    if best is None or v > best:
+                        best, winner = v, (a, b, c)
+                    break
     return r.execute(OPERATIONS[op], winner) if winner else None
 
 

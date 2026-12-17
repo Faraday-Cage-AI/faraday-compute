@@ -21,17 +21,28 @@ ROLE_FORMAT = "operation-roles-v1"
 # Bound the two dense normal equations independently of input vocabulary.
 MAX_TERMS = 1024
 MAX_DICTIONARY = 24000
+_HEADING = re.compile("[a-z]+")
+_BREAK = re.compile(r"[|;.\n\[\]]+")
+_FIELD = re.compile("[a-z]+|0")
 
 
 def groups(record, *, by_operation=False):
     text = record.template.removesuffix("\nEnd of record.").lower()
-    title = re.findall("[a-z]+", text.partition("\n")[0])
+    title = _HEADING.findall(text.partition("\n")[0])
     body = []
     fields = []
-    for clause in re.split(r"[|;.\n\[\]]+", text):
-        tokens = re.findall("[a-z]+|0", clause)
+    for clause in _BREAK.split(text):
+        if "0" not in clause:
+            body.extend(_HEADING.findall(clause))
+            continue
+        tokens = _FIELD.findall(clause)
         words = [w for w in tokens if w != "0"]
         body.extend(words)
+        # With a single quantity in a short label the entire field can be
+        # inside the two-word window. Reuse it only when both sides fit.
+        if len(tokens) <= 3 and len(words) == len(tokens) - 1:
+            fields.append((words, words, 1) if by_operation else (words, words))
+            continue
         count = tokens.count("0") if by_operation else None
         for i, token in enumerate(tokens):
             if token == "0":
@@ -208,16 +219,21 @@ def fit(engine, tok, examples, backend, *, by_operation=False):
 
 
 def _pool(pair, vocabulary, offset, size):
-    result = [0.0] * size
+    # Three operand scores or four operation scores. Keep accumulation in
+    # token order so ties still resolve exactly as for the trained reader.
+    a = b = c = d = 0.0
     for j, words in enumerate(pair):
         if words:
             coeff = 1.0 / math.sqrt(len(words))
             start = offset + j * size
             for term in words:
                 if (row := vocabulary.get(term)) is not None:
-                    for k in range(size):
-                        result[k] += row[start + k] * coeff
-    return result
+                    a += row[start] * coeff
+                    b += row[start + 1] * coeff
+                    c += row[start + 2] * coeff
+                    if size == 4:
+                        d += row[start + 3] * coeff
+    return [a, b, c, d] if size == 4 else [a, b, c]
 
 
 def scores(grouped, vocabulary, associations=None):
