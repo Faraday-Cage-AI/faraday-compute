@@ -1,0 +1,47 @@
+"""Optional Apple GPU integration. The training CPU suite runs independently."""
+
+import pytest
+
+from faraday_compute.efficiency.plan import batches
+
+
+def test_metal_compaction_keeps_the_correct_cache_after_successive_stops():
+    mx = pytest.importorskip("mlx.core")
+    qwen = pytest.importorskip("mlx_lm.models.qwen3")
+    from faraday_compute.efficiency.metal import Metal
+
+    mx.random.seed(145)
+    model = qwen.Model(
+        qwen.ModelArgs(
+            model_type="qwen3",
+            hidden_size=64,
+            num_hidden_layers=2,
+            intermediate_size=96,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            head_dim=16,
+            rms_norm_eps=1e-6,
+            vocab_size=19,
+            max_position_embeddings=128,
+            rope_theta=10000,
+            tie_word_embeddings=False,
+        )
+    )
+    model.eval()
+    runner = Metal(model)
+    rows = [[3] * 18 + [i] * (1 + i % 6) for i in range(1, 17)]
+    (block,) = batches(rows, 16, "adaptive")
+    assert block.prefix == 18 and max(block.padding) == 5
+    (single,) = batches([rows[0]], 1, "decode")
+    control = [runner.decode([row], single, 0, -1, 8, True)[0] for row in rows]
+    # Pick a stop ID with at least two different stop times and a survivor.
+    eos = next(
+        token
+        for token in range(19)
+        if len({seq.index(token) for seq in control if token in seq[:7]}) >= 2
+        and any(token not in seq for seq in control)
+    )
+    actual = runner.decode(rows, block, 0, eos, 8, True)
+    for i, answer in zip(block.indices, actual, strict=True):
+        seq = control[i]
+        assert answer == (seq[: seq.index(eos) + 1] if eos in seq else seq)
