@@ -538,6 +538,27 @@ new words at prediction time. Check
 takes `run_id`, `sha256` from the reader, `evidence_kind` set to `synthetic`
 and a list of 1 to 32 fictional `prompts`. This returns predictions in order.
 
+For concurrent arrivals, create one `DocumentBatcher` inside each connected
+Python MCP client session. Use a separate instance per workspace and reader.
+Set `compute_target` to the same target you used for the run. It defaults to
+`"default"`.
+Each group closes after 8 ms or 16 submissions. The tool accepts up to 32.
+The delay is a grouping window. Dispatch also depends on available capacity
+and the event loop. The client limits concurrent calls to eight and raises
+`asyncio.QueueFull` at 32 outstanding groups. Failures are returned to the
+callers without automatic retries. Use fictional records only.
+
+```python
+import asyncio
+from faraday_compute.mcp.document_client import DocumentBatcher
+
+async with DocumentBatcher(client, run_id=run_id, sha256=reader_sha) as reader:
+    answers = await asyncio.gather(*(reader.predict(text) for text in prompts))
+```
+
+To send an existing list immediately, use `predict_document_batch` directly.
+Studio's **Run all four** uses that same operator route for the four examples.
+
 If `inference_study` returns `can_use_glossary`, try `quote_local_documents`
 with `field_kernel="glossary"`, `document_layers=1` or `10`, and
 `compare_generation=false`. Follow the same approval flow for each quote.

@@ -322,6 +322,13 @@ def test_mcp_document_readout_is_pinned_and_scoped(study, monkeypatch):
             res = await tool(client, "predict_document_batch", **params)
             assert [x["units"] for x in res["predictions"]] == [8, 12, 11, 0]
             assert res["execution"] == "operator_cpu" and not res["provider_requests"]
+            from faraday_compute.mcp.document_client import DocumentBatcher
+
+            async with DocumentBatcher(
+                client, run_id=job["run_id"], sha256=data["reader"]["sha256"]
+            ) as batcher:
+                answers = await asyncio.gather(*(batcher.predict(doc) for doc in DOCS))
+                assert [answer.units for answer in answers] == [8, 12, 11, 0]
             await refused(client, "predict_document_batch", **dict(params, sha256="a" * 64))
             path = folder / "runs" / job["run_id"] / "reader.json"
             path.write_bytes(b"{}")
