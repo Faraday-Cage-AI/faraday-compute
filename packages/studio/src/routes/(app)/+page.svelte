@@ -114,7 +114,7 @@
             <h2
                 class="min-w-0 text-lg font-semibold tracking-tight wrap-anywhere"
             >
-                {studio.workspace?.workspace_name || studio.workspace?.tenant}
+                Your workspace
             </h2>
             <div
                 role="group"
