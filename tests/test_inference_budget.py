@@ -422,3 +422,38 @@ def test_cli_create_attach_reconcile_and_safe_validation(setup, settings, monkey
     args[4] = "secret-canary"
     result = runner.invoke(app, args)
     assert result.exit_code == 1 and "secret-canary" not in result.output
+
+
+def test_large_reconciled_history_preserves_exact_microdollars(setup):
+    service, _, _ = setup
+    # Each correction fits the public limit. The total exceeds SQLite's integer range.
+    n, amount = 10000, 10**15 - 1
+    with service.store.connection() as db:
+        db.executemany(
+            "INSERT INTO inference_requests VALUES (?, 'one', 'completed', '{}')",
+            [(str(i),) for i in range(n)],
+        )
+        db.executemany(
+            "INSERT INTO inference_budget_reservations "
+            "(request_id,budget,reserved_micro,held_micro,charge_micro) "
+            "VALUES (?, 'pilot-budget', 100000, 0, ?)",
+            [(str(i), amount) for i in range(n)],
+        )
+    ledger = service.budgets.get("pilot-budget")
+    assert ledger["requests"] == ledger["unknown_estimates"] == n
+    assert ledger["recorded_charges_usd"] == "9999999999999.990000"
+    assert ledger["available_usd"] == "0.000000"
+    assert not ledger["can_dispatch"]
+
+
+def test_missing_request_cannot_release_a_hold(setup):
+    service, calls, _ = setup
+    with service.store.connection() as db:
+        db.execute(
+            "INSERT INTO inference_budget_reservations "
+            "(request_id,budget,reserved_micro,held_micro) "
+            "VALUES ('orphan', 'pilot-budget', 100000, 100000)"
+        )
+    with pytest.raises(Conflict, match="Incomplete inference budget accounting"):
+        service.budgets.get("pilot-budget")
+    assert not calls

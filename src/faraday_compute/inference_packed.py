@@ -78,7 +78,7 @@ def dispatch_conversations(
         for row in rows
     ):
         raise InferenceError(422, "Use text conversations with the same model and output limit")
-    preview = service.preview(first)
+    preview = service.preview(first, usage=False)
     endpoint = InferenceEndpoint.model_validate(preview["endpoint"]["config"])
     if (
         preview["alias"]
@@ -103,7 +103,6 @@ def dispatch_conversations(
     # Allow room for the envelope. Recheck the encoded body at signing time.
     if len(json.dumps(payloads)) > 2_000_000:
         raise InferenceError(422, "Shorten the batch to fit one worker request")
-    batch = (ids[0], len(ids))
     with ExitStack() as stack:
         try:
             for identifier in sorted(ids):
@@ -113,22 +112,14 @@ def dispatch_conversations(
         except OSError:
             raise InferenceError(503, "Request tracking is unavailable") from None
         try:
-            with service.store.connection() as db:
-                db.execute("BEGIN IMMEDIATE")
-                for identifier, row in zip(ids, rows, strict=True):
-                    service._reserve(
-                        endpoint,
-                        identifier,
-                        row.max_tokens,
-                        guarded=True,
-                        request=row,
-                        application=group.application if group else None,
-                        admission_check=group.check if group else admission_check,
-                        transaction=db,
-                        batch=batch,
-                    )
-                if admission_check:
-                    admission_check()
+            service._reserve_group(
+                endpoint,
+                list(zip(ids, rows, strict=True)),
+                first.max_tokens,
+                guarded=True,
+                application=group.application if group else None,
+                admission_check=group.check if group else admission_check,
+            )
         except InferenceError as exc:
             # All item reservations rolled back. No worker has received this batch.
             if admission_check and exc.code in ("endpoint_busy", "budget_busy"):

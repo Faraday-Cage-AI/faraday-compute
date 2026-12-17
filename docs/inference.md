@@ -522,3 +522,16 @@ trace retention and leaves routing unchanged.
   for concurrent nonstreaming conversations on direct managed endpoints. Compare
   client latency, cost and reviewed quality at the same load. Use a fixed
   smaller window when a tighter latency budget matters more than grouping.
+
+For a managed batch, Faraday checks the live worker and reads shared budget
+and application usage once inside the same write transaction. Every item
+still needs its own request ID, input validation, concurrency slot, request
+allowance and spending hold. If one check fails the whole admission rolls
+back before dispatch. A completed batch produces one receipt per request.
+
+To measure the impact, compare identical requests on the same warm model,
+at the same batch width and with similar receipt histories. Time the full
+round trip as well as generation. A shorter admission step frees capacity.
+Hourly spend falls only if that lets you release a worker sooner or serve
+the traffic with fewer workers. Check cost per correct answer at the required
+latency before changing the fleet.

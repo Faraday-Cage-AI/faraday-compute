@@ -98,14 +98,18 @@ class InferenceService:
             self.budgets.bind(db, endpoint, budget)
         return self.endpoint(endpoint)
 
-    def _describe(self, db, row) -> dict:
+    def _describe(self, db, row, *, usage=True) -> dict:
         body = json.loads(row["body"])
         config = InferenceEndpoint.model_validate(body["config"])
-        if content_digest(body["config"]) != body["digest"]:
+        if config.name != row["name"] or content_digest(body["config"]) != body["digest"]:
             raise Conflict("Endpoint configuration failed its integrity check")
-        budget = self.budgets.for_endpoint(db, config.name)
+        budget = self.budgets.for_endpoint(db, config.name, usage=usage)
         if config.budget and (not budget or config.budget != budget["config"]["name"]):
             raise Conflict("Endpoint budget binding failed its integrity check")
+        if not usage:
+            # Internal preflight needs only verified routing and limits. Admission
+            # always reads usage again inside the write transaction.
+            return {**body, "budget": budget, "enabled": bool(row["enabled"])}
         counts = db.execute(
             "SELECT COUNT(*) AS used, COALESCE(SUM(status='pending'), 0) AS pending "
             "FROM inference_requests WHERE endpoint=?",
@@ -123,13 +127,13 @@ class InferenceService:
             else bool(os.getenv(config.api_key_env, "")),
         }
 
-    def endpoint(self, name: str) -> dict:
+    def endpoint(self, name: str, *, usage=True) -> dict:
         with self.store.connection() as db:
             db.execute("BEGIN")
             row = db.execute("SELECT * FROM inference_endpoints WHERE name=?", (name,)).fetchone()
             if row is None:
                 raise KeyError(name)
-            return self._describe(db, row)
+            return self._describe(db, row, usage=usage)
 
     def endpoints(self) -> list[dict]:
         with self.store.connection() as db:
@@ -189,20 +193,40 @@ class InferenceService:
         request=None,
         alias=None,
         admission_check=None,
-        transaction=None,
-        batch=None,
     ):
-        # The batch caller already holds BEGIN IMMEDIATE. All row reservations
-        # must commit together before any worker receives a prompt.
-        with self.store.connection() if transaction is None else nullcontext(transaction) as db:
-            if transaction is None:
-                db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT 1 FROM inference_requests WHERE id=?", (request_id,)).fetchone():
-                raise InferenceError(
-                    409,
-                    "This request ID was already used. Inspect its outcome before sending again.",
-                    request_id,
-                )
+        self._reserve_group(
+            endpoint,
+            [(request_id, request)],
+            output_limit,
+            guarded=guarded,
+            application=application,
+            alias=alias,
+            admission_check=admission_check,
+        )
+
+    def _reserve_group(
+        self, endpoint, entries, output_limit, *, guarded, application, admission_check, alias=None
+    ):
+        """One atomic admission for a single request or one homogeneous worker invocation."""
+        size = len(entries)
+        ids = [identifier for identifier, _ in entries]
+        batch = size > 1
+        if batch and (alias or any(r.model != endpoint.name or r.stream for _, r in entries)):
+            raise InferenceError(422, "Select a single managed text endpoint")
+        # The dispatcher locks every ID and validates every conversation before admission.
+        # Never reuse the preview or hold this write lock during generation.
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for request_id in ids:
+                if db.execute(
+                    "SELECT 1 FROM inference_requests WHERE id=?", (request_id,)
+                ).fetchone():
+                    raise InferenceError(
+                        409,
+                        "This request ID was already used. "
+                        "Inspect its outcome before sending again.",
+                        request_id,
+                    )
             if alias:
                 self.aliases.check_binding(db, alias)
             row = db.execute(
@@ -214,14 +238,9 @@ class InferenceService:
             ).fetchone()
             if batch and (not managed or endpoint.name != "managed-" + managed["run_id"]):
                 raise InferenceError(422, "Select a directly managed GPU session")
-            if managed:
-                if self.managed_guard is None:
-                    raise InferenceError(503, "Managed model controller is unavailable")
-                options = {"batch_size": batch[1]} if batch else {}
-                self.managed_guard(db, managed["run_id"], request, **options)
             if not profile["enabled"]:
                 raise InferenceError(403, "This endpoint is disabled.", code="endpoint_paused")
-            if not profile["requests_remaining"]:
+            if profile["requests_remaining"] < size:
                 raise InferenceError(
                     429,
                     "This endpoint has used its request allowance. Review usage with the operator.",
@@ -230,20 +249,17 @@ class InferenceService:
             # The worker has one generation lock. A packed invocation must own
             # the idle worker through settlement, including across API processes.
             if profile["pending"] and (
-                (batch and batch[0] == request_id)
-                or (
-                    not batch
-                    and db.execute(
-                        "SELECT 1 FROM inference_requests WHERE endpoint=? AND status='pending' "
-                        "AND json_extract(body, '$.batch_id') IS NOT NULL LIMIT 1",
-                        (endpoint.name,),
-                    ).fetchone()
-                )
+                batch
+                or db.execute(
+                    "SELECT 1 FROM inference_requests WHERE endpoint=? AND status='pending' "
+                    "AND json_extract(body, '$.batch_id') IS NOT NULL LIMIT 1",
+                    (endpoint.name,),
+                ).fetchone()
             ):
                 raise InferenceError(
                     429, "Wait for the active requests to finish.", code="endpoint_busy"
                 )
-            if profile["pending"] >= endpoint.limits.max_concurrency:
+            if profile["pending"] + size > endpoint.limits.max_concurrency:
                 raise InferenceError(
                     429,
                     "This model already has its allowed requests in flight. Check recent requests.",
@@ -251,11 +267,17 @@ class InferenceService:
                 )
             if admission_check:
                 admission_check()
-            budget = self.budgets.reserve(db, endpoint.name, request_id)
+            if managed:
+                # Source, lease, idle deadline and shutdown guard are common to this
+                # invocation. Check before inserting pending rows that reset idleness.
+                if self.managed_guard is None:
+                    raise InferenceError(503, "Managed model controller is unavailable")
+                options = {"batch_size": size} if batch else {}
+                self.managed_guard(db, managed["run_id"], entries[0][1], **options)
+            budget = self.budgets.reserve(db, profile["budget"], ids)
             if application:
-                self.credentials.consume(db, application, request, request_id, budget)
+                self.credentials.consume(db, application, entries, profile, budget)
             body = {
-                "id": request_id,
                 "endpoint": endpoint.name,
                 "model": alias["name"] if alias else endpoint.name,
                 "endpoint_digest": profile["digest"],
@@ -268,7 +290,7 @@ class InferenceService:
                 "elapsed_ms": None,
             }
             if batch:
-                body["batch_id"], body["batch_size"] = batch
+                body["batch_id"], body["batch_size"] = ids[0], size
             if guarded:
                 body["runner_tracking"] = "file-lock-v1"
             if alias:
@@ -276,10 +298,12 @@ class InferenceService:
                 body["alias_digest"] = alias["digest"]
             if application:
                 body["application_credential_id"] = application
-            db.execute(
+            db.executemany(
                 "INSERT INTO inference_requests VALUES (?, ?, 'pending', ?)",
-                (request_id, endpoint.name, json.dumps(body)),
+                [(rid, endpoint.name, json.dumps({**body, "id": rid})) for rid in ids],
             )
+            if batch and admission_check:
+                admission_check()
 
     def _settle(
         self, request_id: str, estimated_cost: Decimal | None = None, *, transaction=None, **detail
@@ -315,9 +339,9 @@ class InferenceService:
             request.model_copy(update={"model": alias["endpoint"]}) if alias else request
         ), alias
 
-    def preview(self, request: ChatRequest) -> dict:
+    def preview(self, request: ChatRequest, *, usage=True) -> dict:
         request, alias = self.route_request(request)
-        profile = self.endpoint(request.model)
+        profile = self.endpoint(request.model, usage=usage)
         endpoint = InferenceEndpoint.model_validate(profile["config"])
         if (
             request.stream
@@ -430,7 +454,7 @@ class InferenceService:
         provider_key=None,
     ):
         try:
-            preview = self.preview(request)
+            preview = self.preview(request, usage=False)
             endpoint = InferenceEndpoint.model_validate(preview["endpoint"]["config"])
             options = {}
             if provider_key:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from decimal import ROUND_CEILING, Decimal
 from typing import Annotated
 
@@ -56,6 +57,52 @@ class BudgetBinding(Contract):
     budget: Name
 
 
+def ledger_totals(db, identifier, *, application=False):
+    """Count actual receipts in this snapshot. No process-local counters or floating sums."""
+    if application:
+        source = (
+            "FROM inference_credential_requests c "
+            "LEFT JOIN inference_requests r ON r.id=c.request_id "
+            "LEFT JOIN inference_budget_reservations b ON b.request_id=c.request_id "
+            "WHERE c.credential_id=?"
+        )
+    else:
+        source = (
+            "FROM inference_budget_reservations b "
+            "LEFT JOIN inference_requests r ON r.id=b.request_id WHERE b.budget=?"
+        )
+    args = (str(identifier),)
+    try:
+        return db.execute(
+            """SELECT COUNT(*) AS requests,
+                      COUNT(*) FILTER (WHERE r.status='pending') AS pending,
+                      COUNT(*) FILTER (WHERE b.estimated_usd IS NULL) AS unknown_estimates,
+                      COUNT(*) FILTER (WHERE r.status IS NULL OR b.held_micro IS NULL) AS missing,
+                      COALESCE(SUM(b.review_required), 0) AS reviews,
+                      COALESCE(SUM(b.held_micro), 0) AS held,
+                      COALESCE(SUM(b.charge_micro), 0) AS charged """
+            + source,
+            args,
+        ).fetchone()
+    except sqlite3.OperationalError as exc:
+        if str(exc) != "integer overflow":
+            raise
+    # Many large historical corrections can exceed SQLite's signed integer range.
+    # Recompute using Python integers rather than rounding money with TOTAL().
+    counts = dict(
+        held=0, charged=0, requests=0, unknown_estimates=0, reviews=0, pending=0, missing=0
+    )
+    for entry in db.execute("SELECT b.*, r.status " + source, args):
+        counts["held"] += entry["held_micro"] or 0
+        counts["charged"] += entry["charge_micro"] or 0
+        counts["requests"] += 1
+        counts["unknown_estimates"] += entry["estimated_usd"] is None
+        counts["reviews"] += entry["review_required"] or 0
+        counts["pending"] += entry["status"] == "pending"
+        counts["missing"] += entry["status"] is None or entry["held_micro"] is None
+    return counts
+
+
 class BudgetLedger:
     def __init__(self, store):
         self.store = store
@@ -106,32 +153,26 @@ class BudgetLedger:
         return self.get(config.name)
 
     @staticmethod
-    def summary(db, name: str) -> dict:
+    def definition(db, name: str) -> dict:
         row = db.execute("SELECT * FROM inference_budgets WHERE name=?", (name,)).fetchone()
         if row is None:
             raise KeyError(name)
         body = json.loads(row["body"])
-        if content_digest(body["config"]) != body["digest"]:
+        if body["config"]["name"] != name or content_digest(body["config"]) != body["digest"]:
             raise Conflict("Budget configuration failed its integrity check")
+        return {**body, "enabled": bool(row["enabled"])}
+
+    @staticmethod
+    def summary(db, name: str) -> dict:
+        body = BudgetLedger.definition(db, name)
         config = InferenceBudget.model_validate(body["config"])
-        counts = dict(held=0, charged=0, requests=0, unknown_estimates=0, reviews=0, pending=0)
-        # Python integers keep even extreme historical corrections from overflowing SQL SUM.
-        for entry in db.execute(
-            "SELECT b.*, r.status FROM inference_budget_reservations b "
-            "JOIN inference_requests r ON r.id=b.request_id WHERE b.budget=?",
-            (name,),
-        ):
-            counts["held"] += entry["held_micro"]
-            counts["charged"] += entry["charge_micro"] or 0
-            counts["requests"] += 1
-            counts["unknown_estimates"] += entry["estimated_usd"] is None
-            counts["reviews"] += entry["review_required"]
-            counts["pending"] += entry["status"] == "pending"
+        counts = ledger_totals(db, name)
+        if counts["missing"]:
+            raise Conflict("Incomplete inference budget accounting")
         committed = counts["held"] + counts["charged"]
         available = max(0, micro(config.max_usd) - committed)
         return {
             **body,
-            "enabled": bool(row["enabled"]),
             "held_usd": dollars(counts["held"]),
             "recorded_charges_usd": dollars(counts["charged"]),
             "available_usd": dollars(available),
@@ -140,7 +181,7 @@ class BudgetLedger:
             "unknown_estimates": counts["unknown_estimates"],
             "review_required": counts["reviews"],
             "pending": counts["pending"],
-            "can_dispatch": bool(row["enabled"])
+            "can_dispatch": body["enabled"]
             and available >= micro(config.reserve_per_request_usd)
             and counts["pending"] < config.max_concurrency,
         }
@@ -194,15 +235,16 @@ class BudgetLedger:
         db.execute("INSERT INTO inference_budget_bindings VALUES (?,?)", (endpoint, budget))
         self.event(db, budget, "endpoint_bound", {"endpoint": endpoint})
 
-    def for_endpoint(self, db, endpoint: str) -> dict | None:
+    def for_endpoint(self, db, endpoint: str, *, usage=True) -> dict | None:
         row = db.execute(
             "SELECT budget FROM inference_budget_bindings WHERE endpoint=?",
             (endpoint,),
         ).fetchone()
-        return self.summary(db, row["budget"]) if row else None
+        read = self.summary if usage else self.definition
+        return read(db, row["budget"]) if row else None
 
-    def reserve(self, db, endpoint: str, request_id: str) -> dict:
-        budget = self.for_endpoint(db, endpoint)
+    def reserve(self, db, budget: dict | None, request_ids: list[str]) -> dict:
+        """Use only the profile read under the current admission write transaction."""
         if budget is None:
             raise InferenceError(
                 403, "Attach a reviewed inference budget first.", code="missing_budget"
@@ -214,26 +256,27 @@ class BudgetLedger:
                 code="budget_paused",
             )
         config = InferenceBudget.model_validate(budget["config"])
-        if Decimal(budget["available_usd"]) < Decimal(config.reserve_per_request_usd):
+        if Decimal(budget["available_usd"]) < len(request_ids) * config.reserve_per_request_usd:
             raise InferenceError(
                 429,
                 "This budget has insufficient available funds for the next request hold.",
                 code="budget_request_allowance",
             )
-        if budget["pending"] >= config.max_concurrency:
+        if budget["pending"] + len(request_ids) > config.max_concurrency:
             raise InferenceError(
                 429,
                 "This budget is at its shared concurrency limit.",
                 code="budget_busy",
             )
         held = micro(config.reserve_per_request_usd)
-        db.execute(
+        db.executemany(
             "INSERT INTO inference_budget_reservations "
             "(request_id,budget,reserved_micro,held_micro) VALUES (?,?,?,?)",
-            (request_id, config.name, held, held),
+            [(rid, config.name, held, held) for rid in request_ids],
         )
         detail = {"name": config.name, "digest": budget["digest"], "reserved_usd": dollars(held)}
-        self.event(db, config.name, "reserved", detail, request_id)
+        for request_id in request_ids:
+            self.event(db, config.name, "reserved", detail, request_id)
         return detail
 
     def estimate(self, db, request_id: str, cost: Decimal | None):
