@@ -238,14 +238,16 @@ def compare(x: Measurement, settings: Prices, hourly: float):
     }
 
 
-def installed(path: Path | None, tenant: str) -> Evidence | None:
+def installed(
+    path: Path | None, tenant: str, *, validate=Evidence.model_validate_json
+) -> Evidence | None:
     if not path:
         return None
     with path.open("rb") as file:
         raw = file.read(512 * 1024 + 1)
     if len(raw) > 512 * 1024:
         raise ValueError("Oversize report")
-    evidence = Evidence.model_validate_json(raw)
+    evidence = validate(raw)
     if tenant != evidence.tenant:
         return None
     return evidence

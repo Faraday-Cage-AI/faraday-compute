@@ -104,6 +104,11 @@ class Trial(StrictModel):
     example: Example
 
 
+class BatchTrial(StrictModel):
+    archive: Digest
+    examples: list[Example] = Field(min_length=1, max_length=32)
+
+
 class Head(StrictModel):
     archive: Digest
     model: Name
@@ -115,24 +120,34 @@ class Item(StrictModel):
     units: Quantity
 
 
-class Prediction(Head):
+Decision = (
+    Literal[
+        "hold",
+        "ship",
+        "inspect",
+        "accept",
+        "promote",
+        "block",
+        "wait",
+        "escalate",
+        "split",
+        "load",
+    ]
+    | tuple[Item, Item]
+)
+
+
+class Execution(Head):
     execution: Literal["operator_cpu"] = "operator_cpu"
     provider_requests: Literal[0] = 0
-    prediction: (
-        Literal[
-            "hold",
-            "ship",
-            "inspect",
-            "accept",
-            "promote",
-            "block",
-            "wait",
-            "escalate",
-            "split",
-            "load",
-        ]
-        | tuple[Item, Item]
-    )
+
+
+class Prediction(Execution):
+    prediction: Decision
+
+
+class BatchPrediction(Execution):
+    predictions: list[Decision] = Field(min_length=1, max_length=32)
 
 
 def _prompt(row: Example) -> str:
@@ -153,6 +168,9 @@ def available(root: Path | None, evidence: Evidence | None) -> dict[str, Head]:
         return {}
     allowed = {}
     for run in evidence.functions:
+        if run.archive in allowed:
+            allowed[run.archive] = Head(archive=run.archive, model=run.model, method=run.method)
+            continue
         path = root / (run.archive + ".zip")
         if not path.is_symlink() and path.is_file():
             allowed[run.archive] = Head(archive=run.archive, model=run.model, method=run.method)
@@ -188,11 +206,16 @@ def _decode(verified: bytes) -> Compiled:
     return Compiled(blob, hashlib.sha256(blob).hexdigest())
 
 
-def predict(root: Path | None, evidence: Evidence | None, trial: Trial) -> Prediction:
-    info = available(root, evidence).get(trial.archive)
-    if info is None or root is None:
+def _load(root: Path | None, evidence: Evidence | None, archive: str) -> tuple[Head, Compiled]:
+    if root is None or evidence is None:
         raise ValueError("Unknown model")
+    run = next((row for row in reversed(evidence.functions) if row.archive == archive), None)
+    if run is None:
+        raise ValueError("Unknown model")
+    info = Head(archive=run.archive, model=run.model, method=run.method)
     path = root / (info.archive + ".zip")
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Unknown model")
     with path.open("rb") as f:
         raw = f.read(512 * 1024 + 1)
     if len(raw) > 512 * 1024 or hashlib.sha256(raw).hexdigest() != info.archive:
@@ -201,8 +224,24 @@ def predict(root: Path | None, evidence: Evidence | None, trial: Trial) -> Predi
         worker = _decode(raw)
     except (zipfile.BadZipFile, EOFError, RuntimeError, zlib.error, NotImplementedError) as e:
         raise ValueError("Invalid table") from e
-    row = trial.example
+    return info, worker
+
+
+def _one(worker: Compiled, row: Example):
     result = worker.infer(row.task, _prompt(row))
-    return Prediction(
-        **info.model_dump(), prediction=json.loads(result) if isinstance(row, Lookup) else result
+    return json.loads(result) if isinstance(row, Lookup) else result
+
+
+def predict(root: Path | None, evidence: Evidence | None, trial: Trial) -> Prediction:
+    info, worker = _load(root, evidence, trial.archive)
+    return Prediction(**info.model_dump(), prediction=_one(worker, trial.example))
+
+
+def predict_batch(
+    root: Path | None, evidence: Evidence | None, trial: BatchTrial
+) -> BatchPrediction:
+    """Verify one archive per request and preserve order, including duplicates."""
+    info, worker = _load(root, evidence, trial.archive)
+    return BatchPrediction(
+        **info.model_dump(), predictions=[_one(worker, row) for row in trial.examples]
     )

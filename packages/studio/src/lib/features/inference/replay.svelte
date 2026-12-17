@@ -39,20 +39,40 @@
         "bg-background rounded-md border border-input text-sm px-2 h-9 w-full";
     let token = 0;
     let installed = $state<string[]>([]);
+    type Answer = string | { sku: string; units: number }[];
+    function describe(answer: Answer) {
+        return typeof answer === "string"
+            ? answer
+            : answer.map((item) => item.sku + " × " + item.units).join(" · ");
+    }
+    async function predictBatch(
+        archive: string,
+        examples: Record<string, unknown>[],
+    ) {
+        const result = await studio.api<{
+            archive: string;
+            predictions: Answer[];
+        }>("/v1/operator/inference-study/predict-batch", {
+            method: "POST",
+            body: JSON.stringify({ archive, examples }),
+        });
+        if (
+            result.archive !== archive ||
+            result.predictions.length !== examples.length
+        )
+            throw new Error("Batch changed");
+        return result.predictions.map(describe);
+    }
     async function predict(archive: string, example: Record<string, unknown>) {
         const result = await studio.api<{
             archive: string;
-            prediction: string | { sku: string; units: number }[];
+            prediction: Answer;
         }>("/v1/operator/inference-study/predict", {
             method: "POST",
             body: JSON.stringify({ archive, example }),
         });
         if (result.archive !== archive) throw new Error("Checkpoint changed");
-        return typeof result.prediction === "string"
-            ? result.prediction
-            : result.prediction
-                  .map((item) => item.sku + " × " + item.units)
-                  .join(" · ");
+        return describe(result.prediction);
     }
     function sort(m: Metric) {
         up = metric === m ? !up : !["accuracy", "margin", "rps"].includes(m);
@@ -310,6 +330,7 @@
                 records={report.functions}
                 {installed}
                 {predict}
+                {predictBatch}
                 other={report.prices.other_hour}
                 build={report.prices.build_usd ?? 0}
             />

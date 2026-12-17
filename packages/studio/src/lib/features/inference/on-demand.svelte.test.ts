@@ -140,3 +140,32 @@ it("distinguishes an expanded comparison from the earlier average", async () => 
         .element(page.getByText(/Direct scores/))
         .toHaveTextContent("shifted and rescaled inputs");
 });
+
+it("queues independent examples and clears answers when the batch changes", async () => {
+    const calls: unknown[] = [];
+    render(OnDemand, {
+        records: [fixture("qwen3-8b-refit", "b")],
+        other: 0.25,
+        build: 0,
+        installed: ["b"],
+        predict: async () => "unused",
+        predictBatch: async (archive, examples) => {
+            calls.push([archive, examples.map((x) => x.stock)]);
+            return ["hold", "ship"];
+        },
+    });
+    await page.getByText(/Try Qwen3 8B refit/).click();
+    const add = page.getByRole("button", { name: "Add to batch" });
+    await add.click();
+    await page.getByLabelText("In stock").fill("122");
+    await add.click();
+    expect(calls).toHaveLength(0);
+    await page.getByRole("button", { name: "Run batch" }).click();
+    expect(calls).toEqual([["b", [120, 122]]]);
+    await expect.element(page.getByText("ship", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Remove example 1" }).click();
+    await expect
+        .element(page.getByText("ship", { exact: true }))
+        .not.toBeInTheDocument();
+    await expect.element(page.getByText("Batch · 1 / 32")).toBeVisible();
+});

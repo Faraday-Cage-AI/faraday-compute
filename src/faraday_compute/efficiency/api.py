@@ -1,6 +1,7 @@
 """Authenticated Studio controls. The operator chooses a local device at startup."""
 
 import os
+from functools import lru_cache
 from pathlib import Path
 from uuid import UUID
 
@@ -21,10 +22,14 @@ def study_router(tenant):
     replay = os.environ.get("FARADAY_SERVING_REPLAY")
     source = Path(replay).resolve() if replay else None
 
+    # Per operator only. Always re-read the bounded file, so revocation,
+    # replacement and removal take effect on the very next request.
+    validate_replay = lru_cache(maxsize=1)(Evidence.model_validate_json)
+
     @router.get("/replay")
     def replay_evidence() -> Evidence | None:
         try:
-            return installed(source, tenant)
+            return installed(source, tenant, validate=validate_replay)
         except (ValueError, OSError, RecursionError):
             raise HTTPException(409, "Check the installed replay.") from None
 
@@ -42,6 +47,13 @@ def study_router(tenant):
     def predict_example(trial: try_head.Trial) -> try_head.Prediction:
         try:
             return try_head.predict(packages, replay_evidence(), trial)
+        except (ValueError, OSError, RecursionError):
+            raise HTTPException(409, "Choose a verified installed checkpoint.") from None
+
+    @router.post("/predict-batch")
+    def predict_examples(trial: try_head.BatchTrial) -> try_head.BatchPrediction:
+        try:
+            return try_head.predict_batch(packages, replay_evidence(), trial)
         except (ValueError, OSError, RecursionError):
             raise HTTPException(409, "Choose a verified installed checkpoint.") from None
 
