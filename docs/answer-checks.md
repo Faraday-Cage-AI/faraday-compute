@@ -55,7 +55,10 @@ use **Preview training and evals** with the approved traces and appropriate righ
 
 **Save and build evals** creates a dataset and a separate evaluation copy after
 approval. Check the split and grader controls. Keep the final test separate.
-Use development cases for iteration. Compare the candidate and current model on
+Use development cases for iteration. For supported records, select **Train and
+compare** to [fit two temporary CPU readers and inspect their mistakes](cpu-trials.md).
+You can also try these tasks from **Inference → Monitor** in an empty
+workspace without managed compute. Compare the candidate and current model on
 the same independent cases from the original workload too. A better practice
 score can hide regressions. Training, comparison, serving and deployment each
 have their own controls. No check launches a model or changes production traffic.

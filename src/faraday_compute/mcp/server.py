@@ -86,6 +86,7 @@ async def capabilities(op, args):
                 "review_data",
                 "save_data",
                 "check_dataset",
+                "train_cpu_trial",
                 "retain_evaluation",
             ],
             "recorded_work": [
@@ -209,6 +210,7 @@ WRITES = {
     "start_serving": (Start, serving.start_serving),
     "start_inference": (Start, inference.start_inference),
     "save_data": (data.Save, data.save_data),
+    "train_cpu_trial": (data.CpuTrial, data.train_cpu_trial),
     "retain_evaluation": (data.Retain, data.retain_evaluation),
     "start_training": (Start, training.start_training),
     "start_benchmark": (Start, benchmarks.start_benchmark),

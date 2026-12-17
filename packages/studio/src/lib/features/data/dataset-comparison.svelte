@@ -5,6 +5,7 @@
     import { compareEnvironment } from "../environments/comparisons/actions.ts";
     import { openEnvironment } from "../environments/open.ts";
     import EvalSummary from "./eval-summary.svelte";
+    import CpuTrial from "./cpu-trial.svelte";
     import {
         checkDataset,
         validTarget,
@@ -159,6 +160,9 @@
         {/if}
         {#if report?.dataset_id === dataset && !disabled}
             <EvalSummary {report} />
+            {#key report}
+                <CpuTrial {report} disabled={disabled || pending || checking} />
+            {/key}
             <BenchmarkReady
                 {report}
                 disabled={disabled || pending || checking}

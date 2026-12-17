@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import BoundedSemaphore
 
-from . import harbor_bridge
+from . import cpu_trial, harbor_bridge
 from .config import Settings
 from .dataset_environment import from_dataset
 from .environment_runtime import ReplaySession
@@ -85,8 +85,18 @@ class DatasetChecks:
         self.admission = BoundedSemaphore(3)
         self.slot = BoundedSemaphore(1)
 
-    def run(self, dataset: str | ReviewedUpload, *, retain=False, expected_dev_sha256=None):
+    def run(
+        self,
+        dataset: str | ReviewedUpload,
+        *,
+        retain=False,
+        expected_dev_sha256=None,
+        trial=None,
+        can_train=None,
+    ):
         practice = isinstance(dataset, ReviewedUpload)
+        if trial and (practice or retain or not can_train):
+            raise Conflict("Use a saved, approved dataset for CPU training")
         if practice and retain:
             raise Conflict("Practice checks must stay temporary")
         if practice and (dataset.evidence_kind != "synthetic" or dataset.project != "practice"):
@@ -97,13 +107,13 @@ class DatasetChecks:
             if not self.slot.acquire(timeout=6):
                 raise Conflict("Another dataset check is running. Retry in a moment.")
             try:
-                return self._check(dataset, retain, expected_dev_sha256)
+                return self._check(dataset, retain, expected_dev_sha256, trial, can_train)
             finally:
                 self.slot.release()
         finally:
             self.admission.release()
 
-    def _check(self, dataset, retain, expected_dev_sha256):
+    def _check(self, dataset, retain, expected_dev_sha256, trial, can_train):
         with TemporaryDirectory(prefix="faraday-eval-check-") as folder:
             scratch = EnvironmentService(
                 Settings(
@@ -119,13 +129,26 @@ class DatasetChecks:
                     package = from_dataset(scratch, built["id"])
                 else:
                     package = from_dataset(self.source, dataset, destination=scratch)
-                result = check_grader(scratch, package)
+                if trial:
+                    if not can_train(self.source.artifacts.load("datasets", dataset)):
+                        raise Conflict("This dataset is not approved for CPU training here")
+                    result = cpu_trial.run(scratch, package, trial)
+                else:
+                    result = check_grader(scratch, package)
                 if expected_dev_sha256 and expected_dev_sha256 != result["dev_sha256"]:
                     raise Conflict("Development examples changed. Check the dataset again.")
                 if not practice:
                     # Recheck the original, including all file hashes, after the worker exits.
                     current = self.source.artifacts.load("datasets", dataset)
                     self.source.eligibility.require(current)
+                    if trial:
+                        if not can_train(current):
+                            raise Conflict("Dataset permissions changed during training")
+                        return result
+                    if can_train and can_train(current):
+                        train = scratch.artifacts.tasks(package["id"], "train")
+                        if mode := cpu_trial.offer(train, package["metric"]):
+                            result["cpu_trial"] = mode
                 if retain:
                     saved = from_dataset(self.source, dataset)
                     if saved["id"] != package["id"]:

@@ -113,6 +113,37 @@ def practice_case(task, seed, i, anchor):
     return prompt, slots, args
 
 
+def training_record(prompt, answer):
+    """Recover annotations from reviewed practice training rows only, without a seed."""
+    task = suggest(prompt, answer)
+    if not task:
+        return None
+    record = Record.parse(prompt)
+    # The generator shuffles both field order and the position of each number.
+    # Require an unambiguous label for every operand and verify the approved answer.
+    slots = []
+    index = 0
+    fields = {}
+    for line in record.template.splitlines():
+        if "0" not in line:
+            continue
+        if line.count("0") != 1:
+            return None
+        label = line.strip("0: ").casefold()
+        if label in fields:
+            return None
+        fields[label] = index
+        index += 1
+    for names in _LABELS[task]:
+        hits = [fields[n.casefold()] for n in names if n.casefold() in fields]
+        if len(hits) != 1:
+            return None
+        slots.append(hits[0])
+    if record.execute(task, slots) != parse_answer(answer):
+        return None
+    return record, task, tuple(slots)
+
+
 def practice_examples(spec: RecordPractice):
     """Recompute every target using the typed record executor. Generate no customer identifiers."""
     anchors = Random(spec.seed).sample(range(100, 10100), 1000)

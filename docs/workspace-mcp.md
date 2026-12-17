@@ -58,7 +58,7 @@ not reduce the token's privileges outside this process.
   limit in USD, then restart the process. A value of `0` admits only zero holds.
   Previewing, saving approved data and reading results do not require this setting.
 - Require human confirmation in your client for `save_data`, `retain_evaluation`,
-  `build_trace_environment`, `train_table_model`, `start_training`, `start_serving`,
+  `build_trace_environment`, `train_table_model`, `train_cpu_trial`, `start_training`, `start_serving`,
   `start_inference`, `start_benchmark`, `stop_training` and `stop_benchmark`.
   Approval fields record the caller's
   assertion. The MCP server cannot authenticate a person sitting at the client.
@@ -389,6 +389,17 @@ separate boolean `approve_retained_copy`.
   `dev_sha256`. To keep a separate evaluation copy, call `retain_evaluation` with
   that digest as `expected_dev_sha256`, the dataset ID and explicit copy approval.
   This also works when the dataset saved but the subsequent grader check failed.
+
+## Compare a CPU candidate
+
+If `check_dataset` returns `cpu_trial`, show the dataset, method, split sizes
+and development digest. After approval call `train_cpu_trial` with the
+same `dataset_id`, the offered value as `mode`, `dev_sha256` as
+`expected_dev_sha256` and `approved: true`. Keep the compute target fixed.
+This fits temporary CPU models using only the training split, then reports
+aggregate development scores, timing, fixes and regressions. No GPU or provider
+hold is needed. Example bodies and manual inputs stay out of this tool.
+Open the [Studio trial](cpu-trials.md) to inspect individual cases.
 
 ## Quote training or plan a comparison
 

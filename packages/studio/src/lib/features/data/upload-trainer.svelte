@@ -45,6 +45,7 @@
     } from "./upload.ts";
 
     import EvalSummary from "./eval-summary.svelte";
+    import CpuTrial from "./cpu-trial.svelte";
     import BenchmarkSetupControl from "./benchmark-setup.svelte";
     import BenchmarkReady from "./benchmark-ready.svelte";
     import CleanupIssues from "./cleanup-issues.svelte";
@@ -1323,6 +1324,12 @@
             {dataset.name} · Dataset saved
         </p>
         <EvalSummary {report} />
+        {#key report}
+            <CpuTrial
+                {report}
+                disabled={busy || reviewingVariants || permission}
+            />
+        {/key}
         <BenchmarkReady {report} disabled={busy} />
         {#if dataset.training_variants}
             <p class="mt-1 text-xs text-muted-foreground">

@@ -7,6 +7,7 @@ from uuid import UUID
 
 from pydantic import Field, StrictBool, TypeAdapter
 
+from .. import cpu_trial
 from ..connectors import strict_json
 from ..learning_models import Actor, Contract, Digest, Name
 from ..models import StrictModel
@@ -56,6 +57,12 @@ class Save(Contract):
 
 class Dataset(Contract):
     dataset_id: Digest
+
+
+class CpuTrial(Dataset):
+    expected_dev_sha256: Digest
+    mode: cpu_trial.Mode
+    approved: StrictBool
 
 
 class Retain(Dataset):
@@ -228,13 +235,34 @@ def assessment(report):
     return fields(
         report,
         "dataset_id environment_id evidence_kind metric counts group_counts dev_sha256 "
-        "split controls model_requests engine harbor practice",
+        "split controls model_requests engine harbor practice cpu_trial",
     )
 
 
 async def check_dataset(op, args):
     """Check a saved dataset's development grader and split without retaining another copy."""
     return assessment(await op.request(f"data/datasets/{args.dataset_id}/eval-check", {}))
+
+
+async def train_cpu_trial(op, args):
+    """After approval, fit a temporary CPU candidate and compare on development rows.
+    Use cpu_trial and dev_sha256 from check_dataset. No GPU, external provider, final test,
+    saved model or deployment. Returns aggregate scores only. Inspect mistakes in Studio.
+    """
+    if not args.approved:
+        raise Problem("Approve the dataset, CPU method and development split first.")
+    result = cpu_trial.Result.model_validate(
+        await op.request(
+            f"data/datasets/{args.dataset_id}/cpu-trial", args.model_dump(exclude={"dataset_id"})
+        )
+    )
+    if (result.dataset_id, result.mode, result.dev_sha256) != (
+        args.dataset_id,
+        args.mode,
+        args.expected_dev_sha256,
+    ):
+        raise Problem("Verify the CPU comparison in Studio.")
+    return result.model_dump(mode="json")
 
 
 async def retain_evaluation(op, args):
