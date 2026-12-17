@@ -5,8 +5,10 @@ from typing import Annotated
 
 from pydantic import Field, model_validator
 
+from ..efficiency.ledger import Evidence, Prices, estimate
 from ..inference_budget import USD
 from ..learning_models import Contract
+from .operator import Problem
 
 Seconds = Annotated[Decimal, Field(ge=0, le=31536000, allow_inf_nan=False, decimal_places=9)]
 
@@ -76,3 +78,19 @@ async def estimate_serving_cost(op, args):
         if args.reference_correct is not None
         else None,
     }
+
+
+async def compare_serving_replay(op, args: Prices):
+    """Read a synthetic traffic replay. Omit traffic first to discover measured choices.
+    Inputs are USD/hour and USD/million visible text tokens. The default charges only correct
+    replies at half list price. Training is separate. No GPU or provider calls are made.
+    """
+    if op.workspace != "home":
+        raise Problem("Open the home operator to review its synthetic replay.")
+    payload = await op.request("operator/inference-study/replay")
+    if payload is None:
+        return {"available": False}
+    observed = Evidence.model_validate(payload)
+    if observed.tenant != op.tenant:
+        raise Problem("This report belongs to another operator.")
+    return estimate(observed, args)

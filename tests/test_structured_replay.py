@@ -1,0 +1,201 @@
+import asyncio
+import hashlib
+import json
+
+import pytest
+from test_workspace_mcp import operator, refused, stdio, tool
+
+from faraday_compute.efficiency.ledger import Evidence, Prices, estimate, installed
+from faraday_compute.efficiency.structured import (
+    LABELS,
+    encode,
+    examples,
+    refit_cases,
+    render,
+    stream,
+    varied,
+)
+from faraday_compute.efficiency.traffic_cli import matches
+
+ROUTE = "/v1/operator/inference-study/replay"
+VIEW = "/v1/operator/inference-study/economics"
+
+
+def test_historical_schedule_and_bursts():
+    offsets, cases = stream("original", 32, 120, 60871)
+    data = [(t, c.tenant, c.kind, c.prompt, c.answer) for t, c in zip(offsets, cases, strict=True)]
+    assert len(data) == 3840
+    assert hashlib.sha256(json.dumps(data).encode()).hexdigest() == (
+        "fbc072c6721670334710e7bfdd498f7f65e1d9ec88dd3f37035564ee2dc628b4"
+    )
+    times, rush = stream("rush", 384, 6, 13)
+    assert len(times) == 2304 and len(rush) == 2304 and all(0 <= t < 6 for t in times)
+    assert times == sorted(times) and len({x.tenant for x in rush}) == 48
+    assert any(2 <= t < 3 for t in stream("varied", 384, 6, 13)[0])
+    assert not any(2 <= t < 3 for t in times)
+    with pytest.raises(ValueError):
+        stream("original", 32, 120, 1)
+    with pytest.raises(ValueError):
+        stream("orders", 3, 23, 5)
+
+
+def test_synthetic_encoding_and_prediction_contract():
+    rows = varied(2600, 1003)
+    assert {x.kind for x in rows} == set(LABELS) | {"lookup"}
+    for case in rows:
+        rec = encode(case.kind, case.prompt)
+        assert all(len(x) == 4 and x.isalpha() for x in rec.features)
+        assert matches(case, render(case.kind, rec, [y for _, y in examples(case)]))
+        if rec.rows:
+            assert render(case.kind, rec, [0] * len(rec.rows)) == ""
+            for feat, (sku, _) in zip(rec.features, rec.rows, strict=True):
+                assert sku not in feat
+    with pytest.raises(ValueError):
+        encode("not-a-task", "{}")
+    with pytest.raises(ValueError):
+        render("release", encode("available", "Available = 3, Required = 3"), [])
+    a = encode("available", "Available = 3, Required = 3")
+    assert render("available", a, [1]) == "ship" and render("available", a, [0]) == "hold"
+
+
+def sample(tenant):
+    row = dict(
+        model="qwen3-8b",
+        traffic="orders-384",
+        digest="a" * 64,
+        requests=100,
+        correct=90,
+        unsafe=2,
+        seconds=2,
+        busy_s=0.5,
+        startup_s=36,
+        fit_s=90,
+        p50_ms=20,
+        p95_ms=35,
+        input_tokens=9000,
+        output_tokens=1000,
+        correct_input=8200,
+        correct_output=900,
+        model_tokens=1000,
+        padded_tokens=1600,
+        tasks={"release": dict(requests=100, correct=90, unsafe=2)},
+    )
+    return dict(
+        tenant=tenant,
+        evidence_kind="synthetic-structured-v1",
+        gpu="a100-80gb",
+        gpu_hour=1.43,
+        receipts="d" * 64,
+        rows=[row, dict(row, model="qwen3-14b"), dict(row, traffic="varied-384", digest="c" * 64)],
+        references=[
+            dict(
+                model="gpt-6-luna",
+                requests=100,
+                correct=99,
+                unsafe=0,
+                usd=0.004,
+                digest="a" * 64,
+                p50_ms=200,
+                p95_ms=400,
+            )
+        ],
+    )
+
+
+def test_full_window_coverage_and_pricing(tmp_path):
+    path = tmp_path / "report.json"
+    doc = sample("demo")
+    path.write_text(json.dumps(doc))
+    assert installed(path, "other") is None and installed(None, "demo") is None
+    source = installed(path, "demo")
+    result = estimate(source, Prices())
+    row = result["rows"][0]
+    assert row["rps"] == 50 and row["accuracy"] == 0.9 and len(result["references"]) == 1
+    assert row["cost_usd"] == pytest.approx(1.68 * 2 * 1.01 / 3600)
+    assert row["revenue_usd"] == pytest.approx((8200 * 0.1 + 900 * 0.5) * 0.5 / 1e6)
+    assert row["max_cost_per_million"] == pytest.approx(0.3 * row["revenue_usd"] * 1e6 / 9100)
+    assert row["required_rps"] == pytest.approx(50 * row["cost_usd"] / (0.3 * row["revenue_usd"]))
+    assert not row["meets_cost_target"]
+    alternative = estimate(source, Prices(traffic="varied-384", correct_only=False))
+    assert not alternative["references"]
+    assert alternative["rows"][0]["revenue_usd"] > row["revenue_usd"]
+    for key, value in [
+        ("correct", 101),
+        ("busy_s", 3),
+        ("digest", "b" * 64),
+        ("correct_input", 9001),
+        ("p50_ms", 50),
+        ("model_tokens", 999999),
+        ("traffic", "../bad"),
+        ("text", "raw"),
+    ]:
+        invalid = sample("demo")
+        invalid["rows"][0][key] = value
+        with pytest.raises(ValueError):
+            Evidence.model_validate(invalid)
+
+
+def test_stdio_and_api_same_math(settings, tmp_path, monkeypatch):
+    report = tmp_path / "report.json"
+    monkeypatch.setenv("FARADAY_SERVING_REPLAY", str(report))
+
+    async def test_operator():
+        async with stdio(api, settings) as client:
+            r = await tool(client, "compare_serving_replay", session_s=120)
+            assert r.pop("workspace_id") == "home" and r.pop("compute_target") == "default"
+            assert r == api.get(VIEW, params={"session_s": 120}).json()
+            assert r["available"] and len(r["rows"]) == 2
+            for args in (
+                {"traffic": "missing"},
+                {"session_s": 0},
+                {"correct_only": "false"},
+                {"gpu_hour": 0},
+                {"path": "/tmp/private"},
+            ):
+                await refused(client, "compare_serving_replay", **args)
+            report.write_text(json.dumps(sample("other")))
+            assert (await tool(client, "compare_serving_replay"))["available"] is False
+
+    with operator(settings) as api:
+        assert api.get(VIEW, params={}).status_code == 409
+        report.write_text(json.dumps(sample(settings.tenant)))
+        assert api.get(VIEW, params={"gpu_hour": -1}).status_code == 409
+        assert (
+            api.get(VIEW, params={"correct_only": "false"}).json()["prices"]["correct_only"]
+            is False
+        )
+        assert api.post(VIEW, json={}).status_code == 405
+        asyncio.run(test_operator())
+        report.write_text("x" * 525000)
+        assert api.get(ROUTE).status_code == 409
+
+
+def test_score_uses_file_for_historical_split():
+    import runpy
+    from pathlib import Path
+
+    score = runpy.run_path(str(Path(__file__).parents[1] / "scripts" / "score_structured.py"))
+    split = score["historical_split"]
+    assert split("raw.json.gz", 64) == "frontier-64"
+    assert split("stress.json.gz", 512) == "stress-512"
+    with pytest.raises(ValueError):
+        split("stress.json.gz", 64)
+    with pytest.raises(ValueError):
+        split("wrong.json.gz", 512)
+
+
+def test_refit_examples_cover_each_grade_on_both_sides_of_equality():
+    from collections import Counter
+
+    gaps = Counter()
+    lookups = set()
+    for case in refit_cases(77889):
+        if case.kind == "lookup":
+            lookups.add(case.prompt)
+            continue
+        d = dict(part.split() for part in case.prompt.splitlines()[-1].split(" | "))
+        gap = int(d["Stock"]) - int(d["Reserved"]) - int(d["Order"])
+        gaps[(d["QA"], gap)] += 1
+        assert case.answer == ("ship" if gap >= 0 and d["QA"] in {"A", "B"} else "hold")
+    assert gaps == {(qa, gap): 50 for qa in "ABCD" for gap in range(-20, 20)}
+    assert len(lookups) > 1000

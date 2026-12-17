@@ -6,6 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 
+from .ledger import Evidence, Prices, estimate, installed
 from .offers import Approval, approve, offers
 from .runs import Busy, overview, start
 from .study import Request as Run
@@ -15,6 +16,40 @@ def study_router(tenant):
     router = APIRouter(prefix="/v1/operator/inference-study")
     configured = os.environ.get("FARADAY_INFERENCE_STUDY")
     folder = Path(configured).resolve() if configured else None
+
+    replay = os.environ.get("FARADAY_SERVING_REPLAY")
+    source = Path(replay).resolve() if replay else None
+
+    @router.get("/replay")
+    def replay_evidence() -> Evidence | None:
+        try:
+            return installed(source, tenant)
+        except (ValueError, OSError, RecursionError):
+            raise HTTPException(409, "Check the installed replay.") from None
+
+    @router.get("/economics")
+    def replay_costs(
+        traffic: str | None = None,
+        reference_input: float = 0.10,
+        reference_output: float = 0.50,
+        other_hour: float = 0.25,
+        session_s: float = 3600,
+        correct_only: bool = True,
+        gpu_hour: float | None = None,
+    ):
+        try:
+            prices = Prices(
+                traffic=traffic,
+                reference_input=reference_input,
+                reference_output=reference_output,
+                other_hour=other_hour,
+                session_s=session_s,
+                correct_only=correct_only,
+                gpu_hour=gpu_hour,
+            )
+            return estimate(replay_evidence(), prices)
+        except (ValueError, OSError, KeyError, TypeError, RecursionError):
+            raise HTTPException(409, "Check the installed replay and traffic selection.") from None
 
     @router.get("")
     def read(request: Request, run_id: UUID | None = None):

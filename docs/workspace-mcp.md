@@ -509,3 +509,14 @@ Poll `inference_study` using the same target. Find the job by name, then use its
 `result_id` as the next read's `run_id`. This ID differs from the quote ID.
 Older workers may omit it. For an uncertain submission check the original job
 in Studio before doing anything else. Never retry a start automatically.
+
+### Review real serving replays
+
+Call `compare_serving_replay` without arguments to discover measured traffic
+windows on the home operator. Then supply, for example,
+`{"traffic":"orders-384","session_s":3600,"other_hour":0.25,"correct_only":true}`.
+The tool reads an operator-installed [synthetic study](serving-traffic.md#compare-structured-lora-decisions-in-studio-and-mcp).
+It recalculates the same economics as Studio without starting a job. To compare
+a different rate, pass reference_input and reference_output in USD per million
+visible tokens. GPU and overhead assumptions use USD per hour. Review overloads,
+latency and false positives alongside the margin.
