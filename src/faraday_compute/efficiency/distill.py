@@ -65,7 +65,9 @@ def dataset(folder, study, training):
     held = questions(folder, study)
     reserved = {r["id"] for r in training + held}
     seen = set()
-    for r in [*training, *rows, *held]:
+    transfer_tags = [set() for _ in study.transfer.categories]
+    held_tags = [set() for _ in study.transfer.categories]
+    for i, r in enumerate([*training, *rows, *held]):
         values = numeric._fields(r["input"])
         if set(values) != set(columns(study)):
             raise ValueError("Declare every field before distillation")
@@ -73,10 +75,18 @@ def dataset(folder, study, training):
         tags = [values[k] for k in study.transfer.categories]
         if any(type(v) is not str or not 1 <= len(v) <= 64 for v in tags):
             raise ValueError("Expected short text categories")
+        if i >= len(training):
+            vocabulary = transfer_tags if i < len(training) + len(rows) else held_tags
+            for choices, tag in zip(vocabulary, tags, strict=True):
+                choices.add(tag)
         key = tuple(quantities + tags)
         if key in seen:
             raise ValueError("Overlapping distillation records")
         seen.add(key)
+    if len(study.numeric.fields) + sum(map(len, transfer_tags)) > 16:
+        raise ValueError("Use at most sixteen encoded columns")
+    if any(not test <= known for test, known in zip(held_tags, transfer_tags, strict=True)):
+        raise ValueError("Transfer examples must cover all test categories")
     if any(r["id"] in reserved for r in rows):
         raise ValueError("Overlapping transfer IDs")
     return [r["input"] for r in rows]

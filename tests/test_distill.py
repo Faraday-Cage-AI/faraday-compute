@@ -138,3 +138,32 @@ def test_student_run_and_stdio_predictions(study, monkeypatch):
 
     with operator(settings) as remote:
         asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("variant", ["too-wide", "unknown", "valid"])
+def test_category_checks_before_launch(study, variant):
+    folder, settings = study
+    prepare(folder, settings.tenant)
+    config = json.loads((folder / "study.json").read_bytes())
+    config["transfer"]["categories"] = ["State"]
+    for name in ("prompts", "calibration", "transfer"):
+        path = folder / f"{name}.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        for i, row in enumerate(rows):
+            tag = "new" if name == "prompts" and variant == "unknown" else "ready"
+            if name == "transfer" and variant == "too-wide":
+                tag = str(i)
+            row["input"] += f" | State {tag}"
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        if name == "prompts":
+            config["prompts_sha256"] = digest(path)
+        else:
+            config["numeric" if name == "calibration" else name]["sha256"] = digest(path)
+    runs.save(folder / "study.json", config)
+    cfg, _ = load_study(folder, settings.tenant)
+    training = calibration_data(folder, cfg)
+    if variant == "valid":
+        assert len(distill.dataset(folder, cfg, training)) == 16
+    else:
+        with pytest.raises(ValueError, match="encoded columns|cover all test categories"):
+            distill.dataset(folder, cfg, training)
