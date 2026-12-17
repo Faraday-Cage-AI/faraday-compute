@@ -39,6 +39,32 @@ stop after 1, 3, 6 or 15 decoder layers. A shortened run requires more layers
 in the original checkpoint than the selected depth. Run the full model first
 to establish accuracy. An early exit can miss meaning in unfamiliar wording.
 
+Choose **Layer 1 · compact** to compare with **Stop at layer 1** on the same
+checkpoint, precision, records and batch size. In MCP, set `document_layers=1`,
+`field_kernel="compact"` and `compare_generation=false` on `quote_local_documents`.
+The API also accepts `field_kernel` on a one-layer, extraction-only study.
+The default is off. Both modes use the entire record body. Compact mode projects
+each distinct token once per batch before restoring positions for causal attention.
+It finishes the output projection and feed-forward network only at the positions
+the reader uses. No state crosses batches. Numerical rounding can change predictions.
+Check exact answers along with latency. This timing applies to the field reader
+and excludes free-form generation.
+
+The **Known words** and **New words** columns split the same test records by
+training vocabulary. A single unseen word puts a record in the second column.
+The scorer compares case-insensitive alphabetic words across all training bodies,
+ignoring IDs, quantities and question text. The split flags shifts in terminology.
+It cannot detect every new meaning or layout. It never changes predictions.
+MCP exposes the counts as `wording.known` and `wording.new` when present.
+Earlier receipts without this breakdown still display the task scores.
+
+Use **Layer 1 · attention only** or `field_kernel="attention"` to stop at
+the residual after self-attention. This skips the first feed-forward network
+and fits both classifiers again. Compare this method separately on unfamiliar
+words and verify the error count before selecting it for latency-sensitive work.
+Both optimized paths preserve causal attention over the record body. Neither
+path enables text generation or chooses a fallback.
+
 To try the example, reuse the operator's existing checkpoint manifest and
 create a new directory. Run this from the repository in the operator environment.
 

@@ -212,11 +212,27 @@ it("separates full and shortened readers for the same model", () => {
             rows: [
                 original,
                 { ...original, document_layers: 3, total_layers: 36 },
+                { ...original, document_layers: 1, total_layers: 36 },
+                {
+                    ...original,
+                    document_layers: 1,
+                    total_layers: 36,
+                    field_kernel: "compact",
+                },
+                {
+                    ...original,
+                    document_layers: 1,
+                    total_layers: 36,
+                    field_kernel: "attention",
+                },
             ],
         },
     ]);
     expect(rows.map((row) => row.decoder)).toEqual([
         "Fields + arithmetic",
         "Fields · 3/36 layers",
+        "Fields · 1/36 layers",
+        "Fields · 1/36 layers · compact",
+        "Fields · 1/36 layers · attention",
     ]);
 });

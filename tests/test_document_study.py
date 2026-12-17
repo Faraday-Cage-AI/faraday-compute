@@ -117,6 +117,7 @@ def test_document_plans_require_valid_slots_and_exact_fields(study):
     summary = summarize(result, expected, 2)
     assert summary["correct"] == 1 and summary["worst_task_accuracy"] == 0
     assert summary["documents"]["shipment"] == dict(count=1, correct=1)
+    assert summary["wording"] == {"known": dict(count=4, correct=1)}
     assert summary["generated_tokens"] == 0 and summary["usd_per_million_tokens"] is None
     result["mode"] = "grouped"
     with pytest.raises(ValueError):
@@ -126,6 +127,27 @@ def test_document_plans_require_valid_slots_and_exact_fields(study):
     assert summarize(result, expected, 2)["correct"] == 1
     result["answers"][0]["stop"] = False
     assert summarize(result, expected, 2)["correct"] == 0
+
+
+def test_wording_uses_only_training_bodies_and_counts_errors():
+    fit = [
+        (records.Record.parse("secret intro\n---\nTR-40000 repaired 5 passed 2"), "repair", [0, 1])
+    ]
+    prompts = [
+        dict(id="r1", input="ignored term\n---\nRK-11000 REPAIRED 10, passed 7"),
+        dict(id="r2", input="RK-11001 secret 5 passed 4"),
+    ]
+    answers = [
+        dict(
+            id=r["id"],
+            task="repair",
+            expected=json.dumps(records.Record.parse(r["input"]).execute("repair", [0, 1])),
+        )
+        for r in prompts
+    ]
+    refs = records.references(answers[::-1], prompts, fit)
+    scores = records.breakdown([refs[0].answer, None], refs)
+    assert scores["wording"] == {"known": dict(count=1, correct=1), "new": dict(count=1, correct=0)}
 
 
 def test_fit_is_pinned_and_inputs_separate(study):
@@ -139,6 +161,22 @@ def test_fit_is_pinned_and_inputs_separate(study):
         approved=True,
         variants=[dict(mode="operands", width=8, bits=4)],
     )
+    for depth in (None, 3, 6, 15):
+        with pytest.raises(ValueError, match="one layer"):
+            Request(**fields, document_layers=depth, field_kernel="compact")
+    compact = Request(**fields, document_layers=1, field_kernel="compact")
+    entry = dict(document_layers=1, total_layers=36, field_kernel="compact")
+    runs.check_head(compact, entry)
+    attention = Request(**fields, document_layers=1, field_kernel="attention")
+    with pytest.raises(ValueError, match="kernel"):
+        runs.check_head(attention, entry)
+    runs.check_head(attention, dict(entry, field_kernel="attention"))
+    with pytest.raises(ValueError):
+        Request(**fields, document_layers=1, field_kernel=True)
+    with pytest.raises(ValueError, match="kernel"):
+        runs.check_head(compact, dict(document_layers=1, total_layers=36))
+    with pytest.raises(ValueError, match="kernel"):
+        runs.check_head(Request(**fields, document_layers=1), entry)
     shorter = Request(**fields, document_layers=3)
     runs.check_head(shorter, {"document_layers": 3, "total_layers": 36})
     with pytest.raises(ValueError, match="depth"):
@@ -189,6 +227,7 @@ def test_mcp_document_readout_is_pinned_and_scoped(study, monkeypatch):
         held = questions(folder, cfg)
         fit = records.training(folder, cfg, held)
         entry = receipt()
+        entry.update(document_layers=1, total_layers=36, field_kernel="compact")
         entry.update(
             reader=record_cpu.control(job, fit, DOCS), fit_s=0.4, fit_examples=len(fit), bits=bits
         )
@@ -215,7 +254,13 @@ def test_mcp_document_readout_is_pinned_and_scoped(study, monkeypatch):
             )
             preview = await tool(client, "quote_local_documents", **args, document_layers=3)
             assert preview["parameters"]["document_layers"] == 3
-            q = await tool(client, "quote_local_documents", **args)
+            await refused(
+                client, "quote_local_documents", **args, field_kernel="compact", document_layers=3
+            )
+            q = await tool(
+                client, "quote_local_documents", **args, document_layers=1, field_kernel="compact"
+            )
+            assert q["parameters"]["field_kernel"] == "compact"
             assert q["total_hold_usd"] == "0.000000" and q["passes"] == 1
             await refused(client, "start_local_documents", **approval(q, approved=False))
             job = await tool(client, "start_local_documents", **approval(q))
@@ -226,8 +271,11 @@ def test_mcp_document_readout_is_pinned_and_scoped(study, monkeypatch):
                     break
                 await asyncio.sleep(0.02)
             assert data["run"]["state"] == "completed"
+            assert data["run"]["field_kernel"] == data["items"][0]["field_kernel"] == "compact"
             assert "prompts" not in str(data) and "AB-18493" not in str(data)
             assert data["items"][0]["correct"] == 0 and data["reader"]["correct"] == 4
+            assert data["items"][0]["wording"]["known"] == dict(count=4, correct=0)
+            assert data["reader"]["wording"]["known"] == dict(count=4, correct=4)
             params = dict(
                 run_id=job["run_id"],
                 sha256=data["reader"]["sha256"],
@@ -304,6 +352,31 @@ def test_torch_decoder_reads_real_positions_despite_padding(offline_model_kernel
     assert trimmed[1:] == (real, padding)
     assert trimmed[0].shape == both.shape
     assert not torch.equal(torch.from_numpy(both), torch.from_numpy(trimmed[0]))
+    engine.head = operands.EarlyReadout(1, "compact")
+    compact = operands.extract(engine, tok, rows, "cuda")
+    assert compact[1:] == trimmed[1:]
+    torch.testing.assert_close(
+        torch.from_numpy(compact[0]), torch.from_numpy(trimmed[0]), rtol=1e-4, atol=1e-5
+    )
+    engine.head = operands.EarlyReadout(1, "attention")
+    block = model.model.layers[0]
+    states = []
+    hook = block.post_attention_layernorm.register_forward_pre_hook(
+        lambda _m, args: states.append(args[0].clone())
+    )
+    try:
+        engine.head = None
+        operands.extract(engine, tok, rows, "cuda")
+    finally:
+        hook.remove()
+    engine.head = operands.EarlyReadout(1, "attention")
+    _, positions, _ = operands.render(tok, rows)
+    target = torch.cat([states[0][i, offsets] for i, offsets in enumerate(positions)])
+    attention = operands.extract(engine, tok, rows, "cuda")
+    torch.testing.assert_close(torch.from_numpy(attention[0]), target, atol=1e-5, rtol=1e-4)
+    model.model.layers[0].self_attn.sliding_window = 4
+    with pytest.raises(ValueError, match="full attention"):
+        operands.extract(engine, tok, rows, "cuda")
 
 
 def test_mcp_document_counts_do_not_expose_nested_values():
@@ -322,3 +395,7 @@ def test_mcp_document_counts_do_not_expose_nested_values():
     ]:
         with pytest.raises(Problem):
             metrics(dict(item, documents=counts), "count documents")
+        with pytest.raises(Problem):
+            metrics(dict(item, wording=counts), "count wording")
+    with pytest.raises(Problem):
+        metrics(dict(item, wording={"known": dict(correct, prompt="private")}), "count wording")

@@ -15,7 +15,7 @@ from .operator import Page, Problem, dollars, fields
 ROUTE = "operator/inference-study"
 RUN = (
     "id model source started state failed_bits billable_seconds job_usd distill "
-    "classifier_layers document_layers"
+    "classifier_layers document_layers field_kernel"
 )
 STUDENT = (
     "bits sha256 bytes fields categories teacher_s teacher_usd "
@@ -23,8 +23,9 @@ STUDENT = (
 )
 PASS = (
     "device compute bits mode width repeat load_s weight_bytes hourly_usd count correct "
-    "classifier_layers document_layers total_layers label_count "
-    "documents calibrated fit_s fit_examples fit_usd worst_task_accuracy false_ship truncated "
+    "classifier_layers document_layers field_kernel total_layers label_count "
+    "documents wording calibrated fit_s fit_examples fit_usd worst_task_accuracy false_ship "
+    "truncated "
     "seconds p50_ms p95_ms processed_tokens generated_tokens "
     "decode_steps finished_steps reused_tokens padding_tokens warm_usd "
     "usd_per_1000 usd_per_1000_correct usd_per_million_tokens"
@@ -56,13 +57,15 @@ async def current(op, run_id=None):
 
 def metrics(row, keys):
     result = fields(row, keys)
-    if "documents" in result:
-        counts = result["documents"]
+    for key, allowed in (("documents", records.OPERATIONS), ("wording", ("new", "known"))):
+        if key not in result:
+            continue
+        counts = result[key]
         if type(counts) is not dict or not counts:
             raise Problem("Invalid document task counts.")
         for name, bucket in counts.items():
             if (
-                name not in records.OPERATIONS
+                name not in allowed
                 or type(bucket) is not dict
                 or set(bucket) != {"correct", "count"}
                 or any(type(n) is not int for n in bucket.values())
@@ -98,7 +101,7 @@ async def inference_study(op, args):
         if selected[0].get("reader"):
             result["reader"] = metrics(
                 selected[0]["reader"],
-                "sha256 seconds fit_s count correct worst_task_accuracy documents",
+                "sha256 seconds fit_s count correct worst_task_accuracy documents wording",
             )
         if selected[0].get("cpu_control"):
             result["cpu_control"] = fields(
@@ -265,6 +268,7 @@ class Documents(Contract):
     width: Literal[1, 4, 8, 16]
     compare_generation: StrictBool
     document_layers: Literal[1, 3, 6, 15] | None = None
+    field_kernel: Literal["compact", "attention"] | None = None
     repeats: int = Field(default=1, ge=1, le=5, strict=True)
 
 
@@ -275,6 +279,7 @@ async def document_plan(op, args):
         or info.get("available") is not True
         or info.get("can_extract") is not True
         or (args.document_layers is not None and args.compare_generation)
+        or (args.field_kernel and args.document_layers != 1)
         or args.model not in info["models"]
     ):
         raise Problem("Choose an installed document study and checkpoint.")
@@ -284,7 +289,9 @@ async def document_plan(op, args):
 async def quote_local_documents(op, args):
     """Preview fitting a document reader and its independent CPU control on an attached GPU.
     Omit document_layers for full depth, or test 1, 3, 6 or 15 layers with
-    compare_generation=false. An unpriced device gives zero hold and unknown
+    compare_generation=false. With one layer, field_kernel="compact" shares repeated
+    projections or "attention" stops before the feed-forward network and fits new
+    classifiers. An unpriced device gives zero hold and unknown
     operating cost. Show the model, settings and maximum hold before requesting approval.
     """
     plan = await document_plan(op, args)
@@ -310,6 +317,7 @@ async def start_local_documents(op, args):
             approved=True,
             repeats=params.repeats,
             document_layers=params.document_layers,
+            field_kernel=params.field_kernel,
             variants=[dict(mode=m, bits=params.bits, width=params.width) for m in modes],
         ),
     )

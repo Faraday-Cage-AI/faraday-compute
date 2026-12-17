@@ -37,11 +37,14 @@ export interface Reader {
     correct: number;
     sha256: string;
     documents: TaskBreakdown;
+    wording?: TaskBreakdown;
 }
 export interface Pass {
     documents?: TaskBreakdown;
+    wording?: TaskBreakdown;
     calibrated?: boolean;
     document_layers?: number;
+    field_kernel?: "compact" | "attention";
     classifier_layers?: number;
     total_layers?: number;
     label_count?: number;
@@ -98,6 +101,7 @@ export interface Run {
         false_ship: number;
     };
     document_layers?: number;
+    field_kernel?: "compact" | "attention";
     classifier_layers?: number | "all";
     distill?: boolean;
     students?: Student[];
@@ -159,6 +163,7 @@ export function aggregate(runs: Run[]) {
                 row.hourly_usd,
                 row.calibrated ?? false,
                 row.document_layers,
+                row.field_kernel,
                 row.classifier_layers,
                 row.total_layers,
                 row.label_count,
@@ -192,7 +197,8 @@ export function aggregate(runs: Run[]) {
                           first.document_layers +
                           "/" +
                           first.total_layers +
-                          " layers"
+                          " layers" +
+                          (first.field_kernel ? " · " + first.field_kernel : "")
                         : "Fields + arithmetic"
                     : first.classifier_layers
                       ? "2 labels · " +

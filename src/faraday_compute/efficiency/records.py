@@ -114,9 +114,16 @@ def training(folder, study, held):
 class Reference:
     task: str
     answer: dict
+    new_words: bool
 
 
-def references(rows, prompts):
+def words(record):
+    # Ignore the question, identifiers, punctuation, quantities and letter case.
+    return set(re.findall(r"[a-z]+", record.template.lower()))
+
+
+def references(rows, prompts, fit):
+    vocabulary = {word for record, _, _ in fit for word in words(record)}
     lookup = {}
     for r in rows:
         if set(r) != {"id", "task", "expected"} or r["task"] not in OPERATIONS:
@@ -124,23 +131,29 @@ def references(rows, prompts):
         obj = parse_answer(r["expected"])
         if obj is None:
             raise ValueError("Expected an ID, an integer count and a yes/no decision")
-        lookup[r["id"]] = Reference(r["task"], obj)
+        lookup[r["id"]] = (r["task"], obj)
     if set(lookup) != {r["id"] for r in prompts}:
         raise ValueError("Prompt/answer mismatch")
-    ordered = [lookup[r["id"]] for r in prompts]
-    for prompt, ref in zip(prompts, ordered, strict=True):
-        if Record.parse(prompt["input"]).ref != ref.answer["id"]:
+    ordered = []
+    for prompt in prompts:
+        task, answer = lookup[prompt["id"]]
+        record = Record.parse(prompt["input"])
+        if record.ref != answer["id"]:
             raise ValueError("Expected the input record ID")
+        ordered.append(Reference(task, answer, not words(record).issubset(vocabulary)))
     return ordered
 
 
 def breakdown(decisions, expected):
-    counts = {}
+    counts, wording = {}, {}
     for pred, ref in zip(decisions, expected, strict=True):
-        row = counts.setdefault(ref.task, dict(count=0, correct=0))
-        row["count"] += 1
-        row["correct"] += pred == ref.answer
+        group = "new" if ref.new_words else "known"
+        for groups, key in ((counts, ref.task), (wording, group)):
+            row = groups.setdefault(key, dict(count=0, correct=0))
+            row["count"] += 1
+            row["correct"] += pred == ref.answer
     return dict(
         documents=counts,
+        wording=wording,
         worst_task_accuracy=min(x["correct"] / x["count"] for x in counts.values()),
     )

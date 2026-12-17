@@ -76,12 +76,9 @@ def test_metal_compaction_keeps_the_correct_cache_after_successive_stops(grouped
     assert [x[0] for x in changed] == [3 if i % 2 else 4 for i in block.indices]
 
 
-@pytest.mark.parametrize("name", ["qwen3", "nemotron"])
-@pytest.mark.parametrize("mode", ["decode", "prefix", "grouped"])
-def test_last_query_keeps_the_visible_context(name, mode):
+def tiny_decoder(name):
     mx = pytest.importorskip("mlx.core")
     family = pytest.importorskip("mlx_lm.models." + name)
-    from faraday_compute.efficiency.metal import final_state
 
     mx.random.seed(219)
     options = dict(
@@ -103,6 +100,34 @@ def test_last_query_keeps_the_visible_context(name, mode):
         options.update(norm_eps=1e-5, hidden_act="relu2")
     net = family.Model(family.ModelArgs(**options))
     net.eval()
+    return net
+
+
+@pytest.mark.parametrize("name", ["qwen3", "nemotron"])
+def test_field_kernel_preserve_positions_and_repeated_offsets(name):
+    mx = pytest.importorskip("mlx.core")
+    from faraday_compute.efficiency.field_kernel import metal
+
+    net = tiny_decoder(name)
+    rows = [[4, 8, 1, 3, 4, 8, 1, 0], [8, 8, 4, 1, 0, 0, 0, 0]]
+    i, j = [0, 1, 1, 0, 1, 0], [6, 2, 2, 1, 0, 5]
+    actual = metal(net, rows, i, j)
+    expected = net.model(mx.array(rows))[mx.array(i), mx.array(j)]
+    assert mx.allclose(actual, expected, rtol=1e-4, atol=2e-5).item()
+    block = net.model.layers[0]
+    x = net.model.embed_tokens(mx.array(rows))
+    residual = x + block.self_attn(block.input_layernorm(x), mask="causal")
+    early = metal(net, rows, i, j, attention_only=True)
+    assert mx.allclose(early, residual[mx.array(i), mx.array(j)], rtol=1e-4, atol=2e-5).item()
+
+
+@pytest.mark.parametrize("name", ["qwen3", "nemotron"])
+@pytest.mark.parametrize("mode", ["decode", "prefix", "grouped"])
+def test_last_query_keeps_the_visible_context(name, mode):
+    mx = pytest.importorskip("mlx.core")
+    from faraday_compute.efficiency.metal import final_state
+
+    net = tiny_decoder(name)
     rows = [[4 if mode == "prefix" or i % 2 else 23] * 18 + [i] * i for i in [1, 2, 3, 4, 5, 6]]
     (block,) = batches(rows, 8, mode, output=1)
     assert max(block.padding) > 0 and bool(block.sources) == (mode == "grouped")

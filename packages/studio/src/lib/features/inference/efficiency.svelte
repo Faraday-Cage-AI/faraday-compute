@@ -26,7 +26,7 @@
     let distill = $state(false);
     let calibrate = $state(false);
     let layers = $state<number | "all" | null>(null);
-    let documentLayers = $state<number | null>(null);
+    let documentLayers = $state<number | "compact" | "attention" | null>(null);
     let preset = $state("compare"),
         width = $state(32),
         repeats = $state(2);
@@ -169,7 +169,9 @@
                 ...(study.can_extract &&
                 preset === "operands" &&
                 documentLayers !== null
-                    ? { document_layers: documentLayers }
+                    ? typeof documentLayers === "string"
+                        ? { document_layers: 1, field_kernel: documentLayers }
+                        : { document_layers: documentLayers }
                     : {}),
                 ...(study.can_classify && layers !== null
                     ? { classifier_layers: layers }
@@ -348,13 +350,34 @@
                         class="mt-3 block max-w-sm space-y-1 text-sm font-medium"
                     >
                         <span>Decoder layers</span>
-                        <select class={field} bind:value={documentLayers}>
+                        <select
+                            class={field}
+                            bind:value={documentLayers}
+                            disabled={!!busy || sending}
+                        >
                             <option value={null}>All layers</option>
+                            <option value="compact">Layer 1 · compact</option>
+                            <option value="attention">
+                                Layer 1 · attention only
+                            </option>
                             {#each [1, 3, 6, 15] as n (n)}
                                 <option value={n}>Stop at layer {n}</option>
                             {/each}
                         </select>
                     </label>
+                    {#if documentLayers === "compact"}
+                        <p class="mt-2 text-sm text-muted-foreground">
+                            Reads the full record once. Repeated words share
+                            work within the batch. Compare with “Stop at layer
+                            1” to check accuracy and speed.
+                        </p>
+                    {:else if documentLayers === "attention"}
+                        <p class="mt-2 text-sm text-muted-foreground">
+                            Stops before the first feed-forward network. Trains
+                            new classifiers on the attention output. Check
+                            accuracy on new words.
+                        </p>
+                    {/if}
                 {/if}
                 {#if study.can_extract && (preset === "documents" || preset === "operands")}
                     <p class="mt-3 text-sm text-muted-foreground">
@@ -555,8 +578,11 @@
                         <option value="all">Compare all runs</option>
                         {#each runs as run (run.id)}
                             <option value={run.id}>
-                                {run.model} · {#if run.document_layers}Fields · {run.document_layers}
-                                    layers ·
+                                {run.model} · {#if run.document_layers}Fields · {run.field_kernel
+                                        ? "Layer 1 · " + run.field_kernel
+                                        : run.document_layers === 1
+                                          ? "Layer 1"
+                                          : run.document_layers + " layers"} ·
                                 {/if}{#if run.classifier_layers}Two labels · {run.classifier_layers ===
                                     "all"
                                         ? "all layers"

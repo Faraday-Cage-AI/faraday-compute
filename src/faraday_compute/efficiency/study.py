@@ -135,9 +135,12 @@ class Request(StrictModel):
     distill: StrictBool = False
     classifier_layers: ClassifierLayers | None = None
     document_layers: Literal[1, 3, 6, 15] | None = None
+    field_kernel: Literal["compact", "attention"] | None = None
 
     @model_validator(mode="after")
     def distinct(self):
+        if self.field_kernel and self.document_layers != 1:
+            raise ValueError("Optimized field kernels require one layer")
         if self.document_layers is not None and any(v.mode != "operands" for v in self.variants):
             raise ValueError("A shortened document model can only extract fields")
         if self.calibrate and any(v.mode == "operands" for v in self.variants):
@@ -192,7 +195,8 @@ def questions(folder, study):
 def labels(folder, study):
     rows = read_rows(folder / "answers.jsonl", study.answers_sha256)
     if study.operations_sha256:
-        return records.references(rows, questions(folder, study))
+        prompts = questions(folder, study)
+        return records.references(rows, prompts, records.training(folder, study, prompts))
     if any(
         set(r) != {"id", "expected"}
         or not isinstance(r["expected"], str)

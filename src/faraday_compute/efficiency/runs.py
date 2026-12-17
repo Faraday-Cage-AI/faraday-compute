@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
-from . import distill, record_cpu, records
+from . import distill, record_cpu
 from .study import Request, TaskLabels, calibration_data, labels, load_study, questions, summarize
 
 
@@ -90,6 +90,7 @@ def report(model, entry, expected, price, *, token_labels=None):
             if "document_layers" in entry
             else {}
         ),
+        **({"field_kernel": entry["field_kernel"]} if entry.get("field_kernel") else {}),
         "repeat": entry["repeat"],
         "load_s": entry["load_s"],
         "weight_bytes": entry["weight_bytes"],
@@ -109,6 +110,8 @@ def report(model, entry, expected, price, *, token_labels=None):
 
 
 def check_head(req, entry):
+    if entry.get("field_kernel") != req.field_kernel:
+        raise ValueError("Document kernel mismatch")
     if req.document_layers is not None:
         actual, total = entry.get("document_layers"), entry.get("total_layers")
         if (
@@ -267,10 +270,8 @@ def start(folder, tenant, req: Request):
         raise ValueError("Stale or unapproved request")
     study.checkpoint(req.model)
     expected = labels(folder, study)
-    if any(v.mode == "operands" for v in req.variants):
-        if not study.operations_sha256:
-            raise ValueError("No document operations installed")
-        records.training(folder, study, questions(folder, study))
+    if any(v.mode == "operands" for v in req.variants) and not study.operations_sha256:
+        raise ValueError("No document operations installed")
     if req.classifier_layers is not None and not study.single_token:
         raise ValueError("Classifier requires single-token labels")
     if study.single_token and not req.calibrate:
@@ -290,6 +291,8 @@ def start(folder, tenant, req: Request):
             info["distill"] = True
         if req.document_layers is not None:
             info["document_layers"] = req.document_layers
+            if req.field_kernel:
+                info["field_kernel"] = req.field_kernel
         if req.classifier_layers is not None:
             info["classifier_layers"] = req.classifier_layers
         info["model"] = req.model

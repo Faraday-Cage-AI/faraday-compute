@@ -94,6 +94,10 @@
                     {#each Object.keys(reader.documents) as name (name)}
                         <th class="px-2 capitalize">{name}</th>
                     {/each}
+                    {#if reader.wording}
+                        <th class="border-l px-2">Known words</th>
+                        <th class="px-2">New words</th>
+                    {/if}
                     <th class="pl-2">All records</th>
                 </tr>
             </thead>
@@ -117,6 +121,21 @@
                                         : "—"}
                                 </td>
                             {/each}
+                            {#if reader.wording}
+                                {#each ["known", "new"] as key (key)}
+                                    {@const bucket = row.wording?.[key]}
+                                    <td
+                                        class="px-2"
+                                        class:border-l={key === "known"}
+                                    >
+                                        {bucket
+                                            ? bucket.correct +
+                                              "/" +
+                                              bucket.count
+                                            : "—"}
+                                    </td>
+                                {/each}
+                            {/if}
                             <td class="pl-2 font-medium">
                                 {row.correct}/{row.count}
                             </td>
@@ -126,6 +145,12 @@
             </tbody>
         </table>
     </div>
+    {#if reader.wording}
+        <p class="mb-3 text-xs text-muted-foreground">
+            “New words” counts records with at least one word missing from the
+            training examples. IDs and quantities are ignored.
+        </p>
+    {/if}
     <details class="border-t pt-3">
         <summary class="cursor-pointer font-medium">
             Try a synthetic record
