@@ -52,3 +52,34 @@ estimated hourly cost do not establish a reconciled invoice. Frontier results
 must use the same cases and bounds and must be identified as not run until
 actual provider requests have been recorded. A small synthetic score does not
 establish enterprise quality or a general price/speed advantage.
+
+## Synthetic shipment decisions
+
+Run `python scripts/order_posttraining.py prepare orders --seed 71532` to create
+a separate offline study. A previous run can supply a JSON array of previously
+used order quantities via `--exclude quantities.json`. Reusing a seed and the
+same exclusions reproduces the split. Generate a new test set for each new
+round of model selection.
+
+Each example gives the model the four raw fields in a shuffled order. The
+model has to subtract reservations, check the order quantity and honor the QA
+grade. One field changes within each pair. This catches a model that appears
+accurate by checking QA alone.
+
+- Use `orders/worker/train.jsonl` for supervised tuning. Each of the 6,144
+  examples has an `input` and an `expected` label.
+- Choose the checkpoint using the 384 cases in `orders/worker/dev.jsonl`.
+- Pass only the input text of each blind case to each model. Use
+  `orders/worker/raw.jsonl` for the primary 64 cases and
+  `orders/worker/stress.jsonl` for 512 additional cases. Keep both answer
+  files outside the model worker. Record the input hashes from the manifest.
+- Save one JSONL row per distinct case with `id`, `text` and `finish`. Use
+  `stop` only for successful completion. Run
+  `python scripts/order_posttraining.py score orders/raw-answers.json predictions.jsonl`.
+  Use the corresponding stress answer file for that split.
+
+Accuracy counts exact labels after trimming whitespace and folding case.
+The report also breaks out false releases, missed shipments, invalid replies,
+and the number of order quantities for which every variation was right.
+Replaying an order for timing does not increase the number of test examples.
+These commands generate and score files locally without starting any jobs.
