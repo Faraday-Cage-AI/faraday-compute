@@ -52,6 +52,25 @@ def record_key(prompt):
     return tuple(sorted((k, "0" if v == "-0" else str(v)) for k, v in _fields(prompt).items()))
 
 
+def category_value(prompt, name):
+    value = _fields(prompt).get(name)
+    if not isinstance(value, str) or not 1 <= len(value) <= 64 or value.strip() != value:
+        raise ValueError("Expected a short category value")
+    return value
+
+
+def categories(training, other, name):
+    """Build the vocabulary exclusively from fit rows. Reject unknowns before GPU work."""
+    from collections import Counter
+
+    counts = Counter(category_value(row["input"], name) for row in training)
+    if not 2 <= len(counts) <= 12 or min(counts.values()) < 8:
+        raise ValueError("Need 2–12 categories with at least eight training rows each")
+    if any(category_value(row["input"], name) not in counts for row in other):
+        raise ValueError("Unknown calibration category")
+    return tuple(sorted(counts))
+
+
 def partition(x, y):
     """Choose the split of lowest weighted Gini impurity on training data only."""
     import numpy as np
@@ -77,23 +96,32 @@ def partition(x, y):
     return best[-2], best[-1]
 
 
-def solve(hidden, gap, y, group):
-    """Dual ridge regression, two intercepts. Base difference plus update targets +/-16."""
+def solve(hidden, gap, y, group, codes=None):
+    """Ridge regression with a separate intercept per observed category and branch."""
     import numpy as np
 
     vectors, offsets = [], []
     for side in (False, True):
         take = group == side
         h = hidden[take].astype(np.float64)
-        center = h.mean(0)
-        z = h - center
         target = (2.0 * y[take] - 1) * 16.0 - gap[take]
+        if codes is None:
+            centers = h.mean(0)
+            means = target.mean()
+            z, residual = h - centers, target - means
+        else:
+            # Remove the group means before fitting the shared slope. A sparse
+            # intersection must never silently borrow another category's answer.
+            tags = codes[take]
+            centers = np.stack([h[tags == c].mean(0) for c in range(codes.max() + 1)])
+            means = np.array([target[tags == c].mean() for c in range(codes.max() + 1)])
+            z, residual = h - centers[tags], target - means[tags]
         gram = z @ z.T
-        penalty = 0.005 * max(1e-6, np.trace(gram) / len(z))
-        dual = np.linalg.solve(gram + np.eye(len(z)) * penalty, target - target.mean())
+        penalty = (0.005 if codes is None else 0.01) * max(1e-6, np.trace(gram) / len(z))
+        dual = np.linalg.solve(gram + np.eye(len(z)) * penalty, residual)
         vector = z.T @ dual
         vectors.append(vector)
-        offsets.append(target.mean() - vector @ center)
+        offsets.append(means - centers @ vector)
     return np.array(vectors, dtype=np.float32), np.array(offsets, dtype=np.float32)
 
 
@@ -113,8 +141,15 @@ class Calibration:
     threshold: int
     vectors: object
     offsets: object
+    category: str | None = None
+    symbols: tuple = ()
 
     def bind(self, prompts):
+        codes = (
+            [self.symbols.index(category_value(p, self.category)) for p in prompts]
+            if self.category
+            else None
+        )
         groups = [
             int(
                 sum(a * b for a, b in zip(self.weights, features(p, self.fields), strict=True))
@@ -139,7 +174,12 @@ class Calibration:
 
                 array = mx.array
                 h = hidden.astype(mx.float32)
-            delta = ((h * array(self.vectors[choose])).sum(-1) + array(self.offsets[choose])) / 2
+            offsets = (
+                self.offsets[choose]
+                if codes is None
+                else self.offsets[choose, [codes[i] for i in indices]]
+            )
+            delta = ((h * array(self.vectors[choose])).sum(-1) + array(offsets)) / 2
             left, right = self.tokens
             scores[:, left] = scores[:, left] - delta
             scores[:, right] = scores[:, right] + delta
@@ -161,6 +201,14 @@ def train(engine, tok, spec, rows):
     x = np.array([features(p, spec.fields) for p in prompts], dtype=np.int64)
     y = np.array([spec.labels.index(r["expected"]) for r in rows])
     weights, threshold = partition(x, y)
+    group = x @ weights >= threshold
+    symbols, codes = (), None
+    if spec.category:
+        symbols = categories(rows, [], spec.category)
+        codes = np.array([symbols.index(category_value(p, spec.category)) for p in prompts])
+        for side in (False, True):
+            if np.bincount(codes[group == side], minlength=len(symbols)).min() < 4:
+                raise ValueError("Each category needs four training rows on both sides")
     states = [None] * len(prompts)
     gaps = np.empty(len(prompts), dtype=np.float64)
 
@@ -172,7 +220,9 @@ def train(engine, tok, spec, rows):
         return scores
 
     measure(engine, tok, prompts, 32, "adaptive", 1, prefill=observe)
-    vectors, offsets = solve(np.stack(states), gaps, y, x @ weights >= threshold)
+    vectors, offsets = solve(np.stack(states), gaps, y, group, codes)
     if not np.isfinite(vectors).all() or not np.isfinite(offsets).all():
         raise ValueError("Non-finite calibration")
-    return Calibration(spec.fields, ids, weights, threshold, vectors, offsets)
+    return Calibration(
+        spec.fields, ids, weights, threshold, vectors, offsets, spec.category, symbols
+    )

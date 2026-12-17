@@ -29,6 +29,7 @@ class Checkpoint(StrictModel):
 
 
 class NumericSpec(StrictModel):
+    category: str | None = Field(None, pattern=r"^[A-Za-z][A-Za-z0-9_]{0,47}$")
     sha256: Digest
     fields: list[Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,47}$")]] = Field(
         min_length=1, max_length=5
@@ -39,6 +40,8 @@ class NumericSpec(StrictModel):
 
     @model_validator(mode="after")
     def distinct(self):
+        if self.category in self.fields:
+            raise ValueError("Category must be distinct from integer fields")
         if len(set(self.fields)) != len(self.fields) or len(set(self.labels)) != 2:
             raise ValueError("Need distinct fields and labels")
         return self
@@ -70,6 +73,8 @@ class Study(StrictModel):
         if self.transfer:
             if self.numeric is None or len(self.numeric.fields) > 4:
                 raise ValueError("CPU distillation requires one to four numeric fields")
+            if self.numeric.category and self.numeric.category not in self.transfer.categories:
+                raise ValueError("Include calibration category in transfer columns")
             columns = self.numeric.fields + self.transfer.categories
             if len(columns) != len(set(columns)):
                 raise ValueError("Expected distinct columns")
@@ -159,7 +164,7 @@ def labels(folder, study):
 
 def calibration_data(folder, study):
     """Validate the separate fit split before starting a worker, and again in that worker."""
-    from .numeric import features, record_key
+    from .numeric import categories, features, record_key
 
     spec = study.numeric
     if spec is None:
@@ -178,7 +183,10 @@ def calibration_data(folder, study):
         raise ValueError("Both labels must be present")
     reserved_ids = set()
     reserved_records = set()
-    for r in [*questions(folder, study), *rows]:
+    held = questions(folder, study)
+    if spec.category:
+        categories(rows, held, spec.category)
+    for r in [*held, *rows]:
         features(r["input"], spec.fields)
         key = record_key(r["input"])
         if r["id"] in reserved_ids or key in reserved_records:

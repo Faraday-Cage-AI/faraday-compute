@@ -248,5 +248,6 @@ def overview(folder, tenant, run_id: UUID | None = None):
         "max_tokens": study.max_tokens,
         "can_distill": study.transfer is not None,
         "can_calibrate": study.numeric is not None,
+        "category_calibration": bool(study.numeric and study.numeric.category),
         "runs": runs,
     }

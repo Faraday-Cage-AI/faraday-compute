@@ -162,7 +162,19 @@ the two label logits. Other tokens and the stop token remain available.
 A different model, precision or study requires a new fit. Validate on
 fresh, representative tasks before considering production use.
 
-The `inference_study` MCP tool reports `can_calibrate` and the paired
+If an order also depends on a field like its QA grade, set
+`manifest["numeric"]["category"] = "QA"` before saving. Studio then offers
+**Compare numeric and category calibration**. The worker learns a separate
+offset for each grade on each side of the split. Grades must be short text
+values (1–64 characters) in a column distinct from the numeric fields.
+Use 2–12 grades with at least four examples of each grade on each side.
+The worker checks those counts before collecting hidden states. Unseen grades
+in the evaluation or transfer split fail validation. For CPU distillation, also
+list that column in `transfer.categories`. Omitting `category` preserves the
+numeric-only fit. Compare on independent records with changed values and field
+order before choosing a precision.
+
+The `inference_study` MCP tool reports `can_calibrate`, `category_calibration` and the paired
 results. Calibrated rows include `fit_examples`, `fit_s` and `fit_usd`.
 This setup cost is repeated for context on each fitted row. Count it once
 per precision per run. Warm cost excludes loading and fitting. The fitted
