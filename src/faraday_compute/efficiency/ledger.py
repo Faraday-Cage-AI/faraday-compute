@@ -86,7 +86,7 @@ class FunctionRun(Score):
     group: Digest
     region: Literal["us-east-1"]
     platform: Literal["lambda-arm64-128mb"]
-    method: Literal["direct", "ensemble"]
+    method: Literal["direct", "ensemble", "expanded"]
     direct_correct: Count
     seconds: Positive
     compile_s: Positive

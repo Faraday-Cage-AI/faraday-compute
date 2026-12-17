@@ -282,7 +282,19 @@ validated synthetic data and does not enforce real business policy.
   offsets. Each numeric representation gets weight one plus its training
   frequency. Training counts never contain answers. Uniform shifts can hurt
   rare boundary cases, so grade both variants on a disjoint test set.
-* Both files contain learned information. Treat them as model artifacts.
+* Pass `--expanded-head` for an optional third candidate, `expanded.zip`.
+  This includes the first two exports. It requires the training worker to
+  have the matching `efficiency/expanded.py` module. For comparisons it
+  moves both quantities apart by one quarter of their distance, rounded
+  toward zero and clipped to the symbol range. The expansion preserves
+  ordering and ties. Pool distinct offsets of both representations with
+  the same training weights. Lookup uses the existing cyclic rotations.
+  This assumes only relative order matters. It is invalid for tasks that
+  depend on absolute values or gap size. Keep a new holdout for this
+  candidate and report its own archive digest and measurements under
+  `method="expanded"`. Studio and MCP distinguish it from the original
+  average. Offline checks alone do not qualify as AWS measurements.
+* All files contain learned information. Treat them as model artifacts.
   Never share weights or examples across workspaces. Use a dedicated,
   authenticated execution role and no public URL or customer records.
 

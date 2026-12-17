@@ -107,7 +107,7 @@ class Trial(StrictModel):
 class Head(StrictModel):
     archive: Digest
     model: Name
-    method: Literal["direct", "ensemble"]
+    method: Literal["direct", "ensemble", "expanded"]
 
 
 class Item(StrictModel):

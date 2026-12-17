@@ -292,7 +292,7 @@ def replay(infer, offsets, requests, seconds, wait=0.020):
 
 
 @torch.inference_mode()
-def export_head(net, head, symbols, out, refit):
+def export_head(net, head, symbols, out, refit, expanded=False):
     """Evaluate all features once, independent of the evaluation datasets."""
     start = clock()
     train, _ = supervised(refit)
@@ -304,8 +304,15 @@ def export_head(net, head, symbols, out, refit):
         x = torch.tensor([digits(symbols, k) for k in inputs], device=net.device)
         scores.update(zip(inputs, forward(net, head, x).tolist(), strict=True))
     details = {}
-    for name, counts in (("direct", None), ("ensemble", support)):
-        blob = compile_scores(scores, support=counts)
+    tables = {
+        "direct": compile_scores(scores),
+        "ensemble": compile_scores(scores, support=support),
+    }
+    if expanded:
+        from faraday_compute.efficiency.expanded import compile_expanded
+
+        tables["expanded"] = compile_expanded(scores, support)
+    for name, blob in tables.items():
         code = package(blob)
         (out / (name + ".zip")).write_bytes(code)
         details[name] = {
@@ -317,7 +324,7 @@ def export_head(net, head, symbols, out, refit):
     (out / "compilation.json").write_text(json.dumps(details, indent=2))
 
 
-def run(m, steps, refit, compile_head=False):
+def run(m, steps, refit, compile_head=False, expanded=False):
     if steps < 1:
         raise ValueError("Choose positive training steps")
     source = json.loads(Path(m + ".done").read_text())
@@ -408,8 +415,8 @@ def run(m, steps, refit, compile_head=False):
             continue
         result.update(dict(digest=digest, window=[shape, rps, seconds, seed]))
         save(name, result)
-    if compile_head:
-        export_head(net, head, symbols, out, refit)
+    if compile_head or expanded:
+        export_head(net, head, symbols, out, refit, expanded)
     (out / "done").touch()
 
 
@@ -427,9 +434,14 @@ if __name__ == "__main__":
         action="store_true",
         help="Export direct and averaged symbol scores for CPU serving after the GPU replay",
     )
+    parser.add_argument(
+        "--expanded-head",
+        action="store_true",
+        help="Add a third table for comparisons. Implies --compile-head.",
+    )
     args = parser.parse_args()
     if args.model == "prepare":
         prepare(args.refit)
     else:
         steps = args.steps if args.steps is not None else (540 if args.refit else 420)
-        run(args.model, steps, args.refit, args.compile_head)
+        run(args.model, steps, args.refit, args.compile_head, args.expanded_head)
