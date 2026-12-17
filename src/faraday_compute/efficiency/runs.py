@@ -249,5 +249,6 @@ def overview(folder, tenant, run_id: UUID | None = None):
         "can_distill": study.transfer is not None,
         "can_calibrate": study.numeric is not None,
         "category_calibration": bool(study.numeric and study.numeric.category),
+        "learn_cutoffs": bool(study.numeric and study.numeric.learn_cutoffs),
         "runs": runs,
     }

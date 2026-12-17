@@ -154,7 +154,7 @@ manifest["numeric"] = dict(
    fits once. Repetitions alternate which variant runs first. A missing
    comparison pass prevents a completed result.
 
-The worker chooses a linear split using integer coefficients from −1 to 1
+By default the worker chooses a linear split using integer coefficients from −1 to 1
 and a threshold from −2 to 2. Each side needs at least four training rows.
 It fits a ridge regression on the model’s hidden states on each side. At
 the first generated position the correction changes the difference between
@@ -174,7 +174,25 @@ list that column in `transfer.categories`. Omitting `category` preserves the
 numeric-only fit. Compare on independent records with changed values and field
 order before choosing a precision.
 
-The `inference_study` MCP tool reports `can_calibrate`, `category_calibration` and the paired
+### Learn a limit from examples
+
+Set `manifest["numeric"]["learn_cutoffs"] = True` before saving the study to
+fit thresholds outside −2 to 2. For example, a support queue may use elapsed
+minutes minus paused minutes with different deadlines per tier. Supply
+`fields=["Elapsed", "Paused"]`, `category="Tier"`, and independent examples
+near each deadline, including exactly on the boundary. The worker searches
+the same signed combinations of the fields and minimizes total weighted
+Gini impurity across categories. It learns a separate integer threshold for
+each category. With no category it fits a single threshold.
+
+Tied quantities stay together. Each side needs at least four fit examples
+per category. When several integer cutoffs give the same partition, the fit
+prefers zero if possible, then the midpoint of the gap. A cutoff inferred
+across a gap may miss rare cases. Check these on the held-out set. For a
+known, fixed policy compare the model against implementing the rule directly.
+
+The `inference_study` MCP tool reports `can_calibrate`, `category_calibration`,
+`learn_cutoffs` and the paired
 results. Calibrated rows include `fit_examples`, `fit_s` and `fit_usd`.
 This setup cost is repeated for context on each fitted row. Count it once
 per precision per run. Warm cost excludes loading and fitting. The fitted

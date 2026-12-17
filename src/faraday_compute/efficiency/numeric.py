@@ -96,6 +96,54 @@ def partition(x, y):
     return best[-2], best[-1]
 
 
+def _cutoff(values, labels):
+    """Best integer boundary with four records on each side. Never split a tie."""
+    pairs = sorted(zip(values.tolist(), labels.tolist(), strict=True))
+    n = len(pairs)
+    total = sum(labels.tolist())
+    left = 0
+    best = None
+    for i, (value, label) in enumerate(pairs[:-1], start=1):
+        left += label
+        higher = pairs[i][0]
+        if i < 4 or n - i < 4 or value == higher:
+            continue
+        right = total - left
+        loss = left * (i - left) / i + right * (n - i - right) / (n - i)
+        # Match the prior split at zero if supported. Otherwise choose the
+        # midpoint of the unobserved interval with exact integer arithmetic.
+        limit = 0 if value < 0 <= higher else (value + higher + 1) // 2
+        candidate = (loss, abs(limit), limit)
+        if best is None or candidate < best:
+            best = candidate
+    return best
+
+
+def learned_partition(x, y, codes=None):
+    """One shared signed projection with a training-only cutoff per category."""
+    groups = [slice(None)] if codes is None else [codes == i for i in range(codes.max() + 1)]
+    best = None
+    for weights in itertools.product((-1, 0, 1), repeat=x.shape[1]):
+        if next((w for w in weights if w), 0) != 1:
+            continue
+        projection = x @ weights
+        cuts = [_cutoff(projection[g], y[g]) for g in groups]
+        if None in cuts:
+            continue
+        score = (
+            sum(c[0] for c in cuts),
+            sum(c[1] for c in cuts),
+            sum(map(abs, weights)),
+            weights,
+            tuple(c[2] for c in cuts),
+        )
+        if best is None or score < best:
+            best = score
+    if best is None:
+        raise ValueError("Need four training rows on both sides of each cutoff")
+    return best[-2], best[-1]
+
+
 def solve(hidden, gap, y, group, codes=None):
     """Ridge regression with a separate intercept per observed category and branch."""
     import numpy as np
@@ -143,6 +191,7 @@ class Calibration:
     offsets: object
     category: str | None = None
     symbols: tuple = ()
+    cutoffs: tuple = ()
 
     def bind(self, prompts):
         codes = (
@@ -153,9 +202,9 @@ class Calibration:
         groups = [
             int(
                 sum(a * b for a, b in zip(self.weights, features(p, self.fields), strict=True))
-                >= self.threshold
+                >= (self.cutoffs[codes[i]] if self.cutoffs else self.threshold)
             )
-            for p in prompts
+            for i, p in enumerate(prompts)
         ]
 
         def adjust(hidden, scores, indices):
@@ -200,12 +249,18 @@ def train(engine, tok, spec, rows):
     prompts = [r["input"] for r in rows]
     x = np.array([features(p, spec.fields) for p in prompts], dtype=np.int64)
     y = np.array([spec.labels.index(r["expected"]) for r in rows])
-    weights, threshold = partition(x, y)
-    group = x @ weights >= threshold
-    symbols, codes = (), None
+    symbols, codes, cutoffs = (), None, ()
     if spec.category:
         symbols = categories(rows, [], spec.category)
         codes = np.array([symbols.index(category_value(p, spec.category)) for p in prompts])
+    if spec.learn_cutoffs:
+        weights, limits = learned_partition(x, y, codes)
+        threshold = limits[0]
+        cutoffs = limits if codes is not None else ()
+    else:
+        weights, threshold = partition(x, y)
+    group = x @ weights >= (np.array(cutoffs)[codes] if cutoffs else threshold)
+    if codes is not None:
         for side in (False, True):
             if np.bincount(codes[group == side], minlength=len(symbols)).min() < 4:
                 raise ValueError("Each category needs four training rows on both sides")
@@ -224,5 +279,5 @@ def train(engine, tok, spec, rows):
     if not np.isfinite(vectors).all() or not np.isfinite(offsets).all():
         raise ValueError("Non-finite calibration")
     return Calibration(
-        spec.fields, ids, weights, threshold, vectors, offsets, spec.category, symbols
+        spec.fields, ids, weights, threshold, vectors, offsets, spec.category, symbols, cutoffs
     )

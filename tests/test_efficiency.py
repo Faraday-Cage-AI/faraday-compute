@@ -217,6 +217,22 @@ def test_numeric_fit_uses_real_qwen_states_and_leaves_other_tokens_available(off
     assert [x["output"] for x in adjusted["answers"]] == ["2", "3", "2"]
     with pytest.raises(ValueError):
         tuned.bind(["A 1 | B 7 | QA C"])
+    # Learn different integer boundaries per category. The hidden states alone
+    # cannot distinguish these rows with the length-only test tokenizer.
+    deadlines = [
+        dict(input=f"A {i} | B {j} | QA {qa}", expected="yes" if i - j >= limit else "no")
+        for qa, limit in (("A", 15), ("B", 45))
+        for j in (120, 280, 460)
+        for i in range(j + limit - 6, j + limit + 6)
+    ]
+    learned = train(engine, tok, tagged.model_copy(update={"learn_cutoffs": True}), deadlines)
+    assert learned.weights == (1, -1) and learned.cutoffs == (15, 45)
+    cases = ["QA B | A 140 | B 125", "QA A | A 140 | B 125", "B 125 | A 170 | QA B"]
+    result = measure(engine, tok, cases, 4, "adaptive", 2, calibration=learned)
+    assert [x["output"] for x in result["answers"]] == ["2", "3", "3"]
+    with pytest.raises(ValueError):
+        learned.bind(["QA X | A 140 | B 125"])
+
     sparse = [
         row for row in graded if "QA B" not in row["input"] or int(row["input"].split()[1]) < 20
     ]
