@@ -25,7 +25,7 @@ from .batch_prefix import PrefixPlan, plan_mixed_prefixes, plan_prefixes
 from .body_limit import InferenceBodyLimit
 from .chat_contract import ChatRequest
 from .inference_batch import InferenceBatcher
-from .inference_capacity import MAX_BATCH_SIZE, MAX_PADDED_TOKENS, batch_width
+from .inference_capacity import MAX_BATCH_SIZE, MAX_PADDED_TOKENS, batch_width, prompt_groups
 from .learning_models import Name
 from .model_snapshot import plain_path
 from .models import StrictModel
@@ -191,6 +191,45 @@ class TrainedModel:
             requests, reuse_prefix=reuse_prefix and self.limits.reuse_batch_prefix
         )
 
+    def _can_repad(self, rows):
+        """Only regroup plain causal text on workers with known padding semantics."""
+        config = self.model.config
+        if getattr(config, "model_type", None) not in {"qwen3", "llama"}:
+            return False
+        layers = getattr(config, "layer_types", None)
+        rope = (getattr(config, "rope_parameters", None) or {}).get("rope_type")
+        qwen = config.model_type == "qwen3" and bool(layers) and rope == "default"
+        llama = config.model_type == "llama" and rope in {"default", "llama3"}
+        if (
+            not (qwen or llama)
+            or (layers is not None and set(layers) != {"full_attention"})
+            or getattr(config, "sliding_window", None) is not None
+        ):
+            return False
+        # Changing the amount or placement of padding is unsafe with custom
+        # cache settings or processors that inspect raw token history.
+        allowed = {
+            "bos_token_id",
+            "eos_token_id",
+            "pad_token_id",
+            "transformers_version",
+            "do_sample",
+            "temperature",
+            "top_k",
+            "top_p",
+            "use_cache",
+            "output_attentions",
+            "output_hidden_states",
+            "_from_model_config",
+        }
+        generation = self.model.generation_config
+        if generation.use_cache is False or generation.to_diff_dict().keys() - allowed:
+            return False
+        return all(
+            set(row) == {"input_ids", "attention_mask"} and (row["attention_mask"] == 1).all()
+            for row in rows
+        )
+
     def _shared_prefix(self, rows, lengths):
         # One explicit invocation only. Leave a real final token for each row
         # so generate() always computes its own first next-token distribution.
@@ -208,40 +247,10 @@ class TrainedModel:
         )
         if limit < minimum:
             return None
-        config = self.model.config
-        layers = getattr(config, "layer_types", None)
-        rope = (getattr(config, "rope_parameters", None) or {}).get("rope_type")
-        qwen = config.model_type == "qwen3" and bool(layers) and rope == "default"
-        llama = mixed and config.model_type == "llama" and rope in {"default", "llama3"}
         if (
-            not (qwen or llama)
+            not self._can_repad(rows)
+            or (not mixed and self.model.config.model_type == "llama")
             or "cache" not in inspect.signature(self.model.forward).parameters
-            or (layers is not None and set(layers) != {"full_attention"})
-            or getattr(config, "sliding_window", None) is not None
-        ):
-            return None
-        # Moving padding after the prefix preserves positions under the mask.
-        # Skip custom cache settings and processors that inspect raw token history.
-        allowed = {
-            "bos_token_id",
-            "eos_token_id",
-            "pad_token_id",
-            "transformers_version",
-            "do_sample",
-            "temperature",
-            "top_k",
-            "top_p",
-            "use_cache",
-            "output_attentions",
-            "output_hidden_states",
-            "_from_model_config",
-        }
-        generation = self.model.generation_config
-        if generation.use_cache is False or generation.to_diff_dict().keys() - allowed:
-            return None
-        if any(
-            set(row) != {"input_ids", "attention_mask"} or not (row["attention_mask"] == 1).all()
-            for row in rows
         ):
             return None
         if aligned:
@@ -303,6 +312,7 @@ class TrainedModel:
             self._available()
             if self.used + len(requests) > self.limits.max_requests:
                 raise HTTPException(429, "Candidate request allowance exhausted")
+            packed = prepared is None and len(requests) > 1
             if prepared is None:
                 with self.tokenizer_lock:
                     prepared = [self._inputs(request) for request in requests]
@@ -318,8 +328,23 @@ class TrainedModel:
                 pad = self.tokenizer.eos_token_id
             # Independently queued calls can belong to different callers.
             plan = self._shared_prefix(rows, lengths) if reuse_prefix else None
-            inputs = self._combine(rows, lengths, pad, plan)
-            inputs = {key: value.to(self.model.device) for key, value in inputs.items()}
+            groups = (tuple(range(len(rows))),)
+            if packed and plan is None and pad is not None:
+                proposed = prompt_groups(lengths, maximum)
+                if len(proposed) > 1 and self._can_repad(rows):
+                    groups = proposed
+            # Validate and prepare the whole invocation before consuming its allowance.
+            chunks = []
+            for indices in groups:
+                sizes = [lengths[i] for i in indices]
+                inputs = self._combine([rows[i] for i in indices], sizes, pad, plan)
+                chunks.append(
+                    (
+                        indices,
+                        max(sizes),
+                        {key: value.to(self.model.device) for key, value in inputs.items()},
+                    )
+                )
             self._available()
             if deadline is not None and time.monotonic() >= deadline:
                 raise HTTPException(504, "Request expired before generation")
@@ -330,43 +355,51 @@ class TrainedModel:
                 self.lease_deadline,
                 time.monotonic() + self.limits.generation_timeout_seconds,
             )
+            # A split is still one invocation. Never refresh the deadline or publish
+            # the first group's responses if the second group fails.
+            generated = [None] * len(rows)
             with self.torch.inference_mode():
-                if plan:
-                    ids = inputs["input_ids"][:, : plan.width]
-                    if len(plan.sources) == 1:
-                        sources = ids[:1]
-                    else:
-                        indices = self.torch.tensor(plan.sources, device=ids.device)
-                        sources = ids.index_select(0, indices)
-                    cache = self.model.model(
-                        input_ids=sources, use_cache=True, return_dict=True
-                    ).cache
-                    if len(plan.sources) == 1:
-                        cache.batch_repeat_interleave(len(rows))
-                    else:
-                        # Restore original order, including singleton prefixes.
-                        cache.batch_select_indices(
-                            self.torch.tensor(plan.owners, device=ids.device)
-                        )
-                    inputs["cache"] = cache
-                    if time.monotonic() >= deadline or time.time() >= self.limits.expires_at:
-                        raise HTTPException(504, "Candidate generation deadline reached")
-                generated = self.model.generate(
-                    **inputs,
-                    max_new_tokens=maximum,
-                    do_sample=False,
-                    max_time=max(0.001, deadline - time.monotonic()),
-                    pad_token_id=pad,
-                )[:, width:].tolist()
+                for indices, width, inputs in chunks:
+                    self._check_deadline(deadline)
+                    outputs = self._decode(inputs, width, pad, plan, maximum, deadline)
+                    for i, tokens in zip(indices, outputs, strict=True):
+                        generated[i] = tokens
             responses = [
                 self._response(tokens, prompt)
                 for tokens, prompt in zip(generated, lengths, strict=True)
             ]
-            if time.monotonic() >= deadline or time.time() >= self.limits.expires_at:
-                raise HTTPException(504, "Candidate generation deadline reached")
+            self._check_deadline(deadline)
             return responses
         finally:
             self.lock.release()
+
+    def _check_deadline(self, deadline):
+        if time.monotonic() >= deadline or time.time() >= self.limits.expires_at:
+            raise HTTPException(504, "Candidate generation deadline reached")
+
+    def _decode(self, inputs, width, pad, plan, maximum, deadline):
+        if plan:
+            ids = inputs["input_ids"][:, : plan.width]
+            if len(plan.sources) == 1:
+                sources = ids[:1]
+            else:
+                indices = self.torch.tensor(plan.sources, device=ids.device)
+                sources = ids.index_select(0, indices)
+            cache = self.model.model(input_ids=sources, use_cache=True, return_dict=True).cache
+            if len(plan.sources) == 1:
+                cache.batch_repeat_interleave(len(plan.owners))
+            else:
+                # Restore original order, including singleton prefixes.
+                cache.batch_select_indices(self.torch.tensor(plan.owners, device=ids.device))
+            inputs["cache"] = cache
+            self._check_deadline(deadline)
+        return self.model.generate(
+            **inputs,
+            max_new_tokens=maximum,
+            do_sample=False,
+            max_time=max(0.001, deadline - time.monotonic()),
+            pad_token_id=pad,
+        )[:, width:].tolist()
 
     def _response(self, generated, prompt_tokens):
         eos = self.model.generation_config.eos_token_id

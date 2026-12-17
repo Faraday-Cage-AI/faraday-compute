@@ -202,3 +202,37 @@ def test_short_file_capacity_preserves_token_bound_and_caller_order():
     result = together(runtime, [request(s) for s in texts])
     assert [r["text"] for r in result] == texts
     assert runtime.calls == [24]
+
+
+def test_packed_split_avoids_padding_and_preserves_ownership():
+    from faraday_compute.inference_capacity import prompt_groups
+
+    sizes = [41, 680, 47, 55, 675, 40, 49, 47]
+    short = (0, 2, 3, 5, 6, 7)
+    assert prompt_groups(sizes, 4) == (short, (1, 4))
+    assert prompt_groups(sizes, 512) == (tuple(range(8)),)
+    assert prompt_groups([240] * 31 + [260], 4) == (tuple(range(32)),)
+    assert prompt_groups([600] + [32] * 7, 4) == ((0,), tuple(range(1, 8)))
+    assert prompt_groups([16] * 7 + [162], 4) == (tuple(range(8)),)
+
+
+def test_split_saves_the_most_padding_at_every_supported_width():
+    from random import Random
+
+    from faraday_compute.inference_capacity import MAX_BATCH_SIZE, prompt_groups
+
+    rng = Random(193)
+    for width in range(2, MAX_BATCH_SIZE + 1):
+        for _ in range(20):
+            lengths = [rng.randrange(8, 8192 // width - 8) for _ in range(width)]
+            groups = prompt_groups(lengths, 8)
+            assert groups[0][0] == 0 and 1 <= len(groups) <= 2
+            assert sorted(i for g in groups for i in g) == list(range(width))
+            assert all(list(g) == sorted(g) for g in groups)
+            padded = max(lengths) * width
+            best = max(
+                sum(n <= cutoff for n in lengths) * (max(lengths) - cutoff)
+                for cutoff in set(lengths)
+            )
+            actual = sum(len(g) * max(lengths[i] for i in g) for g in groups)
+            assert padded - actual == (best if best >= max(1024, padded / 4) else 0)

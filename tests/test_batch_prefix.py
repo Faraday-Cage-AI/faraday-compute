@@ -328,3 +328,137 @@ def test_short_exact_prefix_is_opt_in_and_keeps_traffic_separate(worker):
     shared = worker.evaluate_batch(prompts, reuse_prefix=True)
     assert [r["choices"] for r in shared] == [r["choices"] for r in normal]
     assert [r["usage"] for r in shared] == [r["usage"] for r in normal]
+
+
+def skewed_prompts():
+    return group(
+        prefix=0,
+        tails=tuple(f"{i + 2} " * n for i, n in enumerate((12, 232, 18, 14, 213, 9, 13, 18))),
+    )
+
+
+def test_packed_skew_uses_shorter_prefills_without_reordering_results(mixed_worker, monkeypatch):
+    worker = mixed_worker
+    prompts = skewed_prompts()
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "faraday_compute.trained_serving.prompt_groups",
+            lambda lengths, maximum: (tuple(range(len(lengths))),),
+        )
+        baseline = worker.evaluate_batch(prompts)
+    generate = worker.model.generate
+    shapes = []
+
+    def observe(**kw):
+        shapes.append(tuple(kw["input_ids"].shape))
+        return generate(**kw)
+
+    monkeypatch.setattr(worker.model, "generate", observe)
+    results = worker.evaluate_batch(prompts)
+    assert shapes == [(6, 18), (2, 232)]
+    assert [r["choices"] for r in results] == [r["choices"] for r in baseline]
+    assert [r["usage"] for r in results] == [r["usage"] for r in baseline]
+    assert len({r["id"] for r in results}) == 8
+    assert worker.used == 16 and not worker.lock.locked()
+
+
+def test_packed_skew_with_history_processor_stays_together(worker, monkeypatch):
+    worker.model.generation_config.no_repeat_ngram_size = 2
+    shapes = []
+    generate = worker.model.generate
+
+    def observe(**kw):
+        shapes.append(tuple(kw["input_ids"].shape))
+        return generate(**kw)
+
+    monkeypatch.setattr(worker.model, "generate", observe)
+    worker.evaluate_batch(skewed_prompts())
+    assert shapes == [(8, 232)]
+
+
+@pytest.mark.parametrize("failure", ["lease", "kernel"])
+def test_split_invocation_has_one_deadline_and_charges_once(worker, monkeypatch, failure):
+    prompts = skewed_prompts()
+    worker.limits.max_requests = len(prompts)
+    generate = worker.model.generate
+    calls = []
+
+    def interrupt(**kw):
+        assert worker.lock.locked() and worker.used == len(prompts)
+        calls.append(tuple(kw["input_ids"].shape))
+        if len(calls) == 2:
+            raise RuntimeError("second group failed")
+        answers = generate(**kw)
+        if failure == "lease":
+            worker.limits.expires_at = 1
+        return answers
+
+    monkeypatch.setattr(worker.model, "generate", interrupt)
+    with pytest.raises(HTTPException if failure == "lease" else RuntimeError) as exc:
+        worker.evaluate_batch(prompts)
+    if failure == "lease":
+        assert exc.value.status_code == 504 and calls == [(6, 18)]
+    else:
+        assert calls == [(6, 18), (2, 232)]
+        with pytest.raises(HTTPException) as exhausted:
+            worker.evaluate_batch(prompts)
+        assert exhausted.value.status_code == 429 and len(calls) == 2
+    assert worker.used == len(prompts) and not worker.lock.locked()
+
+
+def test_worker_batch_keeps_one_clock_even_when_split(worker, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from faraday_compute.sagemaker_worker import application
+
+    clock = SimpleNamespace(now=100.0, time=time.time)
+    clock.monotonic = lambda: clock.now
+    monkeypatch.setattr("faraday_compute.trained_serving.time", clock)
+    worker.lease_deadline = 200.0
+    worker.limits.generation_timeout_seconds = 3
+    actual = worker.model.generate
+    timeouts = []
+
+    def timed(**kwargs):
+        timeouts.append(kwargs["max_time"])
+        if len(timeouts) > 1:
+            raise RuntimeError("private test failure")
+        out = actual(**kwargs)
+        clock.now += 2.5
+        return out
+
+    monkeypatch.setattr(worker.model, "generate", timed)
+    cases = [
+        {"id": f"{i:032x}", "request": r.model_dump(mode="json")}
+        for i, r in enumerate(skewed_prompts())
+    ]
+    with TestClient(application(worker)) as client:
+        failed = client.post("/invocations", json={"cases": cases})
+    assert failed.status_code == 503 and "results" not in failed.json()
+    assert "private test failure" not in failed.text
+    assert timeouts == [3.0, 0.5] and worker.used == 8 and not worker.lock.locked()
+
+
+def test_packed_split_never_bypasses_original_token_bound(worker, monkeypatch):
+    monkeypatch.setattr("faraday_compute.trained_serving.MAX_PADDED_TOKENS", 1600)
+    with pytest.raises(HTTPException) as error:
+        worker.evaluate_batch(skewed_prompts())
+    assert error.value.status_code == 422 and worker.used == 0 and not worker.lock.locked()
+
+
+def test_packed_split_supports_a_long_singleton_in_first_position(worker, monkeypatch):
+    requests = group(prefix=0, tails=("2 " * 230, *(str(i) for i in range(3, 10))))
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "_can_repad", lambda rows: False)
+        expected = worker.evaluate_batch(requests)
+    worker.model.generation_config.eos_token_id = int(
+        expected[0]["choices"][0]["message"]["content"].split()[0]
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "_can_repad", lambda rows: False)
+        expected = worker.evaluate_batch(requests)
+    actual = worker.evaluate_batch(requests)
+    assert actual[0]["usage"]["completion_tokens"] == 1
+    assert actual[0]["choices"][0]["finish_reason"] == "stop"
+    assert [x["choices"] for x in actual] == [x["choices"] for x in expected]
+    assert [x["usage"] for x in actual] == [x["usage"] for x in expected]
