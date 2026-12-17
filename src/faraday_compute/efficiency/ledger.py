@@ -135,12 +135,21 @@ class FunctionRun(Score):
         return self
 
 
+class Candidate(StrictModel):
+    """Explicitly pinned for local trials. No AWS receipt is implied."""
+
+    model: Name
+    archive: Digest
+    method: Literal["direct", "ensemble", "expanded"]
+
+
 class Evidence(StrictModel):
     tenant: Name
     evidence_kind: Literal["synthetic-structured-v1"]
     gpu: Name
     gpu_hour: Positive
     receipts: Digest
+    candidates: list[Candidate] = Field(default_factory=list, max_length=16)
     functions: list[FunctionRun] = Field(default_factory=list, max_length=96)
     rows: list[Measurement] = Field(min_length=1, max_length=128)
     overloaded: dict[Name, list[Name]] = Field(default_factory=dict, max_length=32)
@@ -182,6 +191,11 @@ class Evidence(StrictModel):
             ):
                 raise ValueError("Invalid concurrent group")
             peers.append(x)
+        archives = {item.archive for item in self.functions}
+        for item in self.candidates:
+            if item.archive in archives or not any(row.model == item.model for row in self.rows):
+                raise ValueError("Local candidates must be distinct and have a source model")
+            archives.add(item.archive)
         for traffic, models in self.overloaded.items():
             if (
                 not models
@@ -238,14 +252,16 @@ def compare(x: Measurement, settings: Prices, hourly: float):
     }
 
 
-def installed(path: Path | None, tenant: str) -> Evidence | None:
+def installed(
+    path: Path | None, tenant: str, *, validate=Evidence.model_validate_json
+) -> Evidence | None:
     if not path:
         return None
     with path.open("rb") as file:
         raw = file.read(512 * 1024 + 1)
     if len(raw) > 512 * 1024:
         raise ValueError("Oversize report")
-    evidence = Evidence.model_validate_json(raw)
+    evidence = validate(raw)
     if tenant != evidence.tenant:
         return None
     return evidence

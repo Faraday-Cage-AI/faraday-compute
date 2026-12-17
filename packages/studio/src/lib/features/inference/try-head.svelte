@@ -4,15 +4,22 @@
 
     let {
         model,
+        variant,
         archive,
         predict,
+        predictBatch,
     }: {
         model: string;
+        variant?: string;
         archive: string;
         predict: (
             archive: string,
             example: Record<string, unknown>,
         ) => Promise<string>;
+        predictBatch?: (
+            archive: string,
+            examples: Record<string, unknown>[],
+        ) => Promise<string[]>;
     } = $props();
 
     type Input = [string, string, number | string[]];
@@ -101,7 +108,37 @@
         output = "";
         error = "";
     }
-    async function submit(data: FormData) {
+    type Sample = Record<string, unknown>;
+    let queue = $state<
+        { id: number; sample: Sample; title: string; fields: string }[]
+    >([]);
+    let results = $state<string[]>([]);
+    let batchError = $state("");
+    let nextId = 0;
+    function remove(id: number) {
+        if (busy) return;
+        queue = queue.filter((x) => x.id !== id);
+        results = [];
+        batchError = "";
+    }
+    async function runBatch() {
+        if (busy || !predictBatch || !queue.length) return;
+        busy = true;
+        batchError = "";
+        results = [];
+        try {
+            results = await predictBatch(
+                archive,
+                queue.map((x) => x.sample),
+            );
+        } catch {
+            batchError =
+                "Batch failed. Check the checkpoint and queued examples.";
+        } finally {
+            busy = false;
+        }
+    }
+    async function submit(data: FormData, add: boolean) {
         if (busy) return;
         reset();
         const current = version;
@@ -129,6 +166,21 @@
             error = "Now must be at or after the creation time.";
             return;
         }
+        if (add) {
+            if (!predictBatch || queue.length >= 32) return;
+            const fields = forms[task].inputs
+                .map(([key, title]) => title + " " + data.get(key))
+                .join(" · ");
+            queue.push({
+                id: ++nextId,
+                title: forms[task].title,
+                sample,
+                fields,
+            });
+            batchError = "";
+            results = [];
+            return;
+        }
         busy = true;
         try {
             const result = await predict(archive, sample);
@@ -145,14 +197,17 @@
 
 <details class="rounded-lg border p-3">
     <summary class="cursor-pointer font-semibold">
-        Try {label(model)} on the operator CPU
+        Try {label(model)}{variant ? " · " + variant : ""} on the operator CPU
     </summary>
     <form
         class="mt-3 grid gap-3"
         oninput={reset}
         onsubmit={(e) => {
             e.preventDefault();
-            void submit(new FormData(e.currentTarget));
+            void submit(
+                new FormData(e.currentTarget),
+                e.submitter?.getAttribute("value") === "add",
+            );
         }}
     >
         <div class="flex flex-wrap items-end gap-3">
@@ -197,10 +252,73 @@
             <Button type="submit" size="sm" disabled={busy}>
                 {busy ? "Running…" : "Run example"}
             </Button>
+            {#if predictBatch}
+                <Button
+                    type="submit"
+                    variant="outline"
+                    size="sm"
+                    value="add"
+                    disabled={busy || queue.length >= 32}
+                >
+                    Add to batch
+                </Button>
+            {/if}
             <output class="font-mono text-sm font-semibold break-all">
                 {output}
             </output>
             {#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
         </div>
     </form>
+    {#if queue.length}
+        <div class="mt-3 border-t pt-3">
+            <div class="flex items-center justify-between gap-2">
+                <span class="text-muted-foreground">
+                    Batch · {queue.length} / 32
+                </span>
+                <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy}
+                    onclick={runBatch}
+                >
+                    Run batch
+                </Button>
+            </div>
+            <ol
+                class="mt-2 max-h-64 divide-y overflow-auto"
+                aria-label="Queued examples"
+            >
+                {#each queue as item, i (item.id)}
+                    <li class="flex flex-wrap items-center gap-2 py-2">
+                        <div class="min-w-32 flex-1">
+                            <div class="font-medium">{i + 1}. {item.title}</div>
+                            <div
+                                class="text-xs whitespace-normal text-muted-foreground"
+                            >
+                                {item.fields}
+                            </div>
+                        </div>
+                        <output
+                            class="font-mono text-sm font-semibold break-all"
+                        >
+                            {results[i] ?? ""}
+                        </output>
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            aria-label={"Remove example " + (i + 1)}
+                            disabled={busy}
+                            onclick={() => remove(item.id)}
+                        >
+                            Remove
+                        </Button>
+                    </li>
+                {/each}
+            </ol>
+            {#if batchError}<p role="alert" class="text-destructive">
+                    {batchError}
+                </p>{/if}
+        </div>
+    {/if}
 </details>

@@ -394,6 +394,9 @@ def test_local_package_is_tenant_scoped_pinned_and_read_only(settings, tmp_path,
     examples.append((reversed_keys, list(reversed(examples[-1][1]))))
     examples.append((dict(args["example"], available=1), "ship"))
 
+    batch = dict(archive=digest, examples=[x for x, y in examples] + [examples[0][0]])
+    expected_batch = [y for x, y in examples] + [examples[0][1]]
+
     async def invoke():
         async with stdio(api, settings) as client:
             listed = await tool(client, "list_compiled_models")
@@ -402,9 +405,18 @@ def test_local_package_is_tenant_scoped_pinned_and_read_only(settings, tmp_path,
             assert result["prediction"] == "hold" and result["provider_requests"] == 0
             assert result["archive"] == digest and result["execution"] == "operator_cpu"
             await refused(client, "predict_compiled_model", **dict(args, archive="../escape"))
+            answers = await tool(client, "predict_compiled_batch", **batch)
+            assert answers["archive"] == digest and answers["predictions"] == expected_batch
+            assert answers["provider_requests"] == 0 and answers["execution"] == "operator_cpu"
+            await refused(client, "predict_compiled_batch", archive=digest, examples=[])
 
     with operator(settings) as api:
         assert api.get(src + "/heads").json()[0]["archive"] == digest
+        route = src + "/predict-batch"
+        assert api.post(route, json=batch).json()["predictions"] == expected_batch
+        for n in (0, 32, 33):
+            response = api.post(route, json=dict(archive=digest, examples=[args["example"]] * n))
+            assert response.status_code == (200 if n == 32 else 422)
         for rec, expected in examples:
             r = api.post(src + "/predict", json=dict(args, example=rec))
             assert r.json()["prediction"] == expected and r.json()["provider_requests"] == 0
@@ -421,7 +433,23 @@ def test_local_package_is_tenant_scoped_pinned_and_read_only(settings, tmp_path,
             dict(args["example"], task="chat"),
         ):
             assert api.post(src + "/predict", json=dict(args, example=invalid)).status_code == 422
+            bad = dict(batch, examples=[args["example"], invalid])
+            assert api.post(route, json=bad).status_code == 422
         asyncio.run(invoke())
+        candidate = dict(model="qwen3-8b", archive=digest, method="expanded")
+        local = dict(doc, functions=[], candidates=[candidate])
+        report.write_text(json.dumps(local))
+        assert api.get(src + "/heads").json() == [dict(candidate, source="local_candidate")]
+        result = api.post(route, json=batch).json()
+        assert result["source"] == "local_candidate" and result["predictions"] == expected_batch
+        assert not api.get(VIEW).json().get("functions")
+        for bad in (
+            dict(doc, candidates=[candidate]),
+            dict(local, candidates=[candidate] * 2),
+            dict(local, candidates=[dict(candidate, model="missing")]),
+        ):
+            report.write_text(json.dumps(bad))
+            assert api.post(route, json=batch).status_code == 409
         # A digest that agrees with the replay still cannot authorize a
         # checkpoint built with a different numeric encoding.
         other = io.BytesIO()
@@ -439,8 +467,11 @@ def test_local_package_is_tenant_scoped_pinned_and_read_only(settings, tmp_path,
         assert api.post(src + "/predict", json=dict(args, archive=sha)).status_code == 409
         report.write_text(json.dumps(doc))
         file.write_bytes(b"bad")
+        assert api.post(route, json=batch).status_code == 409
         assert api.post(src + "/predict", json=args).status_code == 409
         file.write_bytes(raw)
+        assert api.post(route, json=batch).json()["predictions"] == expected_batch
         report.write_text(json.dumps(dict(doc, tenant="other")))
+        assert api.post(route, json=batch).status_code == 409
         assert api.get(src + "/heads").json() == []
         assert api.post(src + "/predict", json=args).status_code == 409

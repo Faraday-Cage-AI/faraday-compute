@@ -14,10 +14,10 @@ from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
-from ..learning_models import Digest, Name
+from ..learning_models import Digest
 from ..models import StrictModel
 from .compiled import Compiled, package
-from .ledger import Evidence
+from .ledger import Candidate, Evidence
 
 Quantity = Annotated[int, Field(strict=True, ge=0, le=10**9)]
 Sku = Annotated[str, Field(pattern=r"^SKU-[0-9]{5}-[0-9]{1,4}$")]
@@ -104,10 +104,13 @@ class Trial(StrictModel):
     example: Example
 
 
-class Head(StrictModel):
+class BatchTrial(StrictModel):
     archive: Digest
-    model: Name
-    method: Literal["direct", "ensemble", "expanded"]
+    examples: list[Example] = Field(min_length=1, max_length=32)
+
+
+class Head(Candidate):
+    source: Literal["aws_replay", "local_candidate"] = "aws_replay"
 
 
 class Item(StrictModel):
@@ -115,24 +118,34 @@ class Item(StrictModel):
     units: Quantity
 
 
-class Prediction(Head):
+Decision = (
+    Literal[
+        "hold",
+        "ship",
+        "inspect",
+        "accept",
+        "promote",
+        "block",
+        "wait",
+        "escalate",
+        "split",
+        "load",
+    ]
+    | tuple[Item, Item]
+)
+
+
+class Execution(Head):
     execution: Literal["operator_cpu"] = "operator_cpu"
     provider_requests: Literal[0] = 0
-    prediction: (
-        Literal[
-            "hold",
-            "ship",
-            "inspect",
-            "accept",
-            "promote",
-            "block",
-            "wait",
-            "escalate",
-            "split",
-            "load",
-        ]
-        | tuple[Item, Item]
-    )
+
+
+class Prediction(Execution):
+    prediction: Decision
+
+
+class BatchPrediction(Execution):
+    predictions: list[Decision] = Field(min_length=1, max_length=32)
 
 
 def _prompt(row: Example) -> str:
@@ -148,14 +161,24 @@ def _prompt(row: Example) -> str:
     return row.model_dump_json(exclude={"task"})
 
 
+def _head(evidence: Evidence, archive: str) -> Head:
+    for candidate in evidence.candidates:
+        if candidate.archive == archive:
+            return Head(**candidate.model_dump(), source="local_candidate")
+    for run in reversed(evidence.functions):
+        if run.archive == archive:
+            return Head(archive=archive, model=run.model, method=run.method)
+    raise ValueError("Unknown model")
+
+
 def available(root: Path | None, evidence: Evidence | None) -> dict[str, Head]:
     if not root or not evidence:
         return {}
     allowed = {}
-    for run in evidence.functions:
-        path = root / (run.archive + ".zip")
+    for archive in dict.fromkeys(x.archive for x in (*evidence.functions, *evidence.candidates)):
+        path = root / (archive + ".zip")
         if not path.is_symlink() and path.is_file():
-            allowed[run.archive] = Head(archive=run.archive, model=run.model, method=run.method)
+            allowed[archive] = _head(evidence, archive)
     return allowed
 
 
@@ -188,11 +211,13 @@ def _decode(verified: bytes) -> Compiled:
     return Compiled(blob, hashlib.sha256(blob).hexdigest())
 
 
-def predict(root: Path | None, evidence: Evidence | None, trial: Trial) -> Prediction:
-    info = available(root, evidence).get(trial.archive)
-    if info is None or root is None:
+def _load(root: Path | None, evidence: Evidence | None, archive: str) -> tuple[Head, Compiled]:
+    if root is None or evidence is None:
         raise ValueError("Unknown model")
+    info = _head(evidence, archive)
     path = root / (info.archive + ".zip")
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Unknown model")
     with path.open("rb") as f:
         raw = f.read(512 * 1024 + 1)
     if len(raw) > 512 * 1024 or hashlib.sha256(raw).hexdigest() != info.archive:
@@ -201,8 +226,24 @@ def predict(root: Path | None, evidence: Evidence | None, trial: Trial) -> Predi
         worker = _decode(raw)
     except (zipfile.BadZipFile, EOFError, RuntimeError, zlib.error, NotImplementedError) as e:
         raise ValueError("Invalid table") from e
-    row = trial.example
+    return info, worker
+
+
+def _one(worker: Compiled, row: Example):
     result = worker.infer(row.task, _prompt(row))
-    return Prediction(
-        **info.model_dump(), prediction=json.loads(result) if isinstance(row, Lookup) else result
+    return json.loads(result) if isinstance(row, Lookup) else result
+
+
+def predict(root: Path | None, evidence: Evidence | None, trial: Trial) -> Prediction:
+    info, worker = _load(root, evidence, trial.archive)
+    return Prediction(**info.model_dump(), prediction=_one(worker, trial.example))
+
+
+def predict_batch(
+    root: Path | None, evidence: Evidence | None, trial: BatchTrial
+) -> BatchPrediction:
+    """Verify one archive per request and preserve order, including duplicates."""
+    info, worker = _load(root, evidence, trial.archive)
+    return BatchPrediction(
+        **info.model_dump(), predictions=[_one(worker, row) for row in trial.examples]
     )

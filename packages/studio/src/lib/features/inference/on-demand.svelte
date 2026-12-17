@@ -16,6 +16,7 @@
         build,
         installed = [],
         predict,
+        predictBatch,
     }: {
         records: FunctionRow[];
         other: number;
@@ -25,6 +26,10 @@
             archive: string,
             example: Record<string, unknown>,
         ) => Promise<string>;
+        predictBatch?: (
+            archive: string,
+            examples: Record<string, unknown>[],
+        ) => Promise<string[]>;
     } = $props();
     let windowId = $state(""),
         receipt = $state(""),
@@ -195,6 +200,7 @@
                     model={picked.model}
                     archive={picked.archive}
                     {predict}
+                    {predictBatch}
                 />
             {/key}
         {/if}

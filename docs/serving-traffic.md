@@ -356,3 +356,42 @@ The response identifies the archive, model, method and predicted decision or
 inventory rows. The API accepts only the seven typed synthetic task formats.
 It cannot deploy a model, accept arbitrary prompts or spend provider credit.
 Keep packages and reports under the same operator access controls.
+
+### Batch synthetic predictions
+
+In **Inference → Benchmarks → On demand**, open an installed checkpoint,
+expand **Try**, fill out the form and select **Add to batch**. Edit the
+fields or switch tasks before adding another example. **Run batch** submits
+the queued copies, preserving order and duplicates. Changing checkpoint
+clears the queue. Use **Run example** for a single immediate decision.
+
+The MCP tool `predict_compiled_batch` and the operator endpoint
+`POST /v1/operator/inference-study/predict-batch` take the same body.
+Supply the archive digest returned by `list_compiled_models`.
+
+```json
+{
+  "archive": "<sha256 from the installed list>",
+  "examples": [
+    {"task": "release", "stock": 120, "reserved": 33, "qa": "A", "order": 89},
+    {"task": "available", "available": 21, "required": 22}
+  ]
+}
+```
+
+One request covers 1 to 32 examples on one checkpoint. An invalid example
+rejects the batch. The response includes the checkpoint identity,
+`execution="operator_cpu"`, `provider_requests=0` and a `predictions` list.
+The operator reads the bounded report on each request and reuses validation
+only for identical bytes. It verifies the selected package hash once per
+batch. Batch latency includes any time spent waiting to collect examples
+at the caller. The operator adds no waiting window of its own.
+
+To try a newly compiled version before paying for cloud qualification,
+the operator can add a `candidates` list to the private replay file. Each
+entry has a `model` already present in the GPU rows, a distinct `archive`
+SHA-256 and a `method` of `direct`, `ensemble` or `expanded`. Install the
+matching file under the same hash in the package directory. Studio lists
+these separately as **Local candidates**. The API and MCP identify their
+source as `local_candidate`. They never inherit another package's pricing,
+latency, or accuracy. Remove a candidate from the report to revoke it.

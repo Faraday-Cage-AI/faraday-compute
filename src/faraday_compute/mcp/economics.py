@@ -119,3 +119,17 @@ async def predict_compiled_model(op, args: try_head.Trial):
     if result.archive != args.archive:
         raise Problem("The operator returned an unexpected checkpoint.")
     return result.model_dump(mode="json")
+
+
+async def predict_compiled_batch(op, args: try_head.BatchTrial):
+    """Run 1 to 32 ordered synthetic examples on one installed classifier.
+    Use an archive from list_compiled_models. CPU only, no paid calls or business actions.
+    """
+    if op.workspace != "home":
+        raise Problem("Use the home operator for its compiled checkpoints.")
+    result = try_head.BatchPrediction.model_validate(
+        await op.request("operator/inference-study/predict-batch", args.model_dump(mode="json"))
+    )
+    if result.archive != args.archive or len(result.predictions) != len(args.examples):
+        raise Problem("The operator returned an unexpected checkpoint or prediction count.")
+    return result.model_dump(mode="json")
