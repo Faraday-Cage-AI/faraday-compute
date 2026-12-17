@@ -3,7 +3,8 @@
     import Capacity from "./capacity.svelte";
     import StudentCard from "./efficiency-student.svelte";
     import Replay from "./replay.svelte";
-    import { untrack } from "svelte";
+    import { untrack, tick } from "svelte";
+    import Shortlist from "./shortlist.svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { useStudio } from "#lib/state/context.ts";
     import {
@@ -42,6 +43,13 @@
     let problem = $state(""),
         sending = $state(false),
         reading = $state(false);
+    let picker = $state<HTMLSelectElement>();
+    async function showResult(id: string) {
+        chosen = id;
+        await tick();
+        picker?.focus({ preventScroll: true });
+        picker?.scrollIntoView({ block: "center" });
+    }
     let chosen = $state(""),
         sort = $state<Column>("good"),
         ascending = $state(true);
@@ -220,6 +228,15 @@
 </script>
 
 <div class="flex flex-col gap-4">
+    {#if studio.connected && study?.available && runs.some((run) => run.state === "completed")}
+        {#key studio.epoch}
+            <Shortlist
+                {study}
+                load={(url) => studio.api(url)}
+                select={showResult}
+            />
+        {/key}
+    {/if}
     {#if studio.connected}<Replay onavailable={(ok) => (hasReplay = ok)} />{/if}
     {#if studio.connected && study?.student_capacity}
         {#key studio.epoch}
@@ -611,6 +628,7 @@
                     Results
                     <select
                         class={field + " max-w-full min-w-0"}
+                        bind:this={picker}
                         value={chosen || active.id}
                         onchange={(e) => (chosen = e.currentTarget.value)}
                     >

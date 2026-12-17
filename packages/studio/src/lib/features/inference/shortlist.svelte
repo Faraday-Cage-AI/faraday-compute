@@ -1,0 +1,288 @@
+<script lang="ts">
+    import { SvelteURLSearchParams } from "svelte/reactivity";
+    import { Button } from "#lib/components/ui/button/index.js";
+    import ArrowDownIcon from "@lucide/svelte/icons/arrow-down";
+    import { modes, type Mode, type Study } from "./efficiency.ts";
+
+    interface Row {
+        run_id: string;
+        model: string;
+        source: "local" | "aws";
+        device: string;
+        path: string;
+        mode: Mode;
+        bits: number;
+        width: number;
+        repeats: number;
+        correct: number;
+        attempts: number;
+        accuracy_pct: number;
+        p95_ms: number;
+        warm_usd_per_1000_correct: number | null;
+    }
+    interface Report {
+        study: string;
+        cases: number;
+        configurations: number;
+        unpriced: number;
+        matching: number;
+        choices: Row[];
+    }
+    let {
+        study,
+        load,
+        select,
+    }: {
+        study: Study;
+        load: (url: string) => Promise<Report | null>;
+        select: (id: string) => void;
+    } = $props();
+
+    let rank = $state("accuracy");
+    let minimum = $state<number>();
+    let maximum = $state<number>();
+    let report = $state.raw<Report | null>(null);
+    let error = $state(false);
+    let retry = $state(0);
+    const invalid = $derived(
+        (minimum !== undefined && (minimum < 0 || minimum > 100)) ||
+            (maximum !== undefined && maximum <= 0),
+    );
+    const field =
+        "block h-9 w-full min-w-0 rounded-md border bg-background px-2 text-sm font-normal tabular-nums";
+    const version = $derived(
+        JSON.stringify([
+            study.study,
+            study.runs.map((r) => [r.id, r.state, r.rows.length]),
+        ]),
+    );
+    $effect(() => {
+        const params = new SvelteURLSearchParams({
+            rank_by: rank,
+            minimum_accuracy_pct: String(minimum ?? 0),
+        });
+        if (maximum !== undefined)
+            params.set("maximum_p95_ms", String(maximum));
+        const requested = version;
+        const reload = retry;
+        let live = true;
+        error = false;
+        report = null;
+        if (invalid) return;
+        const timer = setTimeout(async () => {
+            try {
+                const result = await load(
+                    "/v1/operator/inference-study/shortlist?" + params,
+                );
+                if (!live || version !== requested || reload !== retry) return;
+                if (
+                    !result ||
+                    result.study !== study.study ||
+                    result.cases !== study.count ||
+                    !result.choices.every((choice) =>
+                        study.runs.some(
+                            (run) =>
+                                run.id === choice.run_id &&
+                                run.state === "completed" &&
+                                run.model === choice.model,
+                        ),
+                    )
+                )
+                    throw new Error();
+                report = result;
+            } catch {
+                if (live) error = true;
+            }
+        }, 180);
+        return () => {
+            live = false;
+            clearTimeout(timer);
+        };
+    });
+</script>
+
+<section
+    aria-label="Compare completed runs"
+    class="flex min-w-0 flex-col gap-4 rounded-xl border bg-card p-4"
+>
+    <div class="flex flex-wrap items-end justify-between gap-3">
+        <div>
+            <h3 class="text-base font-semibold tracking-tight">
+                Compare completed runs
+            </h3>
+            <p class="mt-1 text-xs text-muted-foreground">
+                Best match per model and method · {study.count.toLocaleString()} cases
+            </p>
+        </div>
+        <div
+            class="grid w-full grid-cols-2 gap-2 text-xs font-medium sm:w-auto sm:grid-cols-[auto_8rem_8rem]"
+        >
+            <label class="col-span-2 grid gap-1 sm:col-span-1">
+                Rank by
+                <select class={field} bind:value={rank}>
+                    <option value="accuracy">Highest accuracy</option>
+                    <option value="latency">Lowest p95</option>
+                    <option value="cost">Lowest cost</option>
+                </select>
+            </label>
+            <label class="grid gap-1">
+                Min accuracy %
+                <input
+                    class={field}
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="any"
+                    placeholder="Any"
+                    bind:value={minimum}
+                />
+            </label>
+            <label class="grid gap-1">
+                Max p95 (ms)
+                <input
+                    class={field}
+                    type="number"
+                    min="0"
+                    step="any"
+                    placeholder="Any"
+                    bind:value={maximum}
+                />
+            </label>
+        </div>
+    </div>
+    {#if invalid}
+        <p role="alert" class="text-sm text-destructive">
+            Use 0 to 100% accuracy and a positive latency limit.
+        </p>
+    {:else if error}
+        <div class="flex flex-wrap items-center gap-3 text-sm" role="alert">
+            Measurements could not be matched to this study.
+            <Button variant="outline" size="sm" onclick={() => retry++}>
+                Retry comparison
+            </Button>
+        </div>
+    {:else if report}
+        {#if report.choices.length}
+            <div
+                class="hidden gap-4 border-b pb-2 text-xs font-medium text-muted-foreground lg:grid lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_7rem_9rem_1.5rem]"
+            >
+                <span>Model and method</span><span>Accuracy</span><span
+                    class="text-right"
+                >
+                    p95 latency
+                </span><span class="text-right">Warm $ / 1k correct</span>
+            </div>
+            <ul class="-my-2 divide-y">
+                {#each report.choices as row (row.run_id + "-" + row.path)}
+                    <li>
+                        <button
+                            type="button"
+                            class="group grid w-full min-w-0 grid-cols-2 items-center gap-3 rounded-md py-3 text-left text-sm tabular-nums transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_7rem_9rem_1.5rem] lg:gap-4"
+                            onclick={() => select(row.run_id)}
+                        >
+                            <span
+                                class="col-span-2 flex min-w-0 flex-col gap-1 lg:col-span-1"
+                            >
+                                <span
+                                    class="font-semibold wrap-anywhere text-primary"
+                                >
+                                    {row.model}
+                                    <span
+                                        class="ml-1 text-xs font-normal text-muted-foreground"
+                                    >
+                                        {row.path}
+                                    </span>
+                                </span>
+                                <span
+                                    class="text-xs wrap-anywhere text-muted-foreground"
+                                >
+                                    {row.source === "aws" ? "AWS" : "Local"} · {row.device}
+                                    · {row.bits}-bit · batch {row.width} · {modes[
+                                        row.mode
+                                    ]}
+                                </span>
+                            </span>
+                            <span
+                                class="col-span-2 flex flex-col gap-1 lg:col-span-1"
+                            >
+                                <span
+                                    class="flex items-center justify-between gap-2"
+                                >
+                                    <strong>
+                                        {row.accuracy_pct.toFixed(2)}%
+                                    </strong><span
+                                        class="text-xs text-muted-foreground"
+                                    >
+                                        {row.correct.toLocaleString()}/{row.attempts.toLocaleString()}
+                                    </span>
+                                </span>
+                                <progress
+                                    aria-label={row.model + " accuracy"}
+                                    max="100"
+                                    value={row.accuracy_pct}
+                                    class="h-1 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-primary"
+                                ></progress>
+                            </span>
+                            <span class="lg:text-right">
+                                <span
+                                    class="block text-xs text-muted-foreground lg:hidden"
+                                >
+                                    p95 latency
+                                </span>{row.p95_ms.toLocaleString(undefined, {
+                                    maximumFractionDigits: 2,
+                                })} ms
+                            </span>
+                            <span class="text-right">
+                                <span
+                                    class="block text-xs text-muted-foreground lg:hidden"
+                                >
+                                    Warm $ / 1k correct
+                                </span>{row.warm_usd_per_1000_correct === null
+                                    ? "Unavailable"
+                                    : "$" +
+                                      row.warm_usd_per_1000_correct.toPrecision(
+                                          4,
+                                      )}
+                            </span>
+                            <span
+                                class="flex items-center gap-1 text-xs text-primary"
+                            >
+                                <span class="lg:sr-only">
+                                    View run
+                                </span><ArrowDownIcon
+                                    aria-hidden="true"
+                                    class="size-4"
+                                />
+                            </span>
+                        </button>
+                    </li>
+                {/each}
+            </ul>
+        {:else}
+            <p role="status" class="rounded-md bg-muted p-3 text-sm">
+                {rank === "cost" && report.configurations === report.unpriced
+                    ? "No run has a cost per correct answer. Choose accuracy or latency to compare unpriced runs."
+                    : "No completed configuration matches these limits."}
+                <Button
+                    variant="link"
+                    size="sm"
+                    onclick={() => {
+                        rank = "accuracy";
+                        minimum = maximum = undefined;
+                    }}
+                >
+                    Reset filters
+                </Button>
+            </p>
+        {/if}
+        <p class="text-xs leading-relaxed text-muted-foreground" role="status">
+            {report.matching} of {report.configurations} configurations match. Worst
+            p95 across repeats. Warm costs exclude startup, idle time and fitting.{#if report.unpriced}
+                {report.unpriced} without a cost per correct answer.{/if}
+        </p>
+    {:else}
+        <p role="status" class="text-sm text-muted-foreground">
+            Checking completed runs…
+        </p>
+    {/if}
+</section>
