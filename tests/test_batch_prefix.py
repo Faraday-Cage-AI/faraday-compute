@@ -462,3 +462,69 @@ def test_packed_split_supports_a_long_singleton_in_first_position(worker, monkey
     assert actual[0]["choices"][0]["finish_reason"] == "stop"
     assert [x["choices"] for x in actual] == [x["choices"] for x in expected]
     assert [x["usage"] for x in actual] == [x["usage"] for x in expected]
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize("long_first", [False, True])
+def test_prefill_once_then_split_only_the_suffix(mixed_worker, monkeypatch, mixed, long_first):
+    worker = mixed_worker
+    worker.limits.reuse_batch_prefix = True
+    worker.limits.reuse_mixed_prefixes = "short"
+    # One long outlier, two source prefixes. The outlier's owner can differ
+    # from the first short row's and the initial request order must survive.
+    requests = group(
+        prefix=0,
+        tails=tuple(
+            f"{2 + (i % 2 if mixed else 0)} " * 30 + f"{i + 4} " * (200 if i == 3 else i + 1)
+            for i in range(8)
+        ),
+    )
+    if long_first:
+        requests.insert(0, requests.pop(3))
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "faraday_compute.trained_serving.prompt_groups", lambda *_: (tuple(range(8)),)
+        )
+        expected = worker.evaluate_batch(requests, reuse_prefix=True)
+    generate = worker.model.generate
+    shapes, prefixes = [], []
+
+    def observe(**kw):
+        shapes.append((tuple(kw["input_ids"].shape), kw["cache"].get_seq_length()))
+        return generate(**kw)
+
+    def count(model, args, kw):
+        if kw.get("cache") is None:
+            prefixes.append(tuple(kw["input_ids"].shape))
+
+    worker.model.model.register_forward_pre_hook(count, with_kwargs=True)
+    monkeypatch.setattr(worker.model, "generate", observe)
+    results = worker.evaluate_batch(requests, reuse_prefix=True)
+    assert prefixes == [(2 if mixed else 1, 30)]
+    expected_shapes = [((7, 38), 30), ((1, 230), 30)]
+    assert shapes == (expected_shapes[::-1] if long_first else expected_shapes)
+    assert [r["choices"] for r in results] == [r["choices"] for r in expected]
+    assert [r["usage"] for r in results] == [r["usage"] for r in expected]
+    assert worker.used == 16 and not worker.lock.locked()
+
+
+def test_internal_prefix_gaps_never_change_width(worker, monkeypatch):
+    # A single-token row plus a long outlier would normally justify a split.
+    # The aligned plan uses padding within the cache and must stay intact.
+    requests = group(
+        prefix=0,
+        tails=("7", "3 " * 239, *("2 " * 90 + str(i) for i in range(8, 14))),
+    )
+    worker.limits.reuse_batch_prefix = True
+    worker.limits.reuse_mixed_prefixes = "aligned"
+    rows = [worker._inputs(q) for q in requests]
+    sizes = [row["input_ids"].shape[-1] for row in rows]
+    from faraday_compute.inference_capacity import prompt_groups
+
+    assert len(prompt_groups(sizes, 4)) == 2
+    assert worker._shared_prefix(rows, sizes).cuts
+    monkeypatch.setattr(
+        "faraday_compute.trained_serving.prompt_groups",
+        lambda *_: pytest.fail("A padded prefix cannot be split"),
+    )
+    assert len(worker.evaluate_batch(requests, reuse_prefix=True)) == 8

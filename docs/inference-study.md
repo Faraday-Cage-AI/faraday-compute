@@ -220,9 +220,18 @@ It prefills the distinct sequences in one pass, expands their KV rows by
 index and processes every suffix separately. It keeps at least one input
 token per row, even for identical prompts. A batch uses this path only when
 at most half the rows have distinct prefixes and the layout avoids more
-prefill work than the common prefix alone. Cache entries live for one
-batch. Neither mode shares data across calls or constrains generated tokens.
-Inspect both outputs and latency when changing precision or batch layout.
+prefill work than the common prefix alone.
+
+When several blocks in one grouped generation need exactly the same ordered
+table of prefix tokens, the worker can read it once. It retains at most four
+tables and 128 MiB of their key and value tensors. Each block expands its own
+rows, applies its own padding mask and decodes independently. The worker
+drops the tables after their last use or at the end of the call. The reuse
+count includes saved prefill positions across blocks. The prompt count
+still includes every input token. This optimization skips calibration and
+custom classifier passes. Neither mode shares data across calls or constrains
+generated tokens. Check output tokens, stopping, peak memory and elapsed
+time per correct answer at each precision and batch width.
 
 For a new SageMaker job, stage `"grouped_prefill": true` before approval.
 It requests adaptive and grouped at width 32 for three precisions and two

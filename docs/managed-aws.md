@@ -396,12 +396,14 @@ Pin a compatible worker image before changing them.
   supports this value. Try it when instructions or examples vary in length.
   Existing boolean settings keep their original behavior.
 
-All modes need at least four rows, 64 identical starting tokens and 448
-repeated token positions saved in total. Keep instructions first and put
-variable data last. With `true`, the shortest prompt limits the prefix length
-for every group. With `aligned`, the worker can move some of a shorter
-prompt's existing padding into the cache. It masks those slots during
-generation. Every row retains at least one real uncached token.
+All modes need at least four rows. The default thresholds are 64 identical
+starting tokens and 448 repeated token positions saved in total. The explicit
+`short` option lowers those thresholds to 16 and 128 respectively.
+Keep instructions first and put variable data last. With `true`, the shortest
+prompt limits the prefix length for every group. With `aligned`, the worker
+can move some of a shorter prompt's existing padding into the cache. It
+masks those slots during generation. Every row retains at least one real
+uncached token.
 
 For example, four distinct sets of instructions can each appear twice in an
 eight-row batch. If each pair shares 200 tokens, the worker can skip 800
@@ -424,6 +426,13 @@ Independently queued chat calls never share this state. The worker discards it
 after generation. Each prompt retains its full token counts, request allowance,
 deadline and response. The serving model and lease stay the same.
 
+When one long prompt would add substantial padding to the others, the worker
+can read the shared prefix once and decode long and short suffixes separately.
+The same split thresholds below apply to the original input lengths. Each
+group gets its own cache rows. Results return together in the original order
+under the original deadline and token limits. A plan with padding inside
+the prefix keeps the original batch layout.
+
 Qualify each setting on the target hardware with identical prompts and
 generation limits. Compare answers, stop reasons, token counts, peak memory
 and elapsed time per correct answer. Floating point differences can affect
@@ -441,7 +450,8 @@ to avoid padding every short prompt to the length of a long document. It runs
 the oldest eligible caller's group first. Remaining calls retain their place,
 deadline and slot. A split must save at least 25% of the padded input positions,
 1,024 positions in total and 16 times the common output limit. This heuristic
-uses token counts only. It leaves explicit packed batches unchanged.
+uses token counts only. Explicit batches use the same thresholds inside a
+single invocation.
 Measure elapsed time, tail latency and correct responses on the intended workload.
 A second generation can cost more than padding when responses are long.
 Each caller receives only its own response and token counts. Worker wait time counts

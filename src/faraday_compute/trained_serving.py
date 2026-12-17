@@ -347,7 +347,9 @@ class TrainedModel:
             # Independently queued calls can belong to different callers.
             plan = self._shared_prefix(rows, lengths) if reuse_prefix else None
             groups = (tuple(range(len(rows))),)
-            if packed and plan is None and pad is not None:
+            # Fixed-depth prefixes are independent of the padding after them.
+            # Aligned prefixes have gaps inside the cache tied to the original width.
+            if packed and (plan is None or not plan.cuts) and pad is not None:
                 proposed = prompt_groups(lengths, maximum)
                 if len(proposed) > 1 and self._can_repad(rows):
                     groups = proposed
@@ -377,9 +379,29 @@ class TrainedModel:
             # the first group's responses if the second group fails.
             generated = [None] * len(rows)
             with self.torch.inference_mode():
-                for indices, width, inputs in chunks:
+                shared = None
+                if plan:
                     self._check_deadline(deadline)
-                    outputs = self._decode(inputs, width, pad, plan, maximum, deadline)
+                    shared = self._prefill(rows, chunks, plan)
+                for number, (indices, width, inputs) in enumerate(chunks):
+                    self._check_deadline(deadline)
+                    if plan:
+                        # Generation appends to its cache. Give each chunk its own
+                        # layer objects and expand only its own prefix rows.
+                        cache = shared
+                        if number + 1 < len(chunks):
+                            from transformers import DynamicCache
+
+                            cache = DynamicCache(ddp_cache_data=shared)
+                        if len(plan.sources) == 1:
+                            cache.batch_repeat_interleave(len(indices))
+                        else:
+                            owners = [plan.owners[i] for i in indices]
+                            device = inputs["input_ids"].device
+                            cache.batch_select_indices(self.torch.tensor(owners, device=device))
+                        inputs = dict(inputs, cache=cache)
+                        self._check_deadline(deadline)
+                    outputs = self._decode(inputs, width, pad, maximum, deadline)
                     for i, tokens in zip(indices, outputs, strict=True):
                         generated[i] = tokens
             responses = [
@@ -395,22 +417,22 @@ class TrainedModel:
         if time.monotonic() >= deadline or time.time() >= self.limits.expires_at:
             raise HTTPException(504, "Candidate generation deadline reached")
 
-    def _decode(self, inputs, width, pad, plan, maximum, deadline):
-        if plan:
-            ids = inputs["input_ids"][:, : plan.width]
+    def _prefill(self, rows, chunks, plan):
+        if len(chunks) == 1:
+            # Aligned plans can contain trailing padding in the prefetched rows.
+            ids = chunks[0][2]["input_ids"][:, : plan.width]
             if len(plan.sources) == 1:
                 sources = ids[:1]
             else:
-                indices = self.torch.tensor(plan.sources, device=ids.device)
-                sources = ids.index_select(0, indices)
-            cache = self.model.model(input_ids=sources, use_cache=True, return_dict=True).cache
-            if len(plan.sources) == 1:
-                cache.batch_repeat_interleave(len(plan.owners))
-            else:
-                # Restore original order, including singleton prefixes.
-                cache.batch_select_indices(self.torch.tensor(plan.owners, device=ids.device))
-            inputs["cache"] = cache
-            self._check_deadline(deadline)
+                sources = ids.index_select(0, self.torch.tensor(plan.sources, device=ids.device))
+        else:
+            # Source indices refer to the original request, before the length split.
+            sources = self.torch.cat(
+                [rows[i]["input_ids"][:, : plan.width] for i in plan.sources]
+            ).to(self.model.device)
+        return self.model.model(input_ids=sources, use_cache=True, return_dict=True).cache
+
+    def _decode(self, inputs, width, pad, maximum, deadline):
         return self.model.generate(
             **inputs,
             max_new_tokens=maximum,

@@ -300,3 +300,89 @@ def test_projection_agrees_with_reference(offline_model_kernels, tied, depth, mo
             state = net.model(torch.tensor([rows[i]])).last_hidden_state[0, -1]
             best = (base[[17, 57]] @ state).argmax().item()
             assert seq == [[17], [57]][best]
+
+
+def test_prefix_pool_is_bounded_and_matches_the_entire_ordered_table():
+    from faraday_compute.efficiency.plan import Block, PrefixPool
+
+    rows = [[i] * 20 + [1] for i in range(7)]
+    plan = [Block((i,), 20, (0,)) for i in range(7)] * 2
+    a, b, *rest = [p.initial(rows) for p in plan[:7]]
+    pool = PrefixPool(rows, plan, limit=10)
+    assert pool.take(a) is None
+    pool.remember(a, "A", 6)
+    assert pool.take(b) is None
+    pool.remember(b, "B", 6)
+    assert pool.take(a) is None  # Byte limit evicted A.
+    assert pool.take(b) == "B" and not pool.entries
+    assert pool.reused == 20
+    assert pool.take(rest[0]) is None
+    pool.remember(rest[0], "too large", 11)
+    assert pool.take(rest[0]) is None and not pool.entries
+    pool = PrefixPool(rows, plan)
+    for key in [a, b, *rest]:
+        assert pool.take(key) is None
+        pool.remember(key, "state", 1)
+    assert len(pool.entries) == 4 and pool.take(a) is None
+    assert pool.take([rest[-1][0][:-1] + [2]]) is None
+    multi = Block((0, 1), 20, (0, 0), True, (0, 1))
+    pool = PrefixPool(rows, [multi, multi])
+    assert pool.take(a + b) is None
+    pool.remember(a + b, "AB", 10)
+    assert pool.take(b + a) is None
+    assert pool.take(a + b) == "AB" and pool.reused == 40
+
+
+def test_grouped_cache_reuses_only_prefill_between_materialized_blocks(offline_model_kernels):
+    import torch
+    from transformers import Qwen3Config, Qwen3ForCausalLM
+
+    from faraday_compute.efficiency.cuda import Cuda
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(345)
+        model = Qwen3ForCausalLM(
+            Qwen3Config(
+                vocab_size=128,
+                hidden_size=32,
+                head_dim=8,
+                num_hidden_layers=2,
+                num_attention_heads=4,
+                num_key_value_heads=2,
+                intermediate_size=64,
+                pad_token_id=0,
+                eos_token_id=None,
+                use_cache=True,
+            )
+        ).eval()
+
+    class Tok:
+        pad_token_id = 0
+        eos_token_id = -1
+
+        def apply_chat_template(self, inputs, **kwargs):
+            return [int(x[0]["content"]) for x in inputs]
+
+        def __call__(self, ids, **kwargs):
+            return {"input_ids": [[i % 2 + 7] * 20 + [i] * (1 + i // 4) for i in ids]}
+
+        def batch_decode(self, seq, **kwargs):
+            return seq
+
+    prompts = list(map(str, range(12)))
+    tok = Tok()
+    runner = Cuda(model)
+    expected = measure(runner, tok, prompts, 4, "decode", 4)
+    shapes = []
+
+    def observe(module, args, kw):
+        shapes.append(tuple(kw["input_ids"].shape))
+
+    model.model.register_forward_pre_hook(observe, with_kwargs=True)
+    for _ in range(2):
+        shapes.clear()
+        result = measure(runner, tok, prompts, 4, "grouped", 4)
+        assert shapes.count((2, 20)) == 1
+        assert [x["kv_reuse"] for x in result["batches"]] == [40, 80, 80]
+        assert result["answers"] == expected["answers"]
+        assert result["prompt_tokens"] == expected["prompt_tokens"]

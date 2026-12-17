@@ -67,7 +67,7 @@ class Cuda:
         self.model = model
         self.head = head
 
-    def decode(self, rows, block, pad, eos, maximum, cache, *, prefill=None):
+    def decode(self, rows, block, pad, eos, maximum, cache, *, prefill=None, prefixes=None):
         if self.head and (maximum != 1 or prefill is None):
             raise ValueError("Expected one classifier token with a label selection")
         import torch
@@ -90,8 +90,26 @@ class Cuda:
             gaps = torch.tensor(block.padding, device=device)[:, None]
             prefix = block.prefix
             if prefix:
-                initial = torch.tensor(block.initial(rows), device=device)
-                past = model.model(input_ids=initial, use_cache=True, return_dict=True).cache
+                initial = block.initial(rows)
+                state = prefixes.take(initial) if prefixes else None
+                if state is None:
+                    start = torch.tensor(initial, device=device)
+                    past = model.model(input_ids=start, use_cache=True, return_dict=True).cache
+                    if prefixes:
+                        from transformers.cache_utils import DynamicCache, DynamicLayer
+
+                        # Only dense, full-attention layers replace their tensors on
+                        # gather/repeat. Other cache implementations stay block-local.
+                        if type(past) is DynamicCache and all(
+                            type(layer) is DynamicLayer for layer in past.layers
+                        ):
+                            state = tuple((layer.keys, layer.values) for layer in past.layers)
+                            size = sum(x.untyped_storage().nbytes() for kv in state for x in kv)
+                            prefixes.remember(initial, state, size)
+                else:
+                    from transformers import DynamicCache
+
+                    past = DynamicCache(ddp_cache_data=state)
                 if block.sources:
                     past.batch_select_indices(torch.tensor(block.sources, device=device))
                 else:

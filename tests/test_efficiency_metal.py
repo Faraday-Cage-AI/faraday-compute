@@ -211,3 +211,22 @@ def test_deep_glossary_preserves_large_marker_states(tmp_path):
 
     _, meta = load(base, adapter, 4, head=EarlyReadout(1, "glossary"))
     assert meta["compute"] == "float16"
+
+
+@pytest.mark.parametrize("name", ["qwen3", "nemotron"])
+def test_repeated_tables_keep_independent_gathers_and_suffixes(name):
+    from faraday_compute.efficiency.metal import Metal
+    from faraday_compute.efficiency.plan import Block, PrefixPool
+
+    model = tiny_decoder(name)
+    runner = Metal(model)
+    rows = [[i] * 18 + [j + 10] * (j % 3 + 1) for j, i in enumerate([3, 3, 9, 9, 3, 9, 3, 9])]
+    plan = [
+        Block((0, 1, 2, 3), 18, (2, 1, 0, 2), True, (0, 0, 1, 1)),
+        Block((4, 5, 6, 7), 18, (1, 0, 2, 1), True, (0, 1, 0, 1)),
+    ]
+    pool = PrefixPool(rows, plan)
+    for block in plan:
+        expected = runner.decode(rows, block, 0, -1, 4, True)
+        assert runner.decode(rows, block, 0, -1, 4, True, prefixes=pool) == expected
+    assert pool.reused == 36 and not pool.entries
