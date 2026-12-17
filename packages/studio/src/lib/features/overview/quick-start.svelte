@@ -117,7 +117,7 @@
                             : "You can prepare a draft now. Connect compute before starting a managed run."
                         : drafts
                           ? "Open a draft in Training or start with a new file."
-                          : "Upload a CSV, JSON or JSONL file to review your examples and set aside test cases."}
+                          : "Drop a CSV, TSV, JSON or JSONL file here. Review your examples before saving."}
                 </p>
             </div>
             <div class="flex flex-wrap items-center gap-2">

@@ -80,7 +80,13 @@
         close,
         generate = false,
         stock,
-    }: { close: () => void; generate?: boolean; stock?: Generated } = $props();
+        initialFile,
+    }: {
+        close: () => void;
+        generate?: boolean;
+        stock?: Generated;
+        initialFile?: File;
+    } = $props();
     const studio = useStudio();
     const epoch = untrack(() => studio.epoch);
     const catalog = $derived(studio.managed.catalog);
@@ -448,14 +454,19 @@
         const input = e.currentTarget;
         const file = input.files?.[0];
         if (!file) return;
+        input.value = "";
+        await readFile(file);
+    }
+    async function readFile(file: File) {
         busy = true;
         try {
             if (file.size > 1048576) throw new Error("Use a file up to 1 MiB.");
-            load(await file.text(), file.name);
+            const contents = await file.text();
+            if (studio.epoch !== epoch) return;
+            load(contents, file.name);
         } catch (err) {
             problem = message(err);
         } finally {
-            input.value = "";
             busy = false;
         }
     }
@@ -708,7 +719,8 @@
     }
     // A quick start enters the same review, split and approval flow as the generator.
     untrack(() => {
-        if (stock)
+        if (initialFile) void readFile(initialFile);
+        else if (stock)
             load(
                 JSON.stringify(stock.rows),
                 "generated-compare-" + stockRecipe.seed + ".json",

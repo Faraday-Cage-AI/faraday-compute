@@ -57,13 +57,48 @@
         { label: "Evaluation reports", route: "/(app)/evals" },
         { label: "Try inference", route: "/(app)/inference" },
     ] as const;
-    let editor = $state.raw<{ epoch: number; stock?: Generated } | null>(null);
+    let editor = $state.raw<{
+        epoch: number;
+        stock?: Generated;
+        file?: File;
+    } | null>(null);
     let target = $state<HTMLElement>();
     let revision = 0;
     onDestroy(() => {
         revision++;
     });
-    async function edit(sample = false) {
+    let dragging = $state<number>();
+    function acceptsDrop() {
+        return (
+            studio.connected &&
+            studio.workspace &&
+            studio.workspace.workspace_role !== "viewer" &&
+            !studio.managed.pending &&
+            editor?.epoch !== studio.epoch &&
+            !document.querySelector('[role="dialog"],[role="alertdialog"]')
+        );
+    }
+    function drag(event: DragEvent) {
+        if (!event.dataTransfer?.types.includes("Files") || !acceptsDrop())
+            return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        dragging = studio.epoch;
+    }
+    function drop(event: DragEvent) {
+        const epoch = dragging;
+        dragging = undefined;
+        if (epoch === undefined) return;
+        event.preventDefault();
+        if (epoch !== studio.epoch || !acceptsDrop()) return;
+        const files = event.dataTransfer?.files;
+        if (files?.length !== 1) {
+            studio.notify("Drop one file at a time.", true);
+            return;
+        }
+        void edit(false, files[0]);
+    }
+    async function edit(sample = false, file?: File) {
         const epoch = studio.epoch,
             token = ++revision;
         const stock = sample
@@ -71,7 +106,7 @@
             : undefined;
         if (!studio.connected || epoch !== studio.epoch || token !== revision)
             return;
-        editor = { epoch, stock };
+        editor = { epoch, stock, file };
         await tick();
         target?.focus({ preventScroll: true });
         window.scrollTo({ top: 0 });
@@ -87,6 +122,28 @@
         await goto(resolve("/(app)/training"));
     }
 </script>
+
+<svelte:window
+    ondragover={drag}
+    ondragleave={(event) => {
+        if (!event.relatedTarget) dragging = undefined;
+    }}
+    ondragend={() => (dragging = undefined)}
+    onblur={() => (dragging = undefined)}
+    ondrop={drop}
+/>
+{#if dragging !== undefined && dragging === studio.epoch}
+    <div
+        class="pointer-events-none fixed inset-4 z-50 grid place-content-center gap-3 rounded-2xl border-2 border-dashed border-primary bg-background/95 p-6 text-center"
+        role="status"
+    >
+        <FolderInputIcon class="mx-auto size-10 stroke-[1.25] text-primary" />
+        <p class="font-serif text-3xl">Drop a file to review</p>
+        <p class="text-muted-foreground">
+            CSV, TSV, JSON or JSONL · Up to 1 MiB
+        </p>
+    </div>
+{/if}
 
 {#snippet viewTraining()}
     <Button variant="ghost" size="sm" href={resolve("/(app)/training")}>
@@ -111,6 +168,7 @@
     >
         <UploadTrainer
             stock={editor.stock}
+            initialFile={editor.file}
             generate={!!editor.stock}
             close={() => (editor = null)}
         />
