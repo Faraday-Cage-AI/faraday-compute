@@ -26,7 +26,7 @@ PASS = (
     "classifier_layers document_layers field_kernel total_layers label_count "
     "documents wording calibrated fit_s fit_examples fit_usd worst_task_accuracy false_ship "
     "truncated "
-    "seconds p50_ms p95_ms processed_tokens generated_tokens "
+    "seconds p50_ms p95_ms processed_tokens generated_tokens encoded_words reused_words "
     "decode_steps finished_steps reused_tokens padding_tokens warm_usd "
     "usd_per_1000 usd_per_1000_correct usd_per_million_tokens"
 )

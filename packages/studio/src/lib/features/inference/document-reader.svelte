@@ -17,6 +17,21 @@
                 pass.field_kernel === "glossary",
         ),
     );
+    const reuse = $derived(
+        passes
+            .filter(
+                (p) =>
+                    p.encoded_words !== undefined &&
+                    p.reused_words !== undefined,
+            )
+            .reduce(
+                (acc, p) => ({
+                    encoded: acc.encoded + (p.encoded_words ?? 0),
+                    reused: acc.reused + (p.reused_words ?? 0),
+                }),
+                { encoded: 0, reused: 0 },
+            ),
+    );
     const examples = {
         Shipment:
             "ORDER AB-68401\nRevised demand 320 | Boxes shipped 5 @ 45 each | Superseded total 211 | Ref 780",
@@ -104,6 +119,13 @@
             in memory
         </p>
     </div>
+    {#if reuse.reused > 0}
+        <p class="mt-3 text-xs text-muted-foreground tabular-nums">
+            Across batches, the GPU encoded {reuse.encoded.toLocaleString()} new words
+            and reused {reuse.reused.toLocaleString()} word scores. Each pass starts
+            fresh.
+        </p>
+    {/if}
     <div class="my-3 overflow-x-auto">
         <table class="w-full text-right text-xs whitespace-nowrap tabular-nums">
             <caption class="sr-only">

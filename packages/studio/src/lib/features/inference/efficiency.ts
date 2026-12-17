@@ -71,6 +71,8 @@ export interface Pass {
     p95_ms: number;
     hourly_usd: number | null;
     processed_tokens: number;
+    encoded_words?: number;
+    reused_words?: number;
     generated_tokens: number;
     decode_steps?: number;
     finished_steps?: number;
