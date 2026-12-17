@@ -52,7 +52,24 @@ export interface Pass {
     reused_tokens: number;
     warm_usd: number | null;
 }
+export interface Student {
+    bits: number;
+    sha256: string;
+    bytes: number;
+    count: number;
+    correct: number;
+    false_ship: number;
+    fields: string[];
+    categories: string[];
+    teacher_s: number;
+    teacher_usd: number | null;
+    teacher_examples: number;
+    fit_s: number;
+    cpu_s: number;
+}
 export interface Run {
+    distill?: boolean;
+    students?: Student[];
     id: string;
     model: string;
     started: string;
@@ -78,6 +95,7 @@ export interface Study {
     available: boolean;
     can_run: boolean;
     can_calibrate?: boolean;
+    can_distill?: boolean;
     study: string;
     count: number;
     backend: "metal" | "cuda";

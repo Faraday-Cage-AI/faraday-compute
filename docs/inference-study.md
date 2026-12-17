@@ -170,6 +170,52 @@ parameters and training examples remain local. The separate SageMaker
 sweep does not accept a local calibration split.
 
 
+## Test a CPU classifier on a fixed decision
+
+For a synthetic binary decision with stable structured inputs, a small tree can learn
+from the calibrated model. Select **Compare numeric calibration** and **Train a CPU
+classifier** in **Inference → Benchmarks**. The original model and calibrated model
+still run on every test case. The classifier is an independent third measurement.
+It cannot generate open-ended text. Selecting it never changes inference routing.
+
+Install a disjoint `transfer.jsonl` with 16 to 512 synthetic inputs in the same format
+as `prompts.jsonl`. Include only `id` and `input`, with no labels. Add the following
+field to the numeric study before saving the manifest.
+
+```python
+manifest["transfer"] = dict(sha256=digest(folder / "transfer.jsonl"), categories=["QA"])
+```
+
+Declare all columns in every split. Use one to four integer fields and up to four
+text categories, with at most 16 columns after one-hot encoding. Include each
+category value in the transfer examples. The GPU labels the entire transfer set
+once per precision. A missing, truncated or unknown label fails the run. Each
+class needs at least three responses. The CPU tree fits those predictions only.
+The operator grades the three paths against the same independent answers.
+Compare accuracy and mistakes before considering any savings.
+
+The local run API requires `calibrate: true` and `distill: true`. Read the
+`students` array from the completed run or call MCP `inference_study` with its
+`run_id`. Pass the run ID and the selected student's precision and digest to
+`POST /v1/operator/inference-study/predict-student` or `predict_distilled_batch`.
+
+```json
+{
+  "run_id": "<local run UUID>",
+  "bits": 8,
+  "sha256": "<student SHA-256>",
+  "evidence_kind": "synthetic",
+  "rows": [{"Stock": 120, "Reserved": 33, "Order": 89, "QA": "A"}]
+}
+```
+
+Predictions preserve input order for 1 to 32 synthetic records. Unknown categories
+or fields fail the entire request. The operator checks the current study and model
+digest on every call. These trials make no business decisions or provider calls.
+GPU labeling time is extra setup cost. The CPU per-case figure covers encoding and
+tree scoring only. To price a service, measure the authenticated request path with
+arrivals, idle time, network, capacity and setup amortization.
+
 ## Read the measurements
 
 Each pass includes tokenization, planning, decoding, synchronization and text

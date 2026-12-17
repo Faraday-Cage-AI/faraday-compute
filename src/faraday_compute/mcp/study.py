@@ -5,12 +5,17 @@ from uuid import UUID
 
 from pydantic import Field
 
+from ..efficiency import distill
 from ..learning_models import Contract, Digest, Name
 from ..source_data import encode, sha
 from .operator import Page, Problem, dollars, fields
 
 ROUTE = "operator/inference-study"
-RUN = "id model source started state failed_bits billable_seconds job_usd"
+RUN = "id model source started state failed_bits billable_seconds job_usd distill"
+STUDENT = (
+    "bits sha256 bytes fields categories teacher_s teacher_usd "
+    "teacher_examples fit_s cpu_s count correct false_ship"
+)
 PASS = (
     "device compute bits mode width repeat load_s weight_bytes hourly_usd count correct "
     "calibrated fit_s fit_examples fit_usd false_ship truncated seconds p50_ms p95_ms "
@@ -50,7 +55,9 @@ async def inference_study(op, args):
     info = await current(op, args.run_id)
     if not info["available"]:
         return {"available": False}
-    result = fields(info, "available study count max_tokens models backend can_run can_calibrate")
+    result = fields(
+        info, "available study count max_tokens models backend can_run can_calibrate can_distill"
+    )
     if args.run_id is None:
         result["offers"] = [fields(x, OFFER) for x in info["offers"]]
         rows = [{**fields(r, RUN), "passes": len(r["rows"])} for r in info["runs"]]
@@ -59,8 +66,30 @@ async def inference_study(op, args):
         if len(selected) != 1 or selected[0]["study"] != info["study"]:
             raise Problem("Run not found in the current study. Refresh inference_study.")
         result["run"] = fields(selected[0], RUN)
+        if selected[0].get("students"):
+            result["students"] = [fields(s, STUDENT) for s in selected[0]["students"]]
         rows = [fields(row, PASS) for row in selected[0]["rows"]]
     return {**result, **args.select(rows)}
+
+
+async def predict_distilled_batch(op, args: distill.Trial):
+    """Score 1 to 32 synthetic records on a completed CPU student, in order.
+    Use inference_study with a local run_id for the precision, digest and fields.
+    No GPU, paid requests, external writes or business actions.
+    """
+    if op.workspace != "home":
+        raise Problem("Select the home operator for this study.")
+    result = distill.Prediction.model_validate(
+        await op.request(ROUTE + "/predict-student", args.model_dump(mode="json"))
+    )
+    if (result.run_id, result.bits, result.sha256, len(result.predictions)) != (
+        args.run_id,
+        args.bits,
+        args.sha256,
+        len(args.rows),
+    ):
+        raise Problem("Unexpected CPU model or prediction count.")
+    return result.model_dump(mode="json")
 
 
 async def preview(op, job):

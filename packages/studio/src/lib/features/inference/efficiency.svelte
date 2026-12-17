@@ -1,4 +1,5 @@
 <script lang="ts">
+    import StudentCard from "./efficiency-student.svelte";
     import Replay from "./replay.svelte";
     import { untrack } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -20,6 +21,7 @@
     let study = $state<Study | null>(null),
         model = $state(""),
         bits = $state<keyof typeof precision>("native");
+    let distill = $state(false);
     let calibrate = $state(false);
     let preset = $state("compare"),
         width = $state(32),
@@ -78,6 +80,11 @@
             if (ticket !== generation || epoch !== studio.epoch) return;
             if (next.available && !next.models.includes(model))
                 model = next.models[0];
+            if (study?.study !== next.study) {
+                calibrate = false;
+                distill = false;
+                chosen = "";
+            }
             study = next;
             problem = "";
         } catch {
@@ -142,6 +149,12 @@
                 variants,
                 ...(study.can_calibrate && calibrate
                     ? { calibrate: true }
+                    : {}),
+                ...(study.can_calibrate &&
+                calibrate &&
+                study.can_distill &&
+                distill
+                    ? { distill: true }
                     : {}),
                 repeats,
                 approved: true,
@@ -282,6 +295,9 @@
                             type="checkbox"
                             class="mt-1 accent-primary"
                             bind:checked={calibrate}
+                            onchange={() => {
+                                distill = false;
+                            }}
                             disabled={!!busy || sending}
                         />
                         <span>
@@ -294,6 +310,26 @@
                             </span>
                         </span>
                     </label>
+                    {#if calibrate && study.can_distill}
+                        <label class="mt-3 flex items-start gap-2 text-sm">
+                            <input
+                                type="checkbox"
+                                class="mt-1 accent-primary"
+                                bind:checked={distill}
+                                disabled={!!busy || sending}
+                            />
+                            <span>
+                                <span class="font-medium">
+                                    Train a CPU classifier
+                                </span>
+                                <span class="block text-muted-foreground">
+                                    Run one extra GPU pass per precision on
+                                    separate examples. Test the classifier
+                                    against the same held-out answers.
+                                </span>
+                            </span>
+                        </label>
+                    {/if}
                 {/if}
                 <div
                     class="mt-4 flex flex-wrap items-center justify-between gap-3"
@@ -410,6 +446,11 @@
                           "-bit support."
                         : ""} See the operator log before retrying.
                 </p>
+            {/if}
+            {#if chosen !== "all" && active.state === "completed" && active.source === "local" && active.students}
+                {#each active.students as student (active.id + "-" + student.bits + "-" + student.sha256)}
+                    <StudentCard run={active.id} {student} />
+                {/each}
             {/if}
             {#if rows.length}
                 {#if rows.some((row) => row.fit !== null)}
