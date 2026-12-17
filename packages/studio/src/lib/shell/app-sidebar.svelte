@@ -68,12 +68,13 @@
 
 {#snippet menu(section: (typeof sections)[number])}
     <nav aria-label={section.navigation}>
-        <Sidebar.Menu class="gap-0.5">
+        <Sidebar.Menu class="gap-1">
             {#each pages.filter((item) => item.section === section.id) as item (item.id)}
                 {@const Icon = pageIcons[item.id]}
                 {@const count = counts[item.id]}
                 <Sidebar.MenuItem data-page={item.id}>
                     <Sidebar.MenuButton
+                        class="h-9 gap-2.5 text-[0.94rem] [&_svg]:stroke-[1.65] data-active:[&_svg]:text-primary"
                         isActive={item.id === current?.id}
                         tooltipContent={item.label}
                     >
@@ -94,7 +95,7 @@
                     {#if count !== undefined}
                         <Sidebar.MenuBadge
                             data-count={item.id}
-                            class="border border-sidebar-border"
+                            class="text-muted-foreground tabular-nums"
                         >
                             {count}
                         </Sidebar.MenuBadge>
@@ -107,12 +108,12 @@
 
 <Sidebar.Root collapsible="icon" onMobileCloseAutoFocus={sheetClosed}>
     <Sidebar.Header
-        class="flex-row items-center gap-1 pt-3 group-data-[collapsible=icon]:flex-col"
+        class="flex-row items-center gap-1 py-3 group-data-[collapsible=icon]:flex-col"
     >
         <a
             href={resolve("/(app)")}
             aria-label="Faraday Compute"
-            class="flex min-w-0 flex-1 items-center gap-2 rounded-md p-1 text-[17px] font-semibold tracking-tight outline-hidden group-data-[collapsible=icon]:flex-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+            class="flex min-w-0 flex-1 items-center gap-2 rounded-md p-1 text-[16px] font-semibold tracking-tight text-foreground outline-hidden group-data-[collapsible=icon]:flex-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
         >
             <img
                 src={asset("faraday-logo.svg")}
@@ -124,9 +125,9 @@
             <span
                 class="truncate leading-none group-data-[collapsible=icon]:hidden"
             >
-                FARADAY
+                Faraday
                 <span
-                    class="block pt-0.5 text-[10px] font-medium tracking-normal text-muted-foreground"
+                    class="text-[13px] font-normal tracking-normal text-muted-foreground"
                 >
                     Compute
                 </span>
@@ -159,9 +160,11 @@
 
     <Sidebar.Content>
         {#each sections.filter((section) => section.id !== "resources") as section (section.id)}
-            <Sidebar.Group class="py-1">
+            <Sidebar.Group class="py-1.5">
                 {#if section.label}
-                    <Sidebar.GroupLabel class="text-muted-foreground">
+                    <Sidebar.GroupLabel
+                        class="text-[0.8rem] text-muted-foreground"
+                    >
                         {section.label}
                     </Sidebar.GroupLabel>
                 {/if}

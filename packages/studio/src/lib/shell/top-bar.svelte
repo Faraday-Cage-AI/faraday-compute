@@ -32,54 +32,68 @@
 </script>
 
 <header
-    class="flex h-14 shrink-0 items-center gap-2 border-b bg-background px-4 md:px-6"
+    class="flex min-h-15 shrink-0 items-center gap-2 border-b bg-background px-4 md:px-6 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,40%)_minmax(0,1fr)]"
 >
-    {#if sidebar.isMobile}
-        <Button
-            variant="ghost"
-            size="icon-sm"
-            class="-ml-1.5"
-            aria-label="Toggle navigation"
-            aria-expanded={sidebar.openMobile}
-            onclick={() => sidebar.toggle()}
+    <div class="flex min-w-0 flex-1 items-center gap-2">
+        {#if sidebar.isMobile}
+            <Button
+                variant="ghost"
+                size="icon-sm"
+                class="-ml-1.5"
+                aria-label="Toggle navigation"
+                aria-expanded={sidebar.openMobile}
+                onclick={() => sidebar.toggle()}
+            >
+                <MenuIcon />
+            </Button>
+        {/if}
+
+        <h1
+            class="truncate font-serif text-[1.6rem] leading-tight tracking-tight"
         >
-            <MenuIcon />
-        </Button>
-    {/if}
-    <h1 class="min-w-0 flex-1 truncate text-lg font-semibold tracking-tight">
-        {title}
-    </h1>
-    {#if studio.workspace?.workspace_name}
-        <Button
-            variant="outline"
-            size="sm"
-            aria-label={"Workspaces · " +
-                (studio.workspace.workspace_name ?? studio.workspace.tenant)}
-            aria-haspopup="dialog"
-            onclick={() => (studio.workspaceMenu = true)}
-        >
-            <Building class="size-4" />
-            <span class="max-w-44 truncate max-sm:sr-only"> Workspaces </span>
-            <Chevrons class="size-3.5 text-muted-foreground max-sm:hidden" />
-        </Button>
-    {/if}
+            {title}
+        </h1>
+    </div>
     <Button
-        variant="outline"
-        size="sm"
+        variant="ghost"
+        class="h-9 min-w-9 rounded-full text-muted-foreground sm:w-52 sm:justify-start sm:border-border sm:bg-muted/65 sm:px-3 lg:w-full"
         aria-keyshortcuts="Meta+K Control+K"
         onclick={onsearch}
     >
-        <SearchIcon data-icon="inline-start" />
-        <span class="max-sm:sr-only">Search</span>
-        <Kbd class="ml-3 max-sm:hidden">⌘ K</Kbd>
+        <SearchIcon class="size-4" />
+        <span class="font-normal max-sm:sr-only">Search workspace</span>
+        <Kbd class="ml-auto bg-transparent font-sans text-xs max-sm:hidden">
+            ⌘ K
+        </Kbd>
     </Button>
-    <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-label="Refresh workspace"
-        disabled={!studio.workspace || refreshing}
-        onclick={refresh}
-    >
-        <RefreshCwIcon class={cn(refreshing && "animate-spin")} />
-    </Button>
+    <div class="flex shrink-0 items-center justify-end gap-1">
+        {#if studio.workspace?.workspace_name}
+            <Button
+                variant="ghost"
+                size="sm"
+                aria-label={"Workspaces · " +
+                    (studio.workspace.workspace_name ??
+                        studio.workspace.tenant)}
+                aria-haspopup="dialog"
+                onclick={() => (studio.workspaceMenu = true)}
+            >
+                <Building class="size-4" />
+                <span class="max-w-44 truncate max-lg:sr-only">
+                    Workspaces
+                </span>
+                <Chevrons
+                    class="size-3.5 text-muted-foreground max-lg:hidden"
+                />
+            </Button>
+        {/if}
+        <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Refresh workspace"
+            disabled={!studio.workspace || refreshing}
+            onclick={refresh}
+        >
+            <RefreshCwIcon class={cn(refreshing && "animate-spin")} />
+        </Button>
+    </div>
 </header>

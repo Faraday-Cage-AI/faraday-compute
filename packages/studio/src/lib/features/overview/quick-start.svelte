@@ -1,13 +1,12 @@
 <script lang="ts">
     import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
     import UploadIcon from "@lucide/svelte/icons/upload";
-    import BoxesIcon from "@lucide/svelte/icons/boxes";
+    import FieldLines from "./field-lines.svelte";
     import PlusIcon from "@lucide/svelte/icons/plus";
     import { resolve } from "$app/paths";
     import { Button } from "#lib/components/ui/button/index.js";
     import { useStudio } from "#lib/state/context.ts";
     import { artifactsOf } from "#lib/features/data/logic.ts";
-    import { stockRecipe } from "#lib/features/data/synthetic.ts";
     import {
         openNewLearningDraft,
         openManagedRun,
@@ -20,10 +19,7 @@
     import { openManagedRunForm } from "#lib/features/training/run-form.ts";
     import ActionButton from "#lib/components/studio/action-button.svelte";
 
-    let {
-        upload,
-        sample,
-    }: { upload: () => void; sample: () => Promise<void> } = $props();
+    let { upload }: { upload: () => void } = $props();
     const studio = useStudio();
     const current = $derived(
         studio.managed.error
@@ -34,7 +30,6 @@
     const drafts = $derived(studio.trainingDrafts.items.length);
     const catalog = $derived(studio.managed.catalog);
     const available = $derived(catalog?.available && !studio.managed.error);
-    const enabled = $derived(studio.endpoints.filter((e) => e.enabled).length);
     const viewer = $derived(studio.workspace?.workspace_role === "viewer");
     const pending = $derived(studio.managed.pending);
     const returning = $derived(
@@ -52,13 +47,13 @@
 
 <section
     aria-label="Next step"
-    class="grid min-w-0 overflow-hidden rounded-xl border bg-card lg:grid-cols-[minmax(0,1.4fr)_minmax(20rem,1fr)]"
+    class="@container flex min-w-0 items-center justify-between gap-3"
 >
-    <div
-        class="flex min-w-0 flex-col items-start justify-center gap-4 px-5 py-6 sm:p-7"
-    >
+    <div class="flex min-w-0 flex-1 flex-col items-start gap-4">
         {#if pending}
-            <h2 class="text-xl font-semibold tracking-tight">
+            <h2
+                class="font-serif text-[clamp(2.1rem,3.2vw,3rem)] leading-[1.08] tracking-[-0.035em]"
+            >
                 Check your last submission
             </h2>
             <p class="text-sm text-muted-foreground">
@@ -76,7 +71,7 @@
                 {managedMethodLabel(run)}
             </div>
             <h2
-                class="max-w-full text-xl font-semibold tracking-tight wrap-anywhere"
+                class="max-w-full font-serif text-[clamp(2.1rem,3.2vw,3rem)] leading-[1.08] tracking-[-0.035em] wrap-anywhere"
             >
                 {run.request?.name || run.id}
             </h2>
@@ -90,7 +85,9 @@
                 View run <ArrowRightIcon data-icon="inline-end" />
             </Button>
         {:else if viewer}
-            <h2 class="text-xl font-semibold tracking-tight">
+            <h2
+                class="font-serif text-[clamp(2.1rem,3.2vw,3rem)] leading-[1.08] tracking-[-0.035em]"
+            >
                 Workspace activity
             </h2>
             <Button href={resolve("/(app)/evals")}>
@@ -98,7 +95,9 @@
             </Button>
         {:else}
             <div class="flex flex-col gap-2">
-                <h2 class="text-2xl font-semibold tracking-tight">
+                <h2
+                    class="font-serif text-[clamp(2.1rem,3.2vw,3rem)] leading-[1.08] tracking-[-0.035em]"
+                >
                     {prepared
                         ? available
                             ? "Train with a saved dataset"
@@ -110,7 +109,7 @@
                             : "Train your first model"}
                 </h2>
                 <p
-                    class="max-w-md text-sm leading-relaxed text-muted-foreground"
+                    class="max-w-[33rem] text-base leading-relaxed text-muted-foreground"
                 >
                     {prepared
                         ? available
@@ -118,7 +117,7 @@
                             : "You can prepare a draft now. Connect compute before starting a managed run."
                         : drafts
                           ? "Open a draft in Training or start with a new file."
-                          : "Upload a CSV, JSON or JSONL file. Review the cleaned examples and set aside test cases before training."}
+                          : "Upload a CSV, JSON or JSONL file to review your examples and set aside test cases."}
                 </p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
@@ -139,7 +138,7 @@
                 </Button>
                 {#if !prepared && !drafts}
                     <Button
-                        variant="outline"
+                        variant="ghost"
                         onclick={() => openNewLearningDraft(studio)}
                     >
                         New draft
@@ -148,67 +147,8 @@
             </div>
         {/if}
     </div>
-    {#if !returning && !viewer}
-        <div
-            class="flex min-w-0 flex-col justify-center gap-3 border-t bg-muted/60 px-5 py-5 sm:px-7 lg:border-t-0 lg:border-l"
-        >
-            <div class="flex items-center gap-2 text-sm font-medium">
-                <BoxesIcon class="size-4 text-primary" /> Stock decisions
-                <span class="ml-auto text-xs font-normal text-muted-foreground">
-                    Synthetic
-                </span>
-            </div>
-            <div class="rounded-lg border bg-background text-xs">
-                <div
-                    class="grid grid-cols-[1fr_auto] items-center gap-2 border-b px-3 py-2"
-                >
-                    <span>12 available · 8 requested</span><span
-                        class="font-mono font-medium text-success"
-                    >
-                        ship
-                    </span>
-                </div>
-                <div
-                    class="grid grid-cols-[1fr_auto] items-center gap-2 px-3 py-2"
-                >
-                    <span>4 available · 6 requested</span><span
-                        class="font-mono font-medium text-warning"
-                    >
-                        hold
-                    </span>
-                </div>
-            </div>
-            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <ActionButton action={sample} variant="link" class="h-auto p-0">
-                    Try {stockRecipe.count} examples <ArrowRightIcon
-                        data-icon="inline-end"
-                    />
-                </ActionButton>
-                <span class="text-xs text-muted-foreground">No GPU needed</span>
-            </div>
-        </div>
-    {:else}
-        <div
-            class="flex flex-col items-start justify-center gap-3 border-t bg-muted/60 px-5 py-5 sm:px-7 lg:border-t-0 lg:border-l"
-        >
-            <h3 class="text-sm font-semibold">
-                {enabled ? "Try a model" : "Connect a model"}
-            </h3>
-            <p class="max-w-sm text-sm text-muted-foreground">
-                {enabled
-                    ? "Check endpoint access and pricing before sending a prompt."
-                    : "Browse available models or add an endpoint to run inference."}
-            </p>
-            <div class="flex flex-wrap gap-2">
-                <Button variant="outline" href={resolve("/(app)/inference")}>
-                    Open inference
-                </Button>
-                {#if !viewer}
-                    <ActionButton variant="ghost" action={sample}>
-                        Try {stockRecipe.count} examples
-                    </ActionButton>
-                {/if}
-            </div>
-        </div>
-    {/if}
+
+    <div class="hidden shrink-0 basis-[31%] @min-[38rem]:block">
+        <FieldLines />
+    </div>
 </section>

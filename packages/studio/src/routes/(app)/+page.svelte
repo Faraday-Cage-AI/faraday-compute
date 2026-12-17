@@ -1,4 +1,5 @@
 <script lang="ts">
+    import SettingsIcon from "@lucide/svelte/icons/settings-2";
     import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
     import { onDestroy, tick } from "svelte";
     import FolderInputIcon from "@lucide/svelte/icons/folder-input";
@@ -9,6 +10,9 @@
         type Generated,
     } from "#lib/features/data/synthetic.ts";
     import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
+    import WorkspaceFolder from "#lib/features/overview/workspace-folder.svelte";
+    import ActionButton from "#lib/components/studio/action-button.svelte";
+    import SheetIcon from "@lucide/svelte/icons/sheet";
     import QuickStart from "#lib/features/overview/quick-start.svelte";
     import { selectInferenceView } from "#lib/features/inference/catalog/catalog.ts";
     import { resolve } from "$app/paths";
@@ -48,11 +52,11 @@
     const readiness = $derived(trainingReadiness(studio.managed));
 
     const destinations = [
-        { label: "Prepare data", href: resolve("/(app)/data") },
-        { label: "Train a model", href: resolve("/(app)/training") },
-        { label: "Evaluation reports", href: resolve("/(app)/evals") },
-        { label: "Try inference", href: resolve("/(app)/inference") },
-    ];
+        { label: "Prepare data", route: "/(app)/data" },
+        { label: "Train a model", route: "/(app)/training" },
+        { label: "Evaluation reports", route: "/(app)/evals" },
+        { label: "Try inference", route: "/(app)/inference" },
+    ] as const;
     let editor = $state.raw<{ epoch: number; stock?: Generated } | null>(null);
     let target = $state<HTMLElement>();
     let revision = 0;
@@ -86,7 +90,10 @@
 
 {#snippet viewTraining()}
     <Button variant="ghost" size="sm" href={resolve("/(app)/training")}>
-        View training
+        <pageIcons.training
+            class="text-muted-foreground"
+            data-icon="inline-start"
+        />View training
     </Button>
 {/snippet}
 
@@ -109,178 +116,208 @@
         />
     </div>
 {:else}
-    <div class="flex flex-col gap-5">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-            <h2
-                class="min-w-0 text-lg font-semibold tracking-tight wrap-anywhere"
-            >
-                Your workspace
-            </h2>
-            <div
-                role="group"
-                aria-label="Overview actions"
-                class="flex flex-wrap items-center gap-2"
-            >
-                {#if studio.workspace?.workspace_role !== "viewer"}
-                    <Button variant="ghost" onclick={() => openImport(studio)}>
-                        <FolderInputIcon data-icon="inline-start" /> Add training
-                        data
-                    </Button>
-                {/if}
-                <McpLauncher />
+    <div
+        class="mx-auto grid max-w-[90rem] min-w-0 items-start gap-7 pt-3 lg:grid-cols-[minmax(0,1fr)_20rem] xl:gap-12 xl:px-5 xl:pt-6"
+    >
+        <div class="flex min-w-0 flex-col gap-9 sm:gap-12">
+            <QuickStart upload={() => void edit()} />
+            <div>
+                <div
+                    class="mb-3 flex flex-wrap items-center justify-between gap-2"
+                >
+                    <h2 class="text-base font-semibold tracking-tight">
+                        Your workspace
+                    </h2>
+                    <div
+                        role="group"
+                        aria-label="Overview actions"
+                        class="flex flex-wrap items-center gap-2"
+                    >
+                        {#if studio.workspace?.workspace_role !== "viewer"}
+                            <Button
+                                variant="ghost"
+                                onclick={() => openImport(studio)}
+                            >
+                                <FolderInputIcon data-icon="inline-start" /> Add training
+                                data
+                            </Button>
+                        {/if}
+                        <McpLauncher />
+                    </div>
+                </div>
+                <nav aria-label="Quick actions">
+                    <section
+                        aria-label="Workspace summary"
+                        class="grid grid-cols-2 gap-1 sm:grid-cols-4"
+                    >
+                        {#each stats as stat, index (stat.label)}
+                            {@const Icon = statIcons[index]}
+                            {@const action = destinations[index]}
+                            <WorkspaceFolder
+                                {stat}
+                                route={action.route}
+                                action={action.label}
+                            >
+                                <Icon class="size-6 stroke-[1.35]" />
+                            </WorkspaceFolder>
+                        {/each}
+                    </section>
+                </nav>
             </div>
-        </div>
+            {#if runs.length || studio.trainingDrafts.items.length}
+                <Panel title={trainingPanelTitle(studio)} action={viewTraining}>
+                    {#if runs.length}
+                        <RecentRuns {runs} />
+                    {:else}
+                        <DraftsPanel />
+                    {/if}
+                </Panel>
+            {/if}
+            {#if recorded.length}
+                <Panel title="Recorded cloud training" action={viewRecorded}>
+                    <RecentRecords records={recorded} />
+                </Panel>
+            {/if}
 
-        <QuickStart sample={() => edit(true)} upload={() => void edit()} />
-
-        <nav aria-label="Quick actions">
             <section
-                aria-label="Workspace summary"
-                class="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border lg:grid-cols-4"
+                class="flex flex-wrap items-center justify-between gap-3 border-t pt-5"
             >
-                {#each stats as stat, index (stat.label)}
-                    {@const Icon = statIcons[index]}
-                    {@const action = destinations[index]}
-                    <a
-                        href={action.href}
-                        aria-label={`${action.label} · ${stat.label} ${stat.value} ${stat.note}`}
-                        class="group flex min-w-0 flex-col items-start gap-1.5 bg-card p-4 transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                    >
-                        <span
-                            class="flex w-full items-center gap-2 text-sm text-muted-foreground"
-                        >
-                            <Icon
-                                class="size-4 shrink-0"
-                            />{stat.label}<ArrowRightIcon
-                                aria-hidden="true"
-                                class="ml-auto hidden size-3.5 group-hover:text-primary sm:block"
-                            />
-                        </span>
-                        <strong
-                            class="text-2xl font-semibold tracking-tight tabular-nums"
-                        >
-                            {stat.value}
-                        </strong>
-                        <span class="text-xs text-muted-foreground">
-                            {stat.note}
-                        </span>
-                    </a>
-                {/each}
-            </section>
-        </nav>
-
-        {#if recorded.length}
-            <Panel title="Recorded cloud training" action={viewRecorded}>
-                <RecentRecords records={recorded} />
-            </Panel>
-        {/if}
-
-        <div
-            class="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]"
-        >
-            <div class="flex min-w-0 flex-col gap-4">
-                {#if runs.length || studio.trainingDrafts.items.length}
-                    <Panel
-                        title={trainingPanelTitle(studio)}
-                        action={viewTraining}
-                    >
-                        {#if runs.length}
-                            <RecentRuns {runs} />
-                        {:else}
-                            <DraftsPanel />
-                        {/if}
-                    </Panel>
-                {/if}
-                <Panel title="Evaluate before release">
-                    <p
-                        class="mb-4 max-w-lg text-sm leading-relaxed text-muted-foreground"
-                    >
-                        Compare accuracy, latency and cost per correct answer on
-                        the same held-out tasks.
+                <div>
+                    <h2 class="text-base font-semibold tracking-tight">
+                        Evaluate before release
+                    </h2>
+                    <p class="mt-1 max-w-sm text-sm text-muted-foreground">
+                        Compare accuracy, latency and cost per correct answer.
                     </p>
-                    <div class="flex flex-wrap gap-2">
-                        <Button
-                            variant="outline"
-                            href={resolve("/(app)/evals")}
-                        >
-                            Compare models
+                </div>
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <Button variant="outline" href={resolve("/(app)/evals")}>
+                        Compare models
+                    </Button>
+                    {#if studio.workspaceId === "home" && studio.workspace?.workspace_role !== "viewer"}
+                        <Button variant="ghost" onclick={benchmarks}>
+                            Inference benchmarks <ArrowRightIcon
+                                data-icon="inline-end"
+                            />
                         </Button>
-                        {#if studio.workspaceId === "home" && studio.workspace?.workspace_role !== "viewer"}
-                            <Button variant="ghost" onclick={benchmarks}>
-                                Inference benchmarks <ArrowRightIcon
-                                    data-icon="inline-end"
-                                />
-                            </Button>
-                        {/if}
-                    </div>
-                </Panel>
-            </div>
-
-            <div class="flex flex-col gap-4">
-                <Panel title="Workspace status">
-                    <div class="flex flex-col gap-3">
-                        <dl class="flex flex-col gap-2 text-sm">
-                            <div
-                                class="flex items-center justify-between gap-3"
-                            >
-                                <dt class="text-muted-foreground">
-                                    Managed training
-                                </dt>
-                                <dd>
-                                    <StatusBadge
-                                        status={readiness.status}
-                                        tone={readiness.tone}
-                                    />
-                                </dd>
-                            </div>
-                            <div
-                                class="flex items-center justify-between gap-3"
-                            >
-                                <dt class="text-muted-foreground">Inference</dt>
-                                <dd>
-                                    <Badge variant="secondary">
-                                        {enabledEndpoints(studio)} enabled
-                                    </Badge>
-                                </dd>
-                            </div>
-                            <div
-                                class="flex items-center justify-between gap-3"
-                            >
-                                <dt class="text-muted-foreground">
-                                    Pending reviews
-                                </dt>
-                                <dd class="tabular-nums">
-                                    {pendingReviews(studio)}
-                                </dd>
-                            </div>
-                        </dl>
-                        {#if readiness.hint}
-                            <p class="text-xs text-muted-foreground">
-                                {readiness.hint}
-                            </p>
-                        {/if}
-                        <div class="flex flex-wrap gap-2">
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                href={resolve("/(app)/deployment")}
-                            >
-                                Training setup
-                            </Button>
-                            {#if !runs.length && !studio.trainingDrafts.items.length}
-                                {@render viewTraining()}
-                            {/if}
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                href={resolve("/(app)/reviews")}
-                            >
-                                Reviews
-                            </Button>
-                        </div>
-                    </div>
-                </Panel>
-            </div>
+                    {/if}
+                </div>
+            </section>
         </div>
+        <aside
+            aria-label="Workspace details"
+            class="grid min-w-0 gap-6 sm:grid-cols-2 lg:grid-cols-1"
+        >
+            <Panel title="Workspace status" class="gap-5 pt-5 shadow-none">
+                <div class="flex flex-col gap-4">
+                    <dl class="flex flex-col gap-4 text-sm">
+                        <div class="flex items-center justify-between gap-3">
+                            <dt class="text-muted-foreground">
+                                Managed training
+                            </dt>
+                            <dd>
+                                <StatusBadge
+                                    status={readiness.status}
+                                    tone={readiness.tone}
+                                />
+                            </dd>
+                        </div>
+                        <div class="flex items-center justify-between gap-3">
+                            <dt class="text-muted-foreground">Inference</dt>
+                            <dd>
+                                <Badge variant="secondary">
+                                    {enabledEndpoints(studio)} enabled
+                                </Badge>
+                            </dd>
+                        </div>
+                        <div class="flex items-center justify-between gap-3">
+                            <dt class="text-muted-foreground">
+                                Pending reviews
+                            </dt>
+                            <dd class="tabular-nums">
+                                {pendingReviews(studio)}
+                            </dd>
+                        </div>
+                    </dl>
+                    {#if readiness.hint}
+                        <p class="text-xs text-muted-foreground">
+                            {readiness.hint}
+                        </p>
+                    {/if}
+                    <div
+                        class="-mx-1 flex flex-col items-start border-t pt-2 [&>*]:w-full [&>*]:justify-start"
+                    >
+                        <Button
+                            variant="ghost"
+                            size="sm"
+                            href={resolve("/(app)/deployment")}
+                        >
+                            <SettingsIcon
+                                class="text-muted-foreground"
+                                data-icon="inline-start"
+                            />Training setup
+                        </Button>
+                        {#if !runs.length && !studio.trainingDrafts.items.length}
+                            {@render viewTraining()}
+                        {/if}
+                        <Button
+                            variant="ghost"
+                            size="sm"
+                            href={resolve("/(app)/reviews")}
+                        >
+                            <pageIcons.reviews
+                                class="text-muted-foreground"
+                                data-icon="inline-start"
+                            />Reviews
+                        </Button>
+                        <Button
+                            variant="ghost"
+                            size="sm"
+                            href={resolve("/(app)/inference")}
+                        >
+                            <pageIcons.inference
+                                class="text-muted-foreground"
+                                data-icon="inline-start"
+                            />Open inference
+                        </Button>
+                    </div>
+                </div>
+            </Panel>
+            {#if studio.workspace?.workspace_role !== "viewer"}
+                <section class="flex flex-col items-start gap-3 px-4">
+                    <div
+                        class="flex w-full items-center gap-2 text-sm font-medium"
+                    >
+                        <SheetIcon class="size-4 text-primary" />
+                        Stock decisions
+                        <span
+                            class="ml-auto text-xs font-normal text-muted-foreground"
+                        >
+                            Synthetic
+                        </span>
+                    </div>
+                    <dl class="w-full divide-y text-sm">
+                        <div class="flex justify-between gap-2 py-2">
+                            <dt>12 available · 8 requested</dt>
+                            <dd class="font-mono text-success">ship</dd>
+                        </div>
+                        <div class="flex justify-between gap-2 py-2">
+                            <dt>4 available · 6 requested</dt>
+                            <dd class="font-mono text-warning">hold</dd>
+                        </div>
+                    </dl>
+                    <ActionButton
+                        action={() => edit(true)}
+                        variant="link"
+                        class="h-auto p-0"
+                    >
+                        Try {stockRecipe.count} examples <ArrowRightIcon
+                            data-icon="inline-end"
+                        />
+                    </ActionButton>
+                    <p class="text-xs text-muted-foreground">No GPU needed</p>
+                </section>
+            {/if}
+        </aside>
     </div>
 {/if}
