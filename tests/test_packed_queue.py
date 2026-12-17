@@ -90,17 +90,18 @@ def test_queue_waits_as_one_group_without_any_holds(packed_model, monkeypatch, a
 def test_budget_conflict_rolls_back_even_after_first_row(packed_model, monkeypatch):
     service, batch, calls = packed_model
     queue = InferenceQueue(threading.Event())
-    reserve = service.budgets.reserve
+    event = service.budgets.event
     count = 0
 
-    def busy(db, endpoint, request_id):
+    def busy(db, budget, action, detail, request_id=None):
         nonlocal count
-        count += 1
-        if count == 2:
-            raise InferenceError(429, "busy", code="budget_busy")
-        return reserve(db, endpoint, request_id)
+        if action == "reserved":
+            count += 1
+            if count == 2:
+                raise InferenceError(429, "busy", code="budget_busy")
+        return event(db, budget, action, detail, request_id)
 
-    monkeypatch.setattr(service.budgets, "reserve", busy)
+    monkeypatch.setattr(service.budgets, "event", busy)
 
     async def pause(slot, deadline):
         assert slot.rows == 4 and not calls and not service.requests()
@@ -151,18 +152,19 @@ def test_expired_session_at_commit_rolls_back_every_item(packed_model, monkeypat
     service, batch, calls = packed_model
     queue = InferenceQueue(threading.Event())
     request = operator()
-    original = service._reserve
+    original = service.budgets.reserve
 
-    def expire(*a, **kw):
-        result = original(*a, **kw)
-        if a[1] == str(batch.items[-1].id):
-            request.state.principal["expires_at"] = 1
+    def expire(db, budget, ids):
+        result = original(db, budget, ids)
+        assert ids == [str(item.id) for item in batch.items]
+        request.state.principal["expires_at"] = 1
         return result
 
-    monkeypatch.setattr(service, "_reserve", expire)
+    monkeypatch.setattr(service.budgets, "reserve", expire)
     with pytest.raises(HTTPException) as exc:
         asyncio.run(queue.complete_batch(service, request, batch, 3, None))
     assert exc.value.status_code == 401 and not calls and not service.requests()
+    assert service.endpoint(batch.model)["budget"]["held_usd"] == "0.000000"
 
 
 def test_batch_route_bounds_wait_and_keeps_workspace_scope(packed_model):
@@ -206,7 +208,7 @@ def test_timeout_is_a_pre_admission_rejection(packed_model, monkeypatch):
     async def pause(slot, deadline):
         clock.now = deadline
 
-    monkeypatch.setattr(service, "_reserve", busy)
+    monkeypatch.setattr(service, "_reserve_group", busy)
     monkeypatch.setattr(queue, "pause", pause)
     with pytest.raises(HTTPException) as exc:
         asyncio.run(queue.complete_batch(service, operator(), batch, 2, None))
