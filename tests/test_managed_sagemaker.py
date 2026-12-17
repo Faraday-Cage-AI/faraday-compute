@@ -2582,14 +2582,14 @@ def test_packed_session_reservation_failure_rolls_back_every_item(packed_model, 
     from faraday_compute.inference_packed import dispatch_batch
 
     service, batch, calls = packed_model
-    reserve = service.budgets.reserve
+    event = service.budgets.event
 
-    def deny(db, name, rid):
+    def deny(db, name, action, detail, rid):
         if rid == str(batch.items[-1].id):
             raise InferenceError(429, "no remaining budget")
-        return reserve(db, name, rid)
+        return event(db, name, action, detail, rid)
 
-    monkeypatch.setattr(service.budgets, "reserve", deny)
+    monkeypatch.setattr(service.budgets, "event", deny)
     before = service.endpoint(batch.model)
     with pytest.raises(InferenceError, match="remaining budget"):
         dispatch_batch(service, batch)

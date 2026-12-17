@@ -10,7 +10,7 @@ from uuid import UUID
 
 from pydantic import Field, field_validator, model_validator
 
-from .inference_budget import USD, dollars, micro
+from .inference_budget import USD, dollars, ledger_totals, micro
 from .inference_capacity import MAX_BATCH_SIZE
 from .learning_models import Contract, Digest, Name
 from .portable_runtime import content_digest
@@ -134,14 +134,22 @@ class InferenceCredentials:
             (str(identifier), now(), action, actor),
         )
 
-    def _profile(self, db, spec, name):
-        grant = next((m for m in spec.models if m.endpoint == name), None)
-        if grant is None:
+    def _profile(self, db, spec, name, *, usage=True):
+        if not any(m.endpoint == name for m in spec.models):
             raise InferenceCredentialError(403, "This model is outside the application's grant")
         row = db.execute("SELECT * FROM inference_endpoints WHERE name=?", (name,)).fetchone()
         if row is None:
             raise InferenceCredentialError(403, "The approved model configuration is unavailable")
-        profile = self.inference._describe(db, row)
+        profile = self.inference._describe(db, row, usage=usage)
+        self._check_grant(spec, profile)
+        return profile
+
+    @staticmethod
+    def _check_grant(spec, profile):
+        name = profile["config"]["name"]
+        grant = next((m for m in spec.models if m.endpoint == name), None)
+        if grant is None:
+            raise InferenceCredentialError(403, "This model is outside the application's grant")
         budget = profile["budget"]
         if (
             profile["digest"] != grant.digest
@@ -155,7 +163,6 @@ class InferenceCredentials:
         capture = profile["config"].get("trace")
         if capture and capture["project"] != spec.project:
             raise InferenceCredentialError(403, "Model recording belongs to another project")
-        return profile
 
     @staticmethod
     def _contract(profile):
@@ -305,22 +312,13 @@ class InferenceCredentials:
 
     @staticmethod
     def _usage(db, identifier, spec):
-        held = charged = used = pending = 0
-        for row in db.execute(
-            "SELECT b.held_micro,b.charge_micro,r.status FROM inference_credential_requests c "
-            "LEFT JOIN inference_requests r ON r.id=c.request_id "
-            "LEFT JOIN inference_budget_reservations b ON b.request_id=c.request_id "
-            "WHERE c.credential_id=?",
-            (str(identifier),),
-        ):
-            if row["held_micro"] is None or row["status"] is None:
-                raise InferenceCredentialError(
-                    403, "Application accounting is incomplete; ask the operator"
-                )
-            used += 1
-            pending += row["status"] == "pending"
-            held += row["held_micro"]
-            charged += row["charge_micro"] or 0
+        counts = ledger_totals(db, identifier, application=True)
+        if counts["missing"]:
+            raise InferenceCredentialError(
+                403, "Application accounting is incomplete; ask the operator"
+            )
+        used, pending = counts["requests"], counts["pending"]
+        held, charged = counts["held"], counts["charged"]
         return {
             "used": used,
             "requests_remaining": max(0, spec.max_requests - used),
@@ -430,7 +428,13 @@ class InferenceCredentials:
         row = self._row(db, identifier)
         self._active(row)
         spec, _ = self._policy(row)
-        profile = self._profile(db, spec, request.model)
+        profile = self._profile(db, spec, request.model, usage=False)
+        return row, spec, profile, self._check_request(spec, profile, request)
+
+    @staticmethod
+    def _check_request(spec, profile, request):
+        if request.model != profile["config"]["name"]:
+            raise InferenceCredentialError(403, "This model is outside the application's grant")
         tokens = request.max_tokens or min(
             spec.max_output_tokens, profile["config"]["limits"]["max_output_tokens"]
         )
@@ -438,7 +442,7 @@ class InferenceCredentials:
             raise InferenceCredentialError(
                 422, "Reduce the request to the application's input and output limits"
             )
-        return row, spec, profile, tokens
+        return tokens
 
     def prepare(self, identifier, request):
         with self.store.connection() as db:
@@ -446,29 +450,36 @@ class InferenceCredentials:
             _, _, _, tokens = self._request(db, identifier, request)
             return request.model_copy(update={"max_tokens": tokens})
 
-    def consume(self, db, identifier, request, request_id, reservation):
-        """Recheck and charge under the same write transaction as budget and dispatch."""
-        row, spec, _, _ = self._request(db, identifier, request)
+    def consume(self, db, identifier, entries, profile, reservation):
+        """Charge every row against the grant read in this dispatch transaction."""
+        row = self._row(db, identifier)
+        self._active(row)
+        spec, _ = self._policy(row)
+        self._check_grant(spec, profile)
+        for _, request in entries:
+            self._check_request(spec, profile, request)
         usage = self._usage(db, identifier, spec)
-        if not usage["requests_remaining"] or Decimal(usage["available_usd"]) < Decimal(
-            reservation["reserved_usd"]
+        size = len(entries)
+        if usage["requests_remaining"] < size or Decimal(usage["available_usd"]) < (
+            size * Decimal(reservation["reserved_usd"])
         ):
             raise InferenceCredentialError(
                 429, "Application request or spending allowance reached; ask the operator"
             )
-        if usage["pending"] >= spec.max_concurrency:
+        if usage["pending"] + size > spec.max_concurrency:
             raise InferenceCredentialError(429, "Application concurrency limit reached")
         at = now()
         window = datetime.fromisoformat(at).astimezone(UTC).strftime("%Y-%m-%dT%H:%M")
         count = row["window_used"] if row["window"] == window else 0
-        if count >= spec.requests_per_minute:
+        if count + size > spec.requests_per_minute:
             raise InferenceCredentialError(429, "Application rate limit reached; retry next minute")
-        db.execute(
-            "INSERT INTO inference_credential_requests VALUES(?,?)", (request_id, str(identifier))
+        db.executemany(
+            "INSERT INTO inference_credential_requests VALUES(?,?)",
+            [(rid, str(identifier)) for rid, _ in entries],
         )
         db.execute(
             "UPDATE inference_credentials SET last_used_at=?,window=?,window_used=? WHERE id=?",
-            (at, window, count + 1, str(identifier)),
+            (at, window, count + size, str(identifier)),
         )
 
     def own_access(self, identifier):

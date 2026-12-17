@@ -112,7 +112,7 @@ class WarmBatches:
                 _, spec, profile, _ = service.credentials._request(db, application, body)
             limit = spec.max_concurrency
         else:
-            profile = service.endpoint(body.model)
+            profile = service.endpoint(body.model, usage=False)
             limit = MAX_BATCH_SIZE
         if profile["budget"]:
             limit = min(limit, profile["budget"]["config"]["max_concurrency"])

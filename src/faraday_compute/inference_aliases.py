@@ -105,7 +105,7 @@ class InferenceAliases:
         ).fetchone()
         if row is None:
             raise Conflict("Choose an endpoint already registered on this host")
-        profile = self.inference._describe(db, row)
+        profile = self.inference._describe(db, row, usage=require_available)
         budget = profile["budget"]
         if (
             profile["digest"] != binding["endpoint_digest"]

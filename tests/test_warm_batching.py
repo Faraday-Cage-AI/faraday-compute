@@ -1,7 +1,8 @@
 import asyncio
 import threading
+from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -10,14 +11,17 @@ from test_managed_sagemaker import aws_managed as aws_managed
 from test_managed_sagemaker import packed_model as packed_model
 
 from faraday_compute.aws_inference import AwsCompleter
+from faraday_compute.inference_budget import micro
+from faraday_compute.inference_coalescing import Group
 from faraday_compute.inference_credentials import InferenceCredentialError, InferenceCredentialSpec
 from faraday_compute.inference_models import ChatRequest, InferenceError
+from faraday_compute.inference_packed import dispatch_conversations
 from faraday_compute.inference_queue import InferenceQueue
 from faraday_compute.portability import Completion
 from faraday_compute.trace_context import TraceContext
 
 
-def application(service, model, concurrency=4):
+def application(service, model, concurrency=4, *, max_usd="5", **limits):
     endpoint = service.endpoint(model)
     grant = InferenceCredentialSpec(
         request_id=uuid4(),
@@ -31,8 +35,9 @@ def application(service, model, concurrency=4):
             )
         ],
         approval_ref="Synthetic test",
-        max_usd="5",
+        max_usd=max_usd,
         max_concurrency=concurrency,
+        **limits,
     )
     service.credentials.issue(grant, "tester")
     return str(grant.request_id)
@@ -69,8 +74,14 @@ def test_concurrent_chat_has_one_dispatch_and_independent_receipts(
     packed_model, window, monkeypatch
 ):
     service, batch, calls = packed_model
-    app = application(service, batch.model)
+    app = application(service, batch.model, max_usd="0.04", max_requests=4, requests_per_minute=4)
     queue = InferenceQueue(threading.Event())
+    summary = Mock(wraps=service.budgets.summary)
+    usage = Mock(wraps=service.credentials._usage)
+    guard = Mock(wraps=service.managed_guard)
+    monkeypatch.setattr(service.budgets, "summary", summary)
+    monkeypatch.setattr(service.credentials, "_usage", usage)
+    monkeypatch.setattr(service, "managed_guard", guard)
 
     async def execute():
         # Start collection together. A slow route lookup can otherwise arrive after
@@ -92,12 +103,125 @@ def test_concurrent_chat_has_one_dispatch_and_independent_receipts(
     results = asyncio.run(execute())
     assert len(calls) == 1 and len(calls[0]) == 4
     assert not queue.batches.collecting
+    summary.assert_called_once()
+    usage.assert_called_once()
+    guard.assert_called_once()
+    assert guard.call_args.kwargs == {"batch_size": 4}
     for reply, item in zip(results, batch.items, strict=True):
         assert reply["id"] == str(item.id)
         assert reply["choices"][0]["message"]["content"] == item.prompt
         assert service.request(str(item.id))["batch_size"] == 4
     assert len(service.requests()) == 4
-    assert service.credentials.get(app)["used"] == 4
+    record = service.credentials.get(app)
+    assert (record["used"], record["held_usd"], record["requests_remaining"]) == (4, "0.040000", 0)
+    with service.store.connection() as db:
+        assert (
+            db.execute(
+                "SELECT window_used FROM inference_credentials WHERE id=?", (app,)
+            ).fetchone()[0]
+            == 4
+        )
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [
+        {"max_usd": "0.039999"},
+        {"max_requests": 3},
+        {"requests_per_minute": 3},
+        {"concurrency": 3},
+        {"max_input_chars": 16},
+    ],
+)
+def test_entire_group_must_fit_current_application_grant(packed_model, limits):
+    service, batch, calls = packed_model
+    app = application(service, batch.model, **limits)
+    group = Group(app)
+    rows = batch.requests()
+    rows[-1] = ChatRequest(
+        model=batch.model,
+        max_tokens=batch.max_tokens,
+        messages=[{"role": "user", "content": "longer than sixteen characters"}],
+    )
+    ids = [str(item.id) for item in batch.items]
+    before = service.endpoint(batch.model)["budget"]
+    with pytest.raises(InferenceCredentialError) as error:
+        dispatch_conversations(service, ids, rows, group=group)
+    assert error.value.status == (422 if "max_input_chars" in limits else 429)
+    assert not calls and not group.admitted and not service.requests()
+    assert service.credentials.get(app)["used"] == 0
+    assert service.endpoint(batch.model)["budget"] == before
+    with service.store.connection() as db:
+        assert not db.execute(
+            "SELECT 1 FROM inference_budget_events WHERE action='reserved'"
+        ).fetchone()
+        assert not db.execute(
+            "SELECT window_used FROM inference_credentials WHERE id=?", (app,)
+        ).fetchone()[0]
+
+
+def test_group_cannot_spend_a_previous_endpoints_share(packed_model):
+    service, batch, calls = packed_model
+    budget = service.endpoint(batch.model)["budget"]
+    name = budget["config"]["name"]
+    previous = str(uuid4())
+    # Leave one microdollar less than four holds in the shared budget.
+    hold = micro(Decimal(budget["config"]["reserve_per_request_usd"]))
+    charge = micro(Decimal(budget["available_usd"])) - 4 * hold + 1
+    with service.store.connection() as db:
+        db.execute(
+            "INSERT INTO inference_requests VALUES (?, 'old', 'completed', '{}')", (previous,)
+        )
+        db.execute(
+            "INSERT INTO inference_budget_reservations "
+            "(request_id,budget,reserved_micro,held_micro,charge_micro) VALUES (?,?,?,0,?)",
+            (previous, name, hold, charge),
+        )
+    ids = [str(item.id) for item in batch.items]
+    before = service.budgets.get(name)
+    assert before["can_dispatch"]  # One request would fit.
+    with pytest.raises(InferenceError) as error:
+        dispatch_conversations(service, ids, batch.requests())
+    assert error.value.code == "budget_request_allowance"
+    assert not calls and service.budgets.get(name) == before
+    assert service.endpoint(batch.model)["requests_used"] == 0
+
+
+def test_single_request_rechecks_shutdown_after_managed_guard(packed_model, monkeypatch):
+    service, batch, _ = packed_model
+    app = application(service, batch.model)
+    draining = threading.Event()
+    check = InferenceQueue(draining).admission_check({}, float("inf"))
+    guard = service.managed_guard
+
+    def begin_shutdown(*args, **kwargs):
+        guard(*args, **kwargs)
+        draining.set()
+
+    monkeypatch.setattr(service, "managed_guard", begin_shutdown)
+    worker = Mock(side_effect=AssertionError("Worker called while draining"))
+    monkeypatch.setattr(AwsCompleter, "__call__", worker)
+    with pytest.raises(HTTPException) as error:
+        service.complete(batch.requests()[0], application=app, admission_check=check)
+    assert draining.is_set() and error.value.status_code == 503
+    worker.assert_not_called()
+    assert not service.requests()
+    assert service.credentials.get(app)["used"] == 0
+    assert service.endpoint(batch.model)["budget"]["held_usd"] == "0.000000"
+
+
+def test_final_deadline_check_rolls_back_entire_admission(packed_model):
+    service, batch, calls = packed_model
+    app = application(service, batch.model)
+    ids = [str(item.id) for item in batch.items]
+    group = Group(app)
+    group.check = Mock(side_effect=[None, HTTPException(499, "caller left")])
+    with pytest.raises(HTTPException) as error:
+        dispatch_conversations(service, ids, batch.requests(), group=group)
+    assert error.value.status_code == 499
+    assert not group.admitted and not calls and not service.requests()
+    assert service.credentials.get(app)["used"] == 0
+    assert service.endpoint(batch.model)["budget"]["held_usd"] == "0.000000"
 
 
 @pytest.mark.parametrize("window", [12, "auto"])
