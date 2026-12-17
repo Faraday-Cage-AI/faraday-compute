@@ -1,6 +1,65 @@
-"""Full-vocabulary greedy decoding for an isolated CUDA worker."""
+"""Greedy decoding and optional fixed-depth classification on one CUDA worker."""
 
 from .plan import Streams, padded
+
+
+def final_state(model, rows, block, pad):
+    """One Qwen3 layer, with only the final prompt position as a query."""
+    import torch
+    from torch.nn.functional import scaled_dot_product_attention
+    from transformers.models.qwen3.modeling_qwen3 import rotate_half
+
+    dec = model.model
+    (layer,) = dec.layers
+    att = layer.self_attn
+    device = model.device
+    b = len(block.indices)
+
+    def embed(ids):
+        return dec.embed_tokens(torch.tensor(ids, device=device))
+
+    def kv(x):
+        shape = (*x.shape[:2], -1, att.head_dim)
+        return att.k_norm(att.k_proj(x).view(*shape)), att.v_proj(x).view(*shape)
+
+    inputs = embed(padded(rows, block, pad))
+    norm = layer.input_layernorm(inputs)
+    k, v = kv(norm)
+    if block.prefix:
+
+        def prepend(x, tail):
+            if block.sources:
+                x = x.index_select(0, torch.tensor(block.sources, device=device))
+            else:
+                x = x.expand(b, -1, -1, -1)
+            return torch.cat((x, tail), dim=1)
+
+        pk, pv = kv(layer.input_layernorm(embed(block.initial(rows))))
+        k, v = prepend(pk, k), prepend(pv, v)
+
+    cols = torch.arange(k.shape[1], device=device)
+    left = torch.tensor(block.padding, device=device)[:, None]
+    mask = (cols < block.prefix) | (cols >= left + block.prefix)
+    positions = mask.long().cumsum(-1).sub_(1).clamp_min_(0)
+    cos, sin = dec.rotary_emb(inputs, positions)
+
+    def rotate(x):
+        # K covers every position while Q covers only the final one.
+        n = x.shape[1]
+        result = x * cos[:, -n:, None, :] + rotate_half(x) * sin[:, -n:, None, :]
+        return result.transpose(1, 2)
+
+    q = att.q_norm(att.q_proj(norm[:, -1:, :]).view(b, 1, -1, att.head_dim))
+    context = scaled_dot_product_attention(
+        rotate(q),
+        rotate(k),
+        v.transpose(1, 2),
+        attn_mask=mask[:, None, None, :],
+        scale=att.scaling,
+        enable_gqa=att.num_key_value_groups != 1,
+    )
+    h = inputs[:, -1:, :] + att.o_proj(context.reshape(b, 1, -1))
+    return dec.norm(h + layer.mlp(layer.post_attention_layernorm(h)))[:, 0, :]
 
 
 class Cuda:
@@ -16,6 +75,15 @@ class Cuda:
         model = self.model
         device = model.device
         with torch.inference_mode():
+            if (
+                self.head
+                and len(model.model.layers) == 1
+                and model.model.layers[0].self_attn.sliding_window is None
+            ):
+                hidden = final_state(model, rows, block, pad)
+                scores = model.get_output_embeddings()(hidden)
+                logits = prefill(hidden, scores, block.indices)
+                return [[self.head.ids[i]] for i in logits.argmax(-1).tolist()]
             past = None
             ids = torch.tensor(padded(rows, block, pad), device=device)
             batch = ids.shape[0]

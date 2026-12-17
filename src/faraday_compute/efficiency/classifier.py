@@ -4,7 +4,9 @@ Keep the input vocabulary. Project the last state onto the union of the
 installed labels and compare exactly two scores for each request.
 """
 
+from collections import Counter, defaultdict
 from dataclasses import dataclass
+from time import perf_counter
 
 from .numeric import MixedCalibration, label_ids
 
@@ -106,3 +108,21 @@ class Restrict:
             return result
 
         return select
+
+
+def cpu_control(fitted, training, cases):
+    """Ablation using only the learned numeric split, with a majority vote per leaf."""
+    fits = fitted.fits if isinstance(fitted, MixedCalibration) else {None: fitted}
+
+    def key(row):
+        task = row.get("task")
+        return task, fits[task].branch(row["input"])
+
+    votes = defaultdict(Counter)
+    for row in training:
+        votes[key(row)][row["expected"]] += 1
+    # Stable lexical tie-break, independent of row order and evaluation answers.
+    winners = {leaf: min(counts, key=lambda y: (-counts[y], y)) for leaf, counts in votes.items()}
+    start = perf_counter()
+    guesses = [winners[key(row)] for row in cases]
+    return {"predictions": guesses, "seconds": perf_counter() - start}

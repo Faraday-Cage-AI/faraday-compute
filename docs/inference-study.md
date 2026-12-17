@@ -229,6 +229,18 @@ It keeps the full input embedding. Each input selects only its task's pair
 after batching. No expected answer is passed to the worker for a test case.
 With tied embeddings the output projection has separate storage.
 
+For a one-layer classifier on Qwen3 or Metal Nemotron, the last prompt
+position attends to every visible key and value. Earlier positions need no
+query, output projection or feed-forward pass. The standard decoder handles
+deeper classifiers and sliding-window CUDA attention.
+
+New classifier runs also show a **CPU baseline**. It uses each learned numeric
+split, including category thresholds, and predicts the most frequent training
+label in each group. Ties use lexical order. It uses no hidden states at
+prediction time. The reported CPU time covers all in-memory predictions on
+the same held-out inputs, excluding fitting, networking and queueing. If this
+baseline matches a model, try a harder independent test before paying for a GPU.
+
 Results show `classifier_layers`, `total_layers` and `label_count` (the
 number of distinct output tokens across the study). Report the parent model
 and the fraction actually executed. A one-layer classifier cannot demonstrate

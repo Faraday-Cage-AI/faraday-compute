@@ -538,6 +538,28 @@
                         : ""} See the operator log before retrying.
                 </p>
             {/if}
+            {#if chosen !== "all" && active.state === "completed" && active.source === "local" && active.cpu_control}
+                {@const cpu = active.cpu_control}
+                <section
+                    class="mt-3 flex flex-wrap items-baseline gap-x-4 gap-y-1 rounded-md border bg-muted/30 px-4 py-3 text-sm tabular-nums"
+                    aria-label="CPU comparison"
+                >
+                    <h3 class="font-medium">CPU baseline</h3>
+                    <span>{cpu.correct}/{cpu.count} correct</span>
+                    {#if cpu.worst_task_accuracy !== undefined}
+                        <span>
+                            Lowest task {(
+                                100 * cpu.worst_task_accuracy
+                            ).toFixed(1)}%
+                        </span>
+                    {/if}
+                    <span>{(1000 * cpu.seconds).toFixed(2)} ms total</span>
+                    <p class="basis-full text-muted-foreground">
+                        Uses only the numeric cutoffs and most common training
+                        label in each group. Time covers in-memory predictions.
+                    </p>
+                </section>
+            {/if}
             {#if chosen !== "all" && active.state === "completed" && active.source === "local" && active.students}
                 {#each active.students as student (active.id + "-" + student.bits + "-" + student.sha256)}
                     <StudentCard run={active.id} {student} />

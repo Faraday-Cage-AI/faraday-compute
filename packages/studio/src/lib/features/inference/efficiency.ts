@@ -75,6 +75,13 @@ export interface Student {
     cpu_s: number;
 }
 export interface Run {
+    cpu_control?: {
+        seconds: number;
+        count: number;
+        correct: number;
+        worst_task_accuracy?: number;
+        false_ship: number;
+    };
     classifier_layers?: number | "all";
     distill?: boolean;
     students?: Student[];

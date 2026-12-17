@@ -71,6 +71,10 @@ async def inference_study(op, args):
         if len(selected) != 1 or selected[0]["study"] != info["study"]:
             raise Problem("Run not found in the current study. Refresh inference_study.")
         result["run"] = fields(selected[0], RUN)
+        if selected[0].get("cpu_control"):
+            result["cpu_control"] = fields(
+                selected[0]["cpu_control"], "count correct seconds false_ship worst_task_accuracy"
+            )
         if selected[0].get("students"):
             result["students"] = [fields(s, STUDENT) for s in selected[0]["students"]]
         rows = [fields(row, PASS) for row in selected[0]["rows"]]

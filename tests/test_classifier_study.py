@@ -10,7 +10,7 @@ from test_mixed_calibration import install
 from test_workspace_mcp import approval, operator, refused, stdio, tool
 
 from faraday_compute.efficiency import runs
-from faraday_compute.efficiency.classifier import Head, Restrict
+from faraday_compute.efficiency.classifier import Head, Restrict, cpu_control
 from faraday_compute.efficiency.numeric import MixedCalibration
 from faraday_compute.efficiency.study import Request, load_study
 
@@ -83,6 +83,8 @@ def test_mcp_local_classifier_checks_cost_depth_and_staleness(study, monkeypatch
         rows = []
         for fitted in (False, True):
             entry = dict(receipt(), classifier_layers=1, total_layers=36, label_count=4)
+            if not fitted:
+                entry["cpu_control"] = {"seconds": 0.01, "predictions": ["hold", "no"]}
             if fitted:
                 entry.update(calibrated=True, fit_s=0.5, fit_examples=32)
             entry["result"]["answers"] = [
@@ -124,7 +126,36 @@ def test_mcp_local_classifier_checks_cost_depth_and_staleness(study, monkeypatch
             assert summary["can_classify"] and summary["run"]["classifier_layers"] == 1
             assert [r["correct"] for r in summary["items"]] == [1, 2]
             assert all(r["label_count"] == 4 and r["total_layers"] == 36 for r in summary["items"])
+            assert summary["cpu_control"] == dict(
+                correct=1, count=2, worst_task_accuracy=0.0, false_ship=0, seconds=0.01
+            )
+            assert "predictions" not in str(summary)
             assert "Stock" not in str(summary)
 
     with operator(settings) as api:
         asyncio.run(exercise())
+
+
+def test_control_predicts_with_training_leaf_votes_only():
+    from faraday_compute.efficiency.numeric import Calibration
+
+    fit = Calibration(("Units",), (1, 2), (1,), 5, None, None, "QA", ("A", "B"))
+    rows = [
+        dict(input="Units 4 | QA A", expected="hold"),
+        dict(input="Units 6 | QA A", expected="ship"),
+        dict(input="Units 3 | QA B", expected="hold"),
+        dict(input="Units 7 | QA B", expected="hold"),
+    ]
+    test = [dict(input="QA A | Units 5"), dict(input="QA B | Units 90")]
+    control = cpu_control(fit, rows, test)
+    assert control["predictions"] == ["ship", "hold"]
+    report = runs.control_report(control, ["hold", "hold"], ["ship", "hold"])
+    assert report["false_ship"] == 1
+    assert report["correct"] == 1
+    for bad in (
+        dict(seconds=float("nan")),
+        dict(predictions=["no", "hold"]),
+        dict(predictions=["ship"]),
+    ):
+        with pytest.raises(ValueError):
+            runs.control_report(dict(control, **bad), ["hold", "hold"], ["ship", "hold"])
