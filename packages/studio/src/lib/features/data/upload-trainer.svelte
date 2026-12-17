@@ -1472,13 +1472,17 @@
                         {/if}
                     </div>
                     <div>
-                        <strong>Budget hold</strong>
+                        <strong>
+                            {local
+                                ? "Test budget · no external charges"
+                                : "Budget hold"}
+                        </strong>
                         <p>
-                            {managedMoney(quote.compute_hold_usd)} compute{#if method !== "reward" && quote.request.serving_requests}
-                                + {managedMoney(quote.inference_hold_usd)}
-                                {"for " +
-                                    quote.request.serving_requests +
-                                    " requests."}{/if}
+                            {managedMoney(quote.compute_hold_usd)} compute
+                            {#if method !== "reward" && quote.request.serving_requests}
+                                {@const count = quote.request.serving_requests}
+                                {` + ${managedMoney(quote.inference_hold_usd)} for ${count} ${count === 1 ? "request" : "requests"}.`}
+                            {/if}
                         </p>
                         {#if method !== "reward" && !quote.request.serving_requests}
                             <p>

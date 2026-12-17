@@ -78,6 +78,13 @@ decisions. The other tasks are `faraday-train`, `faraday-runs`, `faraday-infer`,
 or network requests to the operator. Submitting one asks the client to follow
 the read-only steps for the configured workspace.
 
+For a specific job, open it in Studio and choose **Use MCP**. The prompt
+includes its run ID and workspace checks. Alternatively, pass the run UUID
+as the optional `run_id` argument to `faraday-runs`, or call `next_step`
+with `goal="runs"` and `run_id`. The suggested `training_status` call
+reads only that job, even when several runs are active. A plan alone does
+not verify that the run exists.
+
 In Studio, press **⌘K** or **Ctrl K**, type **MCP** and select a task.
 **Copy prompt** includes the workspace and tenant checks. Paste it in
 a trusted client connected to the same instance. Use **Connect a client**

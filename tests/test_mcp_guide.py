@@ -35,6 +35,17 @@ def test_first_step_is_reversible_and_scoped(settings):
             assert entry.annotations.read_only_hint
             await refused(client, "next_step", expected_workspace="ws-0123456789abcdef")
             await refused(client, "next_step", goal="canary")
+            run_id = str(uuid4())
+            await refused(client, "next_step", goal="train", run_id=run_id)
+            await refused(client, "next_step", goal="runs", run_id=run_id, expected_tenant="other")
+            pinned = await tool(
+                client, "next_step", goal="runs", run_id=run_id, expected_workspace="home"
+            )
+            (call,) = pinned["calls"]
+            assert call["tool"] == "training_status" and call["arguments"]["run_id"] == run_id
+            assert pinned["reserved"] is False and pinned["model_requests"] == 0
+            empty = await tool(client, "next_step", goal="runs")
+            assert empty["title"] == "No training runs yet"
             await refused(client, "next_step", expected_tenant="other-tenant")
             plan = await tool(
                 client, "next_step", expected_workspace="home", expected_tenant=settings.tenant
@@ -121,3 +132,19 @@ def test_guide_wont_quote_a_different_projects_evaluation_data(monkeypatch):
     monkeypatch.setattr(guide.training, "training_catalog", catalog)
     calls = asyncio.run(guide.plan(None, "train"))[-1]
     assert calls == [("training_catalog", {}), ("workspace", {})]
+
+
+def test_only_finished_run_keeps_its_result_and_ambiguous_history_requires_a_choice(monkeypatch):
+    identifier = str(uuid4())
+    history = {"items": [{"id": identifier, "phase": "evaluation_failed"}], "next_offset": None}
+
+    async def runs(op, args):
+        return history
+
+    monkeypatch.setattr(guide.benchmarks, "list_runs", runs)
+    for goal in ("auto", "runs"):
+        assert asyncio.run(guide.plan(None, goal))[-1] == [
+            ("training_status", {"run_id": identifier})
+        ]
+    history["items"].append({"id": str(uuid4()), "phase": "stopped"})
+    assert asyncio.run(guide.plan(None, "runs"))[-1] == [("list_runs", {"kind": "training"})]

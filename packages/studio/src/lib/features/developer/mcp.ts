@@ -43,6 +43,7 @@ export function handoff(
     workspace: string,
     tenant: string,
     goal: Goal,
+    runId?: string,
 ) {
     if (
         !/^(home|ws-[0-9a-f]{16})$/.test(workspace) ||
@@ -67,13 +68,25 @@ export function handoff(
     )
         return null;
 
+    const pinned = goal === "runs" && runId !== undefined;
+    if (
+        pinned &&
+        !/^(?:[a-f0-9]{32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i.test(
+            runId,
+        )
+    )
+        return null;
     const args = {
         goal,
         expected_workspace: workspace,
         expected_tenant: tenant,
+        ...(pinned ? { run_id: runId } : {}),
     };
+    const request = pinned
+        ? "Explain this run’s progress, evaluation score, errors and serving status."
+        : tasks[goal][1];
     const prompt = [
-        tasks[goal][1],
+        request,
         "Use Faraday MCP. If several targets are available, ask me to choose one and keep it fixed. Call next_step with " +
             JSON.stringify(args) +
             ".",
@@ -99,5 +112,5 @@ export function handoff(
             ([key, value]) => key + " = " + JSON.stringify(value),
         ),
     ].join("\n");
-    return { prompt, json, toml, args };
+    return { prompt, json, toml, args, request };
 }
