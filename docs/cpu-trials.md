@@ -20,6 +20,16 @@ receives the examples.
    new environment. The approved dataset and any explicitly saved evaluation
    remain in the workspace.
 
+### Start with messy orders
+
+Under **Evaluations → Upload and train**, select **Try a messy sample**.
+Review the 60 usable orders and the five excluded rows. Approve **Check sample
+evals** for a temporary check. In a workspace without managed compute, choose
+**Review for training** to carry those same cleaned rows into the save flow.
+Review the storage terms and approve again before **Save and build evals**.
+**Train and compare** now fits a word classifier. Try an active hold and a
+released order to see how the wording affects the prediction.
+
 ## What gets trained
 
 | Approved training data | Baseline | Candidate |

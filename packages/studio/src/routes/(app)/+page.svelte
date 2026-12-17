@@ -39,15 +39,6 @@
     const studio = useStudio();
 
     const stats = $derived(overviewStats(studio));
-    const cpuStart = $derived(
-        studio.connected &&
-            studio.workspace?.eval_suites &&
-            studio.workspace.workspace_role !== "viewer" &&
-            !studio.managed.error &&
-            !studio.managed.pending &&
-            !studio.managed.catalog?.project &&
-            !studio.managed.items.length,
-    );
     const statIcons = [
         pageIcons.data,
         pageIcons.training,
@@ -199,10 +190,7 @@
         class="mx-auto grid max-w-[90rem] min-w-0 items-start gap-7 pt-3 lg:grid-cols-[minmax(0,1fr)_20rem] xl:gap-12 xl:px-5 xl:pt-6"
     >
         <div class="flex min-w-0 flex-col gap-9 sm:gap-12">
-            <QuickStart
-                upload={() => void edit()}
-                sample={cpuStart ? () => edit(true) : undefined}
-            />
+            <QuickStart upload={() => void edit()} />
             <div>
                 <div
                     class="mb-3 flex flex-wrap items-center justify-between gap-2"
@@ -388,26 +376,17 @@
                             <dd class="font-mono text-warning">hold</dd>
                         </div>
                     </dl>
-                    {#if cpuStart}
-                        <p class="text-xs text-muted-foreground">
-                            Use “Try 60 examples” to learn this decision on the
-                            workspace CPU.
-                        </p>
-                    {:else}
-                        <ActionButton
-                            data-quick="sample"
-                            action={() => edit(true)}
-                            variant="link"
-                            class="h-auto p-0"
-                        >
-                            Try {stockRecipe.count} examples <ArrowRightIcon
-                                data-icon="inline-end"
-                            />
-                        </ActionButton>
-                        <p class="text-xs text-muted-foreground">
-                            No GPU needed
-                        </p>
-                    {/if}
+                    <ActionButton
+                        data-quick="sample"
+                        action={() => edit(true)}
+                        variant="link"
+                        class="h-auto p-0"
+                    >
+                        Try {stockRecipe.count} examples <ArrowRightIcon
+                            data-icon="inline-end"
+                        />
+                    </ActionButton>
+                    <p class="text-xs text-muted-foreground">No GPU needed</p>
                 </section>
             {/if}
         </aside>

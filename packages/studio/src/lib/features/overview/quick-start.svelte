@@ -22,11 +22,7 @@
     } from "#lib/features/training/run-form.ts";
     import ActionButton from "#lib/components/studio/action-button.svelte";
 
-    import { stockRecipe } from "../data/synthetic.ts";
-    let {
-        upload,
-        sample,
-    }: { upload: () => void; sample?: () => Promise<void> } = $props();
+    let { upload }: { upload: () => void } = $props();
     const studio = useStudio();
     const current = $derived(
         studio.managed.error
@@ -130,9 +126,7 @@
                             : "You can prepare a draft now. Connect compute before starting a managed run."
                         : drafts
                           ? "Open a draft in Training or start with a new file."
-                          : sample
-                            ? "Try a stock decision on the workspace CPU or upload your own examples. No GPU setup required."
-                            : "Drop a CSV, TSV, JSON or JSONL file here. Review your examples before saving."}
+                          : "Drop a CSV, TSV, JSON or JSONL file here. Review your examples before saving."}
                 </p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
@@ -145,17 +139,8 @@
                         Open training <ArrowRightIcon data-icon="inline-end" />
                     </Button>
                 {/if}
-                {#if sample}
-                    <ActionButton data-quick="sample" action={sample}>
-                        Try {stockRecipe.count} examples <ArrowRightIcon
-                            data-icon="inline-end"
-                        />
-                    </ActionButton>
-                {/if}
                 <Button
-                    variant={prepared || drafts || sample
-                        ? "outline"
-                        : "default"}
+                    variant={prepared || drafts ? "outline" : "default"}
                     data-quick="upload"
                     onclick={upload}
                 >

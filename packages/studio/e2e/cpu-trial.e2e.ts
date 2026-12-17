@@ -20,7 +20,7 @@ test("a new workspace can train, inspect errors, and try either side of the stoc
         if (request.method() === "POST")
             calls.push(new URL(request.url()).pathname);
     });
-    await button("Try 60 examples").click();
+    await page.getByRole("button", { name: /^Try 60 examples/ }).click();
     const flow = page.getByRole("region", { name: "Upload and train" });
     await flow.getByRole("checkbox", { name: /I reviewed/ }).check();
     await button("Save and build evals").click();
@@ -75,4 +75,63 @@ test("a new workspace can train, inspect errors, and try either side of the stoc
             () => document.documentElement.scrollWidth <= window.innerWidth + 1,
         ),
     ).toBe(true);
+});
+
+test("the messy sample keeps the cleaned rows and asks again before saving for training", async ({
+    page,
+}) => {
+    await openConnected(page, "/evals");
+    const button = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+    await button("Upload and train").click();
+    await button("Try a messy sample").click();
+    const writes: string[] = [];
+    page.on("request", (r) => {
+        if (r.method() === "POST") writes.push(new URL(r.url()).pathname);
+    });
+    await expect(page.getByText("60 ready")).toBeVisible();
+    await expect(page.getByText("5 excluded")).toBeVisible();
+    await page.getByRole("checkbox", { name: /I approve sending/ }).check();
+    const practice = page.waitForRequest((r) =>
+        r.url().endsWith("/reviewed-uploads/practice"),
+    );
+    await button("Check sample evals").click();
+    const preview = (await practice).postDataJSON();
+    await button("Review for training").click();
+    const approval = page.getByRole("checkbox", {
+        name: /I reviewed these examples/,
+    });
+    await expect(approval).not.toBeChecked();
+    await expect(button("Save and build evals")).toBeDisabled();
+    expect(writes).toHaveLength(1);
+    await approval.check();
+    const save = page.waitForRequest((r) => r.url().endsWith("/eval-suites"));
+    await button("Save and build evals").click();
+    const saved = (await save).postDataJSON();
+    expect(saved).toMatchObject({
+        evidence_kind: "synthetic",
+        project: "workspace",
+        approve_retained_copy: true,
+        approved_for_training_and_evaluation: true,
+    });
+    expect(saved.rows).toHaveLength(60);
+    expect(saved.rows).toEqual(preview.rows);
+    expect(JSON.stringify(saved.rows)).not.toMatch(
+        /buyer@|Customer email|omit/,
+    );
+    const panel = page.getByRole("region", { name: "CPU trial" });
+    await expect(panel).toBeVisible({ timeout: 15000 });
+    expect(writes).toHaveLength(2);
+    const comparison = page.waitForResponse((r) =>
+        r.url().endsWith("/cpu-trial"),
+    );
+    await button("Train and compare").click();
+    expect(await (await comparison).json()).toMatchObject({
+        method: "word_classifier",
+        split: "dev",
+        provider_requests: 0,
+        retained: false,
+    });
+    await expect(panel.getByRole("table")).toContainText("Word classifier");
+    expect(writes).toHaveLength(3);
 });

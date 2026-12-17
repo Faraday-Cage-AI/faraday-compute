@@ -117,6 +117,7 @@
     let name = $state("");
     let origin = $state<"customer" | "synthetic">("customer");
     let sample = $state(false);
+    let saveSample = $state(false);
     let approver = $state(untrack(() => studio.session?.email ?? ""));
     let rights = $state("");
     let approvalScope = $state("");
@@ -271,7 +272,9 @@
             epoch === studio.epoch &&
             !catalog?.project,
     );
-    const evalOnly = $derived(standalone && (!sample || generated));
+    const evalOnly = $derived(
+        standalone && (!sample || generated || saveSample),
+    );
     const permission = $derived(
         !!(parsed || dataset) &&
             origin === "customer" &&
@@ -295,6 +298,7 @@
     const practice = $derived(
         sample &&
             !generated &&
+            !saveSample &&
             origin === "synthetic" &&
             blocked &&
             studio.connected &&
@@ -400,6 +404,7 @@
         setup = generatedFile ? { model: "", improve: false } : null;
         resetFields();
         sample = practice;
+        saveSample = false;
         humanReviewed = false;
         quick = practice && file === "orders.csv";
         requests = undefined;
@@ -818,7 +823,26 @@
             Synthetic examples · Nothing saved · No GPU used
         </p>
         <EvalSummary {report} />
-        <Button variant="outline" onclick={invalidate}>Back to examples</Button>
+        <div class="flex flex-wrap items-center gap-2">
+            {#if standalone && practice && !paired && studio.workspace?.workspace_role !== "viewer"}
+                <Button
+                    disabled={busy}
+                    onclick={async () => {
+                        // Approval for a temporary check never carries over to storage.
+                        invalidate();
+                        approvalScope = "";
+                        saveSample = true;
+                        await tick();
+                        heading?.focus();
+                    }}
+                >
+                    Review for training
+                </Button>
+            {/if}
+            <Button variant="outline" onclick={invalidate}>
+                Back to examples
+            </Button>
+        </div>
     {:else if !parsed && !dataset}
         <UploadStart
             {generate}
@@ -834,7 +858,7 @@
     {:else if parsed}
         <div class="mt-3 flex flex-wrap items-center gap-3 text-sm">
             <strong class="max-w-full truncate">{fileName}</strong><span>
-                {parsed.inputs.length} rows · {generated
+                {parsed.inputs.length} rows · {generated || saveSample
                     ? "Synthetic data"
                     : sample
                       ? "Synthetic practice"
