@@ -6,44 +6,69 @@
         select,
     }: { runs: Run[]; count: number; select: (id: string) => void } = $props();
     let speed = $state(false);
-    const choices = $derived(
-        runs
-            .flatMap((run) => {
-                const reader = run.reader;
-                const pass = run.rows.find((row) => row.mode === "operands");
-                if (
-                    !reader ||
-                    !pass ||
-                    run.source !== "local" ||
-                    run.state !== "completed" ||
-                    reader.count !== count ||
-                    !count
+    let task = $state("");
+    const eligible = $derived(
+        runs.flatMap((run) => {
+            const reader = run.reader;
+            const pass = run.rows.find((row) => row.mode === "operands");
+            if (
+                !reader ||
+                !pass ||
+                run.source !== "local" ||
+                run.state !== "completed" ||
+                reader.count !== count ||
+                !count
+            )
+                return [];
+            const method =
+                pass.field_kernel &&
+                [
+                    "glossary",
+                    "dictionary",
+                    "phrases",
+                    "roles",
+                    "expanded_roles",
+                ].includes(pass.field_kernel)
+                    ? [
+                          readerName(pass.field_kernel),
+                          pass.bits + " bit",
+                          pass.document_layers + "L",
+                      ].join(" · ")
+                    : "Independent CPU fit";
+            return [
+                {
+                    run,
+                    reader,
+                    method,
+                    ms: (reader.seconds * 1000) / count,
+                },
+            ];
+        }),
+    );
+    const tasks = $derived(
+        Object.keys(eligible[0]?.reader.documents ?? {}).filter((name) => {
+            const n = eligible[0].reader.documents[name].count;
+            return (
+                n > 0 &&
+                eligible.every(
+                    ({ reader }) => reader.documents[name]?.count === n,
                 )
-                    return [];
-                const method =
-                    pass.field_kernel &&
-                    ["glossary", "dictionary", "phrases", "roles"].includes(
-                        pass.field_kernel,
-                    )
-                        ? [
-                              readerName(pass.field_kernel),
-                              pass.bits + " bit",
-                              pass.document_layers + "L",
-                          ].join(" · ")
-                        : "Independent CPU fit";
-                return [
-                    {
-                        run,
-                        reader,
-                        method,
-                        ms: (reader.seconds * 1000) / count,
-                    },
-                ];
-            })
+            );
+        }),
+    );
+    const selectedTask = $derived(tasks.includes(task) ? task : "");
+    const choices = $derived(
+        eligible
+            .map((item) => ({
+                ...item,
+                result: selectedTask
+                    ? item.reader.documents[selectedTask]
+                    : item.reader,
+            }))
             .sort((a, b) =>
                 speed
-                    ? a.ms - b.ms || b.reader.correct - a.reader.correct
-                    : b.reader.correct - a.reader.correct || a.ms - b.ms,
+                    ? a.ms - b.ms || b.result.correct - a.result.correct
+                    : b.result.correct - a.result.correct || a.ms - b.ms,
             ),
     );
 </script>
@@ -57,10 +82,28 @@
             </span>
         </summary>
         <div class="px-4 pb-4">
-            <p class="mb-3 text-xs text-muted-foreground">
-                Same {count.toLocaleString()} records. Time is the average per record
-                in memory. New wording means a word was missing from training.
-            </p>
+            <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+                {#if tasks.length > 1}
+                    <select
+                        aria-label="Compare reader accuracy by task"
+                        class="h-8 rounded-md border bg-background px-2 text-sm"
+                        value={selectedTask}
+                        onchange={(event) => {
+                            task = event.currentTarget.value;
+                        }}
+                    >
+                        <option value="">All tasks</option>
+                        {#each tasks as name (name)}
+                            <option value={name}>
+                                {name[0].toUpperCase() + name.slice(1)}
+                            </option>
+                        {/each}
+                    </select>
+                {/if}
+                <p class="text-xs text-muted-foreground">
+                    Time averages all {count.toLocaleString()} records in memory.
+                </p>
+            </div>
             <div class="overflow-x-auto">
                 <table
                     class="w-full text-right text-xs whitespace-nowrap tabular-nums"
@@ -74,9 +117,20 @@
                             <th class="hidden px-3 text-left md:table-cell">
                                 Reader
                             </th>
-                            <th class="hidden px-3 md:table-cell">
-                                New wording
+                            <th
+                                class="hidden px-3 lg:table-cell"
+                                title="Time to prepare the CPU reader after fitting the model"
+                            >
+                                Export
                             </th>
+                            {#if !selectedTask}
+                                <th
+                                    class="hidden px-3 md:table-cell"
+                                    title="Records with words outside the training set"
+                                >
+                                    New wording
+                                </th>
+                            {/if}
                             <th
                                 class="px-1.5 md:px-3"
                                 aria-sort={speed ? "none" : "descending"}
@@ -102,8 +156,10 @@
                         </tr>
                     </thead>
                     <tbody>
-                        {#each choices as { run, reader, method, ms } (run.id)}
-                            {@const fresh = reader.wording?.new}
+                        {#each choices as { run, reader, method, ms, result } (run.id)}
+                            {@const fresh = selectedTask
+                                ? undefined
+                                : reader.wording?.new}
                             <tr class="border-t hover:bg-muted/40">
                                 <th class="py-2 text-left font-medium">
                                     <button
@@ -134,13 +190,18 @@
                                 <td class="hidden px-3 text-left md:table-cell">
                                     {method}
                                 </td>
-                                <td class="hidden px-3 md:table-cell">
-                                    {fresh?.count
-                                        ? fresh.correct + "/" + fresh.count
-                                        : "—"}
+                                <td class="hidden px-3 lg:table-cell">
+                                    {reader.fit_s.toFixed(2)} s
                                 </td>
+                                {#if !selectedTask}
+                                    <td class="hidden px-3 md:table-cell">
+                                        {fresh?.count
+                                            ? fresh.correct + "/" + fresh.count
+                                            : "—"}
+                                    </td>
+                                {/if}
                                 <td class="px-1.5 md:px-3">
-                                    {reader.correct}/{reader.count}
+                                    {result.correct}/{result.count}
                                 </td>
                                 <td class="pl-1 md:pl-3">{ms.toFixed(3)} ms</td>
                             </tr>

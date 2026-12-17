@@ -30,7 +30,9 @@ export function detail(row: Row) {
         row.bits === 16 ? "BF16" : row.bits + "-bit",
         "batch " + row.width,
         modes[row.mode] !== row.path && modes[row.mode],
-        row.field_kernel,
+        row.field_kernel === "expanded_roles"
+            ? "expanded field roles"
+            : row.field_kernel,
         depth &&
             String(depth) +
                 (row.total_layers && depth !== "all"

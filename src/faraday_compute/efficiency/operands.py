@@ -11,7 +11,7 @@ from itertools import permutations
 from time import perf_counter
 
 from . import field_kernel, phrases, record_cpu
-from .records import OPERATIONS, Record, supported_depth
+from .records import GLOSSARY_KERNELS, OPERATIONS, ROLE_KERNELS, Record, supported_depth
 
 # The states after a quantity also encode short right-hand descriptions.
 _OFFSETS = (0, 2, 5)
@@ -35,8 +35,7 @@ class EarlyReadout:
             "attention",
             "phrases",
             "dictionary",
-            "glossary",
-            "roles",
+            *GLOSSARY_KERNELS,
         ):
             raise ValueError("Unknown field kernel")
         if not supported_depth(self.kernel, self.depth):
@@ -218,10 +217,9 @@ def train(engine, tok, examples, backend):
     if kernel in (
         "phrases",
         "dictionary",
-        "glossary",
-        "roles",
+        *GLOSSARY_KERNELS,
     ):
-        return phrases.fit(engine, tok, examples, backend, by_operation=kernel == "roles")
+        return phrases.fit(engine, tok, examples, backend, by_operation=kernel in ROLE_KERNELS)
     records = [x[0] for x in examples]
     blocks = [batch[0] for batch in _blocks(engine, tok, records, backend, 16)]
     return fit(examples, np.vstack(blocks))

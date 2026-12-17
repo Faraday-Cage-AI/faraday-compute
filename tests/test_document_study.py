@@ -620,6 +620,12 @@ def test_mcp_glossary_never_exposes_field_names_and_requires_valid_pins(study, t
             by_role = await tool(client, "quote_local_documents", **params, document_layers=10)
             assert by_role["parameters"]["field_kernel"] == "roles"
             assert by_role["approval_digest"] != q["approval_digest"]
+            more = dict(args, field_kernel="expanded_roles")
+            expanded = await tool(client, "quote_local_documents", **more, document_layers=10)
+            assert expanded["parameters"]["field_kernel"] == "expanded_roles"
+            assert expanded["approval_digest"] != by_role["approval_digest"]
+            assert "warranty" not in json.dumps(expanded)
+            await refused(client, "quote_local_documents", **more, document_layers=1)
             assert "warranty" not in json.dumps(by_role)
             await refused(client, "quote_local_documents", **params, document_layers=1)
             assert "warranty" not in json.dumps(q)
@@ -763,6 +769,68 @@ def test_field_roles_fit_only_annotations_and_round_trip_on_cpu(monkeypatch, tmp
         record_cpu._decode(json.dumps(bad))
     with pytest.raises(ValueError, match="scores"):
         phrases.expand(glossary)
+
+
+def test_expanded_roles_keep_glossary_and_use_only_frozen_tokenizer_words(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from faraday_compute.efficiency import phrases
+
+    np = pytest.importorskip("numpy")
+    ids = []
+
+    def encode(engine, tok, terms, backend):
+        z = [np.random.default_rng(list(t.encode())).normal(size=64) for t in terms]
+        return np.stack(z), len(z), 0
+
+    def extra(engine, tok, tokens, backend):
+        ids.extend(tokens)
+        return np.ones((len(tokens), 64)), len(tokens), 0
+
+    monkeypatch.setattr(phrases, "encode", encode)
+    monkeypatch.setattr(phrases, "_encode_tokens", extra)
+    monkeypatch.setattr(phrases, "MAX_EXTRA_ROLES", 2)
+    vocab = {
+        "Ġwarranty": 14,
+        "Ġparts": 13,
+        "Ġsupply": 15,
+        "▁supply": 16,
+        "▁left": 12,
+        "Ġready": 17,
+        "ĠMixed": 5,
+        "Ġ1": 4,
+        "ignored": 2,
+        "Ġ": 8,
+    }
+    tok = SimpleNamespace(get_vocab=lambda: vocab)
+    engine = SimpleNamespace(head=operands.EarlyReadout(10, "expanded_roles"))
+    rows = [(records.Record.parse(x["input"]), x["operation"], x["slots"]) for x in examples()]
+    reader = operands.train(engine, tok, rows, "test")
+    glossary = phrases.compile_dictionary(engine, tok, reader, "test", terms=["warranty"])
+    assert ids == [[12], [15]]
+    assert glossary["terms"] == "warranty left supply"
+    assert glossary["extra_roles"] == 2
+    record_cpu.control(
+        tmp_path,
+        rows,
+        DOCS,
+        vocabulary=reader.vocabulary,
+        associations=reader.associations,
+        dictionary=glossary,
+    )
+    raw = (tmp_path / "reader.json").read_bytes()
+    weights = record_cpu._decode(raw)
+    assert record_cpu._matches(weights, "expanded_roles")
+    assert not record_cpu._matches(weights, "roles")
+    assert not record_cpu._matches(weights, "dictionary")
+    assert "ignored" not in weights["vocabulary"]
+    for invalid in (0, -1, 3, True, 2.0, None):
+        doc = json.loads(raw)
+        doc["dictionary"]["extra_roles"] = invalid
+        with pytest.raises(ValueError, match="expanded role"):
+            record_cpu._decode(json.dumps(doc))
+    with pytest.raises(ValueError, match="whole words"):
+        phrases._extra_roles(tok, weights["vocabulary"].keys() | {"ready"})
 
 
 def test_field_roles_require_ten_layers():

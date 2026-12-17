@@ -21,6 +21,7 @@ ROLE_FORMAT = "operation-roles-v1"
 # Bound the two dense normal equations independently of input vocabulary.
 MAX_TERMS = 1024
 MAX_DICTIONARY = 24000
+MAX_EXTRA_ROLES = 8192
 _HEADING = re.compile("[a-z]+")
 _BREAK = re.compile(r"[|;.\n\[\]]+")
 _FIELD = re.compile("[a-z]+|0")
@@ -61,10 +62,15 @@ def _normalize(x):
 
 def encode(engine, tok, words, backend):
     """Use the real marker state, including its absolute position and causal context."""
-    import numpy as np
-
     forms = [form for w in words for form in (" " + w, w, " " + w.title())]
     tokens = tok(forms, add_special_tokens=False, return_attention_mask=False)["input_ids"]
+    vectors, total, pad = _encode_tokens(engine, tok, tokens, backend)
+    return vectors.reshape(len(words), 3, -1).mean(axis=1), total, pad
+
+
+def _encode_tokens(engine, tok, tokens, backend):
+    import numpy as np
+
     marker = tok(" 0", add_special_tokens=False)["input_ids"][-1]
     total = sum(len(row) + 1 for row in tokens)
     width = max(map(len, tokens)) + 1
@@ -102,13 +108,13 @@ def encode(engine, tok, words, backend):
                 states.append(y.float().cpu().numpy())
         else:
             raise ValueError("Unknown backend")
-    vectors = _normalize(np.vstack(states)).reshape(len(words), 3, -1).mean(axis=1)
+    vectors = _normalize(np.vstack(states))
     if not np.isfinite(vectors).all():
         raise ValueError("Invalid phrase vectors")
     return vectors, total, width * len(tokens) - total
 
 
-def _fit(groups, labels, index, vectors, scale):
+def _fit(groups, labels, index, vectors, scale, *, penalty=0.6):
     """Solve ridge regression in word space, then project to the two embedding blocks."""
     import numpy as np
 
@@ -124,7 +130,7 @@ def _fit(groups, labels, index, vectors, scale):
     x = x.reshape(len(groups), 2 * n)
     kernel = vectors @ vectors.T
     normal = ((x.T @ x).reshape(2 * n, 2, n) @ kernel).reshape(2 * n, 2 * n)
-    normal.flat[:: len(normal) + 1] += 0.6
+    normal.flat[:: len(normal) + 1] += penalty
     coefficients = np.linalg.solve(normal, x.T @ labels).reshape(2, n, -1)
     coefficients[1] *= scale
     return np.hstack([vectors.T @ coeff for coeff in coefficients])
@@ -147,7 +153,7 @@ def _project(words, vectors, weights):
     return dict(zip(words, scores.tolist(), strict=True))
 
 
-def _roles(fields, tasks, counts, roles, targets, index, vectors):
+def _roles(fields, tasks, counts, roles, targets, index, vectors, *, penalty=0.6):
     """Share evidence across tasks but preserve the meaning of each field.
 
     Average the two exchangeable operands in a product or sum. Project the
@@ -161,14 +167,16 @@ def _roles(fields, tasks, counts, roles, targets, index, vectors):
     counts = np.asarray(counts)
     symmetric = np.isin(tasks, [OPERATIONS.index("shipment"), OPERATIONS.index("parts")])
     targets[symmetric & np.isin(roles, [1, 2]), 1:] = 0.5
-    shared = _fit(fields, targets, index, vectors, 0.65)
+    shared = _fit(fields, targets, index, vectors, 0.65, penalty=penalty)
     heads = []
     associations = {}
     for k, operation in enumerate(OPERATIONS):
         selected = np.flatnonzero(tasks == k)
         if not len(selected):
             raise ValueError("Include examples of each operation")
-        head = _fit([fields[i] for i in selected], targets[selected], index, vectors, 0.65)
+        head = _fit(
+            [fields[i] for i in selected], targets[selected], index, vectors, 0.65, penalty=penalty
+        )
         heads.append((head + shared) * 0.5)
         associations[operation] = {
             str(n): targets[selected[counts[selected] == n]].mean(axis=0).tolist()
@@ -210,12 +218,23 @@ def fit(engine, tok, examples, backend, *, by_operation=False):
     slot_targets = labels[roles]
     targets = slot_targets[:, :3] - 0.5 * slot_targets[:, 3:]
     associations = None
+    training_weights = None
     if by_operation:
-        slots, associations = _roles(fields, tasks, sizes, roles, targets, index, vectors)
+        args = fields, tasks, sizes, roles, targets, index, vectors
+        slots, associations = _roles(*args)
+        if getattr(engine.head, "kernel", None) == "expanded_roles":
+            # Preserve detail on annotated words. Stronger shrinkage for
+            # extrapolation limits how much an isolated word can move a score.
+            # Fold both fits into a single table before serving.
+            broad, _ = _roles(*args, penalty=25.0)
+            training_weights = np.hstack([doc, (slots + broad) * 0.5])
+            slots = broad
     else:
         slots = _fit(fields, targets, index, vectors, 0.65)
     weights = np.hstack([doc, slots])
-    return Reader(center, weights, _project(terms, vectors, weights), associations)
+    if training_weights is None:
+        training_weights = weights
+    return Reader(center, weights, _project(terms, vectors, training_weights), associations)
 
 
 def _pool(pair, vocabulary, offset, size):
@@ -299,6 +318,23 @@ def _terms(tok, training):
     return list(bank)
 
 
+def _extra_roles(tok, known):
+    """Whole lowercase words in stable token order. No held-out text or answers."""
+    vocab = tok.get_vocab()
+    extra = {}
+    for token in sorted(vocab, key=vocab.get):
+        if not token.startswith(("Ġ", "▁")):
+            continue
+        word = token[1:]
+        if word not in known and re.fullmatch("[a-z]{2,20}", word):
+            extra.setdefault(word, vocab[token])
+            if len(extra) == MAX_EXTRA_ROLES:
+                break
+    if not extra:
+        raise ValueError("The tokenizer needs whole words for expanded field roles")
+    return extra
+
+
 def compile_dictionary(engine, tok, reader, backend, *, terms=None):
     """Pack contributions in little-endian half precision for CPU-only serving."""
     import numpy as np
@@ -308,16 +344,33 @@ def compile_dictionary(engine, tok, reader, backend, *, terms=None):
         if terms is None
         else sorted(set(terms) - reader.vocabulary.keys())
     )
-    if not words:
+    expanded = getattr(getattr(engine, "head", None), "kernel", None) == "expanded_roles"
+    if not words and not expanded:
         raise ValueError("The glossary adds no new words")
     block = bytearray()
-    for i in range(0, len(words), 512):
-        x, _, _ = encode(engine, tok, words[i : i + 512], backend)
+
+    def append(x):
         result = (_normalize(x - reader.center) @ reader.weights).astype("<f2")
         if not np.isfinite(result).all():
             raise ValueError("Expected finite word contributions")
         block.extend(result.tobytes())
+
+    for i in range(0, len(words), 512):
+        x, _, _ = encode(engine, tok, words[i : i + 512], backend)
+        append(x)
+    if expanded:
+        if terms is None or reader.associations is None:
+            raise ValueError("Expanded roles require a glossary and role weights")
+        extra = _extra_roles(tok, reader.vocabulary.keys() | set(words))
+        # These terms are already one token. Project that spelling once.
+        ids = [[token] for token in extra.values()]
+        for i in range(0, len(ids), 1024):
+            x, _, _ = _encode_tokens(engine, tok, ids[i : i + 1024], backend)
+            append(x)
+        words.extend(extra)
     packed = {"terms": " ".join(words), "scores": base64.b64encode(block).decode("ascii")}
+    if expanded:
+        packed["extra_roles"] = len(extra)
     if terms is not None:
         packed["glossary"] = True
     return packed

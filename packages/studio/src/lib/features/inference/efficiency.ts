@@ -30,8 +30,15 @@ export const presets: Record<string, Mode[]> = {
     off: ["off"],
 };
 export type FieldKernel =
-    "compact" | "attention" | "phrases" | "dictionary" | "glossary" | "roles";
+    | "compact"
+    | "attention"
+    | "phrases"
+    | "dictionary"
+    | "glossary"
+    | "roles"
+    | "expanded_roles";
 export function readerName(kernel: FieldKernel) {
+    if (kernel === "expanded_roles") return "expanded field roles";
     return kernel === "roles"
         ? "field roles"
         : kernel === "glossary"
@@ -214,7 +221,9 @@ export function aggregate(runs: Run[]) {
                           "/" +
                           first.total_layers +
                           " layers" +
-                          (first.field_kernel ? " · " + first.field_kernel : "")
+                          (first.field_kernel
+                              ? " · " + readerName(first.field_kernel)
+                              : "")
                         : "Fields + arithmetic"
                     : first.classifier_layers
                       ? "2 labels · " +

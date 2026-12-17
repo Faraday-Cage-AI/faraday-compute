@@ -217,11 +217,13 @@ def control(job, examples, prompts, *, vocabulary=None, dictionary=None, associa
 
 
 def _matches(weights, kernel):
-    if kernel == "roles" or weights.get("format") == phrases.ROLE_FORMAT:
+    if kernel in records.ROLE_KERNELS or weights.get("format") == phrases.ROLE_FORMAT:
+        bank = weights.get("dictionary", {})
         return (
-            kernel == "roles"
+            kernel in records.ROLE_KERNELS
             and weights.get("format") == phrases.ROLE_FORMAT
-            and weights.get("dictionary", {}).get("glossary") is True
+            and bank.get("glossary") is True
+            and ("extra_roles" in bank) == (kernel == "expanded_roles")
         )
     compiled = weights.get("format") == phrases.FORMAT
     if compiled != (kernel in ("phrases", "dictionary", "glossary")):
@@ -291,7 +293,15 @@ def _decode(data):
     if by_operation:
         _validate_roles(weights)
     if "dictionary" in weights:
-        other = phrases.expand(weights["dictionary"], by_operation=by_operation)
+        bank = weights["dictionary"]
+        other = phrases.expand(bank, by_operation=by_operation)
+        if "extra_roles" in bank and (
+            not by_operation
+            or bank.get("glossary") is not True
+            or type(bank["extra_roles"]) is not int
+            or not 1 <= bank["extra_roles"] <= min(len(other), phrases.MAX_EXTRA_ROLES)
+        ):
+            raise ValueError("Invalid expanded role vocabulary")
         if other.keys() & weights["vocabulary"].keys():
             raise ValueError("Dictionary shadows a training word")
         weights["vocabulary"].update(other)
