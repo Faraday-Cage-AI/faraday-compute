@@ -70,8 +70,16 @@ read short, labeled records. The worker encodes each training word with a
 number marker in three forms using the first attention layer. It fits two ridge
 classifiers on the heading, body, clauses and words near each quantity. It
 stores the contributions of up to 1,024 frequent training words per precision.
-The GPU pass reuses these contributions and encodes unseen words within
-each batch. Its prompt-token count measures just those fresh encodings. A
+Each GPU pass also keeps scores for up to 1,024 new words in memory for
+that pass alone. This applies to phrases, dictionary and glossary modes.
+Only individual word contributions are reused. Every record still goes
+through field selection and arithmetic. Each repeat starts empty. The CPU
+reader, training vocabulary and saved weights stay unchanged.
+
+Studio and MCP show `encoded_words` and `reused_words` for new runs.
+Count each word outside training once per batch. An entry already in the
+pass cache is a reuse. Once the cache fills, remaining new words are encoded
+again in later batches. The prompt-token count measures fresh encodings. A
 batch of familiar words can run entirely on CPU. No test word updates the fit.
 
 The portable CPU reader keeps only the vocabulary from the first requested

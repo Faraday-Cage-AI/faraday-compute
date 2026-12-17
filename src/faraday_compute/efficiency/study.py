@@ -330,6 +330,13 @@ def summarize(result, expected, hourly_usd, *, token_labels=None):
             decisions.append(decision(a, allowed))
     if counts != [x["rows"] for x in batches] or min(counts) < 1 or max(counts) > result["width"]:
         raise ValueError("Batch coverage mismatch")
+    word_counts = {}
+    if "encoded_words" in result or "reused_words" in result:
+        for name in ("encoded_words", "reused_words"):
+            count = result.get(name)
+            if not extract or type(count) is not int or not 0 <= count <= 750 * len(answers):
+                raise ValueError("Invalid word counts")
+            word_counts[name] = count
     targets = [ref.answer for ref in expected] if documents else expected
     pairs = list(zip(decisions, targets, strict=True))
     correct = sum(x == y for x, y in pairs)
@@ -357,6 +364,7 @@ def summarize(result, expected, hourly_usd, *, token_labels=None):
         "seconds": result["seconds"],
         "p50_ms": statistics.median(latency),
         "p95_ms": sorted(latency)[math.ceil(0.95 * n) - 1],
+        **word_counts,
         "processed_tokens": result["prompt_tokens"],
         "generated_tokens": generated,
         "reused_tokens": sum(x["kv_reuse"] for x in batches),

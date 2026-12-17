@@ -11,7 +11,7 @@ import math
 import re
 import struct
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from . import field_kernel
 from .records import OPERATIONS
@@ -182,16 +182,33 @@ def scores(grouped, vocabulary):
     return ops, [_pool(pair, vocabulary, 8, 3) for pair in fields]
 
 
-def batch(engine, tok, records, reader, backend):
+@dataclass
+class PassMemo:
+    """Only for one call to measure(). The CPU export never sees it."""
+
+    words: dict = field(default_factory=dict)
+    encoded: int = 0
+    reused: int = 0
+
+
+def batch(engine, tok, records, reader, backend, *, memo: PassMemo):
     """Use the same trained projection for every word in the batch."""
     grouped = [groups(record) for record in records]
-    weights = reader.vocabulary
-    terms = sorted({word for doc, _ in grouped for word in doc[0]} - weights.keys())
+    missing = {word for doc, _ in grouped for word in doc[0]} - reader.vocabulary.keys()
+    terms = sorted(missing - memo.words.keys())
+    memo.encoded += len(terms)
+    memo.reused += len(missing) - len(terms)
+    weights = reader.vocabulary | memo.words
     count = pad = 0
     if terms:
         vectors, count, pad = encode(engine, tok, terms, backend)
-        # Never let one request change what a later request or the CPU reader knows.
-        weights = weights | _project(terms, _normalize(vectors - reader.center), reader.weights)
+        fresh = _project(terms, _normalize(vectors - reader.center), reader.weights)
+        weights.update(fresh)
+        # Only fixed contributions. Never cache a record, hidden state or prediction.
+        for word in terms:
+            if len(memo.words) >= MAX_TERMS:
+                break
+            memo.words[word] = fresh[word]
     return [scores(group, weights) for group in grouped], count, pad
 
 

@@ -227,12 +227,15 @@ def measure(engine, tok, prompts, width, model, backend):
     batches, answers = [], []
     real = 0
     # Bound each activation batch at 8192 positions, including padding.
+    # A new cache for each pass, including repeats of the same set. No changes
+    # to the fitted reader, the export, or other tenants' vocabulary.
+    memo = phrases.PassMemo() if isinstance(model, phrases.Reader) else None
     step = min(width, 16)
     for i in range(0, len(prompts), step):
         at = perf_counter()
         records = [Record.parse(p) for p in prompts[i : i + step]]
-        if isinstance(model, phrases.Reader):
-            pairs, count, pad = phrases.batch(engine, tok, records, model, backend)
+        if memo is not None:
+            pairs, count, pad = phrases.batch(engine, tok, records, model, backend, memo=memo)
             outputs = [record_cpu.decode_phrases(r, p) for r, p in zip(records, pairs, strict=True)]
         else:
             x, count, pad = extract(engine, tok, records, backend)
@@ -251,4 +254,5 @@ def measure(engine, tok, prompts, width, model, backend):
         prompt_tokens=real,
         width=width,
         mode="operands",
+        **(dict(encoded_words=memo.encoded, reused_words=memo.reused) if memo is not None else {}),
     )

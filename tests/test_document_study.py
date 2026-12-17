@@ -119,6 +119,11 @@ def test_document_plans_require_valid_slots_and_exact_fields(study):
     assert summary["documents"]["shipment"] == dict(count=1, correct=1)
     assert summary["wording"] == {"known": dict(count=4, correct=1)}
     assert summary["generated_tokens"] == 0 and summary["usd_per_million_tokens"] is None
+    counts = dict(result, encoded_words=18, reused_words=6)
+    assert summarize(counts, expected, 2)["reused_words"] == 6
+    for bad in (-1, None, True, "term", 3_001):
+        with pytest.raises(ValueError, match="word counts"):
+            summarize(dict(counts, reused_words=bad), expected, 2)
     result["mode"] = "grouped"
     with pytest.raises(ValueError):
         summarize(result, expected, 2)
@@ -510,6 +515,18 @@ def test_phrase_projection_uses_only_fit_terms_and_reuses_known_scores(monkeypat
         assert mixed["prompt_tokens"] == 1
     assert calls[1:] == [["additional"], ["additional"]]
     assert "additional" not in fit.vocabulary
+    batch = [prompt + " additional" for prompt in prompts]
+    for _ in range(2):
+        split = operands.measure(engine, None, batch, 1, fit, "test")
+        assert split["prompt_tokens"] == split["encoded_words"] == split["reused_words"] == 1
+        assert [x["output"] for x in split["answers"]] == [x["output"] for x in mixed["answers"]]
+        assert "additional" not in fit.vocabulary
+    assert calls[1:] == [["additional"]] * 4
+    monkeypatch.setattr(phrases, "MAX_TERMS", 1)
+    extended = operands.measure(engine, None, [p + " secondary" for p in batch], 1, fit, "test")
+    assert extended["encoded_words"] == 3 and extended["reused_words"] == 1
+    assert calls[-2:] == [["additional", "secondary"], ["secondary"]]
+    assert {"additional", "secondary"}.isdisjoint(fit.vocabulary)
     tokenizer = SimpleNamespace(
         get_vocab=lambda: {"Ġadditional": 5, "additional": 6, "Ġrepair": 1, "▁new": 2, "+1": 3}
     )
