@@ -1,6 +1,6 @@
 """Full-vocabulary greedy decoding for an isolated CUDA worker."""
 
-from .plan import padded
+from .plan import Streams, padded
 
 
 class Cuda:
@@ -24,8 +24,8 @@ class Cuda:
                 past.batch_repeat_interleave(batch)
             cols = torch.arange(ids.shape[1] + prefix, device=device)
             mask = ((cols < prefix) | (cols >= gaps + prefix)).long()
-            answers = [[] for _ in block.indices]
-            for _ in range(maximum):
+            streams = Streams(block, eos)
+            for step in range(maximum):
                 positions = mask.cumsum(-1).sub_(1).clamp_min_(0)
                 res = model(
                     input_ids=ids,
@@ -37,12 +37,18 @@ class Cuda:
                     return_dict=True,
                 )
                 tokens = res.logits[:, -1, :].argmax(-1)
-                for seq, token in zip(answers, tokens.tolist(), strict=True):
-                    if not seq or seq[-1] != eos:
-                        seq.append(token)
-                if all(seq[-1] == eos for seq in answers):
+                keep = streams.advance(tokens.tolist())
+                if keep == [] or step + 1 == maximum:
                     break
-                ids = tokens[:, None] if cache else torch.cat([ids, tokens[:, None]], dim=1)
                 past = res.cache if cache else None
+                if keep is not None:
+                    index = torch.tensor(keep, device=device)
+                    mask = mask.index_select(0, index)
+                    tokens = tokens.index_select(0, index)
+                    if cache:
+                        past.batch_select_indices(index)
+                    else:
+                        ids = ids.index_select(0, index)
+                ids = tokens[:, None] if cache else torch.cat([ids, tokens[:, None]], dim=1)
                 mask = torch.nn.functional.pad(mask, (0, 1), value=1)
-            return answers
+            return streams.answers

@@ -8,7 +8,7 @@ from faraday_compute.efficiency.plan import batches, padded
 
 def test_layout_preserves_order_and_duplicates():
     rows = [[1] * 20 + [n] * (n + 1) for n in [3, 1, 2, 0, 1, 3]] + [[2] * 22]
-    for mode in ("off", "decode", "sorted", "prefix"):
+    for mode in ("off", "decode", "sorted", "prefix", "compact", "adaptive"):
         result = {}
         for block in batches(rows, 4, mode, limit=64):
             assert len(block.indices) <= 4
@@ -65,7 +65,7 @@ def test_groupwise_packing_and_scales():
     assert torch.allclose(values.float() * scales, x, atol=0.01)
 
 
-@pytest.mark.parametrize("mode", ["decode", "prefix", "off"])
+@pytest.mark.parametrize("mode", ["decode", "prefix", "off", "compact", "adaptive"])
 def test_decoder_agrees_with_model(offline_model_kernels, mode):
     torch = pytest.importorskip("torch")
     from transformers import Qwen3Config, Qwen3ForCausalLM
@@ -97,3 +97,41 @@ def test_decoder_agrees_with_model(offline_model_kernels, mode):
     for i, row in enumerate(rows):
         expected = net.generate(input_ids=torch.tensor([row]), do_sample=False, max_new_tokens=4)
         assert decoded[i] == expected[0, -4:].tolist()
+
+    if mode in ("compact", "adaptive"):
+        # Force early EOS on a subset and compare to the original untrimmed
+        # token streams. This exercises a real Transformers cache on CPU too.
+        eos = decoded[1][0]
+        assert any(seq[0] != eos for seq in decoded.values())
+        for block in batches(rows, 4, mode):
+            seqs = Cuda(net).decode(rows, block, 0, eos, 4, True)
+            for i, seq in zip(block.indices, seqs, strict=True):
+                original = decoded[i]
+                stop = original.index(eos) + 1 if eos in original else len(original)
+                assert seq == original[:stop]
+
+
+def test_compact_remaps_rows_on_successive_stops():
+    from faraday_compute.efficiency.plan import Streams
+
+    (block,) = batches([[1], [2], [3], [4]], 4, "compact")
+    streams = Streams(block, eos=0)
+    assert streams.advance([0, 8, 6, 4]) == [1, 2, 3]
+    assert streams.advance([8, 0, 5]) == [0, 2]
+    assert streams.advance([1, 2]) is None
+    assert streams.advance([0, 0]) == []
+    assert streams.answers == [[0], [8, 8, 1, 0], [6, 0], [4, 5, 2, 0]]
+
+    (block,) = batches([[1], [2]], 2, "decode")
+    streams = Streams(block, eos=0)
+    assert streams.advance([0, 2]) is None
+    assert streams.advance([1, 0]) == []
+    assert streams.answers == [[0], [2, 0]]
+
+
+def test_adaptive_limits_padding_and_only_shares_exact_tokens():
+    rows = [[1] * 101, [1] * 20, [1] * 21, [2] * 22, [1] * 100]
+    a, b = batches(rows, 8, "adaptive")
+    assert a.indices == (1, 2, 3) and a.padding == (2, 1, 0) and a.prefix == 0
+    assert b.indices == (4, 0) and b.prefix == 99
+    assert a.compact and b.compact

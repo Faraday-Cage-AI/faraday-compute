@@ -2,6 +2,8 @@ export const modes = {
     decode: "Decode KV",
     sorted: "Grouped + KV",
     prefix: "Shared prefix",
+    compact: "Active rows",
+    adaptive: "Length + active rows",
     off: "Cache off",
 };
 export type Mode = keyof typeof modes;
@@ -13,6 +15,9 @@ export const precision = {
 };
 export const presets: Record<string, Mode[]> = {
     compare: ["decode", "sorted", "prefix"],
+    mixed: ["decode", "prefix", "compact", "adaptive"],
+    compact: ["compact"],
+    adaptive: ["adaptive"],
     decode: ["decode"],
     sorted: ["sorted"],
     prefix: ["prefix"],
@@ -38,6 +43,8 @@ export interface Pass {
     hourly_usd: number | null;
     processed_tokens: number;
     generated_tokens: number;
+    decode_steps?: number;
+    finished_steps?: number;
     reused_tokens: number;
     warm_usd: number | null;
 }
@@ -103,6 +110,11 @@ export function aggregate(runs: Run[]) {
             rows = sum((p) => p.count);
         const spend =
             first.hourly_usd === null ? null : sum((p) => p.warm_usd ?? 0);
+        const steps = passes.every(
+            (p) => p.decode_steps != null && p.finished_steps != null,
+        )
+            ? sum((p) => p.decode_steps ?? 0)
+            : 0;
         const tokens = sum((p) => p.processed_tokens + p.generated_tokens);
         return {
             key,
@@ -126,6 +138,9 @@ export function aggregate(runs: Run[]) {
             price: spend === null ? null : (1000 * spend) / rows,
             good: spend === null || !correct ? null : (1000 * spend) / correct,
             million: spend === null ? null : (1e6 * spend) / tokens,
+            waste: steps
+                ? (100 * sum((p) => p.finished_steps ?? 0)) / steps
+                : null,
             reuse:
                 (100 * sum((p) => p.reused_tokens)) /
                 sum((p) => p.processed_tokens),
@@ -149,6 +164,7 @@ export const columns = [
     ["p95", "P95 ms"],
     ["million", "$/1M tokens"],
     ["reuse", "KV reuse"],
+    ["waste", "After stop"],
     ["load", "Load s"],
     ["memory", "GiB"],
     ["repeats", "Passes"],
@@ -170,7 +186,8 @@ export function display(row: Score, key: Column) {
     if (key === "bits" && value === 16)
         return row.compute === "bfloat16" ? "BF16" : "FP16";
     if (typeof value === "string") return value;
-    if (key === "accuracy" || key === "reuse") return value.toFixed(1) + "%";
+    if (key === "accuracy" || key === "reuse" || key === "waste")
+        return value.toFixed(1) + "%";
     if (["price", "good", "million"].includes(key))
         return "$" + value.toFixed(5);
     return value.toLocaleString("en-US", { maximumFractionDigits: 2 });

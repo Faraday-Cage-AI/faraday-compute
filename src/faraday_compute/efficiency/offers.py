@@ -49,6 +49,7 @@ def review(folder, tenant, job):
     if (
         launch.study != stamp
         or launch.settings != digest(config)
+        or type(settings.get("mixed_decode", False)) is not bool
         or settings["base_sha256"] != check.base_sha256
         or settings["max_tokens"] != study.max_tokens
         or hashes["prompts.jsonl"] != study.prompts_sha256

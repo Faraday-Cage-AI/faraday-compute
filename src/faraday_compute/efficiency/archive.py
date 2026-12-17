@@ -72,9 +72,21 @@ def archive(folder, tenant, model, settings, replay, hourly_usd, billable_second
             ):
                 normal.add((b, w, mode, i))
         wide.update((16, w, m, i) for w in (64, 128) for m in ("decode", "sorted", "prefix"))
-    complete = (seen == normal | wide and trace.get("complete", True) is True) or (
-        "complete" not in trace and seen == normal
-    )
+    mixed = params.get("mixed_decode", False)
+    if type(mixed) is not bool:
+        raise ValueError("Expected a boolean mixed_decode setting")
+    if mixed:
+        extra = {
+            (bits, 32, mode, repeat)
+            for bits in (4, 8, 16)
+            for mode in ("compact", "adaptive")
+            for repeat in (1, 2)
+        }
+        complete = seen == normal | wide | extra and trace.get("complete") is True
+    else:
+        complete = (seen == normal | wide and trace.get("complete", True) is True) or (
+            "complete" not in trace and seen == normal
+        )
     run_id = UUID(hex=hashlib.sha256((stamp + digest(replay)).encode()).hexdigest()[:32])
     job, info = new_run(folder, run_id, stamp, "aws")
     info.update(

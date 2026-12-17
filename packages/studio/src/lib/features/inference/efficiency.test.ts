@@ -77,3 +77,30 @@ it("keeps unknown cost last, suppresses failed runs and never pools separate job
     expect(order(rows, "price", false)[0].good).toBeNull();
     expect(display(rows[0], "price")).toBe("—");
 });
+it("weights finished work by decoder steps and keeps missing counters unknown", () => {
+    const [r] = aggregate([
+        {
+            ...run,
+            rows: [
+                { ...pass, decode_steps: 40, finished_steps: 5 },
+                { ...pass, decode_steps: 60, finished_steps: 30 },
+            ],
+        },
+    ]);
+    expect(display(r, "waste")).toBe("35.0%");
+    expect(display(aggregate([run])[0], "waste")).toBe("—");
+    const [active] = aggregate([
+        {
+            ...run,
+            rows: [
+                {
+                    ...pass,
+                    mode: "compact",
+                    decode_steps: 15,
+                    finished_steps: 0,
+                },
+            ],
+        },
+    ]);
+    expect(display(active, "waste")).toBe("0.0%");
+});
