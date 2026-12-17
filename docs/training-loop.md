@@ -339,6 +339,19 @@ Unmatched requests use the ordinary queue. Check
 `GET /v1/inference/requests/{id}` before retrying an interrupted request.
 Batching uses existing capacity and does not launch additional GPUs.
 
+For full-attention Qwen3 and Llama text models, a packed invocation with very
+different prompt lengths can run in two groups on the same worker. This avoids
+padding every short prompt to the longest document. The split must save at
+least a quarter of the padded input positions, at least 1,024 positions, and
+at least 16 positions per requested output token. A batch with an active
+shared-prefix plan, a custom history processor or an unsupported mask keeps
+its original layout. The original padded token limit applies before splitting.
+
+Both groups share one deadline and one request allowance. The worker returns
+the results in caller order only after both groups succeed. A failure never
+triggers an automatic retry. Check held-out answers as well as timing on your
+model because a change in batch shape can change floating-point results.
+
 For a queue of independent orders, issue several requests concurrently. Wait
 for each order's own result before sending its next turn. Compare the number
 of correct orders per minute and p95 latency at the same input and output
