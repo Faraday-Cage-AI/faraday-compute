@@ -67,9 +67,10 @@ it("swaps the two selected results, opens the matching run and excludes unpriced
         .toHaveValue(rows[2].run_id + "-Generation");
     await page.getByText("Price for a 70% margin").click();
     await page.getByRole("spinbutton").fill("0.01");
+    await expect.element(page.getByText("$0.1", { exact: true })).toBeVisible();
     await expect
-        .element(page.getByText(/Charge about/))
-        .toHaveTextContent("$0.2");
+        .element(page.getByText("≥ $0.2", { exact: true }))
+        .toBeVisible();
 });
 
 it("keeps equal results individually selectable without inventing a price", async () => {

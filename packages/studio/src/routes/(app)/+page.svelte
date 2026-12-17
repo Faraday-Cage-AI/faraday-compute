@@ -1,6 +1,7 @@
 <script lang="ts">
     import SettingsIcon from "@lucide/svelte/icons/settings-2";
-    import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
+    import ChartIcon from "@lucide/svelte/icons/chart-no-axes-combined";
+    import ChevronDown from "@lucide/svelte/icons/chevron-down";
     import { onDestroy, tick } from "svelte";
     import FolderInputIcon from "@lucide/svelte/icons/folder-input";
     import UploadTrainer from "#lib/features/data/upload-trainer.svelte";
@@ -68,6 +69,8 @@
     } | null>(null);
     let target = $state<HTMLElement>();
     let home = $state<HTMLElement>();
+    let expanded = $state(false);
+    const problem = $derived(!!studio.managed.error);
     let revision = 0;
     onDestroy(() => {
         revision++;
@@ -191,16 +194,16 @@
     <div
         bind:this={home}
         tabindex="-1"
-        class="mx-auto grid max-w-[90rem] min-w-0 items-start gap-8 pt-2 outline-none lg:grid-cols-[minmax(0,1fr)_22rem] xl:gap-12 xl:pt-3"
+        class="mx-auto max-w-[68rem] min-w-0 pt-1 outline-none sm:pt-3 lg:pt-6"
     >
         <div class="flex min-w-0 flex-col gap-8 sm:gap-10">
             <QuickStart upload={() => void edit()} />
             <div>
                 <div
-                    class="mb-4 flex flex-wrap items-center justify-between gap-2"
+                    class="mb-3 flex flex-wrap items-center justify-between gap-2"
                 >
-                    <h2 class="text-[1.08rem] font-medium tracking-tight">
-                        Your workspace
+                    <h2 class="text-[1.28rem] font-semibold tracking-[-.025em]">
+                        Workspace
                     </h2>
                     <div
                         class="flex items-center gap-1 rounded-lg bg-muted p-0.5"
@@ -234,7 +237,7 @@
                         aria-label="Workspace summary"
                         class={studio.folderList
                             ? "divide-y border-y"
-                            : "grid grid-cols-2 gap-y-2 sm:grid-cols-4"}
+                            : "grid grid-cols-2 gap-y-1 sm:grid-cols-4 sm:gap-3"}
                     >
                         {#each stats as stat, index (stat.label)}
                             {@const Icon = statIcons[index]}
@@ -269,134 +272,172 @@
                 <Samples {edit} />
             {/if}
         </div>
-        <aside
-            aria-label="Workspace details"
-            class="grid min-w-0 items-start gap-7 sm:grid-cols-2 lg:grid-cols-1"
-        >
-            <Panel title="Workspace status" class="gap-2 rounded-2xl pt-5">
-                <dl class="divide-y text-sm">
-                    <div
-                        class="relative flex items-center justify-between gap-2 py-3 pr-5"
+
+        <aside aria-label="Workspace details" class="mt-6 border-t pt-3">
+            <div
+                class="flex flex-wrap items-center justify-between gap-2 text-muted-foreground"
+            >
+                <Button
+                    aria-expanded={expanded || problem}
+                    aria-controls="workspace-settings"
+                    aria-label={pendingReviews(studio)
+                        ? "Workspace details · " +
+                          pendingReviews(studio) +
+                          " pending"
+                        : "Workspace details"}
+                    variant="ghost"
+                    size="sm"
+                    class="-ml-2 max-sm:gap-1 max-sm:px-1"
+                    onclick={() => (expanded = !expanded)}
+                    disabled={problem}
+                >
+                    <SettingsIcon data-icon="inline-start" /><span
+                        class="max-sm:hidden"
                     >
-                        <dt>
-                            <a
-                                href={resolve("/(app)/deployment")}
-                                aria-label="Managed training setup"
-                                class="group flex items-center gap-2 after:absolute after:inset-0 hover:text-primary"
-                            >
-                                <SettingsIcon
-                                    class="size-4 text-muted-foreground"
-                                />Managed training
-                                <ChevronRight
-                                    class="absolute right-0 size-3.5 text-muted-foreground group-hover:text-primary"
-                                />
-                            </a>
-                        </dt>
-                        <dd>
-                            <StatusBadge
-                                status={readiness.status}
-                                tone={readiness.tone}
-                            />
-                        </dd>
-                    </div>
-                    <div
-                        class="relative flex items-center justify-between gap-2 py-3 pr-5"
-                    >
-                        <dt>
-                            <a
-                                href={resolve("/(app)/inference")}
-                                aria-label="Open inference"
-                                class="group flex items-center gap-2 after:absolute after:inset-0 hover:text-primary"
-                            >
-                                <pageIcons.inference
-                                    class="size-4 text-muted-foreground"
-                                />Inference
-                                <ChevronRight
-                                    class="absolute right-0 size-3.5 text-muted-foreground group-hover:text-primary"
-                                />
-                            </a>
-                        </dt>
-                        <dd>
-                            <Badge variant="secondary">
-                                {enabledEndpoints(studio)} enabled
-                            </Badge>
-                        </dd>
-                    </div>
-                    <div
-                        class="relative flex items-center justify-between gap-2 py-3 pr-5"
-                    >
-                        <dt>
-                            <a
-                                href={resolve("/(app)/reviews")}
-                                aria-label="Pending reviews"
-                                class="group flex items-center gap-2 after:absolute after:inset-0 hover:text-primary"
-                            >
-                                <pageIcons.reviews
-                                    class="size-4 text-muted-foreground"
-                                />Pending reviews
-                                <ChevronRight
-                                    class="absolute right-0 size-3.5 text-muted-foreground group-hover:text-primary"
-                                />
-                            </a>
-                        </dt>
-                        <dd class="tabular-nums">{pendingReviews(studio)}</dd>
-                    </div>
-                </dl>
-                {#if readiness.hint}
-                    <p
-                        class="pt-1 text-xs leading-relaxed text-muted-foreground"
-                    >
-                        {readiness.hint}
-                    </p>
-                {/if}
-            </Panel>
-            <section class="flex min-w-0 flex-col gap-3 px-4">
-                <h2 class="text-base font-medium tracking-tight">
-                    Evaluate before release
-                </h2>
-                <p class="text-sm leading-relaxed text-muted-foreground">
-                    Compare accuracy, latency and cost per correct answer.
-                </p>
-                <div class="flex flex-col items-start gap-1">
-                    <Button
-                        class="h-auto px-0 py-1"
-                        variant="link"
-                        href={resolve("/(app)/evals")}
-                    >
-                        Compare models <ArrowRightIcon data-icon="inline-end" />
-                    </Button>
+                        Workspace details
+                    </span><span class="sm:hidden">Details</span>
+                    {#if pendingReviews(studio)}
+                        <Badge variant="secondary">
+                            {pendingReviews(studio)} pending
+                        </Badge>
+                    {/if}
+                    <ChevronDown
+                        class={[
+                            "size-3.5 motion-safe:transition-transform",
+                            (expanded || problem) && "rotate-180",
+                        ]}
+                    />
+                </Button>
+                <div class="flex items-center gap-1">
                     {#if studio.workspaceId === "home" && studio.workspace?.workspace_role !== "viewer"}
                         <Button
-                            class="h-auto px-0 py-1"
-                            variant="link"
+                            aria-label="Inference benchmarks"
+                            variant="ghost"
+                            size="sm"
                             onclick={benchmarks}
                         >
-                            Inference benchmarks <ArrowRightIcon
-                                data-icon="inline-end"
-                            />
+                            <ChartIcon data-icon="inline-start" />Benchmarks
                         </Button>
                     {/if}
+                    <McpLauncher quiet />
                 </div>
-            </section>
+            </div>
             <div
-                role="group"
-                aria-label="Overview actions"
-                class="flex flex-col items-start gap-1 border-t px-2 pt-4"
+                id="workspace-settings"
+                hidden={!expanded && !problem}
+                class="pt-3"
             >
-                {#if studio.workspace?.workspace_role !== "viewer"}
-                    <Button
-                        variant="ghost"
-                        size="sm"
-                        onclick={() => openImport(studio)}
+                <Panel
+                    title="Workspace status"
+                    class="gap-1 border-0 bg-muted/60 shadow-none ring-0"
+                >
+                    <dl
+                        class="grid gap-x-8 divide-y text-sm sm:grid-cols-3 sm:divide-none"
                     >
-                        <FolderInputIcon data-icon="inline-start" /> Add training
-                        data
-                    </Button>
-                {/if}
-                {#if !runs.length && !studio.trainingDrafts.items.length}
-                    {@render viewTraining()}
-                {/if}
-                <McpLauncher quiet />
+                        <div
+                            class="relative flex items-center justify-between gap-2 py-3 pr-5"
+                        >
+                            <dt>
+                                <a
+                                    href={resolve("/(app)/deployment")}
+                                    aria-label="Managed training setup"
+                                    class="group flex items-center gap-2 after:absolute after:inset-0 hover:text-primary"
+                                >
+                                    <SettingsIcon
+                                        class="size-4 text-muted-foreground"
+                                    />Managed training
+                                    <ChevronRight
+                                        class="absolute right-0 size-3.5 text-muted-foreground group-hover:text-primary"
+                                    />
+                                </a>
+                            </dt>
+                            <dd>
+                                <StatusBadge
+                                    status={readiness.status}
+                                    tone={readiness.tone}
+                                />
+                            </dd>
+                        </div>
+                        <div
+                            class="relative flex items-center justify-between gap-2 py-3 pr-5"
+                        >
+                            <dt>
+                                <a
+                                    href={resolve("/(app)/inference")}
+                                    aria-label="Open inference"
+                                    class="group flex items-center gap-2 after:absolute after:inset-0 hover:text-primary"
+                                >
+                                    <pageIcons.inference
+                                        class="size-4 text-muted-foreground"
+                                    />Inference
+                                    <ChevronRight
+                                        class="absolute right-0 size-3.5 text-muted-foreground group-hover:text-primary"
+                                    />
+                                </a>
+                            </dt>
+                            <dd>
+                                <Badge variant="secondary">
+                                    {enabledEndpoints(studio)} enabled
+                                </Badge>
+                            </dd>
+                        </div>
+                        <div
+                            class="relative flex items-center justify-between gap-2 py-3 pr-5"
+                        >
+                            <dt>
+                                <a
+                                    href={resolve("/(app)/reviews")}
+                                    aria-label="Pending reviews"
+                                    class="group flex items-center gap-2 after:absolute after:inset-0 hover:text-primary"
+                                >
+                                    <pageIcons.reviews
+                                        class="size-4 text-muted-foreground"
+                                    />Pending reviews
+                                    <ChevronRight
+                                        class="absolute right-0 size-3.5 text-muted-foreground group-hover:text-primary"
+                                    />
+                                </a>
+                            </dt>
+                            <dd class="tabular-nums">
+                                {pendingReviews(studio)}
+                            </dd>
+                        </div>
+                    </dl>
+                    {#if readiness.hint}
+                        <p
+                            class="pt-1 text-xs leading-relaxed text-muted-foreground"
+                        >
+                            {readiness.hint}
+                        </p>
+                    {/if}
+                    <div
+                        role="group"
+                        aria-label="Overview actions"
+                        class="mt-2 -ml-2 flex flex-wrap gap-1"
+                    >
+                        {#if studio.workspace?.workspace_role !== "viewer"}
+                            <Button
+                                variant="ghost"
+                                size="sm"
+                                onclick={() => openImport(studio)}
+                            >
+                                <FolderInputIcon data-icon="inline-start" />Add
+                                training data
+                            </Button>
+                        {/if}
+                        {#if !runs.length && !studio.trainingDrafts.items.length}
+                            {@render viewTraining()}
+                        {/if}
+                        <Button
+                            variant="ghost"
+                            size="sm"
+                            href={resolve("/(app)/evals")}
+                        >
+                            <pageIcons.evals data-icon="inline-start" />Compare
+                            models
+                        </Button>
+                    </div>
+                </Panel>
             </div>
         </aside>
     </div>

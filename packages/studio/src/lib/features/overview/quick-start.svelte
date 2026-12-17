@@ -56,12 +56,12 @@
 
 <section
     aria-label="Next step"
-    class="@container flex min-w-0 items-center justify-between gap-3 pb-2"
+    class="@container flex min-w-0 items-center justify-between gap-3 py-2 sm:py-4"
 >
-    <div class="flex min-w-0 flex-1 flex-col items-start gap-4">
+    <div class="flex min-w-0 flex-1 flex-col items-start gap-6">
         {#if pending}
             <h2
-                class="font-serif text-[clamp(2.1rem,3.2vw,3rem)] leading-[1.08] tracking-[-0.035em]"
+                class="text-[clamp(2.25rem,3.4vw,3.4rem)] leading-[1.07] font-semibold tracking-[-0.042em]"
             >
                 Check your last submission
             </h2>
@@ -80,7 +80,7 @@
                 {managedMethodLabel(run)}
             </div>
             <h2
-                class="max-w-full font-serif text-[clamp(2.1rem,3.2vw,3rem)] leading-[1.08] tracking-[-0.035em] wrap-anywhere"
+                class="max-w-full text-[clamp(2.25rem,3.4vw,3.4rem)] leading-[1.07] font-semibold tracking-[-0.042em] wrap-anywhere"
             >
                 {run.request?.name || run.id}
             </h2>
@@ -95,7 +95,7 @@
             </Button>
         {:else if viewer}
             <h2
-                class="font-serif text-[clamp(2.1rem,3.2vw,3rem)] leading-[1.08] tracking-[-0.035em]"
+                class="text-[clamp(2.25rem,3.4vw,3.4rem)] leading-[1.07] font-semibold tracking-[-0.042em]"
             >
                 Workspace activity
             </h2>
@@ -105,28 +105,28 @@
         {:else}
             <div class="flex flex-col gap-2">
                 <h2
-                    class="font-serif text-[clamp(2.1rem,3.2vw,3rem)] leading-[1.08] tracking-[-0.035em]"
+                    class="text-[clamp(2.25rem,3.4vw,3.4rem)] leading-[1.07] font-semibold tracking-[-0.042em]"
                 >
                     {prepared
                         ? available
-                            ? "Train with a saved dataset"
-                            : "Your dataset is ready for review"
+                            ? "Train a model"
+                            : "Review a dataset"
                         : drafts
-                          ? "Finish training setup"
+                          ? "Resume a draft"
                           : returning
-                            ? "Start a new run"
-                            : "Train your first model"}
+                            ? "New training run"
+                            : "Train a model"}
                 </h2>
                 <p
                     class="max-w-[30rem] text-[1.04rem] leading-relaxed text-muted-foreground"
                 >
                     {prepared
                         ? available
-                            ? "Check the data split, choose a model and review the cost before training."
-                            : "You can prepare a draft now. Connect compute before starting a managed run."
+                            ? "Choose a saved dataset."
+                            : "Connect compute to start training."
                         : drafts
-                          ? "Open a draft in Training or start with a new file."
-                          : "Drop a CSV, TSV, JSON or JSONL file here to review and clean your examples."}
+                          ? "Continue in Training or upload a file."
+                          : "Drop a CSV, TSV, JSON or JSONL file here."}
                 </p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
@@ -141,7 +141,12 @@
                 {/if}
                 <Button
                     variant={prepared || drafts ? "outline" : "default"}
-                    class="h-10 rounded-lg px-4 has-data-[icon=inline-start]:pl-3"
+                    class={[
+                        "h-11 rounded-full px-5 has-data-[icon=inline-start]:pl-4",
+                        !prepared &&
+                            !drafts &&
+                            "bg-foreground text-background hover:bg-foreground/85",
+                    ]}
                     data-quick="upload"
                     onclick={upload}
                 >
@@ -150,6 +155,7 @@
                 {#if !prepared && !drafts}
                     <Button
                         variant="ghost"
+                        class="h-11 rounded-full text-muted-foreground"
                         onclick={() => openNewLearningDraft(studio)}
                     >
                         <PlusIcon data-icon="inline-start" /> New draft
@@ -159,7 +165,7 @@
         {/if}
     </div>
 
-    <div class="hidden shrink-0 basis-[35%] @min-[42rem]:block">
+    <div class="hidden shrink-0 basis-[42%] @min-[40rem]:block">
         <FieldLines />
     </div>
 </section>

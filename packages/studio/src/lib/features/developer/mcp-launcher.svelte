@@ -119,9 +119,7 @@
                                 {/each}
                             </select>
                         </label>
-                        <div
-                            class="grid gap-3 rounded-xl border bg-muted/60 p-4"
-                        >
+                        <div class="grid gap-2 rounded-lg bg-muted/65 p-4">
                             <p class="text-base leading-relaxed">
                                 {config.request}
                             </p>
@@ -129,13 +127,12 @@
                                 class="flex items-center gap-1 text-sm text-muted-foreground"
                             >
                                 <CheckIcon class="size-4 text-success" />
-                                Read only. No model requests or charges.
+                                Read only · No model calls or charges
                             </p>
                         </div>
                         {#if config.args.run_id}
                             <p class="text-sm text-muted-foreground">
-                                Paste the prompt into your client to check this
-                                run.
+                                Run ID
                                 <code
                                     class="mt-1 block break-all text-foreground"
                                 >
@@ -144,11 +141,10 @@
                             </p>
                         {:else}
                             <p class="text-sm text-muted-foreground">
-                                Paste the prompt in your connected client. If it
-                                supports MCP prompts, choose
+                                Paste into your client or use
                                 <code class="text-foreground">
                                     faraday-{selected}
-                                </code> there instead.
+                                </code>.
                             </p>
                         {/if}
                         <details bind:open={reveal}>
@@ -215,7 +211,10 @@
                               ? "Copied to clipboard."
                               : "No credentials included."}
                     </span>
-                    <Button onclick={copy}>
+                    <Button
+                        onclick={copy}
+                        class="rounded-full bg-foreground px-4 text-background hover:bg-foreground/85"
+                    >
                         {#if copied === text}<CheckIcon
                                 data-icon="inline-start"
                             />{:else}<CopyIcon data-icon="inline-start" />{/if}

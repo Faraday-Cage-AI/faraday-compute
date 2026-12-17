@@ -52,6 +52,10 @@ test("the overview shows the workspace's counts and links to its pages", async (
         page.getByRole("region", { name: "Workspace summary" }),
     ).toHaveCount(0);
     await connect(page);
+    const details = page.getByRole("button", { name: /Workspace details/ });
+    await expect(details).toHaveAttribute("aria-expanded", "false");
+    await details.click();
+    await expect(details).toHaveAttribute("aria-expanded", "true");
 
     await expect(
         page
@@ -94,7 +98,7 @@ test("the overview shows the workspace's counts and links to its pages", async (
     ).toBeVisible();
     await expect(status.getByText("Pending reviews")).toBeVisible();
     await expect(
-        page.getByRole("heading", { name: "Evaluate before release" }),
+        page.getByRole("link", { name: "Compare models" }),
     ).toBeVisible();
 
     await page.getByRole("button", { name: "Add training data" }).click();
@@ -114,6 +118,7 @@ test("the overview shows the workspace's counts and links to its pages", async (
         .click();
     await expect(page).toHaveURL(url("/training"));
     await page.goBack();
+    await details.click();
     await page.getByRole("link", { name: "Compare models" }).click();
     await expect(page).toHaveURL(url("/evals"));
     await page.goBack();
