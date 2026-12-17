@@ -56,6 +56,9 @@ async function goToTraining(): Promise<void> {
 /** The live value the form sets after a failed save, which shows `saveCheckNote`. */
 export const saveCheckKey = "save_check";
 
+const draftNameHint =
+    "Start with a lowercase letter. Use up to 20 lowercase letters, numbers and single hyphens between words.";
+
 /** The fields of the learning draft form, before `learningDraftFieldUpdate` patches them. */
 export function learningDraftFields(
     spec: DraftRecord["spec"],
@@ -66,6 +69,9 @@ export function learningDraftFields(
         {
             name: "name",
             label: "Draft name",
+            placeholder: "stock-decisions",
+            hint: draftNameHint,
+            patternHint: draftNameHint,
             value: spec.name ?? "",
             required: true,
             maxLength: 20,

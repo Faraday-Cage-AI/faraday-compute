@@ -9,6 +9,7 @@ import {
     draftNextStep,
     draftRunsView,
     preparedFits,
+    preparedLabel,
     preparedSources,
     startingSpec,
 } from "./drafts.ts";
@@ -137,4 +138,12 @@ describe("learning drafts", () => {
         const previous = savedDraft();
         expect(startingSpec(previous, [], "", "sft")).toBe(previous.spec);
     });
+});
+
+it("distinguishes a dataset from the environment saved under the same name", () => {
+    const [s] = preparedSources(inputs);
+    const other = { ...s, id: "abcdef123456", kind: "environments" as const };
+    expect(preparedLabel(s)).toContain("Dataset · da7a5e7000");
+    expect(preparedLabel(other)).toContain("Environment · abcdef1234");
+    expect(preparedLabel(s)).not.toBe(preparedLabel({ ...s, id: other.id }));
 });

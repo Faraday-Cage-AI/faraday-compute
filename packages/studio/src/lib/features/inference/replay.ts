@@ -19,6 +19,7 @@ export type Row = Score & {
     cost_per_million: number | null;
     cost_per_million_model_inputs: number;
     required_rps: number | null;
+    minimum_session_s: number | null;
     margin: number | null;
     accuracy: number;
     usd_per_1000_correct: number | null;
@@ -94,6 +95,24 @@ export function label(value: string) {
         .replace(/^luciole-/, "Luciole ")
         .replace(/(\d)b(?=-refit$|$)/, "$1B")
         .replace(/-refit$/, " refit");
+}
+export function sessionHint(seconds: number | null) {
+    if (seconds === null)
+        return "Even with startup covered, this request rate misses 70% margin.";
+    if (!seconds)
+        return "This request rate covers the target with no startup cost.";
+    const duration = Math.ceil(seconds);
+    const mins = Math.floor(duration / 60),
+        secs = duration % 60;
+    const parts = [
+        mins ? fmt(mins, 0) + " min" : "",
+        secs ? secs + " s" : "",
+    ].filter(Boolean);
+    return (
+        "At this rate, serve for at least " +
+        parts.join(" ") +
+        " per start to reach 70% margin."
+    );
 }
 export function display(row: Row, metric: Metric) {
     const n = row[metric];

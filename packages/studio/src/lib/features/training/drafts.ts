@@ -219,7 +219,14 @@ export const sourceValue = (s: { kind: string; id: string }) =>
 
 /** The select label of a prepared source. */
 export function preparedLabel(s: PreparedSource): string {
-    return `${s.name} · ${s.trainExamples} training examples · ${s.evidenceKind}`;
+    const kind = s.kind === "datasets" ? "Dataset" : "Environment";
+    return [
+        s.name,
+        kind,
+        s.id.slice(0, 10),
+        s.trainExamples + " training examples",
+        s.evidenceKind,
+    ].join(" · ");
 }
 
 /** Whether `method` can train on `s`: it has the method's file, and workflows need an environment. */
