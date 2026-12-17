@@ -1,0 +1,94 @@
+/** Only pass server-issued IDs and the origin. Never serialize session state or row text. */
+export const tasks = {
+    auto: ["Continue my work", "Show my next step and explain what is ready."],
+    sample: [
+        "Try synthetic data",
+        "Preview the 60 stock decisions. Show three examples and the label counts.",
+    ],
+    train: [
+        "Train a model",
+        "Check my data and preview LoRA training. Show the model, GPU, evaluation and maximum cost.",
+    ],
+    runs: [
+        "Check a run",
+        "Summarize progress, evaluation and any blockers for my current run.",
+    ],
+    compare: [
+        "Compare models",
+        "Find a development set and compatible endpoints. Plan a comparison on the same tasks for accuracy, p95 latency and cost per correct answer.",
+    ],
+    infer: [
+        "Try inference",
+        "Check endpoint readiness and quote one synthetic request. Show the cost before sending.",
+    ],
+    performance: [
+        "Inspect benchmarks",
+        "Summarize measured accuracy, latency and serving cost. Separate estimates from measurements.",
+    ],
+} as const;
+export type Goal = keyof typeof tasks;
+export type Format = "json" | "toml";
+
+export function handoff(
+    origin: string,
+    workspace: string,
+    tenant: string,
+    goal: Goal,
+) {
+    if (
+        !/^(home|ws-[0-9a-f]{16})$/.test(workspace) ||
+        !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(tenant) ||
+        tenant.length > 20 ||
+        (workspace !== "home" && tenant !== workspace)
+    )
+        return null;
+    let host: URL;
+    try {
+        host = new URL(origin);
+    } catch {
+        return null;
+    }
+    if (
+        host.origin !== origin ||
+        !(
+            host.protocol === "https:" ||
+            (host.protocol === "http:" &&
+                ["localhost", "127.0.0.1", "[::1]"].includes(host.hostname))
+        )
+    )
+        return null;
+
+    const args = {
+        goal,
+        expected_workspace: workspace,
+        expected_tenant: tenant,
+    };
+    const prompt = [
+        tasks[goal][1],
+        "Use Faraday MCP. Ask if several targets are available. Call next_step with " +
+            JSON.stringify(args) +
+            ".",
+        "Read-only. Stop before writes, model calls or spend.",
+    ].join("\n\n");
+    const env = {
+        FARADAY_URL: origin,
+        FARADAY_WORKSPACE: workspace,
+        FARADAY_API_TOKEN_FILE: "/absolute/path/to/operator-token",
+    };
+    const command = "faraday-mcp";
+    const json = JSON.stringify(
+        { mcpServers: { "faraday-compute": { command, env } } },
+        null,
+        2,
+    );
+    const toml = [
+        "[mcp_servers.faraday-compute]",
+        'command = "' + command + '"',
+        "",
+        "[mcp_servers.faraday-compute.env]",
+        ...Object.entries(env).map(
+            ([key, value]) => key + " = " + JSON.stringify(value),
+        ),
+    ].join("\n");
+    return { prompt, json, toml, args };
+}

@@ -2,7 +2,12 @@
     import CheckIcon from "@lucide/svelte/icons/check";
     import LoaderIcon from "@lucide/svelte/icons/loader-circle";
     import MoreExamples from "./more-examples.svelte";
-    import { requestExamples, type Recipe } from "./synthetic.ts";
+    import {
+        requestExamples,
+        stockRecipe,
+        type Generated,
+        type Recipe,
+    } from "./synthetic.ts";
     import UploadStart from "./upload-start.svelte";
     import { tick, untrack } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -71,8 +76,11 @@
         inference_hold_usd: string;
         idle_seconds?: number;
     }
-    let { close, generate = false }: { close: () => void; generate?: boolean } =
-        $props();
+    let {
+        close,
+        generate = false,
+        stock,
+    }: { close: () => void; generate?: boolean; stock?: Generated } = $props();
     const studio = useStudio();
     const epoch = untrack(() => studio.epoch);
     const catalog = $derived(studio.managed.catalog);
@@ -698,6 +706,16 @@
             busy = false;
         }
     }
+    // A quick start enters the same review, split and approval flow as the generator.
+    untrack(() => {
+        if (stock)
+            load(
+                JSON.stringify(stock.rows),
+                "generated-compare-" + stockRecipe.seed + ".json",
+                true,
+                { ...stockRecipe },
+            );
+    });
 </script>
 
 <section

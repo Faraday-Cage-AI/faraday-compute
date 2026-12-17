@@ -14,6 +14,17 @@ export type Recipe = Rule & {
     seed: number;
     pairs: boolean;
 };
+export const stockRecipe: Recipe = {
+    task: "compare",
+    left: "Available",
+    right: "Requested",
+    yes: "ship",
+    no: "hold",
+    count: 60,
+    seed: 42,
+    edge_percent: 25,
+    pairs: false,
+};
 export type Generated = {
     count: number;
     edge_cases: number;
