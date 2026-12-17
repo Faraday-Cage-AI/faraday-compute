@@ -8,6 +8,7 @@
         detail,
         type Row,
         type Ranking,
+        type Limits,
         validPoint,
     } from "./comparison.ts";
     import RunChart from "./run-chart.svelte";
@@ -37,7 +38,14 @@
     let rank = $state<Ranking>("accuracy");
     let minimum = $state<number>();
     let maximum = $state<number>();
-    let report = $state.raw<Report | null>(null);
+    let snapshot = $state.raw<
+        (Report & { scope: string; version: string; filters: Limits }) | null
+    >(null);
+    const filters = $derived({
+        rank_by: rank,
+        minimum_accuracy_pct: minimum ?? 0,
+        maximum_p95_ms: maximum,
+    } satisfies Limits);
     let error = $state(false);
     let retry = $state(0);
     const invalid = $derived(
@@ -46,24 +54,51 @@
     );
     const field =
         "block h-9 w-full min-w-0 rounded-md border bg-background px-2 text-sm font-normal tabular-nums";
+    const scope = $derived(
+        JSON.stringify([
+            studio.workspaceId,
+            studio.workspace?.tenant,
+            study.study,
+            study.count,
+        ]),
+    );
     const version = $derived(
         JSON.stringify([
-            study.study,
+            scope,
             study.runs.map((r) => [r.id, r.state, r.rows.length]),
         ]),
     );
+    function present(choice: Row) {
+        return study.runs.some(
+            (run) =>
+                run.id === choice.run_id &&
+                run.state === "completed" &&
+                run.model === choice.model,
+        );
+    }
+    // Keep the current pair during filter changes and new arrivals, never across
+    // workspaces, studies or removal of a displayed run.
+    const report = $derived(
+        snapshot?.scope === scope && snapshot.choices.every(present)
+            ? snapshot
+            : null,
+    );
+    const updating = $derived(
+        report !== null &&
+            (report.filters !== filters || report.version !== version),
+    );
     $effect(() => {
+        const applied = filters;
         const params = new SvelteURLSearchParams({
-            rank_by: rank,
-            minimum_accuracy_pct: String(minimum ?? 0),
+            rank_by: applied.rank_by,
+            minimum_accuracy_pct: String(applied.minimum_accuracy_pct),
         });
-        if (maximum !== undefined)
-            params.set("maximum_p95_ms", String(maximum));
+        if (applied.maximum_p95_ms !== undefined)
+            params.set("maximum_p95_ms", String(applied.maximum_p95_ms));
         const requested = version;
         const reload = retry;
         let live = true;
         error = false;
-        report = null;
         if (invalid) return;
         const timer = setTimeout(async () => {
             try {
@@ -78,18 +113,16 @@
                     new Set(result.choices.map((r) => r.run_id + "-" + r.path))
                         .size !== result.choices.length ||
                     !result.choices.every(
-                        (choice) =>
-                            validPoint(choice) &&
-                            study.runs.some(
-                                (run) =>
-                                    run.id === choice.run_id &&
-                                    run.state === "completed" &&
-                                    run.model === choice.model,
-                            ),
+                        (choice) => validPoint(choice) && present(choice),
                     )
                 )
                     throw new Error();
-                report = result;
+                snapshot = {
+                    ...result,
+                    scope,
+                    version: requested,
+                    filters: applied,
+                };
             } catch {
                 if (live) error = true;
             }
@@ -107,11 +140,16 @@
 >
     <div class="flex flex-wrap items-end justify-between gap-3">
         <div>
-            <h3 class="font-serif text-[1.8rem] leading-tight tracking-tight">
+            <h2 class="font-serif text-[1.8rem] leading-tight tracking-tight">
                 Compare completed runs
-            </h3>
-            <p class="mt-1 text-xs text-muted-foreground">
-                Best match per model and method · {study.count.toLocaleString()} cases
+            </h2>
+            <p class="mt-1 text-xs text-muted-foreground" role="status">
+                {#if updating && !error && !invalid}
+                    Updating comparison…
+                {:else}
+                    Best match per model and method · {study.count.toLocaleString()}
+                    cases
+                {/if}
             </p>
         </div>
         <div
@@ -162,178 +200,186 @@
             </Button>
         </div>
     {:else if report}
-        {#if report.choices.length}
-            {#if report.choices.length > 1}
-                <div
-                    role="group"
-                    aria-label="Comparison view"
-                    class="flex w-fit items-center gap-1 rounded-lg bg-muted p-1"
-                >
-                    <Button
-                        variant="ghost"
-                        size="sm"
-                        class="h-7 aria-pressed:bg-background aria-pressed:shadow-xs"
-                        aria-pressed={chart}
-                        onclick={() => (chart = true)}
+        <div
+            class="grid min-w-0 gap-4 aria-busy:opacity-55 motion-safe:transition-opacity"
+            aria-busy={updating}
+            inert={updating}
+        >
+            {#if report.choices.length}
+                {#if report.choices.length > 1}
+                    <div
+                        role="group"
+                        aria-label="Comparison view"
+                        class="flex w-fit items-center gap-1 rounded-lg bg-muted p-1"
                     >
-                        <ChartIcon />Chart
-                    </Button>
-                    <Button
-                        variant="ghost"
-                        size="sm"
-                        class="h-7 aria-pressed:bg-background aria-pressed:shadow-xs"
-                        aria-pressed={!chart}
-                        onclick={() => (chart = false)}
-                    >
-                        <ListIcon />Table
-                    </Button>
-                </div>
-            {/if}
-            {#if report.choices.length > 1}
-                <div hidden={!chart}>
-                    <RunChart
-                        rows={report.choices}
-                        {select}
-                        study={report.study}
-                        criteria={{
-                            rank_by: rank,
-                            minimum_accuracy_pct: minimum ?? 0,
-                            maximum_p95_ms: maximum,
-                        }}
-                        workspace={studio.workspaceId}
-                        tenant={studio.workspace?.tenant ?? ""}
-                    />
-                </div>
-            {/if}
-            {#if !chart || report.choices.length === 1}
-                <div
-                    class="hidden gap-4 border-b pb-2 text-xs font-medium text-muted-foreground lg:grid lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_7rem_9rem_1.5rem]"
-                >
-                    <span>Model and method</span><span>Accuracy</span><span
-                        class="text-right"
-                    >
-                        p95 latency
-                    </span><span class="text-right">Warm $ / 1k correct</span>
-                </div>
-                <ul class="-my-2 divide-y">
-                    {#each report.choices as row (row.run_id + "-" + row.path)}
-                        <li>
-                            <button
-                                type="button"
-                                class="group grid w-full min-w-0 grid-cols-2 items-center gap-3 rounded-md py-3 text-left text-sm tabular-nums transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_7rem_9rem_1.5rem] lg:gap-4"
-                                onclick={() => select(row.run_id)}
-                            >
-                                <span
-                                    class="col-span-2 flex min-w-0 flex-col gap-1 lg:col-span-1"
-                                >
-                                    <span
-                                        class="font-semibold wrap-anywhere text-primary"
-                                    >
-                                        {row.model}
-                                        <span
-                                            class="ml-1 text-xs font-normal text-muted-foreground"
-                                        >
-                                            {row.path}
-                                        </span>
-                                    </span>
-                                    <span
-                                        class="text-xs wrap-anywhere text-muted-foreground"
-                                    >
-                                        {detail(row)}
-                                    </span>
-                                </span>
-                                <span
-                                    class="col-span-2 flex flex-col gap-1 lg:col-span-1"
-                                >
-                                    <span
-                                        class="flex items-center justify-between gap-2"
-                                    >
-                                        <strong>
-                                            {row.accuracy_pct.toFixed(2)}%
-                                        </strong><span
-                                            class="text-xs text-muted-foreground"
-                                        >
-                                            {row.correct.toLocaleString()}/{row.attempts.toLocaleString()}
-                                        </span>
-                                    </span>
-                                    <progress
-                                        aria-label={row.model + " accuracy"}
-                                        max="100"
-                                        value={row.accuracy_pct}
-                                        class="h-1 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-primary"
-                                    ></progress>
-                                </span>
-                                <span class="lg:text-right">
-                                    <span
-                                        class="block text-xs text-muted-foreground lg:hidden"
-                                    >
-                                        p95 latency
-                                    </span>{row.p95_ms.toLocaleString(
-                                        undefined,
-                                        {
-                                            maximumFractionDigits: 2,
-                                        },
-                                    )} ms
-                                </span>
-                                <span class="text-right">
-                                    <span
-                                        class="block text-xs text-muted-foreground lg:hidden"
-                                    >
-                                        Warm $ / 1k correct
-                                    </span>{row.warm_usd_per_1000_correct ===
-                                    null
-                                        ? "Unavailable"
-                                        : "$" +
-                                          row.warm_usd_per_1000_correct.toPrecision(
-                                              4,
-                                          )}
-                                </span>
-                                <span
-                                    class="flex items-center gap-1 text-xs text-primary"
-                                >
-                                    <span class="lg:sr-only">
-                                        View run
-                                    </span><ArrowDownIcon
-                                        aria-hidden="true"
-                                        class="size-4"
-                                    />
-                                </span>
-                            </button>
-                        </li>
-                    {/each}
-                </ul>
-            {/if}
-        {:else}
-            <p role="status" class="rounded-md bg-muted p-3 text-sm">
-                {rank === "cost" && report.configurations === report.unpriced
-                    ? "No run has a cost per correct answer. Choose accuracy or latency to compare unpriced runs."
-                    : "No completed configuration matches these limits."}
-                <Button
-                    variant="link"
-                    size="sm"
-                    onclick={() => {
-                        rank = "accuracy";
-                        minimum = maximum = undefined;
-                    }}
-                >
-                    Reset filters
-                </Button>
-            </p>
-        {/if}
-        <p class="text-xs leading-relaxed text-muted-foreground" role="status">
-            {report.matching} of {report.configurations} configurations match.
-            {#if report.unpriced === report.configurations}
-                Cost per correct answer is unavailable for this study.
-            {:else}
-                Warm costs exclude startup, idle time and fitting.
-                {#if report.unpriced}
-                    {report.unpriced} without a cost per correct answer.
+                        <Button
+                            variant="ghost"
+                            size="sm"
+                            class="h-7 aria-pressed:bg-background aria-pressed:shadow-xs"
+                            aria-pressed={chart}
+                            onclick={() => (chart = true)}
+                        >
+                            <ChartIcon />Chart
+                        </Button>
+                        <Button
+                            variant="ghost"
+                            size="sm"
+                            class="h-7 aria-pressed:bg-background aria-pressed:shadow-xs"
+                            aria-pressed={!chart}
+                            onclick={() => (chart = false)}
+                        >
+                            <ListIcon />Table
+                        </Button>
+                    </div>
                 {/if}
+                {#if report.choices.length > 1}
+                    <div hidden={!chart}>
+                        <RunChart
+                            rows={report.choices}
+                            {select}
+                            study={report.study}
+                            criteria={report.filters}
+                            workspace={studio.workspaceId}
+                            tenant={studio.workspace?.tenant ?? ""}
+                        />
+                    </div>
+                {/if}
+                {#if !chart || report.choices.length === 1}
+                    <div
+                        class="hidden gap-4 border-b pb-2 text-xs font-medium text-muted-foreground lg:grid lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_7rem_9rem_1.5rem]"
+                    >
+                        <span>Model and method</span><span>Accuracy</span><span
+                            class="text-right"
+                        >
+                            p95 latency
+                        </span><span class="text-right">
+                            Warm $ / 1k correct
+                        </span>
+                    </div>
+                    <ul class="-my-2 divide-y">
+                        {#each report.choices as row (row.run_id + "-" + row.path)}
+                            <li>
+                                <button
+                                    type="button"
+                                    class="group grid w-full min-w-0 grid-cols-2 items-center gap-3 rounded-md py-3 text-left text-sm tabular-nums transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_7rem_9rem_1.5rem] lg:gap-4"
+                                    onclick={() => select(row.run_id)}
+                                >
+                                    <span
+                                        class="col-span-2 flex min-w-0 flex-col gap-1 lg:col-span-1"
+                                    >
+                                        <span
+                                            class="font-semibold wrap-anywhere text-primary"
+                                        >
+                                            {row.model}
+                                            <span
+                                                class="ml-1 text-xs font-normal text-muted-foreground"
+                                            >
+                                                {row.path}
+                                            </span>
+                                        </span>
+                                        <span
+                                            class="text-xs wrap-anywhere text-muted-foreground"
+                                        >
+                                            {detail(row)}
+                                        </span>
+                                    </span>
+                                    <span
+                                        class="col-span-2 flex flex-col gap-1 lg:col-span-1"
+                                    >
+                                        <span
+                                            class="flex items-center justify-between gap-2"
+                                        >
+                                            <strong>
+                                                {row.accuracy_pct.toFixed(2)}%
+                                            </strong><span
+                                                class="text-xs text-muted-foreground"
+                                            >
+                                                {row.correct.toLocaleString()}/{row.attempts.toLocaleString()}
+                                            </span>
+                                        </span>
+                                        <progress
+                                            aria-label={row.model + " accuracy"}
+                                            max="100"
+                                            value={row.accuracy_pct}
+                                            class="h-1 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-primary"
+                                        ></progress>
+                                    </span>
+                                    <span class="lg:text-right">
+                                        <span
+                                            class="block text-xs text-muted-foreground lg:hidden"
+                                        >
+                                            p95 latency
+                                        </span>{row.p95_ms.toLocaleString(
+                                            undefined,
+                                            {
+                                                maximumFractionDigits: 2,
+                                            },
+                                        )} ms
+                                    </span>
+                                    <span class="text-right">
+                                        <span
+                                            class="block text-xs text-muted-foreground lg:hidden"
+                                        >
+                                            Warm $ / 1k correct
+                                        </span>{row.warm_usd_per_1000_correct ===
+                                        null
+                                            ? "Unavailable"
+                                            : "$" +
+                                              row.warm_usd_per_1000_correct.toPrecision(
+                                                  4,
+                                              )}
+                                    </span>
+                                    <span
+                                        class="flex items-center gap-1 text-xs text-primary"
+                                    >
+                                        <span class="lg:sr-only">
+                                            View run
+                                        </span><ArrowDownIcon
+                                            aria-hidden="true"
+                                            class="size-4"
+                                        />
+                                    </span>
+                                </button>
+                            </li>
+                        {/each}
+                    </ul>
+                {/if}
+            {:else}
+                <p role="status" class="rounded-md bg-muted p-3 text-sm">
+                    {report.filters.rank_by === "cost" &&
+                    report.configurations === report.unpriced
+                        ? "No run has a cost per correct answer. Choose accuracy or latency to compare unpriced runs."
+                        : "No completed configuration matches these limits."}
+                    <Button
+                        variant="link"
+                        size="sm"
+                        onclick={() => {
+                            rank = "accuracy";
+                            minimum = maximum = undefined;
+                        }}
+                    >
+                        Reset filters
+                    </Button>
+                </p>
             {/if}
-            {#if report.choices.some((row) => row.repeats > 1)}
-                Latency shows the worst p95 across repeats.
-            {/if}
-        </p>
+            <p
+                class="text-xs leading-relaxed text-muted-foreground"
+                role="status"
+            >
+                {report.matching} of {report.configurations} configurations match.
+                {#if report.unpriced === report.configurations}
+                    Cost per correct answer is unavailable for this study.
+                {:else}
+                    Warm costs exclude startup, idle time and fitting.
+                    {#if report.unpriced}
+                        {report.unpriced} without a cost per correct answer.
+                    {/if}
+                {/if}
+                {#if report.choices.some((row) => row.repeats > 1)}
+                    Latency shows the worst p95 across repeats.
+                {/if}
+            </p>
+        </div>
     {:else}
         <p role="status" class="text-sm text-muted-foreground">
             Checking completed runs…

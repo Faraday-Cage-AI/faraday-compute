@@ -149,7 +149,9 @@ def compare(study, criteria):
         and (criteria.rank_by != "cost" or r.warm_usd_per_1000_correct is not None)
     ]
     best = {}
-    for result in sorted(matches, key=key):
+    # Studio and MCP must pick the same run even after a study is restored in a
+    # different file order. Only break ties after comparing all three metrics.
+    for result in sorted(matches, key=lambda r: (key(r), r.run_id)):
         best.setdefault((result.model, result.path), result)
     return Report(
         study=study["study"],

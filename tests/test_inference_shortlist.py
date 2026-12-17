@@ -114,3 +114,16 @@ def test_inconsistent_results_are_rejected(study, rows):
     install(study, rows)
     with operator(study[1]) as api:
         assert api.get("/v1/operator/inference-study/shortlist").status_code == 409
+
+
+@pytest.mark.parametrize("rank", ["accuracy", "cost", "latency"])
+def test_equal_measurements_keep_the_same_run_after_restore(study, rank):
+    a = install(study, [entry()])
+    b = install(study, [entry()])
+    report = runs.overview(study[0], study[1].tenant)
+    criteria = shortlist.Criteria(rank_by=rank)
+    before = shortlist.compare(report, criteria)
+    report["runs"].reverse()
+    after = shortlist.compare(report, criteria)
+    assert before == after
+    assert str(after.choices[0].run_id) == min(a, b)
