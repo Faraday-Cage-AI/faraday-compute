@@ -130,6 +130,13 @@ async def prepare(op, goal):
             [check],
         )
     catalog = await training.training_catalog(op, None)
+    if datasets[0].get("project") and datasets[0]["project"] != catalog.get("project"):
+        return (
+            "Choose training data",
+            "The saved dataset belongs to another project. Check the training project first.",
+            "data",
+            [("training_catalog", {}), ("workspace", {})],
+        )
     if catalog["available"] is not True:
         return (
             "Check your dataset",

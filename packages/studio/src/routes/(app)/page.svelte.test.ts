@@ -391,3 +391,36 @@ it("fits a phone without horizontal scrolling", async () => {
         await page.viewport(1280, 800);
     }
 });
+
+it("keeps evaluation-only data out of the training shortcut", async () => {
+    const h = await show({
+        setup: ({ studio }) => {
+            studio.managed.catalog = sagemakerCatalog({
+                project: "training",
+                models: [
+                    { name: "small", kind: "causal-lm", methods: ["sft"] },
+                ],
+            });
+            studio.workspace!.artifacts = [
+                {
+                    kind: "datasets",
+                    project: "evaluation-only",
+                    id: "e1",
+                    name: "Evaluation",
+                },
+            ] as never;
+        },
+    });
+    await expect
+        .element(page.getByRole("button", { name: "New run" }))
+        .not.toBeInTheDocument();
+    await expect
+        .element(page.getByRole("button", { name: "Upload and train" }))
+        .toBeVisible();
+    h.studio.workspace!.artifacts = [
+        { kind: "datasets", project: "training", id: "t1", name: "Training" },
+    ] as never;
+    await expect
+        .element(page.getByRole("button", { name: "New run" }))
+        .toBeVisible();
+});

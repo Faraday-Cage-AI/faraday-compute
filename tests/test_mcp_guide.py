@@ -103,3 +103,21 @@ def test_guide_does_not_guess_from_incomplete_results(monkeypatch):
     monkeypatch.setattr(guide.data, "workspace", workspace)
     assert asyncio.run(guide.plan(None, "auto"))[-1] == [("training_status", {"run_id": run})]
     assert asyncio.run(guide.plan(None, "train"))[-1] == [("workspace", {})]
+
+
+def test_guide_wont_quote_a_different_projects_evaluation_data(monkeypatch):
+    async def workspace(op, args):
+        return {
+            "items": [{"id": "b" * 64, "kind": "datasets", "project": "eval"}],
+            "operator_truncated": False,
+            "next_offset": None,
+            "integrity_errors": [],
+        }
+
+    async def catalog(op, args):
+        return {"available": True, "project": "train"}
+
+    monkeypatch.setattr(guide.data, "workspace", workspace)
+    monkeypatch.setattr(guide.training, "training_catalog", catalog)
+    calls = asyncio.run(guide.plan(None, "train"))[-1]
+    assert calls == [("training_catalog", {}), ("workspace", {})]

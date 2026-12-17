@@ -13,12 +13,37 @@
         mode: Mode;
         bits: number;
         width: number;
+        calibrated: boolean;
+        field_kernel: string | null;
+        document_layers: number | null;
+        classifier_layers: number | "all" | null;
+        total_layers: number | null;
         repeats: number;
         correct: number;
         attempts: number;
         accuracy_pct: number;
         p95_ms: number;
         warm_usd_per_1000_correct: number | null;
+    }
+    function detail(row: Row) {
+        const depth = row.document_layers ?? row.classifier_layers;
+        return [
+            row.source === "aws" ? "AWS" : "Local",
+            row.device,
+            row.bits === 16 ? "BF16" : row.bits + "-bit",
+            "batch " + row.width,
+            modes[row.mode] !== row.path && modes[row.mode],
+            row.field_kernel,
+            depth &&
+                String(depth) +
+                    (row.total_layers && depth !== "all"
+                        ? "/" + row.total_layers
+                        : "") +
+                    " layers",
+            row.calibrated && row.path !== "Calibrated" && "calibrated",
+        ]
+            .filter(Boolean)
+            .join(" · ");
     }
     interface Report {
         study: string;
@@ -196,9 +221,7 @@
                                 <span
                                     class="text-xs wrap-anywhere text-muted-foreground"
                                 >
-                                    {row.source === "aws" ? "AWS" : "Local"} · {row.device}
-                                    · {row.bits}-bit · batch {row.width}{#if modes[row.mode] !== row.path}
-                                        · {modes[row.mode]}{/if}
+                                    {detail(row)}
                                 </span>
                             </span>
                             <span

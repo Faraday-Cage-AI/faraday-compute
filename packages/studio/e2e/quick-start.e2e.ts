@@ -23,6 +23,9 @@ test("stock examples enter the real review without saving or starting compute", 
     await expect(flow.getByText(/5–8 of 60/)).toBeVisible();
     await flow.getByRole("button", { name: "Close", exact: true }).click();
     await expect(flow).toBeHidden();
+    await expect(
+        page.getByRole("button", { name: "Try 60 examples" }),
+    ).toBeFocused();
     expect(writes).toEqual(["/v1/data/synthetic-examples"]);
 });
 

@@ -63,6 +63,7 @@
         file?: File;
     } | null>(null);
     let target = $state<HTMLElement>();
+    let home = $state<HTMLElement>();
     let revision = 0;
     onDestroy(() => {
         revision++;
@@ -110,6 +111,15 @@
         await tick();
         target?.focus({ preventScroll: true });
         window.scrollTo({ top: 0 });
+    }
+
+    async function closeEditor() {
+        const selector = editor?.stock
+            ? '[data-quick="sample"]'
+            : '[data-quick="upload"]';
+        editor = null;
+        await tick();
+        (home?.querySelector<HTMLElement>(selector) ?? home)?.focus();
     }
 
     async function benchmarks() {
@@ -170,11 +180,13 @@
             stock={editor.stock}
             initialFile={editor.file}
             generate={!!editor.stock}
-            close={() => (editor = null)}
+            close={closeEditor}
         />
     </div>
 {:else}
     <div
+        bind:this={home}
+        tabindex="-1"
         class="mx-auto grid max-w-[90rem] min-w-0 items-start gap-7 pt-3 lg:grid-cols-[minmax(0,1fr)_20rem] xl:gap-12 xl:px-5 xl:pt-6"
     >
         <div class="flex min-w-0 flex-col gap-9 sm:gap-12">
@@ -365,6 +377,7 @@
                         </div>
                     </dl>
                     <ActionButton
+                        data-quick="sample"
                         action={() => edit(true)}
                         variant="link"
                         class="h-auto p-0"
