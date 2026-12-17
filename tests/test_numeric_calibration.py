@@ -9,7 +9,7 @@ from test_inference_study import study as study
 
 from faraday_compute.api import create_app
 from faraday_compute.efficiency import runs
-from faraday_compute.efficiency.numeric import features
+from faraday_compute.efficiency.numeric import features, record_key
 from faraday_compute.efficiency.study import NumericSpec, calibration_data, digest, load_study
 
 
@@ -33,6 +33,7 @@ def test_numeric_schema_is_explicit(record):
 
 
 def test_quantities_are_in_the_requested_order():
+    assert record_key("A -0 | B 3") == record_key('{"B":3,"A":0}')
     assert features("q\nA -1 | B 0 | Status wait", ["B", "A"]) == [0, -1]
     assert features('q\n{"y":40,"x":-2}', ["x", "y"]) == [-2, 40]
     with pytest.raises(ValueError):

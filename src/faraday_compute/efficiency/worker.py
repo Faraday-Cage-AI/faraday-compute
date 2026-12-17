@@ -82,6 +82,8 @@ def run(folder, tenant, request, bits, record):
         arms.append(
             (fitted, dict(calibrated=True, fit_s=perf_counter() - start, fit_examples=len(rows)))
         )
+        # Trigger first-use correction kernels on a fit example outside the timed passes.
+        measure(engine, tok, [rows[0]["input"]], 1, "decode", study.max_tokens, calibration=fitted)
     for repeat in range(request.repeats):
         for v in variants if repeat % 2 == 0 else variants[::-1]:
             for adjustment, fit in arms if repeat % 2 == 0 else arms[::-1]:

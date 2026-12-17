@@ -49,7 +49,7 @@ def features(prompt, columns):
 
 
 def record_key(prompt):
-    return tuple(sorted((k, str(v)) for k, v in _fields(prompt).items()))
+    return tuple(sorted((k, "0" if v == "-0" else str(v)) for k, v in _fields(prompt).items()))
 
 
 def partition(x, y):
