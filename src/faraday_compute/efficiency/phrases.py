@@ -6,8 +6,10 @@ quantity. The GPU can encode new words. The portable CPU reader stores only
 the contributions of training words and never needs the source checkpoint.
 """
 
+import base64
 import math
 import re
+import struct
 from collections import Counter
 from dataclasses import dataclass
 
@@ -17,6 +19,7 @@ from .records import OPERATIONS
 FORMAT = "word-pooling-v1"
 # Bound the two dense normal equations independently of input vocabulary.
 MAX_TERMS = 1024
+MAX_DICTIONARY = 24000
 
 
 def groups(record):
@@ -179,3 +182,56 @@ def batch(engine, tok, records, reader, backend):
         # Never let one request change what a later request or the CPU reader knows.
         weights = weights | _project(terms, _normalize(vectors - reader.center), reader.weights)
     return [scores(group, weights) for group in grouped], count, pad
+
+
+def _terms(tok, training):
+    """Select distinct English words in token-ID order without reading any test record."""
+    identifiers = tok.get_vocab()
+    bank = {}
+    for text in sorted(identifiers, key=identifiers.get):
+        word = text.removeprefix("Ġ").removeprefix("▁")
+        if word.isascii() and word.isalpha() and 2 <= len(word) <= 20:
+            word = word.lower()
+            if word not in training:
+                bank[word] = None
+                if len(bank) == MAX_DICTIONARY:
+                    break
+    if not bank:
+        raise ValueError("No English vocabulary")
+    return list(bank)
+
+
+def compile_dictionary(engine, tok, reader, backend):
+    """Pack contributions in little-endian half precision for CPU-only serving."""
+    import numpy as np
+
+    words = _terms(tok, reader.vocabulary)
+    block = bytearray()
+    for i in range(0, len(words), 512):
+        x, _, _ = encode(engine, tok, words[i : i + 512], backend)
+        result = (_normalize(x - reader.center) @ reader.weights).astype("<f2")
+        if not np.isfinite(result).all():
+            raise ValueError("Expected finite word contributions")
+        block.extend(result.tobytes())
+    return {"terms": " ".join(words), "scores": base64.b64encode(block).decode("ascii")}
+
+
+def expand(bank):
+    """Decode the fixed table without NumPy or a tokenizer on the serving path."""
+    words = bank["terms"].split(" ")
+    if not 1 <= len(words) <= MAX_DICTIONARY or len(words) != len(set(words)):
+        raise ValueError("Invalid dictionary size")
+    raw = base64.b64decode(bank["scores"], validate=True)
+    if len(raw) != 28 * len(words):
+        raise ValueError("Invalid scores")
+    scores = dict(zip(words, struct.iter_unpack("<14e", raw), strict=True))
+    if not all(
+        w.isascii()
+        and w.isalpha()
+        and w.islower()
+        and 2 <= len(w) <= 20
+        and all(map(math.isfinite, v))
+        for w, v in scores.items()
+    ):
+        raise ValueError("Invalid dictionary entry")
+    return scores

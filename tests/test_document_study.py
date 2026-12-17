@@ -273,6 +273,15 @@ def test_mcp_document_readout_is_pinned_and_scoped(study, monkeypatch):
             )
             assert ph["parameters"]["field_kernel"] == "phrases"
             assert ph["approval_digest"] != q["approval_digest"]
+            bank = await tool(
+                client,
+                "quote_local_documents",
+                **args,
+                document_layers=1,
+                field_kernel="dictionary",
+            )
+            assert bank["parameters"]["field_kernel"] == "dictionary"
+            assert bank["approval_digest"] != ph["approval_digest"]
             assert q["total_hold_usd"] == "0.000000" and q["passes"] == 1
             await refused(client, "start_local_documents", **approval(q, approved=False))
             job = await tool(client, "start_local_documents", **approval(q))
@@ -435,7 +444,7 @@ def test_portable_vocabulary_never_sees_unfamiliar_words(tmp_path):
     raw = record_cpu.control(tmp_path, [], [prompt], vocabulary=table)
     with pytest.raises(ValueError, match="Incomplete"):
         record_cpu.report(tmp_path, raw, [expected])
-    assert record_cpu.report(tmp_path, raw, [expected], compiled=True)["correct"] == 1
+    assert record_cpu.report(tmp_path, raw, [expected], kernel="phrases")["correct"] == 1
     weights = json.loads((tmp_path / "reader.json").read_bytes())
     assert record_cpu.predict(prompt.replace("13", "101"), weights)["units"] == 97
     assert record_cpu.predict("Unknown AB-21188\nrandom 20 | other 4", weights) is None
@@ -477,3 +486,44 @@ def test_phrase_projection_uses_only_fit_terms_and_reuses_known_scores(monkeypat
         assert mixed["prompt_tokens"] == 1
     assert calls[1:] == [["additional"], ["additional"]]
     assert "additional" not in fit.vocabulary
+    tokenizer = SimpleNamespace(
+        get_vocab=lambda: {"Ġadditional": 5, "additional": 6, "Ġrepair": 1, "▁new": 2, "+1": 3}
+    )
+    bank = phrases.compile_dictionary(engine, tokenizer, fit, "test")
+    assert calls[-1] == ["new", "additional"]
+    assert list(phrases.expand(bank)) == calls[-1]
+
+
+def test_expanded_vocabulary_is_bound_to_the_run_and_never_shadows_training(tmp_path):
+    import base64
+    import struct
+
+    from faraday_compute.efficiency import phrases
+
+    def dictionary(word, weight):
+        scores = base64.b64encode(struct.pack("<14e", weight, *([0.0] * 13))).decode()
+        return {"terms": word, "scores": scores}
+
+    record = "Warranty AB-67219\nintake 12 | passed 1"
+    ref = records.Reference("repair", records.Record.parse(record).execute("repair", [0, 1]), True)
+    table = {"intake": [0.0] * 14, "passed": [0.0] * 14}
+    table["intake"][8] = table["passed"][9] = 1
+    base = record_cpu.control(tmp_path, [], [record], vocabulary=table)
+    assert base["predictions"] == [None]
+    bank = dictionary("warranty", 1.0)
+    raw = record_cpu.control(tmp_path, [], [record], vocabulary=table, dictionary=bank)
+    assert raw["predictions"] == [ref.answer] and "warranty" not in table
+    assert record_cpu.report(tmp_path, raw, [ref], kernel="dictionary")["correct"] == 1
+    with pytest.raises(ValueError, match="Incomplete"):
+        record_cpu.report(tmp_path, raw, [ref], kernel="phrases")
+    with pytest.raises(ValueError, match="shadows"):
+        record_cpu.control(
+            tmp_path, [], [record], vocabulary=table, dictionary=dictionary("passed", 1.0)
+        )
+    for malformed in [
+        dict(bank, scores=""),
+        dict(bank, terms="word word"),
+        dictionary("bad", float("nan")),
+    ]:
+        with pytest.raises(ValueError):
+            phrases.expand(malformed)

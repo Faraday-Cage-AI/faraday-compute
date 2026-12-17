@@ -29,7 +29,7 @@ class EarlyReadout:
     kernel: str | None = None
 
     def trim(self, net):
-        if self.kernel not in (None, "compact", "attention", "phrases"):
+        if self.kernel not in (None, "compact", "attention", "phrases", "dictionary"):
             raise ValueError("Unknown field kernel")
         if self.kernel and self.depth != 1:
             raise ValueError("Optimized field kernels require one layer")
@@ -206,7 +206,7 @@ def predict(model, records, states):
 def train(engine, tok, examples, backend):
     import numpy as np
 
-    if getattr(getattr(engine, "head", None), "kernel", None) == "phrases":
+    if getattr(getattr(engine, "head", None), "kernel", None) in ("phrases", "dictionary"):
         return phrases.fit(engine, tok, examples, backend)
     records = [x[0] for x in examples]
     blocks = [batch[0] for batch in _blocks(engine, tok, records, backend, 16)]

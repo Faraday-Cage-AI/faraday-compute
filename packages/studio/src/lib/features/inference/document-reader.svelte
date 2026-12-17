@@ -10,7 +10,11 @@
     }: { run: string; reader: Reader; passes: Pass[] } = $props();
     const studio = useStudio();
     const phrases = $derived(
-        passes.find((pass) => pass.field_kernel === "phrases"),
+        passes.find(
+            (pass) =>
+                pass.field_kernel === "phrases" ||
+                pass.field_kernel === "dictionary",
+        ),
     );
     const examples = {
         Shipment:
@@ -77,7 +81,11 @@
         <div>
             <h3 class="font-semibold">Document accuracy</h3>
             <p class="mt-1 text-xs text-muted-foreground">
-                {#if phrases}
+                {#if phrases?.field_kernel === "dictionary"}
+                    The CPU uses training words plus a fixed vocabulary from the
+                    {phrases.bits} bit model. The GPU can also read words outside
+                    that list.
+                {:else if phrases}
                     The GPU reads new words. The CPU uses only the vocabulary
                     learned at {phrases.bits} bit. All three fields must match.
                 {:else}
@@ -115,14 +123,16 @@
                         <tr class="border-t">
                             <th class="py-2 pr-2 text-left font-medium">
                                 {#if "mode" in row}
-                                    {row.field_kernel === "phrases"
+                                    {row.field_kernel === "phrases" ||
+                                    row.field_kernel === "dictionary"
                                         ? "GPU phrases"
                                         : row.mode === "operands"
                                           ? "Field extraction"
                                           : row.mode} · {row.bits} bit · batch {row.width}
                                     · pass {row.repeat}
-                                {:else if phrases}CPU · training words{:else}CPU
-                                    reader{/if}
+                                {:else if phrases?.field_kernel === "dictionary"}CPU
+                                    · expanded vocabulary{:else if phrases}CPU ·
+                                    training words{:else}CPU reader{/if}
                             </th>
                             {#each Object.keys(reader.documents) as name (name)}
                                 {@const result = row.documents[name]}

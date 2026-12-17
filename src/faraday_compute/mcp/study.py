@@ -268,7 +268,7 @@ class Documents(Contract):
     width: Literal[1, 4, 8, 16]
     compare_generation: StrictBool
     document_layers: Literal[1, 3, 6, 15] | None = None
-    field_kernel: Literal["compact", "attention", "phrases"] | None = None
+    field_kernel: Literal["compact", "attention", "phrases", "dictionary"] | None = None
     repeats: int = Field(default=1, ge=1, le=5, strict=True)
 
 
@@ -292,7 +292,8 @@ async def quote_local_documents(op, args):
     compare_generation=false. With one layer, field_kernel="compact" shares repeated
     projections or "attention" stops before the feed-forward network and fits new
     classifiers. "phrases" compiles training words for CPU use and uses attention
-    for new words on GPU. The portable version ignores new words.
+    for new words on GPU. "dictionary" adds up to 24,000 tokenizer words to the
+    CPU reader at setup. Both CPU variants ignore missing words.
     An unpriced device gives zero hold and unknown
     operating cost. Show the model, settings and maximum hold before requesting approval.
     """

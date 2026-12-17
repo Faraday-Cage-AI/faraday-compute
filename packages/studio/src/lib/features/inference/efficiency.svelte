@@ -27,7 +27,7 @@
     let calibrate = $state(false);
     let layers = $state<number | "all" | null>(null);
     let documentLayers = $state<
-        number | "compact" | "attention" | "phrases" | null
+        number | "compact" | "attention" | "phrases" | "dictionary" | null
     >(null);
     let preset = $state("compare"),
         width = $state(32),
@@ -363,12 +363,21 @@
                                 Layer 1 · attention only
                             </option>
                             <option value="phrases">Layer 1 · phrases</option>
+                            <option value="dictionary">
+                                Layer 1 · expanded vocabulary
+                            </option>
                             {#each [1, 3, 6, 15] as n (n)}
                                 <option value={n}>Stop at layer {n}</option>
                             {/each}
                         </select>
                     </label>
-                    {#if documentLayers === "phrases"}
+                    {#if documentLayers === "dictionary"}
+                        <p class="mt-2 text-sm text-muted-foreground">
+                            Prepare up to 24,000 extra words from the model
+                            once. Compare CPU accuracy with the GPU on new
+                            wording.
+                        </p>
+                    {:else if documentLayers === "phrases"}
                         <p class="mt-2 text-sm text-muted-foreground">
                             Learn which words identify each quantity. The GPU
                             reads unfamiliar words. Try the same records on CPU

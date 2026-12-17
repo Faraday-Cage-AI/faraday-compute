@@ -206,7 +206,7 @@ def execute(folder, job, req, study, expected, info, lock):
                         ):
                             raise ValueError("Unexpected document reader")
                         info["reader"] = record_cpu.report(
-                            job, entry["reader"], expected, compiled=req.field_kernel == "phrases"
+                            job, entry["reader"], expected, kernel=req.field_kernel
                         )
                     if "cpu_control" in entry:
                         if req.classifier_layers is None or seen:

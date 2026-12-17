@@ -146,14 +146,17 @@ class Prediction(Key):
     predictions: list[Answer | None] = Field(min_length=1, max_length=32)
 
 
-def control(job, examples, prompts, *, vocabulary=None):
+def control(job, examples, prompts, *, vocabulary=None, dictionary=None):
     start = perf_counter()
     weights = (
         fit(examples) if vocabulary is None else dict(format=phrases.FORMAT, vocabulary=vocabulary)
     )
+    if dictionary is not None:
+        weights["dictionary"] = dictionary
     data = json.dumps(weights, sort_keys=True, separators=(",", ":")).encode()
     if len(data) > 2 * 1024 * 1024:
         raise ValueError("CPU model exceeds size limit")
+    weights = _weights(data)
     (job / "reader.json").write_bytes(data)
     fit_s = perf_counter() - start
     start = perf_counter()
@@ -166,14 +169,20 @@ def control(job, examples, prompts, *, vocabulary=None):
     )
 
 
-def report(job, raw, expected, *, compiled=False):
+def _matches(weights, kernel):
+    return (weights.get("format") == phrases.FORMAT) == (kernel in ("phrases", "dictionary")) and (
+        "dictionary" in weights
+    ) == (kernel == "dictionary")
+
+
+def report(job, raw, expected, *, kernel=None):
     data = (job / "reader.json").read_bytes()
     predictions = raw["predictions"]
     if (
         len(predictions) != len(expected)
         or any(not math.isfinite(raw[k]) or raw[k] <= 0 for k in ("fit_s", "seconds"))
         or hashlib.sha256(data).hexdigest() != raw["sha256"]
-        or (_weights(data).get("format") == phrases.FORMAT) != compiled
+        or not _matches(_weights(data), kernel)
     ):
         raise ValueError("Incomplete CPU document pass")
     valid = [Answer.model_validate(x).model_dump() if x is not None else None for x in predictions]
@@ -189,7 +198,13 @@ def report(job, raw, expected, *, compiled=False):
 
 @lru_cache(maxsize=2)
 def _weights(data):
-    return json.loads(data)
+    weights = json.loads(data)
+    if "dictionary" in weights:
+        other = phrases.expand(weights["dictionary"])
+        if other.keys() & weights["vocabulary"].keys():
+            raise ValueError("Dictionary shadows a training word")
+        weights["vocabulary"].update(other)
+    return weights
 
 
 def serve(folder: Path | None, tenant: str, trial: Trial):
@@ -216,7 +231,7 @@ def serve(folder: Path | None, tenant: str, trial: Trial):
     if hashlib.sha256(data).hexdigest() != trial.sha256:
         raise ValueError("CPU weights changed")
     weights = _weights(data)
-    if (status.get("field_kernel") == "phrases") != (weights.get("format") == phrases.FORMAT):
+    if not _matches(weights, status.get("field_kernel")):
         raise ValueError("Unexpected CPU reader format")
     return Prediction(
         run_id=trial.run_id,
