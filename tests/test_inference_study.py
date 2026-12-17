@@ -306,3 +306,21 @@ def test_finished_work_excludes_prefill_and_keeps_pricing():
         active = summarize(dict(raw, mode=mode), labels, 1)
         assert (active["decode_steps"], active["finished_steps"]) == (3, 0)
         assert active["usd_per_million_tokens"] == dense["usd_per_million_tokens"]
+
+
+def test_terminal_summary_lock_handoff_is_bounded(tmp_path, monkeypatch):
+    path = tmp_path / ".gpu.lock"
+    with path.open("a") as finishing, path.open("a") as next_job, path.open("a") as extra:
+        runs._claim(finishing)
+        pauses = []
+
+        def handoff(delay):
+            pauses.append(delay)
+            finishing.close()
+
+        monkeypatch.setattr(runs.time, "sleep", handoff)
+        runs._claim(next_job)
+        assert len(pauses) == 1
+        with pytest.raises(runs.Busy):
+            runs._claim(extra)
+        assert len(pauses) == 4 and sum(pauses) < 0.05

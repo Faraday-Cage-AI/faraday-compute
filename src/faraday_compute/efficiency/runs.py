@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -163,6 +164,19 @@ def new_run(folder, key, stamp, source):
     return job, info
 
 
+def _claim(lock):
+    # A reader can see the terminal summary just before execute() closes
+    # the descriptor. Allow a short handoff without waiting on a GPU job.
+    for delay in (0.002, 0.008, 0.020, None):
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError as exc:
+            if delay is None:
+                raise Busy from exc
+            time.sleep(delay)
+
+
 def start(folder, tenant, req: Request):
     study, stamp = load_study(folder, tenant)
     if not req.approved or req.study != stamp:
@@ -178,10 +192,7 @@ def start(folder, tenant, req: Request):
     # Ownership of this open file is transferred to the worker thread.
     lock = (folder / ".gpu.lock").open("a")
     try:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise Busy from exc
+        _claim(lock)
         job, info = new_run(folder, req.id, stamp, "local")
         if req.distill:
             info["distill"] = True
