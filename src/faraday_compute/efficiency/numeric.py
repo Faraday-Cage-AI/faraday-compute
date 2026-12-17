@@ -243,6 +243,8 @@ def train(engine, tok, spec, rows):
     tokens = [tok.encode(s, add_special_tokens=False) for s in spec.labels]
     if any(len(x) != 1 for x in tokens) or tokens[0] == tokens[1]:
         raise ValueError("Need two distinct single-token labels")
+    if spec.single_token and tok.batch_decode(tokens, skip_special_tokens=True) != spec.labels:
+        raise ValueError("Expected exact single-token labels")
     ids = tuple(t[0] for t in tokens)
     if any(i in tok.all_special_ids for i in ids):
         raise ValueError("Special labels are not permitted")

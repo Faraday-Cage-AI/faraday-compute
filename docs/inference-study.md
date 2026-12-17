@@ -174,6 +174,24 @@ list that column in `transfer.categories`. Omitting `category` preserves the
 numeric-only fit. Compare on independent records with changed values and field
 order before choosing a precision.
 
+### Classify with one token
+
+For a fixed binary task, set `manifest["numeric"]["single_token"] = True`
+and `manifest["max_tokens"] = 1` before saving the study. Studio requires
+a paired run for this mode. Each label must encode to one distinct,
+non-special token and decode back to the exact label. The original and
+calibrated models each generate one token from the full vocabulary. This
+removes the extra decoding step for a stop token. It does not measure the
+ability to generate a complete text response or stop after a label.
+
+Only the exact label counts. Whitespace, case changes, other tokens and
+an immediate stop are invalid. Studio shows the invalid count in place of
+truncations. Check the `single_token` flag from `inference_study` when
+reading the API field `truncated`. The CPU trainer rejects the entire transfer
+pass if any label is invalid. The original text mode still requires a stop
+token. Keep the two modes separate in comparisons. Single-token runs require
+the local operator worker. SageMaker archives do not support this contract.
+
 ### Learn a limit from examples
 
 Set `manifest["numeric"]["learn_cutoffs"] = True` before saving the study to

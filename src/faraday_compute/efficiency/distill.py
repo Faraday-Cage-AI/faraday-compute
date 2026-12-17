@@ -18,7 +18,7 @@ from ..learning_models import Digest
 from ..models import StrictModel
 from ..table_tree import features, fit, predict, transform
 from . import numeric
-from .study import load_study, questions, read_rows
+from .study import decision, load_study, questions, read_rows
 
 FieldName = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,47}$")]
 Value = (
@@ -160,8 +160,8 @@ def distill(study, prompts, responses):
         raise ValueError("Incomplete transfer pass")
     targets = []
     for result in responses:
-        label = result["output"].strip().casefold()
-        if result["stop"] is not True or label not in study.numeric.labels:
+        label = decision(result, study.numeric.labels if study.numeric.single_token else None)
+        if label not in study.numeric.labels:
             raise ValueError("Unusable teacher response")
         targets.append(study.numeric.labels.index(label))
     if min(targets.count(i) for i in (0, 1)) < 3:
