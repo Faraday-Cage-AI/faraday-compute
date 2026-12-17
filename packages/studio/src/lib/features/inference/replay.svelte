@@ -38,6 +38,22 @@
     const field =
         "bg-background rounded-md border border-input text-sm px-2 h-9 w-full";
     let token = 0;
+    let installed = $state<string[]>([]);
+    async function predict(archive: string, example: Record<string, unknown>) {
+        const result = await studio.api<{
+            archive: string;
+            prediction: string | { sku: string; units: number }[];
+        }>("/v1/operator/inference-study/predict", {
+            method: "POST",
+            body: JSON.stringify({ archive, example }),
+        });
+        if (result.archive !== archive) throw new Error("Checkpoint changed");
+        return typeof result.prediction === "string"
+            ? result.prediction
+            : result.prediction
+                  .map((item) => item.sku + " × " + item.units)
+                  .join(" · ");
+    }
     function sort(m: Metric) {
         up = metric === m ? !up : !["accuracy", "margin", "rps"].includes(m);
         metric = m;
@@ -65,7 +81,16 @@
                 "/v1/operator/inference-study/economics" +
                     (query.size ? "?" + query.toString() : ""),
             );
+            const heads =
+                r.available && r.functions?.length
+                    ? await studio
+                          .api<{ archive: string }[]>(
+                              "/v1/operator/inference-study/heads",
+                          )
+                          .catch(() => [])
+                    : [];
             if (epoch !== studio.epoch || version !== token) return;
+            installed = heads.map((x) => x.archive);
             report = r.available ? r : null;
             onavailable(r.available);
             if (r.available) {
@@ -283,6 +308,8 @@
         {#if showFunctions && report.functions}
             <OnDemand
                 records={report.functions}
+                {installed}
+                {predict}
                 other={report.prices.other_hour}
                 build={report.prices.build_usd ?? 0}
             />

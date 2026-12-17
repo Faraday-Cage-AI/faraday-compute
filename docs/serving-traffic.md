@@ -312,3 +312,35 @@ over `session_s`. The default excludes this one-time build. Training and
 base downloads stay separate. A 70% margin at half price allows serving cost
 of 15% of comparable list price. Actual API receipts cover only their exact
 input digest. Do not infer model quality for unmeasured tasks from price math.
+
+### Try a measured package
+
+Install the CPython package ZIPs from the verified replay in a private
+operator directory. Name each file with the SHA-256 digest of the entire
+ZIP followed by `.zip`. Set `FARADAY_COMPILED_PACKAGES` to that directory
+and `FARADAY_SERVING_REPLAY` to the tenant's trusted report. This works
+with no active cloud endpoint. Only packages pinned in that replay can be
+selected. The operator verifies the file digest on every request and reads
+only the numeric table, without importing code from the ZIP.
+
+Open **Inference → Benchmarks → On demand**, pick a checkpoint and expand
+**Try**. Change a synthetic example and choose **Run example**. This local
+path does not write to a business system or run a new cloud benchmark.
+
+On the home operator, call MCP tool `list_compiled_models`, then use a
+returned archive digest with `predict_compiled_model`. The authenticated
+HTTP equivalents are `GET /v1/operator/inference-study/heads` and
+`POST /v1/operator/inference-study/predict`. The POST body has the
+same fields as the MCP request.
+
+```json
+{
+  "archive": "<sha256 from the installed list>",
+  "example": {"task": "release", "stock": 120, "reserved": 33, "qa": "A", "order": 89}
+}
+```
+
+The response identifies the archive, model, method and predicted decision or
+inventory rows. The API accepts only the seven typed synthetic task formats.
+It cannot deploy a model, accept arbitrary prompts or spend provider credit.
+Keep packages and reports under the same operator access controls.

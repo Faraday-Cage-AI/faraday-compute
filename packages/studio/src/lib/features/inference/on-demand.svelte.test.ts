@@ -8,6 +8,7 @@ function fixture(model: string, id: string): FunctionRow {
     return {
         model,
         receipt: id,
+        archive: id,
         group: "shared",
         method: "ensemble",
         traffic: "original-32",
@@ -80,4 +81,49 @@ it("keeps the active checkpoint selected after sorting and explains the overhead
     await expect
         .element(page.getByText(/Direct scores/))
         .toHaveTextContent("96 correct locally");
+});
+
+it("sends only the selected example and clears stale answers", async () => {
+    const calls: unknown[] = [];
+    const records = [fixture("qwen3-8b-refit", "b"), fixture("qwen3-4b", "a")];
+    render(OnDemand, {
+        records,
+        other: 0.25,
+        build: 0,
+        installed: ["b"],
+        predict: async (archive, example) => {
+            calls.push({ archive, example });
+            return "hold";
+        },
+    });
+    await page.getByText(/Try Qwen3 8B refit/).click();
+    await page.getByRole("button", { name: "Run example" }).click();
+    expect(calls).toEqual([
+        {
+            archive: "b",
+            example: {
+                task: "release",
+                stock: 120,
+                reserved: 33,
+                order: 89,
+                qa: "A",
+            },
+        },
+    ]);
+    await expect.element(page.getByText("hold", { exact: true })).toBeVisible();
+    await page.getByLabelText("Reserved").fill("4");
+    await expect
+        .element(page.getByText("hold", { exact: true }))
+        .not.toBeInTheDocument();
+    await page.getByLabelText("Synthetic example").selectOptions("lookup");
+    await page.getByLabelText("First item").selectOptions("SKU-61000-3");
+    await page.getByRole("button", { name: "Run example" }).click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Choose two different items.");
+    expect(calls).toHaveLength(1);
+    await page.getByRole("button", { name: /Qwen3 4B/ }).click();
+    await expect
+        .element(page.getByRole("button", { name: "Run example" }))
+        .not.toBeInTheDocument();
 });
