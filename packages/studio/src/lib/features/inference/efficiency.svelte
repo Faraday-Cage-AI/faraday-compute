@@ -91,6 +91,9 @@
             presets[preset].map((mode) => ({ mode, width, bits: b })),
         ),
     );
+    const passCount = $derived(
+        variants.length * repeats * (study?.can_calibrate && calibrate ? 2 : 1),
+    );
     const field =
         "border-input bg-background h-9 w-full rounded-md border px-2 text-sm font-normal";
     async function refresh() {
@@ -559,10 +562,9 @@
                 >
                     <p class="text-sm text-muted-foreground" aria-live="polite">
                         {#if busy}Running {busy.model} · {busy.rows.length} of {busy.expected}
-                            passes saved
-                        {:else}{variants.length *
-                                repeats *
-                                (study.can_calibrate && calibrate ? 2 : 1)} passes
+                            {busy.expected === 1 ? "pass" : "passes"} saved
+                        {:else}{passCount}
+                            {passCount === 1 ? "pass" : "passes"}
                             · Local {study.backend === "metal"
                                 ? "Apple"
                                 : "CUDA"} GPU · {study.hourly_usd === null

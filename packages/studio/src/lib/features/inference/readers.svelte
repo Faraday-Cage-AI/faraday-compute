@@ -71,10 +71,14 @@
                     <thead class="text-muted-foreground">
                         <tr>
                             <th class="py-2 text-left">Source model</th>
-                            <th class="px-3 text-left">Reader</th>
-                            <th class="px-3">New wording</th>
+                            <th class="hidden px-3 text-left md:table-cell">
+                                Reader
+                            </th>
+                            <th class="hidden px-3 md:table-cell">
+                                New wording
+                            </th>
                             <th
-                                class="px-3"
+                                class="px-1.5 md:px-3"
                                 aria-sort={speed ? "none" : "descending"}
                             >
                                 <button
@@ -85,7 +89,7 @@
                                 </button>
                             </th>
                             <th
-                                class="pl-3"
+                                class="pl-1 md:pl-3"
                                 aria-sort={speed ? "ascending" : "none"}
                             >
                                 <button
@@ -116,17 +120,29 @@
                                     >
                                         {run.model}
                                     </button>
+                                    <div
+                                        class="mt-1 max-w-40 text-[11px] font-normal whitespace-normal text-muted-foreground md:hidden"
+                                    >
+                                        {method}
+                                        {#if fresh?.count}
+                                            <div>
+                                                New wording {fresh.correct}/{fresh.count}
+                                            </div>
+                                        {/if}
+                                    </div>
                                 </th>
-                                <td class="px-3 text-left">{method}</td>
-                                <td class="px-3">
+                                <td class="hidden px-3 text-left md:table-cell">
+                                    {method}
+                                </td>
+                                <td class="hidden px-3 md:table-cell">
                                     {fresh?.count
                                         ? fresh.correct + "/" + fresh.count
                                         : "—"}
                                 </td>
-                                <td class="px-3">
+                                <td class="px-1.5 md:px-3">
                                     {reader.correct}/{reader.count}
                                 </td>
-                                <td class="pl-3">{ms.toFixed(3)} ms</td>
+                                <td class="pl-1 md:pl-3">{ms.toFixed(3)} ms</td>
                             </tr>
                         {/each}
                     </tbody>
