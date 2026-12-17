@@ -1935,6 +1935,25 @@ def test_serving_quote_pins_cost_model_and_budget(stopped_model):
     assert not cloud.calls
 
 
+def test_continuous_worker_is_operator_selected_and_bounded(aws_managed, monkeypatch):
+    runs, backend, cloud, request = aws_managed
+    aws = backend.aws
+    assert "continuous_batching" not in aws.model_dump()
+    with pytest.raises(ValueError, match="Continuous batching"):
+        type(aws).model_validate({**aws.model_dump(), "continuous_batching": True})
+    aws.inference_batch_size = 8
+    aws.serving_attention = "sdpa"
+    aws.continuous_batching = True
+    bounded = request.model_copy(update={"serving_requests": 3})
+    run, _ = evaluating((runs, backend, cloud, bounded), monkeypatch)
+    runs.controller.tick(run["id"])
+    contract = next(item for name, item in cloud.calls if name == "create_model")
+    env = contract["PrimaryContainer"]["Environment"]
+    limits = json.loads(env["FARADAY_SERVING_LIMITS"])
+    assert limits["inference_batch_size"] == 3 and limits["continuous_batching"] is True
+    assert limits["serving_attention"] == "sdpa"
+
+
 def test_concurrent_iam_calls_keep_separate_holds_and_drain_before_auto_stop(
     aws_managed, monkeypatch
 ):

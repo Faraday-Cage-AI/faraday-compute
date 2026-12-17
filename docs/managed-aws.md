@@ -324,6 +324,46 @@ validated by `managed_sagemaker_models.SageMakerCompute`:
   Check the reported `max_batch_size` before dispatch. Benchmark with your
   own examples, including the slowest output, before increasing concurrency.
 
+### Continuous batching for concurrent chat calls
+
+For a new profile with a compatible pinned worker, add these settings under
+`compute.aws` and keep the verified model at native precision.
+
+```yaml
+inference_batch_size: 8
+serving_attention: sdpa
+continuous_batching: true
+```
+
+The worker uses the Transformers continuous decoder with private cache pages
+for independent requests. A completed row releases its slot even during a
+longer generation. Each request retains its output limit, timeout and usage.
+The operator still bounds concurrency by the request allowance and context
+size. A profile that fits only one row uses ordinary generation. Packed
+evaluation retains exclusive access and drops the idle decoder before it runs.
+
+Use this mode for full-attention Qwen3 and Llama causal models with standard
+rotary positions, plain text, greedy generation and an unmodified cache. The
+worker rejects unsupported generation settings. The model and bounded KV
+cache must fit together on a single device. A timed-out request is cancelled
+and the decoder drains existing work before accepting a new cohort. A caller
+can receive a busy response during that time. There is no automatic replay.
+
+Compare with the same profile omitting `continuous_batching`. Check the mix of
+short and long outputs at sustained concurrency. Compare exact answers, errors,
+throughput and tail latency as well as GPU time per correct answer. Count setup
+and idle time separately when estimating the full bill.
+
+For a dedicated worker, `faraday_compute.efficiency.continuous.run_window`
+accepts a list of dictionaries with `input` and `limit`, a fixed `clients`
+count and an optional GPU utilization callback returning 0 through 100.
+Use `summarize(window, expected_strings, hourly_usd)` to count exact stopped
+answers and price the entire interval. Every call consumes request allowance.
+Keep raw responses private. The timer includes tokenization, worker waiting,
+generation and drain. It excludes transport, loading and external queues.
+At fixed concurrency a faster worker receives requests sooner. This measures
+capacity under load, without simulating a fixed external arrival rate.
+
 ### Reducing repeated work on one model
 
 These optional settings under `compute.aws` apply to new serving profiles.

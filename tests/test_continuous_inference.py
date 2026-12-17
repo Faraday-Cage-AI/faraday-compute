@@ -1,0 +1,295 @@
+"""Exercise rolling admission with real local attention and controlled interleavings."""
+
+import queue
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from faraday_compute import continuous_inference as cb
+from faraday_compute.trained_serving import ServingLimits, ServingRequest, TrainedModel
+
+
+def request(text="4 5 6", limit=4):
+    return ServingRequest(
+        model="pilot", messages=[{"role": "user", "content": text}], max_tokens=limit
+    )
+
+
+def settings(**updates):
+    params = dict(
+        model="pilot",
+        expires_at=int(time.time()) + 120,
+        max_input_tokens=96,
+        max_output_tokens=32,
+        inference_batch_size=2,
+        evaluation_batch_size=2,
+        continuous_batching=True,
+        serving_attention="sdpa",
+    )
+    return ServingLimits.model_validate(params | updates)
+
+
+def runtime():
+    w = object.__new__(TrainedModel)
+    w.lock = threading.Lock()
+    w.tokenizer_lock = threading.Lock()
+    w.used = 0
+    w.limits = settings()
+    w.lease_deadline = time.monotonic() + 120
+    w.context_limit = 128
+    w.batcher = cb.ContinuousBatcher(2)
+    w.tokenizer = SimpleNamespace(pad_token_id=0, decode=lambda ids, **_: " ".join(map(str, ids)))
+    return w
+
+
+def test_invalid_profiles():
+    for params in [
+        {"serving_attention": "eager"},
+        {"inference_batch_size": 1},
+        {"serving_precision": "int4"},
+        {"continuous_batching": "true"},
+    ]:
+        with pytest.raises(ValueError):
+            settings(**params)
+
+
+class Controlled:
+    def __init__(self):
+        self.sent = queue.Queue()
+        self.ready = queue.Queue()
+        self.stopped = False
+        self.cancelled = []
+
+    def is_running(self):
+        return not self.stopped
+
+    def add_request(self, prompt, request_id, max_new_tokens):
+        self.sent.put((request_id, prompt, max_new_tokens))
+        return request_id
+
+    def get_result(self, timeout):
+        try:
+            return self.ready.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+    def finish(self, work, tokens, **updates):
+        key, prompt, _ = work
+        kwargs = dict(
+            request_id=key,
+            prompt_ids=prompt,
+            generated_tokens=tokens,
+            status=SimpleNamespace(name="FINISHED"),
+            error=None,
+        )
+        self.ready.put(SimpleNamespace(**(kwargs | updates)))
+
+    def cancel_request(self, key):
+        self.cancelled.append(key)
+
+    def stop(self, *, hard_stop):
+        assert hard_stop
+        self.stopped = True
+
+
+@pytest.fixture
+def controlled(monkeypatch):
+    w = runtime()
+    w.limits.generation_timeout_seconds = 3
+    w._can_repad = lambda rows: True
+    w.model = SimpleNamespace(generation_config=SimpleNamespace(eos_token_id=[8, 9]))
+
+    class IDs:
+        def __init__(self, values):
+            self.values = values
+            self.shape = (1, len(values))
+
+        def __getitem__(self, index):
+            assert index == 0
+            return SimpleNamespace(tolist=lambda: self.values)
+
+    w._inputs = lambda req: {"input_ids": IDs(list(map(int, req.messages[0].content.split())))}
+    engine = Controlled()
+    monkeypatch.setattr(cb, "_start", lambda runtime, width: engine)
+    yield w, engine
+    w.close()
+    assert not w.lock.locked()
+
+
+def test_reuse_short_slot_during_long_request(controlled):
+    w, engine = controlled
+    with ThreadPoolExecutor(3) as pool:
+        first = pool.submit(w.complete, request("1 2", 20))
+        a = engine.sent.get(timeout=2)
+        second = pool.submit(w.complete, request("1 2", 2))
+        b = engine.sent.get(timeout=2)
+        assert a[0] != b[0] and a[2] == 20 and b[2] == 2
+        with pytest.raises(HTTPException) as busy:
+            w.complete(request())
+        assert busy.value.status_code == 429
+        with pytest.raises(HTTPException) as packed:
+            w.evaluate_batch([request(), request()])
+        assert packed.value.status_code == 429
+        engine.finish(b, [7, 8])
+        assert second.result(2)["choices"][0]["message"]["content"] == "7 8"
+        third = pool.submit(w.complete, request("4", 1))
+        c = engine.sent.get(timeout=2)
+        assert not first.done()
+        engine.finish(c, [5])
+        assert third.result(2)["usage"] == {
+            "prompt_tokens": 1,
+            "completion_tokens": 1,
+            "total_tokens": 2,
+        }
+        engine.finish(a, [3, 9])
+        assert first.result(2)["choices"][0]["finish_reason"] == "stop"
+    assert w.used == 3 and engine.sent.empty()
+    w.close()
+    assert engine.stopped
+
+
+@pytest.mark.parametrize("corrupt", ["wrong_prompt", "too_many", "error", "stopped"])
+def test_failure_is_private_and_does_not_retry(controlled, corrupt):
+    w, engine = controlled
+    with ThreadPoolExecutor(1) as pool:
+        one = pool.submit(w.complete, request())
+        case = engine.sent.get(timeout=2)
+        if corrupt == "stopped":
+            engine.stopped = True
+        elif corrupt == "wrong_prompt":
+            engine.finish(case, [1], prompt_ids=[23])
+        elif corrupt == "error":
+            engine.finish(case, [1], error="private content")
+        else:
+            engine.finish(case, [1] * 5)
+        with pytest.raises(HTTPException) as error:
+            one.result(2)
+        assert error.value.status_code == 503 and "private" not in error.value.detail
+    assert w.used == 1 and engine.sent.empty() and engine.stopped
+
+
+def test_expiry_cancels_only_its_owner(controlled):
+    w, engine = controlled
+    w.limits.generation_timeout_seconds = 0.25
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(w.complete, request())
+        a = engine.sent.get(timeout=2)
+        w.limits.generation_timeout_seconds = 3
+        second = pool.submit(w.complete, request())
+        b = engine.sent.get(timeout=2)
+        with pytest.raises(HTTPException) as error:
+            first.result(2)
+        assert error.value.status_code == 504
+        assert engine.cancelled == [a[0]]
+        engine.finish(a, [9])
+        engine.finish(b, [6])
+        assert second.result(2)["choices"][0]["message"]["content"] == "6"
+    assert w.used == 2 and engine.stopped
+
+
+def test_admission_failure_does_not_charge(controlled):
+    w, engine = controlled
+    with pytest.raises(HTTPException) as error:
+        w.complete(request("3 " * 110))
+    assert error.value.status_code == 422 and w.used == 0
+    w.used = w.limits.max_requests
+    with pytest.raises(HTTPException) as error:
+        w.complete(request())
+    assert error.value.status_code == 429 and engine.sent.empty()
+    assert w.used == w.limits.max_requests
+
+
+@pytest.mark.parametrize("family", ["llama", "qwen3"])
+def test_real_paged_generation_matches_greedy(offline_model_kernels, family):
+    import torch
+    from transformers import LlamaConfig, LlamaForCausalLM, Qwen3Config, Qwen3ForCausalLM
+
+    config, model = (
+        (LlamaConfig, LlamaForCausalLM) if family == "llama" else (Qwen3Config, Qwen3ForCausalLM)
+    )
+    w = runtime()
+    w.torch = torch
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(40)
+        w.model = model(
+            config(
+                vocab_size=64,
+                hidden_size=32,
+                head_dim=8,
+                intermediate_size=64,
+                num_hidden_layers=2,
+                num_attention_heads=4,
+                num_key_value_heads=2,
+                max_position_embeddings=256,
+                pad_token_id=0,
+                eos_token_id=63,
+                attn_implementation="sdpa",
+                use_cache=True,
+            )
+        ).eval()
+
+    def inputs(req):
+        ids = torch.tensor([[int(s) for s in req.messages[0].content.split()]])
+        return {"input_ids": ids, "attention_mask": torch.ones_like(ids)}
+
+    w._inputs = inputs
+    cases = [request("3 4 5", 8), request("3 6 7 8 9", 4)]
+    try:
+
+        def key(r):
+            return r["usage"], r["choices"]
+
+        baseline = [key(w._generate([req])[0]) for req in cases]
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(w.complete, cases * 4))
+        assert [key(resp) for resp in results] == baseline * 4
+        manager = w.batcher._manager
+        assert manager.is_running() and not manager.continuous_batching_config.allow_block_sharing
+        assert w.used == 10
+        assert len(w.evaluate_batch([cases[0]] * 2)) == 2
+        assert not manager.is_running()
+        assert key(w.complete(cases[0])) == baseline[0]
+    finally:
+        w.close()
+    assert not w.lock.locked()
+
+
+def test_sustained_window_counts_errors_and_truncated_answers():
+    from faraday_compute.efficiency.continuous import run_window, summarize
+
+    w = runtime()
+
+    def answer(req):
+        value = req.messages[0].content
+        if value == "error":
+            raise HTTPException(429, "private")
+        return {
+            "choices": [
+                {
+                    "finish_reason": "length" if value == "cut" else "stop",
+                    "message": {"content": "hold"},
+                }
+            ],
+            "usage": {"prompt_tokens": 4, "completion_tokens": 2},
+        }
+
+    w.complete = answer
+    cases = [{"input": v, "limit": 2} for v in ("ok", "cut", "error", "wrong")]
+    data = run_window(w, cases, clients=2)
+    assert data["rows"][2]["error"] == 429 and "private" not in str(data)
+    data.update(seconds=3.6, gpu_samples=[(1, 50), (2, 100)])
+    expected = ["hold", "hold", "hold", "ship"]
+    stats = summarize(data, expected, 1.5)
+    assert stats["requests"] == 4 and stats["correct"] == stats["errors"] == 1
+    assert stats["gpu_mean_pct"] == 75
+    assert stats["warm_usd_per_1k_correct"] == pytest.approx(1.5)
+    assert summarize(data, ["ship"] * 4, 1)["warm_usd_per_1k_correct"] is None
+    with pytest.raises(ValueError):
+        summarize(data, expected[:2], 1)
+    w.used = w.limits.max_requests
+    with pytest.raises(ValueError):
+        run_window(w, cases, clients=2)

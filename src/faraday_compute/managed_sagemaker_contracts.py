@@ -163,6 +163,8 @@ def serving_contracts(backend, run, deadline):
                 limits["reuse_mixed_prefixes"] = aws.reuse_mixed_prefixes
     if (width := aws.inference_width(run)) > 1:
         limits["inference_batch_size"] = width
+        if aws.continuous_batching:
+            limits["continuous_batching"] = True
     # Freeze the operator selection at admission, including for a resumed run.
     image = aws.serving_image
     if "serving_digest" in run:

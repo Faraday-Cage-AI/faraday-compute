@@ -143,6 +143,7 @@ jobs:
             tests/test_trained_serving.py::test_real_training_export_evaluation_and_inference \
             tests/test_efficiency.py \
             tests/test_batch_prefix.py \
+            tests/test_continuous_inference.py \
             tests/test_fixed_batch_decode.py \
             tests/test_managed_runs.py::test_actual_managed_api_training_eval_serving_restart_and_stop
           .venv/bin/python - <<'PY'

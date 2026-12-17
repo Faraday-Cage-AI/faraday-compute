@@ -24,6 +24,7 @@ from pydantic import Field, StrictBool, model_validator
 from .batch_prefix import PrefixPlan, plan_mixed_prefixes, plan_prefixes
 from .body_limit import InferenceBodyLimit
 from .chat_contract import ChatRequest
+from .continuous_inference import ContinuousBatcher
 from .inference_batch import InferenceBatcher
 from .inference_capacity import MAX_BATCH_SIZE, MAX_PADDED_TOKENS, batch_width, prompt_groups
 from .learning_models import Name
@@ -42,6 +43,7 @@ class ServingLimits(StrictModel):
     enable_thinking: bool | None = None
     evaluation_batch_size: int = Field(default=1, strict=True, ge=1, le=MAX_BATCH_SIZE)
     inference_batch_size: int = Field(default=1, strict=True, ge=1, le=MAX_BATCH_SIZE)
+    continuous_batching: bool = Field(default=False, strict=True)
     reuse_batch_prefix: bool = Field(default=False, strict=True)
     reuse_mixed_prefixes: StrictBool | Literal["aligned", "short"] = False
     serving_attention: Literal["eager", "sdpa"] = "eager"
@@ -49,6 +51,12 @@ class ServingLimits(StrictModel):
 
     @model_validator(mode="after")
     def prefix_policy(self):
+        if self.continuous_batching and (
+            self.inference_batch_size < 2
+            or self.serving_attention != "sdpa"
+            or self.serving_precision != "native"
+        ):
+            raise ValueError("Continuous batching requires multiple slots, SDPA and native weights")
         if self.reuse_mixed_prefixes and not self.reuse_batch_prefix:
             raise ValueError("Mixed prefixes require reuse_batch_prefix")
         return self
@@ -138,6 +146,14 @@ class TrainedModel:
         if type(context_limit) is not int or context_limit < 1:
             raise ValueError("Model must declare its supported context length")
         self.context_limit = min(limits.max_input_tokens + limits.max_output_tokens, context_limit)
+        if limits.continuous_batching and width > 1:
+            if not self._can_repad([]):
+                raise ValueError("Unsupported continuous attention or generation configuration")
+            self.batcher = ContinuousBatcher(width)
+
+    def close(self):
+        if isinstance(self.batcher, ContinuousBatcher):
+            self.batcher.close()
 
     def _available(self):
         if time.time() >= self.limits.expires_at or time.monotonic() >= self.lease_deadline:
@@ -312,6 +328,8 @@ class TrainedModel:
             self._available()
             if self.used + len(requests) > self.limits.max_requests:
                 raise HTTPException(429, "Candidate request allowance exhausted")
+            if isinstance(getattr(self, "batcher", None), ContinuousBatcher):
+                self.batcher.suspend()
             packed = prepared is None and len(requests) > 1
             if prepared is None:
                 with self.tokenizer_lock:
@@ -519,7 +537,10 @@ def main():
         server.should_exit = True
 
     threading.Thread(target=expire, daemon=True).start()
-    server.run()
+    try:
+        server.run()
+    finally:
+        runtime.close()
 
 
 if __name__ == "__main__":

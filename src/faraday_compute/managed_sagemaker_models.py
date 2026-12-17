@@ -52,6 +52,7 @@ class SageMakerCompute(StrictModel):
     enable_thinking: bool | None = None
     evaluation_batch_size: int = Field(default=1, ge=1, le=MAX_BATCH_SIZE, strict=True)
     inference_batch_size: int = Field(default=1, ge=1, le=MAX_BATCH_SIZE, strict=True)
+    continuous_batching: bool = Field(default=False, strict=True)
     reuse_batch_prefix: bool = Field(default=False, strict=True)
     reuse_mixed_prefixes: StrictBool | Literal["aligned", "short"] = False
     serving_attention: Literal["eager", "sdpa"] = "eager"
@@ -75,6 +76,8 @@ class SageMakerCompute(StrictModel):
             data.pop("evaluation_batch_size", None)
         if self.inference_batch_size == 1:
             data.pop("inference_batch_size", None)
+        if not self.continuous_batching:
+            data.pop("continuous_batching", None)
         if not self.reuse_batch_prefix:
             data.pop("reuse_batch_prefix", None)
         if not self.reuse_mixed_prefixes:
@@ -113,6 +116,12 @@ class SageMakerCompute(StrictModel):
 
     @model_validator(mode="after")
     def scoped_roles(self):
+        if self.continuous_batching and (
+            self.inference_batch_size < 2
+            or self.serving_attention != "sdpa"
+            or self.serving_precision != "native"
+        ):
+            raise ValueError("Continuous batching requires multiple slots, SDPA and native weights")
         if self.reuse_mixed_prefixes and not self.reuse_batch_prefix:
             raise ValueError("Mixed prefixes require reuse_batch_prefix")
         if self.session_defaults and self.session_defaults.idle_seconds >= self.max_serving_seconds:
