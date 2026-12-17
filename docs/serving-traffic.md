@@ -395,3 +395,56 @@ matching file under the same hash in the package directory. Studio lists
 these separately as **Local candidates**. The API and MCP identify their
 source as `local_candidate`. They never inherit another package's pricing,
 latency, or accuracy. Remove a candidate from the report to revoke it.
+
+### Size the operator with measured traffic
+
+The optional **CPU capacity** view in Studio → Inference → Benchmarks uses
+the same data as the read-only MCP tool `compare_serving_capacity` and
+`GET /v1/operator/inference-study/capacity`. It is for structured classifiers.
+Each model name identifies the source of the compiled scores. A request
+executes the classifier on the CPU. It does not decode a language model.
+
+Use a local Linux Arm64 run of the authenticated operator. Keep the full
+scheduled window, queue time, drain, failure count, cgroup counters and
+per-model scores. For a given workload and arrival rate, supply the same
+schedule digest, checkpoint identifiers and request counts for every variant.
+The `Report` schema in `efficiency/capacity.py` accepts aggregates only.
+Keep the raw synthetic run separately and use its SHA-256 as the receipt.
+Use the existing replay's receipts digest and tenant. Each model and archive
+must match a candidate or function in that replay.
+
+Set `FARADAY_CAPACITY_REPORT` to the reviewed JSON path on the operator and
+`FARADAY_CAPACITY_SHA256` to its SHA-256. Restart the operator to change the
+pin. Each request rechecks the file, tenant and checkpoint references.
+Without a report the API returns `{"available":false}`. A checksum does not
+prove who prepared the measurements. Only install reports you have audited.
+
+Set `duty` to the fraction of each paid hour that repeats the measured
+pattern, including the quiet periods in the original schedule. The rest
+of the hour earns no revenue. The default keeps the entire $0.25/hour
+reserve in addition to the modeled expenses. `reserve_hour=0` is useful for
+inspecting the cost breakdown. Vary `reference_input`, `reference_output`
+and `p95_ms` to check a different price or latency requirement. Example:
+
+```json
+{"duty":0.5,"reserve_hour":0.25,"reference_input":0.10,"reference_output":0.50,"p95_ms":50}
+```
+
+The projection charges two always-on replicas at [US East (N. Virginia)
+Linux Arm rates](https://aws.amazon.com/fargate/pricing/) with 2 GB/vCPU.
+Only one replica's measured throughput earns revenue. It includes one
+[application load balancer](https://aws.amazon.com/elasticloadbalancing/pricing/)
+with ten or fewer rules, ten calls per TLS connection and up to 24 open
+connections, four [public IPv4 addresses](https://aws.amazon.com/vpc/pricing/),
+$0.09/GB of response traffic, 20% padding on the recorded HTTP byte estimates,
+and $0.01/hour for monitoring and storage. Adjust the reserve for real
+logging, NAT, observability, support and other costs. The projection excludes
+training, builds and cold starts. Local readiness measures startup with
+a local image. Network latency on AWS and cloud throughput need separate tests.
+
+Count only correct responses at half the reference price, using o200k_base
+on compact JSON inputs and unwrapped outputs. This is a shared pricing
+unit, independent of provider-specific tokenization and API invoices. The
+default goal also requires every response correct and p95 at most 50 ms
+for each model and the entire run. Inspect p99 separately. Different
+request lengths can change the margin substantially at the same throughput.

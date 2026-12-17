@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 
-from . import distill, try_head
+from . import capacity, distill, try_head
 from .ledger import Evidence, Prices, estimate, installed
 from .offers import Approval, approve, offers
 from .runs import Busy, overview, start
@@ -32,6 +32,31 @@ def study_router(tenant):
             return installed(source, tenant, validate=validate_replay)
         except (ValueError, OSError, RecursionError):
             raise HTTPException(409, "Check the installed replay.") from None
+
+    load = os.environ.get("FARADAY_CAPACITY_REPORT")
+    report_path = Path(load).resolve() if load else None
+    report_sha = os.environ.get("FARADAY_CAPACITY_SHA256", "")
+
+    @router.get("/capacity")
+    def compare_capacity(
+        reference_input: float = 0.10,
+        reference_output: float = 0.50,
+        reserve_hour: float = 0.25,
+        p95_ms: float = 50,
+        duty: float = 1,
+    ):
+        scenario = capacity.Scenario(
+            reference_input=reference_input,
+            reference_output=reference_output,
+            reserve_hour=reserve_hour,
+            p95_ms=p95_ms,
+            duty=duty,
+        )
+        try:
+            report = capacity.installed(report_path, report_sha, replay_evidence())
+        except (ValueError, OSError, RecursionError):
+            raise HTTPException(409, "Check the capacity report and replay digests.") from None
+        return capacity.estimate(report, scenario)
 
     heads = os.environ.get("FARADAY_COMPILED_PACKAGES")
     packages = Path(heads).resolve() if heads else None

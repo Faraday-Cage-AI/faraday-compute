@@ -2,10 +2,11 @@
 
 from decimal import Decimal
 from typing import Annotated
+from urllib.parse import urlencode
 
 from pydantic import Field, model_validator
 
-from ..efficiency import try_head
+from ..efficiency import capacity, try_head
 from ..efficiency.ledger import Evidence, Prices, estimate
 from ..inference_budget import USD
 from ..learning_models import Contract
@@ -133,3 +134,14 @@ async def predict_compiled_batch(op, args: try_head.BatchTrial):
     if result.archive != args.archive or len(result.predictions) != len(args.examples):
         raise Problem("The operator returned an unexpected checkpoint or prediction count.")
     return result.model_dump(mode="json")
+
+
+async def compare_serving_capacity(op, args: capacity.Scenario):
+    """Estimate AWS Arm costs for local structured replays. No cloud resources are created.
+    Rates in USD per million compact tokens. Revenue counts correct replies at half list.
+    Duty is the share of a paid hour carrying the tested burst pattern. Reserve is added
+    to compute, load balancer, IPv4, transfer and a $0.01/hour operating allowance.
+    """
+    if op.workspace != "home":
+        raise Problem("Open the home operator for its capacity report.")
+    return await op.request("operator/inference-study/capacity?" + urlencode(args.model_dump()))
