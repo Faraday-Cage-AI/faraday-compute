@@ -136,3 +136,18 @@ it("compares repeated instructions at the same width without combining the passe
     expect(rows).toHaveLength(2);
     expect(rows.map((r) => r.reuse).sort((a, b) => a - b)).toEqual([0, 50]);
 });
+
+it("shows the lowest task accuracy across repeats only for mixed studies", () => {
+    const [single] = aggregate([run]);
+    expect(single.weakest).toBeNull();
+    const [mixed] = aggregate([
+        {
+            ...run,
+            rows: run.rows.map((p, i) => ({
+                ...p,
+                worst_task_accuracy: i ? 0 : 0.75,
+            })),
+        },
+    ]);
+    expect(display(mixed, "weakest")).toBe("0.0%");
+});

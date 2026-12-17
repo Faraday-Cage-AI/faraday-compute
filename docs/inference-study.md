@@ -211,6 +211,54 @@ pass if any label is invalid. The original text mode still requires a stop
 token. Keep the two modes separate in comparisons. Single-token runs require
 the local operator worker. SageMaker archives do not support this contract.
 
+### Share one GPU between tasks
+
+For a local study with two to eight binary tasks, install a `tasks` map in
+place of `numeric` and set `max_tokens` to 1. Each value uses the same
+numeric specification as a single task and requires `single_token: true`.
+For example, given previously prepared fit files, use
+
+```python
+manifest["max_tokens"] = 1
+manifest["tasks"] = {
+    name: dict(
+        fields=fields,
+        labels=labels,
+        single_token=True,
+        learn_cutoffs=True,
+        sha256=digest(folder / f"calibration-{name}.jsonl"),
+    )
+    for name, fields, labels in [
+        ("release", ["Stock", "Order"], ["hold", "ship"]),
+        ("quote", ["Price", "Cost"], ["no", "yes"]),
+    ]
+}
+```
+
+The unlabeled prompt file adds a task name per row. For example, use
+`{"id":"r1","task":"release","input":"Stock 6 | Order 4"}` and
+`{"id":"q1","task":"quote","input":"Cost 82 | Price 90"}`. Supply the
+actual task instruction as part of each input if required. The final line
+contains the fields. The task name selects the correction and never enters
+the tokenizer. Keep the answer file in its original format. Every task must
+occur in the holdout. Give each task 16 or more fit rows in its own
+`calibration-<task>.jsonl`, with up to 512 examples combined. Use distinct
+IDs and distinct records across all splits and tasks. Each fit file needs
+both labels. The worker checks every digest before fitting.
+
+Choose **Compare repeated instructions** to compare the original and
+calibrated outputs in both cache modes. One checkpoint serves the whole
+batch. Each correction uses only its task's fit split and can change two
+token scores per row. A token valid only for a different task counts as
+invalid. Studio and the MCP `inference_study` tool expose `task_count`
+and aggregate results. The API reports `worst_task_accuracy` as a fraction
+from 0 to 1. Studio displays the lowest task accuracy across all repeats
+as a percentage so that improvements on frequent tasks cannot hide a drop
+on rare ones. Evaluate each task separately before rollout.
+CPU distillation and SageMaker archives require separate studies.
+
+
+
 ### Learn a limit from examples
 
 Set `manifest["numeric"]["learn_cutoffs"] = True` before saving the study to

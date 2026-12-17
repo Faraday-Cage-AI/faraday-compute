@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import statistics
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
@@ -59,6 +60,7 @@ class Transfer(StrictModel):
 class Study(StrictModel):
     transfer: Transfer | None = None
     numeric: NumericSpec | None = None
+    tasks: dict[Name, NumericSpec] | None = Field(None, min_length=2, max_length=8)
     tenant: Name
     evidence_kind: Literal["synthetic"]
     backend: Literal["metal", "cuda"]
@@ -68,11 +70,23 @@ class Study(StrictModel):
     answers_sha256: Digest
     max_tokens: int = Field(default=8, ge=1, le=128, strict=True)
 
+    @property
+    def specs(self):
+        return list(self.tasks.values()) if self.tasks else ([self.numeric] if self.numeric else [])
+
+    @property
+    def single_token(self):
+        return bool(self.tasks or (self.numeric and self.numeric.single_token))
+
     @model_validator(mode="after")
     def unique(self):
         if len(set(c.name for c in self.checkpoints)) != len(self.checkpoints):
             raise ValueError("Duplicate model")
-        if self.numeric and self.numeric.single_token and self.max_tokens != 1:
+        if self.tasks and (
+            self.numeric or self.transfer or not all(spec.single_token for spec in self.specs)
+        ):
+            raise ValueError("Mixed tasks require independent single-token calibration")
+        if self.single_token and self.max_tokens != 1:
             raise ValueError("Single-token classification requires max_tokens=1")
         if self.transfer:
             if self.numeric is None or len(self.numeric.fields) > 4:
@@ -139,14 +153,18 @@ def read_rows(path, expected):
 
 def questions(folder, study):
     rows = read_rows(folder / "prompts.jsonl", study.prompts_sha256)
+    keys = {"id", "input", "task"} if study.tasks else {"id", "input"}
     if any(
-        set(r) != {"id", "input"}
+        set(r) != keys
+        or (study.tasks and type(r["task"]) is not str)
         or type(r["input"]) is not str
         or not r["input"].strip()
         or len(r["input"]) > 8192
         for r in rows
     ):
         raise ValueError("Use unlabeled synthetic prompts")
+    if study.tasks and {r["task"] for r in rows} != set(study.tasks):
+        raise ValueError("Expected exactly the installed tasks")
     return rows
 
 
@@ -163,17 +181,35 @@ def labels(folder, study):
     prompts = questions(folder, study)
     if set(lookup) != {r["id"] for r in prompts}:
         raise ValueError("Prompt/answer mismatch")
+    if study.tasks and any(lookup[r["id"]] not in study.tasks[r["task"]].labels for r in prompts):
+        raise ValueError("Answer does not match task labels")
     return [lookup[r["id"]] for r in prompts]
 
 
 def calibration_data(folder, study):
     """Validate the separate fit split before starting a worker, and again in that worker."""
+    if not study.specs:
+        raise ValueError("No numeric calibration installed")
+    held = questions(folder, study)
+    ids, records = set(), set()
+    if not study.tasks:
+        rows = read_rows(folder / "calibration.jsonl", study.numeric.sha256)
+        _check_split(study.numeric, rows, held, ids, records)
+        return rows
+    result = []
+    for task, spec in study.tasks.items():
+        rows = read_rows(folder / f"calibration-{task}.jsonl", spec.sha256)
+        if len(rows) + len(result) > 512:
+            raise ValueError("Expected at most 512 total fit rows")
+        subset = [r for r in held if r["task"] == task]
+        _check_split(spec, rows, subset, ids, records)
+        result.extend(dict(task=task, **r) for r in rows)
+    return result
+
+
+def _check_split(spec, rows, held, reserved_ids, reserved_records):
     from .numeric import categories, features, record_key
 
-    spec = study.numeric
-    if spec is None:
-        raise ValueError("No numeric calibration installed")
-    rows = read_rows(folder / "calibration.jsonl", spec.sha256)
     if not 16 <= len(rows) <= 512 or any(
         set(r) != {"id", "input", "expected"}
         or type(r["input"]) is not str
@@ -185,9 +221,6 @@ def calibration_data(folder, study):
         raise ValueError("Expected labeled calibration rows")
     if {r["expected"] for r in rows} != set(spec.labels):
         raise ValueError("Both labels must be present")
-    reserved_ids = set()
-    reserved_records = set()
-    held = questions(folder, study)
     if spec.category:
         categories(rows, held, spec.category)
     for r in [*held, *rows]:
@@ -197,7 +230,18 @@ def calibration_data(folder, study):
             raise ValueError("Duplicate or overlapping fit and evaluation data")
         reserved_records.add(key)
         reserved_ids.add(r["id"])
-    return rows
+
+
+@dataclass(frozen=True)
+class TaskLabels:
+    tasks: tuple[str, ...]
+    specs: dict[str, NumericSpec]
+
+    def weakest(self, pairs):
+        totals = {key: [] for key in self.specs}
+        for key, (predicted, expected) in zip(self.tasks, pairs, strict=True):
+            totals[key].append(predicted == expected)
+        return min(sum(hits) / len(hits) for hits in totals.values())
 
 
 def decision(answer, token_labels=None):
@@ -229,14 +273,16 @@ def summarize(result, expected, hourly_usd, *, token_labels=None):
     decisions = []
     counts = [0] * len(batches)
     longest = [0] * len(batches)
-    for a in answers:
+    mixed = isinstance(token_labels, TaskLabels)
+    for index, a in enumerate(answers):
         i = a["batch"]
         if not 0 <= i < len(batches) or not 1 <= a["tokens"] <= 128 or type(a["stop"]) is not bool:
             raise ValueError("Invalid request receipt")
         counts[i] += 1
         longest[i] = max(longest[i], a["tokens"])
         latency.append(durations[i] * 1000)
-        decisions.append(decision(a, token_labels))
+        allowed = token_labels.specs[token_labels.tasks[index]].labels if mixed else token_labels
+        decisions.append(decision(a, allowed))
     if counts != [x["rows"] for x in batches] or min(counts) < 1 or max(counts) > result["width"]:
         raise ValueError("Batch coverage mismatch")
     pairs = list(zip(decisions, expected, strict=True))
@@ -256,6 +302,7 @@ def summarize(result, expected, hourly_usd, *, token_labels=None):
         "width": result["width"],
         "count": n,
         "correct": correct,
+        **({"worst_task_accuracy": token_labels.weakest(pairs)} if mixed else {}),
         "false_ship": sum(x == "ship" and y == "hold" for x, y in pairs),
         "truncated": decisions.count(None),
         "seconds": result["seconds"],

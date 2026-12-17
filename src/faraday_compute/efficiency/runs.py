@@ -14,7 +14,7 @@ from pathlib import Path
 from uuid import UUID
 
 from . import distill
-from .study import Request, calibration_data, labels, load_study, summarize
+from .study import Request, TaskLabels, calibration_data, labels, load_study, questions, summarize
 
 
 class Busy(Exception):
@@ -99,9 +99,13 @@ def report(model, entry, expected, price, *, token_labels=None):
 
 def execute(folder, job, req, study, expected, info, lock):
     try:
-        token_labels = (
-            study.numeric.labels if study.numeric and study.numeric.single_token else None
-        )
+        token_labels = None
+        if study.tasks:
+            token_labels = TaskLabels(
+                tuple(r["task"] for r in questions(folder, study)), study.tasks
+            )
+        elif study.single_token:
+            token_labels = study.numeric.labels
         seen = set()
         errors = []
         requested = {
@@ -190,13 +194,13 @@ def start(folder, tenant, req: Request):
         raise ValueError("Stale or unapproved request")
     study.checkpoint(req.model)
     expected = labels(folder, study)
-    if study.numeric and study.numeric.single_token and not req.calibrate:
+    if study.single_token and not req.calibrate:
         raise ValueError("Use a paired single-token study")
     if req.calibrate:
         fit_rows = calibration_data(folder, study)
         if req.distill:
             distill.dataset(folder, study, fit_rows)
-        if not set(expected).issubset(study.numeric.labels):
+        if study.numeric and not set(expected).issubset(study.numeric.labels):
             raise ValueError("Study labels do not match calibration")
     # Ownership of this open file is transferred to the worker thread.
     lock = (folder / ".gpu.lock").open("a")
@@ -256,9 +260,10 @@ def overview(folder, tenant, run_id: UUID | None = None):
         "models": [m.name for m in study.checkpoints],
         "max_tokens": study.max_tokens,
         "can_distill": study.transfer is not None,
-        "can_calibrate": study.numeric is not None,
-        "category_calibration": bool(study.numeric and study.numeric.category),
-        "learn_cutoffs": bool(study.numeric and study.numeric.learn_cutoffs),
-        "single_token": bool(study.numeric and study.numeric.single_token),
+        "can_calibrate": bool(study.specs),
+        **({"task_count": len(study.tasks)} if study.tasks else {}),
+        "category_calibration": any(s.category for s in study.specs),
+        "learn_cutoffs": any(s.learn_cutoffs for s in study.specs),
+        "single_token": study.single_token,
         "runs": runs,
     }

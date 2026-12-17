@@ -57,7 +57,8 @@ def run(folder, tenant, request, bits, record):
     variants = [v for v in request.variants if v.bits == bits]
     if not variants:
         raise ValueError("Precision was not requested")
-    prompts = [r["input"] for r in questions(folder, study)]
+    held = questions(folder, study)
+    prompts = [r["input"] for r in held]
     rows = calibration_data(folder, study) if request.calibrate else None
     transfer = distill.dataset(folder, study, rows) if request.distill else None
     inspect_model(c.base, c.base_sha256)
@@ -80,12 +81,25 @@ def run(folder, tenant, request, bits, record):
         from .numeric import train
 
         start = perf_counter()
-        fitted = train(engine, tok, study.numeric, rows)
+        if study.tasks:
+            from .numeric import MixedCalibration
+
+            fits = {}
+            warm = []
+            for task, spec in study.tasks.items():
+                examples = [r for r in rows if r["task"] == task]
+                fits[task] = train(engine, tok, spec, examples)
+                warm.append(examples[0]["input"])
+            fitted = MixedCalibration(fits, tuple(r["task"] for r in held))
+            initial = MixedCalibration(fits, tuple(study.tasks))
+        else:
+            fitted = initial = train(engine, tok, study.numeric, rows)
+            warm = [rows[0]["input"]]
         arms.append(
             (fitted, dict(calibrated=True, fit_s=perf_counter() - start, fit_examples=len(rows)))
         )
         # Trigger first-use correction kernels on a fit example outside the timed passes.
-        measure(engine, tok, [rows[0]["input"]], 1, "decode", study.max_tokens, calibration=fitted)
+        measure(engine, tok, warm, 1, "decode", study.max_tokens, calibration=initial)
     for repeat in range(request.repeats):
         for v in variants if repeat % 2 == 0 else variants[::-1]:
             for adjustment, fit in arms if repeat % 2 == 0 else arms[::-1]:
