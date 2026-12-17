@@ -63,6 +63,8 @@ def dataset(folder, study, training):
     ):
         raise ValueError("Expected unlabeled transfer rows")
     held = questions(folder, study)
+    if study.numeric.category:
+        numeric.categories(training, rows, study.numeric.category)
     reserved = {r["id"] for r in training + held}
     seen = set()
     transfer_tags = [set() for _ in study.transfer.categories]

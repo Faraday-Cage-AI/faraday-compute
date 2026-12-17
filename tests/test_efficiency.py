@@ -201,3 +201,24 @@ def test_numeric_fit_uses_real_qwen_states_and_leaves_other_tokens_available(off
     updated = f.bind(["A 1 | B 3"])(torch.zeros((1, 32)), scores, [0])
     assert updated.argmax().item() == 27
     assert not net.lm_head._forward_pre_hooks
+
+    # Both sides contain both categories. The inputs have equal-length category
+    # strings so this tokenizer cannot tell their hidden states apart.
+    graded = [
+        dict(input=f"A {i} | B 20 | QA {qa}", expected="yes" if i >= 20 and qa == "A" else "no")
+        for i in range(4, 36)
+        for qa in ("A", "B")
+    ]
+    tagged = spec.model_copy(update={"category": "QA"})
+    tuned = train(engine, tok, tagged, graded)
+    assert tuned.symbols == ("A", "B") and tuned.offsets.shape == (2, 2)
+    queries = ["QA B | B 3 | A 9", "A 9 | B 3 | QA A", "A 1 | B 7 | QA A"]
+    adjusted = measure(engine, tok, queries, 4, "adaptive", 2, calibration=tuned)
+    assert [x["output"] for x in adjusted["answers"]] == ["2", "3", "2"]
+    with pytest.raises(ValueError):
+        tuned.bind(["A 1 | B 7 | QA C"])
+    sparse = [
+        row for row in graded if "QA B" not in row["input"] or int(row["input"].split()[1]) < 20
+    ]
+    with pytest.raises(ValueError, match="both sides"):
+        train(engine, tok, tagged, sparse)

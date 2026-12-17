@@ -302,7 +302,9 @@
                         />
                         <span>
                             <span class="font-medium">
-                                Compare numeric calibration
+                                {study.category_calibration
+                                    ? "Compare numeric and category calibration"
+                                    : "Compare numeric calibration"}
                             </span>
                             <span class="block text-muted-foreground">
                                 Fit on separate examples. Run the original and

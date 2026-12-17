@@ -127,3 +127,63 @@ def test_operator_requires_explicit_calibration_and_paired_measurements(study, m
         assert tuned["false_ship"] == 0 and tuned["fit_usd"] == pytest.approx(0.005)
         assert tuned["calibrated"] and tuned["fit_examples"] == 16
         assert tuned["warm_usd"] == baseline["warm_usd"]
+
+
+def test_category_coverage_precedes_worker_and_never_uses_test_labels(study):
+    from faraday_compute.efficiency import distill
+
+    folder, settings = study
+    install(folder)
+    manifest = folder / "study.json"
+    cfg = json.loads(manifest.read_bytes())
+    cfg["numeric"]["category"] = "Grade"
+
+    def write(name, records):
+        path = folder / (name + ".jsonl")
+        path.write_text("".join(json.dumps(r) + "\n" for r in records))
+        return digest(path)
+
+    def load():
+        runs.save(manifest, cfg)
+        return load_study(folder, settings.tenant)[0]
+
+    rows = [
+        dict(id=f"fit{i}", input=f"A {i} | B 8 | Grade {v}", expected="ship" if i >= 8 else "hold")
+        for i, v in enumerate(["ok", "skip"] * 8)
+    ]
+    cfg["numeric"]["sha256"] = write("calibration", rows)
+    held = [
+        dict(id="x", input="A 3 | B 7 | Grade ok"),
+        dict(id="y", input="A 7 | B 3 | Grade skip"),
+    ]
+    cfg["prompts_sha256"] = write("prompts", held)
+    assert calibration_data(folder, load()) == rows
+    with TestClient(create_app(settings)) as api:
+        api.headers["Authorization"] = "Bearer " + settings.token
+        info = api.get(URL).json()
+        assert info["category_calibration"] is True
+        assert "Grade" not in json.dumps(info)
+    extras = [dict(id=f"t{i}", input=f"A {i} | B 77 | Grade new") for i in range(16)]
+    cfg["transfer"] = dict(sha256=write("transfer", extras))
+    with pytest.raises(ValueError, match="transfer columns"):
+        load()
+    cfg["transfer"]["categories"] = ["Grade"]
+    with pytest.raises(ValueError, match="Unknown calibration category"):
+        distill.dataset(folder, load(), rows)
+    held[0]["input"] = "A 3 | B 7 | Grade new"
+    cfg["prompts_sha256"] = write("prompts", held)
+    with pytest.raises(ValueError, match="Unknown calibration category"):
+        calibration_data(folder, load())
+
+
+def test_reject_ambiguous_or_sparse_category():
+    from faraday_compute.efficiency.numeric import categories
+
+    with pytest.raises(ValueError, match="distinct"):
+        NumericSpec(category="A", fields=["A"], labels=["low", "high"], sha256="b" * 64)
+    for bad in ('{"QA":2}', "A 3", "QA " + "A" * 65, '{"QA":" "}'):
+        with pytest.raises(ValueError, match="short category"):
+            categories([{"input": bad}], [], "QA")
+    for symbols in (["ok"], list("abcdefghijklm"), ["ok", "skip", "ok"]):
+        with pytest.raises(ValueError, match="categories"):
+            categories([{"input": "QA " + s} for s in symbols] * 7, [], "QA")
