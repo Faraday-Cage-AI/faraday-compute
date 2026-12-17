@@ -13,6 +13,8 @@
         label,
         sorted,
         sessionHint,
+        limitSummary,
+        costHint,
         type Metric,
         type Replay,
     } from "./replay.ts";
@@ -31,6 +33,8 @@
         minutes = $state(60),
         correctOnly = $state(true);
     let gpu = $state(false);
+    let minimum = $state(99),
+        p95Limit = $state(250);
     const showFunctions = $derived(!gpu && !!report?.functions?.length);
     let build = $state(0);
     let rate = $state<number | undefined>();
@@ -104,6 +108,8 @@
                     query.set("build_usd", String(build));
                 query.set("session_s", String(minutes * 60));
                 query.set("correct_only", String(correctOnly));
+                query.set("min_task_accuracy", String(minimum / 100));
+                query.set("max_p95_ms", String(p95Limit));
                 if (rate !== undefined) query.set("gpu_hour", String(rate));
             }
             const r = await studio.api<Replay | { available: false }>(
@@ -123,6 +129,7 @@
             report = r.available ? r : null;
             onavailable(r.available);
             if (r.available) {
+                const selectionChanged = traffic !== r.traffic;
                 traffic = r.traffic;
                 rate = r.hourly;
                 input = r.prices.reference_input;
@@ -131,12 +138,12 @@
                 build = r.prices.build_usd ?? 0;
                 minutes = r.prices.session_s / 60;
                 correctOnly = r.prices.correct_only;
-                if (!r.rows.some((x) => x.model === model))
+                minimum = r.prices.min_task_accuracy * 100;
+                p95Limit = r.prices.max_p95_ms;
+                if (selectionChanged || !r.rows.some((x) => x.model === model))
                     model =
-                        r.rows.find((x) => x.model.endsWith("-8b-refit"))
-                            ?.model ??
-                        r.rows.find((x) => x.model.endsWith("-8b"))?.model ??
-                        r.rows[0].model;
+                        r.lowest_qualifying_model ??
+                        sorted(r.rows, "usd_per_1000_correct", true)[0].model;
             }
         } catch {
             if (epoch === studio.epoch && version === token) error = true;
@@ -309,6 +316,30 @@
                             bind:value={output}
                         />
                     </label>
+                    {#if !showFunctions}
+                        <label>
+                            Min per task (%)<input
+                                class={field}
+                                type="number"
+                                min="0"
+                                max="100"
+                                required
+                                step="any"
+                                bind:value={minimum}
+                            />
+                        </label>
+                        <label>
+                            Max p95 (ms)<input
+                                class={field}
+                                type="number"
+                                min="0.000001"
+                                max="1000000"
+                                required
+                                step="any"
+                                bind:value={p95Limit}
+                            />
+                        </label>
+                    {/if}
                     <div
                         class="col-span-full flex flex-wrap items-center gap-3"
                     >
@@ -345,6 +376,29 @@
                 build={report.prices.build_usd ?? 0}
             />
         {:else}
+            <div class="border-b px-4 py-3 text-sm">
+                {#if report.lowest_qualifying_model}
+                    <button
+                        type="button"
+                        class="font-medium text-primary hover:underline"
+                        onclick={() =>
+                            (model = report?.lowest_qualifying_model ?? "")}
+                    >
+                        {label(report.lowest_qualifying_model)}
+                    </button>
+                    has the lowest cost per correct answer within the limits.
+                {:else}
+                    <strong>No measured GPU run meets all limits.</strong>
+                {/if}
+                <div class="mt-1 text-xs text-muted-foreground">
+                    70% margin · {fmt(
+                        report.prices.min_task_accuracy * 100,
+                        2,
+                    )}% per task · No false positives · p95 ≤ {fmt(
+                        report.prices.max_p95_ms,
+                    )} ms
+                </div>
+            </div>
             <div class="overflow-x-auto">
                 <table
                     class="w-full text-right text-xs whitespace-nowrap tabular-nums"
@@ -419,9 +473,9 @@
                         {#if selected.required_rps !== null}
                             · {fmt(selected.required_rps)} req/s needed at this mix
                             ·
-                            {(selected.margin ?? -1) >= 0.7
-                                ? "Meets cost target"
-                                : "Below target margin"}
+                            {selected.limits_missed.length
+                                ? "Missed " + limitSummary(selected)
+                                : "Meets all limits"}
                         {:else}
                             · No billable answers{/if}
                     </span>
@@ -437,6 +491,59 @@
                             </div>
                         </div>
                     {/each}
+                </div>
+                <div class="rounded-md border p-3 text-xs tabular-nums">
+                    <div
+                        class="flex flex-wrap items-center justify-between gap-1"
+                    >
+                        <strong>Cost breakdown</strong>
+                        <span>
+                            Budget ${fmt(selected.cost_limit_usd, 6)} · ${fmt(
+                                selected.max_all_in_hourly,
+                                4,
+                            )}/h maximum
+                        </span>
+                    </div>
+                    <div
+                        class="my-2 flex h-2 overflow-hidden rounded-sm"
+                        aria-hidden="true"
+                    >
+                        <div
+                            class="bg-blue-600"
+                            style:width={(100 * selected.busy_usd) /
+                                selected.cost_usd +
+                                "%"}
+                        ></div>
+                        <div
+                            class="bg-amber-500"
+                            style:width={(100 * selected.idle_usd) /
+                                selected.cost_usd +
+                                "%"}
+                        ></div>
+                        <div
+                            class="bg-violet-500"
+                            style:width={(100 * selected.startup_usd) /
+                                selected.cost_usd +
+                                "%"}
+                        ></div>
+                    </div>
+                    <div class="flex flex-wrap gap-x-4 gap-y-1">
+                        {#each [{ key: "Busy", cost: selected.busy_usd, color: "bg-blue-600" }, { key: "Waiting", cost: selected.idle_usd, color: "bg-amber-500" }, { key: "Startup", cost: selected.startup_usd, color: "bg-violet-500" }] as part (part.key)}
+                            <span class="inline-flex items-center gap-1">
+                                <span class={"size-2 rounded-sm " + part.color}
+                                ></span>
+                                {part.key} ${fmt(part.cost, 6)} ({fmt(
+                                    (100 * part.cost) / selected.cost_usd,
+                                )}%)
+                            </span>
+                        {/each}
+                    </div>
+                    <p class="mt-2 text-muted-foreground">
+                        {costHint(selected)} Lowest task accuracy {fmt(
+                            100 * selected.worst_task_accuracy,
+                            2,
+                        )}%.
+                    </p>
                 </div>
                 {#if selected.required_rps !== null}
                     <p class="text-xs text-muted-foreground">

@@ -146,6 +146,11 @@ def test_stdio_and_api_same_math(settings, tmp_path, monkeypatch):
             r = await tool(client, "compare_serving_replay", session_s=120)
             assert r.pop("workspace_id") == "home" and r.pop("compute_target") == "default"
             assert r == api.get(VIEW, params={"session_s": 120}).json()
+            strict = await tool(
+                client, "compare_serving_replay", min_task_accuracy=0.85, max_p95_ms=10
+            )
+            assert strict["lowest_qualifying_model"] is None
+            assert strict["rows"][0]["limits_missed"] == ["margin", "false_positive", "latency"]
             assert r["available"] and len(r["rows"]) == 2
             for args in (
                 {"traffic": "missing"},
@@ -153,6 +158,8 @@ def test_stdio_and_api_same_math(settings, tmp_path, monkeypatch):
                 {"correct_only": "false"},
                 {"gpu_hour": 0},
                 {"path": "/tmp/private"},
+                {"max_p95_ms": 0},
+                {"min_task_accuracy": 1.01},
             ):
                 await refused(client, "compare_serving_replay", **args)
             report.write_text(json.dumps(sample("other")))
@@ -475,3 +482,57 @@ def test_local_package_is_tenant_scoped_pinned_and_read_only(settings, tmp_path,
         assert api.post(route, json=batch).status_code == 409
         assert api.get(src + "/heads").json() == []
         assert api.post(src + "/predict", json=args).status_code == 409
+
+
+def test_gpu_cost_split_counts_waiting_and_startup_once():
+    result = estimate(Evidence.model_validate(sample("demo")), Prices())
+    for row in result["rows"]:
+        assert row["busy_usd"] == pytest.approx(0.5 * 1.68 / 3600)
+        assert row["idle_usd"] == pytest.approx(1.5 * 1.68 / 3600)
+        assert row["startup_usd"] == pytest.approx(0.02 * 1.68 / 3600)
+        assert sum(row[k] for k in ("busy_usd", "idle_usd", "startup_usd")) == pytest.approx(
+            row["cost_usd"]
+        )
+        assert row["busy_cost_ratio"] == pytest.approx(row["busy_usd"] / row["cost_limit_usd"])
+        assert row["max_all_in_hourly"] == pytest.approx(row["cost_limit_usd"] * 3600 / 2.02)
+        assert row["limits_missed"] == ["margin", "task_accuracy", "false_positive"]
+    assert result["lowest_qualifying_model"] is None
+
+
+def test_model_choice_requires_every_task_and_rejects_unsafe_or_slow_runs():
+    doc = sample("demo")
+    for row in doc["rows"]:
+        row.update(
+            unsafe=0,
+            correct=99,
+            tasks={
+                "available": dict(requests=99, correct=99, unsafe=0),
+                "release": dict(requests=1, correct=0, unsafe=0),
+            },
+        )
+    a, b = doc["rows"][:2]
+    a.update(seconds=1, p95_ms=25)
+    b.update(
+        correct=100,
+        tasks={
+            "available": dict(requests=99, correct=99, unsafe=0),
+            "release": dict(requests=1, correct=1, unsafe=0),
+        },
+    )
+
+    def price(**kw):
+        return estimate(Evidence.model_validate(doc), Prices(gpu_hour=0.1, other_hour=0, **kw))
+
+    assert price()["rows"][0]["limits_missed"] == ["task_accuracy"]
+    assert price()["lowest_qualifying_model"] == b["model"]
+    assert price(max_p95_ms=34)["lowest_qualifying_model"] is None
+    assert price(max_p95_ms=35)["lowest_qualifying_model"] == b["model"]
+    assert price(min_task_accuracy=0)["lowest_qualifying_model"] == a["model"]
+    a["unsafe"] = a["tasks"]["release"]["unsafe"] = 1
+    assert price(min_task_accuracy=0)["lowest_qualifying_model"] == b["model"]
+    b.update(correct=0, correct_input=0, correct_output=0)
+    for task in b["tasks"].values():
+        task["correct"] = 0
+    assert price(min_task_accuracy=0)["lowest_qualifying_model"] is None
+    row = price()["rows"][1]
+    assert row["busy_cost_ratio"] is None and row["max_all_in_hourly"] == 0

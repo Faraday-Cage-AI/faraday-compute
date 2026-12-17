@@ -109,6 +109,8 @@ def study_router(tenant):
         correct_only: bool = True,
         gpu_hour: float | None = None,
         build_usd: float = 0,
+        min_task_accuracy: float = 0.99,
+        max_p95_ms: float = 250,
     ):
         try:
             prices = Prices(
@@ -120,6 +122,8 @@ def study_router(tenant):
                 correct_only=correct_only,
                 gpu_hour=gpu_hour,
                 build_usd=build_usd,
+                min_task_accuracy=min_task_accuracy,
+                max_p95_ms=max_p95_ms,
             )
             return estimate(replay_evidence(), prices)
         except (ValueError, OSError, KeyError, TypeError, RecursionError):
