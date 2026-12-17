@@ -199,3 +199,101 @@ def test_refit_examples_cover_each_grade_on_both_sides_of_equality():
         assert case.answer == ("ship" if gap >= 0 and d["QA"] in {"A", "B"} else "hold")
     assert gaps == {(qa, gap): 50 for qa in "ABCD" for gap in range(-20, 20)}
     assert len(lookups) > 1000
+
+
+def function_row(model, receipt):
+    return dict(
+        model=model,
+        traffic="orders-384",
+        digest="a" * 64,
+        receipt=receipt * 64,
+        archive="b" * 64,
+        group="e" * 64,
+        region="us-east-1",
+        platform="lambda-arm64-128mb",
+        method="ensemble",
+        direct_correct=94,
+        seconds=2,
+        compile_s=210,
+        calls=50,
+        cold=2,
+        init_ms=50,
+        handler_p95_ms=4,
+        throttles=1,
+        failures=0,
+        billed_ms=190,
+        response_bytes=45_000,
+        p50_ms=61,
+        p95_ms=95,
+        input_tokens=9000,
+        output_tokens=1000,
+        correct_input=8910,
+        correct_output=990,
+        requests=100,
+        correct=99,
+        unsafe=0,
+        tasks={"release": dict(requests=100, correct=99, unsafe=0)},
+    )
+
+
+def test_compiled_costs_and_group_scope():
+    data = sample("demo")
+    a = function_row("qwen3-8b", "1")
+    b = dict(function_row("qwen3-14b", "2"), seconds=3)
+    data["functions"] = [a, b]
+    doc = Evidence.model_validate(data)
+    result = estimate(doc, Prices(other_hour=0.25, build_usd=0.02, session_s=120))
+    rows = result["functions"]
+    # Include cold starts once, 1 throttle, transfer, and the longer queue drain.
+    usage = 51 * 0.20 / 1e6 + 190 / 1000 * 0.125 * 0.0000133334 + 45000 * 0.09 / 1e9
+    rev = (8910 * 0.1 + 990 * 0.5) / 2e6
+    assert sum(r["overhead_usd"] for r in rows) == pytest.approx(0.25 * 3 / 3600)
+    assert rows[0]["variable_usd"] == pytest.approx(usage)
+    assert rows[0]["margin"] == pytest.approx(1 - (usage + 0.25 * 3 / 7200 + 0.02 * 3 / 120) / rev)
+    assert rows[0]["standalone_margin"] == pytest.approx(
+        1 - (usage + 0.25 * 3 / 3600 + 0.02 * 3 / 120) / rev
+    )
+    assert rows[0]["max_other_hour"] == pytest.approx(
+        (rev * 0.3 - usage - 0.02 * 3 / 120) * 7200 / 3
+    )
+    solo = Evidence.model_validate(dict(data, functions=[a, dict(b, group="f" * 64)]))
+    single = estimate(solo, Prices())["functions"][0]
+    assert single["standalone_margin"] == single["margin"] and single["checkpoints"] == 1
+    assert single["overhead_usd"] == pytest.approx(0.25 * 2 / 3600)
+    assert estimate(solo, Prices(gpu_hour=1000))["functions"][0] == single
+    for invalid in [
+        {"calls": 2},
+        {"failures": 2},
+        {"billed_ms": 12},
+        {"digest": "e" * 64},
+        {"model": "unregistered"},
+        {"model": a["model"]},
+        {"receipt": a["receipt"]},
+        {"traffic": "mixed"},
+        {"method": "direct"},
+        {"p95_ms": 4000},
+        {"cold": 0},
+    ]:
+        with pytest.raises(ValueError):
+            Evidence.model_validate(dict(data, functions=[a, {**b, **invalid}]))
+
+
+def test_lambda_replay_mcp_matches_http(settings, tmp_path, monkeypatch):
+    doc = sample(settings.tenant)
+    doc["functions"] = [function_row("qwen3-8b", "1"), function_row("qwen3-14b", "2")]
+    report = tmp_path / "replay.json"
+    report.write_text(json.dumps(doc))
+    monkeypatch.setenv("FARADAY_SERVING_REPLAY", str(report))
+
+    async def run():
+        async with stdio(api, settings) as client:
+            args = dict(other_hour=0.14, build_usd=0.001, session_s=300)
+            result = await tool(client, "compare_serving_replay", **args)
+            assert result.pop("workspace_id") == "home"
+            assert result.pop("compute_target") == "default"
+            assert result == api.get(VIEW, params=args).json()
+            assert result["functions"][0]["checkpoints"] == 2
+            await refused(client, "compare_serving_replay", build_usd=-1)
+
+    with operator(settings) as api:
+        asyncio.run(run())

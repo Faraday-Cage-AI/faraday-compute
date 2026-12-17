@@ -36,6 +36,7 @@ def study_router(tenant):
         session_s: float = 3600,
         correct_only: bool = True,
         gpu_hour: float | None = None,
+        build_usd: float = 0,
     ):
         try:
             prices = Prices(
@@ -46,6 +47,7 @@ def study_router(tenant):
                 session_s=session_s,
                 correct_only=correct_only,
                 gpu_hour=gpu_hour,
+                build_usd=build_usd,
             )
             return estimate(replay_evidence(), prices)
         except (ValueError, OSError, KeyError, TypeError, RecursionError):

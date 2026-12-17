@@ -10,6 +10,7 @@ import json
 import math
 import random
 import time
+from collections import Counter
 from pathlib import Path
 
 import peft
@@ -20,13 +21,14 @@ from safetensors.torch import save_file
 from torch.nn import functional as nn
 from transformers import AutoModel, AutoTokenizer
 
+from faraday_compute.efficiency.codec import predict
+from faraday_compute.efficiency.compiled import compile_scores, domain, package
 from faraday_compute.efficiency.structured import (
     SYMBOLS,
     boundary,
     encode,
     examples,
     refit_cases,
-    render,
     stream,
     varied,
 )
@@ -233,21 +235,6 @@ def engines(net, head, symbols, refit):
     return cache
 
 
-def predict(kind, record, scores):
-    if not record.rows:
-        return render(kind, record, [int(scores[0][1] > scores[0][0])])
-    # Highest likelihood distinct pair of pointers, using the head alone.
-    first = [b - a for a, b, c in scores]
-    second = [c - a for a, b, c in scores]
-    a, b = max(
-        ((i, j) for i in range(len(first)) for j in range(len(second)) if i != j),
-        key=lambda p: first[p[0]] + second[p[1]],
-    )
-    labels = [0] * len(scores)
-    labels[a], labels[b] = 1, 2
-    return render(kind, record, labels)
-
-
 @torch.inference_mode()
 def serve(net, head, symbols, graphs, requests):
     inputs = [(kind, encode(kind, prompt)) for kind, prompt in requests]
@@ -304,7 +291,33 @@ def replay(infer, offsets, requests, seconds, wait=0.020):
     return dict(elapsed=clock() - start, busy=busy, padded=paid_rows, batches=batches, rows=rows)
 
 
-def run(m, steps, refit):
+@torch.inference_mode()
+def export_head(net, head, symbols, out, refit):
+    """Evaluate all features once, independent of the evaluation datasets."""
+    start = clock()
+    train, _ = supervised(refit)
+    support = Counter(key for key, _ in train[0] if key[0] != "L")
+    keys = list(domain())
+    scores = {}
+    for n in range(0, len(keys), 256):
+        inputs = keys[n : n + 256]
+        x = torch.tensor([digits(symbols, k) for k in inputs], device=net.device)
+        scores.update(zip(inputs, forward(net, head, x).tolist(), strict=True))
+    details = {}
+    for name, counts in (("direct", None), ("ensemble", support)):
+        blob = compile_scores(scores, support=counts)
+        code = package(blob)
+        (out / (name + ".zip")).write_bytes(code)
+        details[name] = {
+            "table": hashlib.sha256(blob).hexdigest(),
+            "zip": hashlib.sha256(code).hexdigest(),
+        }
+    details["seconds"] = clock() - start
+    details["features"] = len(keys)
+    (out / "compilation.json").write_text(json.dumps(details, indent=2))
+
+
+def run(m, steps, refit, compile_head=False):
     if steps < 1:
         raise ValueError("Choose positive training steps")
     source = json.loads(Path(m + ".done").read_text())
@@ -395,6 +408,8 @@ def run(m, steps, refit):
             continue
         result.update(dict(digest=digest, window=[shape, rps, seconds, seed]))
         save(name, result)
+    if compile_head:
+        export_head(net, head, symbols, out, refit)
     (out / "done").touch()
 
 
@@ -407,9 +422,14 @@ if __name__ == "__main__":
         action="store_true",
         help="Expand training coverage and use finer graphs with a 35 ms pooled wait",
     )
+    parser.add_argument(
+        "--compile-head",
+        action="store_true",
+        help="Export direct and averaged symbol scores for CPU serving after the GPU replay",
+    )
     args = parser.parse_args()
     if args.model == "prepare":
         prepare(args.refit)
     else:
         steps = args.steps if args.steps is not None else (540 if args.refit else 420)
-        run(args.model, steps, args.refit)
+        run(args.model, steps, args.refit, args.compile_head)

@@ -249,3 +249,66 @@ Rerun the scorer on result to compare both profiles. Only finished runs are
 included. Keep the original templates and seeds fixed for comparisons.
 Changes to sampling, optimization and serving are bundled in this experiment.
 Measure them separately before assigning credit to any one change.
+
+### Serve a finite task on demand
+
+For the seven synthetic tasks above the learned head sees four input symbols
+per candidate. After fitting, enumerate all 17,600 possible inputs and store
+the three float32 scores for each. A CPU can look up these scores, select two
+distinct pointers for inventory or a binary decision, and format the reply.
+Each new adapter needs its own build. This approach requires a bounded input
+space. It gives no estimate of generation cost for free text.
+
+To generate both CPU artifacts on a configured study worker, use a new
+result directory and add the export flag to training.
+
+```sh
+python "$REPO/scripts/structured_gpu.py" prepare --refit
+python "$REPO/scripts/structured_gpu.py" 8b --refit --compile-head
+```
+
+The same flag works for 4b, 14b and 23b. It writes two self-contained Lambda
+packages and a compilation manifest alongside the adapter and readout.
+No AWS calls are made by this export. The function handler is
+`runtime.handler.handle`. Its event is a list of 1 to 32 pairs of task and
+synthetic prompt. Only send the benchmark schemas. The encoder assumes
+validated synthetic data and does not enforce real business policy.
+
+* `direct.zip` stores the original scores. Verify end-to-end agreement with
+  GPU predictions, including inventory order and quantities. Different
+  numeric backends can disagree on near ties.
+* `ensemble.zip` stores a second candidate. It averages model scores over
+  cyclic renamings of anonymous lookup identifiers and over common quantity
+  offsets. Each numeric representation gets weight one plus its training
+  frequency. Training counts never contain answers. Uniform shifts can hurt
+  rare boundary cases, so grade both variants on a disjoint test set.
+* Both files contain learned information. Treat them as model artifacts.
+  Never share weights or examples across workspaces. Use a dedicated,
+  authenticated execution role and no public URL or customer records.
+
+The optional `functions` list in a serving replay accepts `FunctionRun`
+measurements for an installed checkpoint. Store only the validated aggregate
+with the operator. Retain request IDs, prompt hashes, separate training and
+development partitions, responses, per-call billed durations and checksums
+privately for independent verification. A group identifier denotes a single
+simultaneous replay of the same schedule across distinct checkpoints. Give
+each separate replay a distinct group ID. Independent windows must never be
+joined to reduce overhead.
+
+Studio shows **On demand** alongside **Dedicated GPU** when this evidence is
+present. The existing economics endpoint and `compare_serving_replay` MCP
+tool return the same estimates. In the Lambda view, duration includes cold
+starts and client latency includes queueing, transport and retries. The
+reported usage estimate uses [AWS Lambda pricing](https://aws.amazon.com/lambda/pricing/)
+for us-east-1 Arm at 128 MiB before free tier and credits, with a conservative
+transfer allowance of $0.09 per decimal GB. Throttles are counted at the
+request price. The fixed hourly allowance is divided only among the
+concurrent runs and charged for the entire group through the last drain.
+The standalone estimate assigns the same allowance to one model. These
+are scenarios, and the AWS bill is independent of that allowance.
+
+Set `build_usd` to account for one offline compilation per checkpoint
+over `session_s`. The default excludes this one-time build. Training and
+base downloads stay separate. A 70% margin at half price allows serving cost
+of 15% of comparable list price. Actual API receipts cover only their exact
+input digest. Do not infer model quality for unmeasured tasks from price math.

@@ -83,7 +83,9 @@ async def estimate_serving_cost(op, args):
 async def compare_serving_replay(op, args: Prices):
     """Read a synthetic traffic replay. Omit traffic first to discover measured choices.
     Inputs are USD/hour and USD/million visible text tokens. The default charges only correct
-    replies at half list price. Training is separate. No GPU or provider calls are made.
+    replies at half list price. When installed, functions lists all private Lambda tests
+    independently of GPU traffic selection. build_usd is per checkpoint and amortized
+    over session_s. Training is separate. No GPU or provider calls are made.
     """
     if op.workspace != "home":
         raise Problem("Open the home operator to review its synthetic replay.")
