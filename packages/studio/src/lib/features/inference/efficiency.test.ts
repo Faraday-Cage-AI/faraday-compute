@@ -236,3 +236,13 @@ it("separates full and shortened readers for the same model", () => {
         "Fields · 1/36 layers · attention",
     ]);
 });
+
+it("shows no price when even one repeat is missing its spend", () => {
+    const [row] = aggregate([
+        { ...run, rows: [pass, { ...pass, repeat: 2, warm_usd: null }] },
+    ]);
+    expect(row.price).toBeNull();
+    expect(row.good).toBeNull();
+    expect(row.million).toBeNull();
+    expect(display(row, "price")).toBe("—");
+});
