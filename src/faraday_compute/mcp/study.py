@@ -2,11 +2,12 @@
 
 from decimal import ROUND_CEILING, Decimal
 from typing import Literal
+from urllib.parse import urlencode
 from uuid import UUID
 
 from pydantic import Field, StrictBool
 
-from ..efficiency import distill, record_cpu, records
+from ..efficiency import distill, record_cpu, records, shortlist
 from ..efficiency.study import ClassifierLayers, Variant
 from ..learning_models import Contract, Digest, Name
 from ..source_data import encode, sha
@@ -47,6 +48,26 @@ class Prepared(Job):
     instance: str = Field(pattern=r"^ml\.g(?:5|6|6e)\.(?:2|4)?xlarge$")
     seconds: int = Field(strict=True, ge=1, le=900)
     reserved_cents: int = Field(strict=True, gt=0)
+
+
+async def compare_inference_runs(op, args: shortlist.Criteria):
+    """Rank completed study configurations by accuracy, cost or latency on the same tasks.
+    One result per model and path. Cost uses warm inference only. Missing prices are excluded
+    from cost ranking. Inspect inference_study with run_id for configuration details.
+    """
+    if op.workspace != "home":
+        raise Problem("Inference studies require the home operator.")
+    params = urlencode(args.model_dump(exclude_none=True))
+    response = await op.request(f"{ROUTE}/shortlist?{params}")
+    if response is None:
+        return {"available": False, "detail": "No inference study installed on this operator."}
+    report = shortlist.Report.model_validate(response)
+    return {
+        "available": True,
+        "criteria": args.model_dump(),
+        "scope": "Worst pass p95. Warm cost excludes startup, idle time and fitting.",
+        **report.model_dump(mode="json"),
+    }
 
 
 async def current(op, run_id=None):

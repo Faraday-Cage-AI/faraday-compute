@@ -3,11 +3,12 @@
 import os
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 
-from . import capacity, distill, record_cpu, student_capacity, try_head
+from . import capacity, distill, record_cpu, shortlist, student_capacity, try_head
 from .ledger import Evidence, Prices, estimate, installed
 from .offers import Approval, approve, offers
 from .runs import Busy, overview, start
@@ -135,6 +136,16 @@ def study_router(tenant):
             return estimate(replay_evidence(), prices)
         except (ValueError, OSError, KeyError, TypeError, RecursionError):
             raise HTTPException(409, "Check the installed replay and traffic selection.") from None
+
+    @router.get("/shortlist")
+    def compare_runs(criteria: Annotated[shortlist.Criteria, Query()]) -> shortlist.Report | None:
+        try:
+            study = overview(folder, tenant)
+            if study["available"]:
+                return shortlist.compare(study, criteria)
+            return None
+        except (ValueError, OSError, KeyError, TypeError, OverflowError):
+            raise HTTPException(409, "Check completed inference study measurements.") from None
 
     @router.get("")
     def read(request: Request, run_id: UUID | None = None):
