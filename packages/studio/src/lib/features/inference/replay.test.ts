@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { sorted, label, display, type Row } from "./replay.ts";
+import { sorted, label, display, sessionHint, type Row } from "./replay.ts";
 
 it("sorts dollars numerically, retaining failures at the end", () => {
     const a = [
@@ -17,4 +17,12 @@ it("sorts dollars numerically, retaining failures at the end", () => {
     expect(label("qwen3-8b-refit")).toBe("Qwen3 8B refit");
     expect(label("luciole-23b-refit")).toBe("Luciole 23B refit");
     expect(label("rush-384")).toContain("384");
+});
+
+it("rounds minimum service time up and distinguishes an impossible rate", () => {
+    expect(sessionHint(138.256)).toContain("2 min 19 s");
+    expect(sessionHint(0.7)).toContain("1 s");
+    expect(sessionHint(59.1)).toContain("1 min per start");
+    expect(sessionHint(null)).toContain("misses");
+    expect(sessionHint(0)).toContain("no startup cost");
 });

@@ -212,6 +212,12 @@ it("offers only data that has the method's file and clears data a workflow metho
     const h = await host(() => h.response(200, offline));
     openNewLearningDraft(h.studio, { datasetId: "da7a5e70001" });
     const data = select("Reviewed data");
+    await expect
+        .element(form().getByPlaceholder("stock-decisions"))
+        .toHaveAttribute(
+            "title",
+            "Start with a lowercase letter. Use up to 20 lowercase letters, numbers and single hyphens between words.",
+        );
     await expect.element(data).toHaveValue("datasets:da7a5e70001");
     await expect
         .element(data.getByRole("option", { name: /triage-flow/ }))

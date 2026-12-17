@@ -9,6 +9,7 @@
         fmt,
         label,
         sorted,
+        sessionHint,
         type Metric,
         type Replay,
     } from "./replay.ts";
@@ -317,6 +318,17 @@
                     </div>
                 {/each}
             </div>
+            {#if selected.required_rps !== null}
+                <p class="text-xs text-muted-foreground">
+                    {sessionHint(selected.minimum_session_s)}
+                    {#if selected.headroom_usd_per_paid_hour > 0}
+                        Room for other costs at this session length · {fmt(
+                            selected.headroom_usd_per_paid_hour,
+                            4,
+                        )} USD/hour
+                    {/if}
+                </p>
+            {/if}
             {#if report.overloaded[report.traffic]}
                 <p class="text-xs text-muted-foreground">
                     Queue exceeded 12 seconds on {label(report.traffic)} for {report.overloaded[

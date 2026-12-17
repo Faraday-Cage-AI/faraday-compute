@@ -66,6 +66,8 @@ export function learningDraftFields(
         {
             name: "name",
             label: "Draft name",
+            placeholder: "stock-decisions",
+            hint: "Start with a lowercase letter. Use up to 20 lowercase letters, numbers and single hyphens between words.",
             value: spec.name ?? "",
             required: true,
             maxLength: 20,
