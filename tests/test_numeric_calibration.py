@@ -1,0 +1,128 @@
+import json
+from time import monotonic, sleep
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from test_inference_study import URL, receipt
+from test_inference_study import study as study
+
+from faraday_compute.api import create_app
+from faraday_compute.efficiency import runs
+from faraday_compute.efficiency.numeric import features
+from faraday_compute.efficiency.study import NumericSpec, calibration_data, digest, load_study
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        "A 2 | A 4",
+        "A 2 | B 5 | bad",
+        '{"A":2,"A":3}',
+        '{"A":true}',
+        '{"A":5.0}',
+        "A 99999999999999999999",
+        "C 3",
+        "A 7.8",
+        "A 1 \\n appended",
+    ],
+)
+def test_numeric_schema_is_explicit(record):
+    with pytest.raises(ValueError):
+        features(record, ["A"])
+
+
+def test_quantities_are_in_the_requested_order():
+    assert features("q\nA -1 | B 0 | Status wait", ["B", "A"]) == [0, -1]
+    assert features('q\n{"y":40,"x":-2}', ["x", "y"]) == [-2, 40]
+    with pytest.raises(ValueError):
+        NumericSpec(fields=["A", "A"], labels=["low", "high"], sha256="a" * 64)
+
+
+def install(folder):
+    prompts = folder / "prompts.jsonl"
+    prompts.write_text('{"id":"x","input":"A 5 | B 1"}\n{"id":"y","input":"A 5 | B 22"}\n')
+    train = folder / "calibration.jsonl"
+    rows = [
+        dict(id=f"fit{i}", input=f"A {i} | B 8", expected="ship" if i >= 8 else "hold")
+        for i in range(16)
+    ]
+    config = json.loads((folder / "study.json").read_text())
+    config["prompts_sha256"] = digest(prompts)
+
+    def write():
+        train.write_text("".join(json.dumps(x) + "\n" for x in rows))
+        config["numeric"] = dict(sha256=digest(train), fields=["A", "B"], labels=["hold", "ship"])
+        runs.save(folder / "study.json", config)
+
+    write()
+    return rows, write
+
+
+def test_no_reordered_or_relabelled_holdout_in_training(study):
+    folder, settings = study
+    rows, write = install(folder)
+    config, _ = load_study(folder, settings.tenant)
+    assert calibration_data(folder, config) == rows
+    rows[0]["input"] = 'other instruction\n{"B":1, "A":5}'
+    write()
+    with pytest.raises(ValueError, match="changed"):
+        calibration_data(folder, config)
+    config, _ = load_study(folder, settings.tenant)
+    with pytest.raises(ValueError, match="overlapping"):
+        calibration_data(folder, config)
+    rows[0].update(id="y", input="A 8 | B 0")
+    write()
+    with pytest.raises(ValueError, match="overlapping"):
+        calibration_data(folder, load_study(folder, settings.tenant)[0])
+
+
+def test_operator_requires_explicit_calibration_and_paired_measurements(study, monkeypatch):
+    folder, settings = study
+    complete = False
+
+    def worker(folder, tenant, job, bits, fd):
+        raw = receipt()
+        records = [raw]
+        if complete:
+            tuned = receipt()
+            tuned.update(calibrated=True, fit_s=5, fit_examples=16)
+            tuned["result"]["answers"][1]["output"] = "hold"
+            records.append(tuned)
+        (job / "receipts.jsonl").write_text("".join(json.dumps(x) + "\n" for x in records))
+
+    monkeypatch.setattr(runs, "work", worker)
+    with TestClient(create_app(settings)) as api:
+        api.headers["Authorization"] = "Bearer " + settings.token
+        snapshot = api.get(URL).json()
+        assert not snapshot["can_calibrate"]
+        payload = dict(
+            id=str(uuid4()),
+            study=snapshot["study"],
+            model="test",
+            repeats=1,
+            approved=True,
+            calibrate=True,
+            variants=[dict(width=4, bits=16, mode="prefix")],
+        )
+        assert api.post(URL, json=payload).status_code == 409
+        install(folder)
+        snapshot = api.get(URL).json()
+        assert snapshot["can_calibrate"] and "fit0" not in json.dumps(snapshot)
+        assert api.post(URL, json=payload).status_code == 409
+        for complete in (False, True):
+            data = {**payload, "study": snapshot["study"], "id": str(uuid4())}
+            assert api.post(URL, json=data).status_code == 202
+            deadline = monotonic() + 5
+            while monotonic() < deadline:
+                run = api.get(URL, params={"run_id": data["id"]}).json()["runs"][0]
+                if run["state"] != "running":
+                    break
+                sleep(0.02)
+            assert run["expected"] == 2
+            assert run["state"] == ("completed" if complete else "partial")
+        baseline, tuned = run["rows"]
+        assert baseline["false_ship"] == 1
+        assert tuned["false_ship"] == 0 and tuned["fit_usd"] == pytest.approx(0.005)
+        assert tuned["calibrated"] and tuned["fit_examples"] == 16
+        assert tuned["warm_usd"] == baseline["warm_usd"]

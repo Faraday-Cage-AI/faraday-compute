@@ -9,7 +9,7 @@ from time import perf_counter
 
 from ..model_snapshot import inspect_model
 from .measure import measure
-from .study import Request, digest, load_study, questions
+from .study import Request, calibration_data, digest, load_study, questions
 
 
 def cuda(base, adapter, bits):
@@ -57,6 +57,7 @@ def run(folder, tenant, request, bits, record):
     if not variants:
         raise ValueError("Precision was not requested")
     prompts = [r["input"] for r in questions(folder, study)]
+    rows = calibration_data(folder, study) if request.calibrate else None
     inspect_model(c.base, c.base_sha256)
     if (
         digest(c.adapter / "adapter_config.json") != c.config_sha256
@@ -72,10 +73,22 @@ def run(folder, tenant, request, bits, record):
     engine, meta = load(c.base, c.adapter, bits)
     meta.update(load_s=perf_counter() - start, bits=bits)
     measure(engine, tok, ["Return the word ready."], 1, "decode", study.max_tokens)
+    arms = [(None, {})]
+    if rows is not None:
+        from .numeric import train
+
+        start = perf_counter()
+        fitted = train(engine, tok, study.numeric, rows)
+        arms.append(
+            (fitted, dict(calibrated=True, fit_s=perf_counter() - start, fit_examples=len(rows)))
+        )
     for repeat in range(request.repeats):
         for v in variants if repeat % 2 == 0 else variants[::-1]:
-            result = measure(engine, tok, prompts, v.width, v.mode, study.max_tokens)
-            record(dict(**meta, repeat=repeat + 1, result=result))
+            for adjustment, fit in arms if repeat % 2 == 0 else arms[::-1]:
+                result = measure(
+                    engine, tok, prompts, v.width, v.mode, study.max_tokens, calibration=adjustment
+                )
+                record(dict(**meta, **fit, repeat=repeat + 1, result=result))
 
 
 def main():

@@ -114,7 +114,7 @@ class Metal:
     def __init__(self, model):
         self.model = model
 
-    def decode(self, rows, block, pad, eos, maximum, cache):
+    def decode(self, rows, block, pad, eos, maximum, cache, *, prefill=None):
         import mlx.core as mx
 
         net = self.model
@@ -136,6 +136,8 @@ class Metal:
                 if net.args.tie_word_embeddings
                 else net.lm_head(hidden)
             )
+            if step == 0 and prefill is not None:
+                logits = prefill(hidden, logits, block.indices)
             if net.model_type == "nemotron" and not mx.isfinite(logits).all().item():
                 raise ValueError("Non-finite Nemotron logits")
             tokens = mx.argmax(logits, axis=-1)

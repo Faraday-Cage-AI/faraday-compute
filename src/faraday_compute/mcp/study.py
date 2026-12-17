@@ -13,7 +13,8 @@ ROUTE = "operator/inference-study"
 RUN = "id model source started state failed_bits billable_seconds job_usd"
 PASS = (
     "device compute bits mode width repeat load_s weight_bytes hourly_usd count correct "
-    "false_ship truncated seconds p50_ms p95_ms processed_tokens generated_tokens "
+    "calibrated fit_s fit_examples fit_usd false_ship truncated seconds p50_ms p95_ms "
+    "processed_tokens generated_tokens "
     "decode_steps finished_steps reused_tokens padding_tokens warm_usd "
     "usd_per_1000 usd_per_1000_correct usd_per_million_tokens"
 )
@@ -49,7 +50,7 @@ async def inference_study(op, args):
     info = await current(op, args.run_id)
     if not info["available"]:
         return {"available": False}
-    result = fields(info, "available study count max_tokens models backend can_run")
+    result = fields(info, "available study count max_tokens models backend can_run can_calibrate")
     if args.run_id is None:
         result["offers"] = [fields(x, OFFER) for x in info["offers"]]
         rows = [{**fields(r, RUN), "passes": len(r["rows"])} for r in info["runs"]]

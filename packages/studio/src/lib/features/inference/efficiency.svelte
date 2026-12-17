@@ -20,6 +20,7 @@
     let study = $state<Study | null>(null),
         model = $state(""),
         bits = $state<keyof typeof precision>("native");
+    let calibrate = $state(false);
     let preset = $state("compare"),
         width = $state(32),
         repeats = $state(2);
@@ -53,6 +54,13 @@
             sort,
             ascending,
         ),
+    );
+    const visibleColumns = $derived(
+        rows.some((row) => row.fit !== null)
+            ? columns
+            : columns.filter(
+                  ([key]) => !["adjustment", "fit", "fitCost"].includes(key),
+              ),
     );
     const variants = $derived(
         precision[bits].flatMap((b) =>
@@ -132,6 +140,9 @@
                 study: study.study,
                 model,
                 variants,
+                ...(study.can_calibrate && calibrate
+                    ? { calibrate: true }
+                    : {}),
                 repeats,
                 approved: true,
             });
@@ -265,14 +276,35 @@
                         </select>
                     </label>
                 </div>
+                {#if study.can_calibrate}
+                    <label class="mt-4 flex items-start gap-2 text-sm">
+                        <input
+                            type="checkbox"
+                            class="mt-1 accent-primary"
+                            bind:checked={calibrate}
+                            disabled={!!busy || sending}
+                        />
+                        <span>
+                            <span class="font-medium">
+                                Compare numeric calibration
+                            </span>
+                            <span class="block text-muted-foreground">
+                                Fit on separate examples. Run the original and
+                                calibrated model on the same test cases.
+                            </span>
+                        </span>
+                    </label>
+                {/if}
                 <div
                     class="mt-4 flex flex-wrap items-center justify-between gap-3"
                 >
                     <p class="text-sm text-muted-foreground" aria-live="polite">
                         {#if busy}Running {busy.model} · {busy.rows.length} of {busy.expected}
                             passes saved
-                        {:else}{variants.length * repeats} passes · Local {study.backend ===
-                            "metal"
+                        {:else}{variants.length *
+                                repeats *
+                                (study.can_calibrate && calibrate ? 2 : 1)} passes
+                            · Local {study.backend === "metal"
                                 ? "Apple"
                                 : "CUDA"} GPU · {study.hourly_usd === null
                                 ? "No cost rate set"
@@ -380,6 +412,12 @@
                 </p>
             {/if}
             {#if rows.length}
+                {#if rows.some((row) => row.fit !== null)}
+                    <p class="py-2 text-sm text-muted-foreground">
+                        The fit runs once per precision. Warm serving costs
+                        exclude fitting and loading.
+                    </p>
+                {/if}
                 <div
                     class="max-h-[56vh] overflow-auto rounded-lg border bg-card"
                 >
@@ -391,7 +429,7 @@
                         </caption>
                         <thead class="sticky top-0 z-10 bg-muted">
                             <tr>
-                                {#each columns as [key, title] (key)}
+                                {#each visibleColumns as [key, title] (key)}
                                     <th
                                         class="text-right text-xs font-medium text-muted-foreground first:text-left"
                                         aria-sort={sort === key
@@ -417,11 +455,14 @@
                         <tbody>
                             {#each rows as row (row.key)}
                                 <tr class="border-t hover:bg-muted/50">
-                                    {#each columns as [key] (key)}
+                                    {#each visibleColumns as [key] (key)}
                                         <td
                                             class={[
                                                 "px-3 py-2.5 text-right first:text-left",
                                                 key === "good" && "font-medium",
+                                                key === "errors" &&
+                                                    row.errors > 0 &&
+                                                    "text-destructive",
                                                 key === "truncated" &&
                                                     row.truncated > 0 &&
                                                     "text-destructive",

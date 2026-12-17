@@ -135,3 +135,69 @@ def test_adaptive_limits_padding_and_only_shares_exact_tokens():
     assert a.indices == (1, 2, 3) and a.padding == (2, 1, 0) and a.prefix == 0
     assert b.indices == (4, 0) and b.prefix == 99
     assert a.compact and b.compact
+
+
+def test_numeric_fit_uses_real_qwen_states_and_leaves_other_tokens_available(offline_model_kernels):
+    torch = pytest.importorskip("torch")
+    from transformers import Qwen3Config, Qwen3ForCausalLM
+
+    from faraday_compute.efficiency.cuda import Cuda
+    from faraday_compute.efficiency.numeric import train
+    from faraday_compute.efficiency.study import NumericSpec
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(5)
+        net = Qwen3ForCausalLM(
+            Qwen3Config(
+                vocab_size=128,
+                hidden_size=32,
+                head_dim=8,
+                num_hidden_layers=2,
+                num_attention_heads=4,
+                num_key_value_heads=2,
+                intermediate_size=64,
+                pad_token_id=0,
+                eos_token_id=None,
+                attn_implementation="sdpa",
+                use_cache=True,
+            )
+        ).eval()
+
+    class Tokens:
+        pad_token_id = 0
+        eos_token_id = 1
+        all_special_ids = [0, 1]
+
+        def encode(self, text, **kwargs):
+            return [{"no": 2, "yes": 3}[text]]
+
+        def apply_chat_template(self, inputs, **kwargs):
+            return [x[0]["content"] for x in inputs]
+
+        def __call__(self, rows, **kwargs):
+            return {"input_ids": [[4] * 18 + [5] * len(row) for row in rows]}
+
+        def batch_decode(self, seq, **kwargs):
+            return [str(i[0]) for i in seq]
+
+    sample = [
+        dict(input=f"A {i} | B 20", expected="yes" if i >= 20 else "no") for i in range(5, 37)
+    ]
+    spec = NumericSpec(sha256="b" * 64, fields=["A", "B"], labels=["no", "yes"])
+    tok = Tokens()
+    engine = Cuda(net)
+    f = train(engine, tok, spec, sample)
+    assert f.weights == (1, -1) and f.threshold == 0
+    assert not net.lm_head._forward_pre_hooks
+    assert abs(f.vectors).sum() > 0
+    for mode in ("adaptive", "off"):
+        result = measure(
+            engine, tok, ["B 10 | A 10", "A 3 | B 4", "A 11 | B 9"], 4, mode, 2, calibration=f
+        )
+        assert [x["output"] for x in result["answers"]] == ["3", "2", "3"]
+    scores = torch.zeros((1, 128))
+    scores[:, 27] = 1e6
+    # Unrelated tokens are never masked or forced to either of the fitted labels.
+    updated = f.bind(["A 1 | B 3"])(torch.zeros((1, 32)), scores, [0])
+    assert updated.argmax().item() == 27
+    assert not net.lm_head._forward_pre_hooks

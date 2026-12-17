@@ -2,6 +2,7 @@
 
 import fcntl
 import json
+import math
 import os
 import subprocess
 import sys
@@ -11,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
-from .study import Request, labels, load_study, summarize
+from .study import Request, calibration_data, labels, load_study, summarize
 
 
 class Busy(Exception):
@@ -63,6 +64,14 @@ def work(folder, tenant, job, bits, fd):
 
 
 def report(model, entry, expected, price):
+    if entry.get("calibrated") and (
+        entry["calibrated"] is not True
+        or not math.isfinite(entry["fit_s"])
+        or entry["fit_s"] <= 0
+        or type(entry["fit_examples"]) is not int
+        or not 16 <= entry["fit_examples"] <= 512
+    ):
+        raise ValueError("Expected a complete numerical fit")
     return {
         "model": model,
         "device": entry["device"],
@@ -72,6 +81,16 @@ def report(model, entry, expected, price):
         "load_s": entry["load_s"],
         "weight_bytes": entry["weight_bytes"],
         "hourly_usd": price,
+        **(
+            {
+                "calibrated": True,
+                "fit_s": entry["fit_s"],
+                "fit_examples": entry["fit_examples"],
+                "fit_usd": entry["fit_s"] * price / 3600 if price else None,
+            }
+            if entry.get("calibrated")
+            else {}
+        ),
         **summarize(entry["result"], expected, price),
     }
 
@@ -81,7 +100,10 @@ def execute(folder, job, req, study, expected, info, lock):
         seen = set()
         errors = []
         requested = {
-            (v.bits, v.width, v.mode, i) for v in req.variants for i in range(1, req.repeats + 1)
+            (v.bits, v.width, v.mode, i, fitted)
+            for v in req.variants
+            for i in range(1, req.repeats + 1)
+            for fitted in ([False, True] if req.calibrate else [False])
         }
         for bits in dict.fromkeys(v.bits for v in req.variants):
             try:
@@ -93,7 +115,13 @@ def execute(folder, job, req, study, expected, info, lock):
                 for line in lines[len(seen) :]:
                     entry = json.loads(line)
                     raw = entry["result"]
-                    key = (entry["bits"], raw["width"], raw["mode"], entry["repeat"])
+                    key = (
+                        entry["bits"],
+                        raw["width"],
+                        raw["mode"],
+                        entry["repeat"],
+                        entry.get("calibrated", False),
+                    )
                     if key not in requested or key in seen or key[0] != bits:
                         raise ValueError("Unexpected receipt")
                     seen.add(key)
@@ -133,6 +161,10 @@ def start(folder, tenant, req: Request):
         raise ValueError("Stale or unapproved request")
     study.checkpoint(req.model)
     expected = labels(folder, study)
+    if req.calibrate:
+        calibration_data(folder, study)
+        if not set(expected).issubset(study.numeric.labels):
+            raise ValueError("Study labels do not match calibration")
     # Ownership of this open file is transferred to the worker thread.
     lock = (folder / ".gpu.lock").open("a")
     try:
@@ -142,7 +174,7 @@ def start(folder, tenant, req: Request):
             raise Busy from exc
         job, info = new_run(folder, req.id, stamp, "local")
         info["model"] = req.model
-        info["expected"] = len(req.variants) * req.repeats
+        info["expected"] = len(req.variants) * req.repeats * (2 if req.calibrate else 1)
         (job / "request.json").write_text(req.model_dump_json())
         save(job / "summary.json", info)
         threading.Thread(
@@ -191,5 +223,6 @@ def overview(folder, tenant, run_id: UUID | None = None):
         "hourly_usd": study.hourly_usd,
         "models": [m.name for m in study.checkpoints],
         "max_tokens": study.max_tokens,
+        "can_calibrate": study.numeric is not None,
         "runs": runs,
     }

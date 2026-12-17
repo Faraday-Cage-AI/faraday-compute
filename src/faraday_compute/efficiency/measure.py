@@ -18,8 +18,11 @@ def render(tok, prompts, maximum):
     return rows
 
 
-def measure(engine, tok, prompts, width, mode, maximum=8):
+def measure(engine, tok, prompts, width, mode, maximum=8, *, prefill=None, calibration=None):
     t0 = perf_counter()
+    if calibration is not None:
+        prefill = calibration.bind(prompts)
+    extra = {} if prefill is None else {"prefill": prefill}
     ids = render(tok, prompts, maximum)
     prep = perf_counter() - t0
     plan = list(batches(ids, width, mode, output=maximum))
@@ -29,7 +32,7 @@ def measure(engine, tok, prompts, width, mode, maximum=8):
     pad = tok.pad_token_id if tok.pad_token_id is not None else eos
     for block in plan:
         at = perf_counter()
-        seqs = engine.decode(ids, block, pad, eos, maximum, mode != "off")
+        seqs = engine.decode(ids, block, pad, eos, maximum, mode != "off", **extra)
         texts = tok.batch_decode(seqs, skip_special_tokens=True)
         duration = perf_counter() - at
         spans.append(
