@@ -113,3 +113,17 @@ def test_rejects_unmatched_schedules_and_unknown_classifier(study, monkeypatch):
     w["models"]["quote"]["archive"] = "b" * 64
     with pytest.raises(ValueError):
         Report.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    "change", [{"target_rps": 512}, {"vcpu": 1}, {"wait_ms": 30}, {"implementation": "before"}]
+)
+def test_each_teacher_must_cover_the_same_load_profiles(study, monkeypatch, change):
+    _, _, data = install(study, monkeypatch)
+    data["teachers"]["other"] = data["teachers"]["test"]
+    second = {**data["windows"][0], "traffic": "other", "receipt": "b" * 64}
+    data["windows"].append(second)
+    Report.model_validate(data)
+    second.update(change)
+    with pytest.raises(ValueError, match="Match target rates"):
+        Report.model_validate(data)

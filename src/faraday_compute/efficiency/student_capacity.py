@@ -41,6 +41,13 @@ class Report(StrictModel):
         tasks = set(next(iter(self.teachers.values())))
         if any(set(group) != tasks for group in self.teachers.values()):
             raise ValueError("Compare the same tasks for each teacher")
+        profiles = {name: set() for name in self.teachers}
+        for window in self.windows:
+            profiles[window.traffic].add(
+                (window.target_rps, window.vcpu, window.wait_ms, window.implementation)
+            )
+        if len({frozenset(group) for group in profiles.values()}) != 1:
+            raise ValueError("Match target rates, CPU sizes and batching settings across teachers")
         for window in self.windows:
             pins = self.teachers[window.traffic]
             if set(window.models) != tasks or any(

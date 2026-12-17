@@ -104,7 +104,7 @@ report before installation. Set `kind` to `local-linux-arm64-students-v1` and
 Each task has a `run_id`, `summary` SHA-256, `bits` and classifier `sha256`.
 Populate `windows` with measured `capacity.Window` values. Use the teacher
 name for `traffic` and key `models` by task, with the student SHA-256 as each
-`archive`. A teacher must have results for every task. Compare the same
+`archive`. Every teacher must cover the same tasks, rates, CPU sizes, batching delays\nand implementations. Compare the same
 installed study per task and the same arrival schedule and request counts
 at each target rate. Record burst traffic, any deliberate quiet periods,
 all failures, transport overhead and time to drain. Keep the original raw
