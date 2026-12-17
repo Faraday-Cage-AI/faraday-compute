@@ -269,7 +269,7 @@
                 </g>
             {/each}
             {#each choices as row (key(row))}
-                {#if row !== selected && row !== reference && choices.length <= 6 && row.model.length <= 16 && canvas > 440 && choices.every((r) => r === row || Math.abs(x(r) - x(row)) > 135 || Math.abs(y(r) - y(row)) > 48)}
+                {#if row !== selected && row !== reference && choices.length <= 6 && row.model.length <= 16 && canvas > 440 && choices.every((r) => r === row || Math.abs(x(r) - x(row)) > Math.max(r.model.length, row.model.length) * 8 + 18 || Math.abs(y(r) - y(row)) > 48)}
                     <text
                         x={x(row)}
                         y={y(row) - 12}
@@ -373,19 +373,17 @@
         >
             {#each metrics as item, index (item.title)}
                 {#if index !== 2 || selected.warm_usd_per_1000_correct !== null || reference.warm_usd_per_1000_correct !== null}
-                    <div class="border-t py-3">
-                        <div
-                            class="flex flex-wrap items-baseline justify-between gap-1"
-                        >
-                            <dt class="text-muted-foreground">{item.title}</dt>
-                            <dd class="font-medium">
-                                {#if item.delta}{item.delta}{:else}—{/if}
-                            </dd>
-                        </div>
+                    <div
+                        class="flex flex-wrap items-baseline justify-between gap-x-3 border-t py-3"
+                    >
+                        <dt class="text-muted-foreground">{item.title}</dt>
+                        <dd class="font-medium">
+                            {#if item.delta}{item.delta}{:else}—{/if}
+                        </dd>
                         <dd
                             class={index === 0
                                 ? "sr-only"
-                                : "mt-1 grid grid-cols-2 gap-4 font-medium"}
+                                : "mt-1 grid basis-full grid-cols-2 gap-4 font-medium"}
                         >
                             <span>
                                 <span class="sr-only">
@@ -448,7 +446,9 @@
                             class="w-24 rounded-md border bg-background p-1.5"
                         />
                     </label>
-                    {#if balance}
+                    {#if balance && comparator != null && !discount}
+                        <p role="alert">Enter a positive competitor price.</p>
+                    {:else if balance}
                         <dl aria-live="polite" class="grid gap-1 tabular-nums">
                             {#if discount}
                                 <div
@@ -481,10 +481,6 @@
                                         )}
                                     </dd>
                                 </div>
-                            {:else if comparator != null}
-                                <p role="alert">
-                                    Enter a positive competitor price.
-                                </p>
                             {:else}
                                 <div
                                     class="flex flex-wrap justify-between gap-1"
