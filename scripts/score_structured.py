@@ -8,8 +8,6 @@ import json
 import math
 from pathlib import Path
 
-import tiktoken
-
 from faraday_compute.efficiency.ledger import Evidence, Measurement, Reference
 from faraday_compute.efficiency.structured import LABELS, encode, stream
 from faraday_compute.efficiency.traffic_cli import Case, matches
@@ -85,6 +83,14 @@ def historical(path, data):
     return digest, times, cases, len(rows) / 32, refs
 
 
+def historical_split(filename, count):
+    if filename == "raw.json.gz" and count == 64:
+        return "frontier-64"
+    if filename == "stress.json.gz" and count == 512:
+        return "stress-512"
+    raise ValueError("Unexpected historical filename or row count")
+
+
 def grade(name, path, meta, seen, encoding, matched):
     data = gz(path)
     refs = []
@@ -103,8 +109,7 @@ def grade(name, path, meta, seen, encoding, matched):
         check(data["digest"] == digest)
     else:
         digest, offsets, cases, seconds, refs = historical(matched, data)
-        traffic = "frontier-64" if refs else "stress-512"
-        check(len(cases) == (64 if refs else 512))
+        traffic = historical_split(path.name, len(cases))
     stats = {}
     latencies = []
     counts = [0, 0, 0, 0]
@@ -155,6 +160,8 @@ def grade(name, path, meta, seen, encoding, matched):
 
 
 def main():
+    import tiktoken
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("--tenant", required=True)
@@ -166,7 +173,7 @@ def main():
     args = parser.parse_args()
     enc = tiktoken.get_encoding("o200k_base")
     rows = []
-    refs = []
+    matched_references = {}
     manifest = []
     overloads = {}
     for folder in sorted(args.root.iterdir()):
@@ -192,8 +199,7 @@ def main():
                 raise ValueError("Missing corresponding historic results CSV")
             row, current = grade(model, file, meta, seen, enc, matched)
             if current:
-                check(not refs or refs == current)
-                refs = current
+                check(matched_references.setdefault(row.digest, current) == current)
             rows.append(row)
             print(
                 row.model, row.traffic, row.correct, row.requests, row.unsafe, round(row.p95_ms, 2)
@@ -205,7 +211,7 @@ def main():
         gpu_hour=args.hourly,
         rows=sorted(rows, key=lambda r: (r.traffic != "orders-384", r.traffic)),
         overloaded=overloads,
-        references=refs,
+        references=[r for group in matched_references.values() for r in group],
         receipts=sha(json.dumps(manifest)),
     )
     args.output.write_text(evidence.model_dump_json(indent=2) + "\n")

@@ -27,9 +27,26 @@ def study_router(tenant):
         except (ValueError, OSError, RecursionError):
             raise HTTPException(409, "Check the installed replay.") from None
 
-    @router.post("/replay")
-    def replay_costs(prices: Prices):
+    @router.get("/economics")
+    def replay_costs(
+        traffic: str | None = None,
+        reference_input: float = 0.10,
+        reference_output: float = 0.50,
+        other_hour: float = 0.25,
+        session_s: float = 3600,
+        correct_only: bool = True,
+        gpu_hour: float | None = None,
+    ):
         try:
+            prices = Prices(
+                traffic=traffic,
+                reference_input=reference_input,
+                reference_output=reference_output,
+                other_hour=other_hour,
+                session_s=session_s,
+                correct_only=correct_only,
+                gpu_hour=gpu_hour,
+            )
             return estimate(replay_evidence(), prices)
         except (ValueError, OSError, KeyError, TypeError, RecursionError):
             raise HTTPException(409, "Check the installed replay and traffic selection.") from None

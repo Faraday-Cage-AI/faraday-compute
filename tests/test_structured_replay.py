@@ -17,6 +17,7 @@ from faraday_compute.efficiency.structured import (
 from faraday_compute.efficiency.traffic_cli import matches
 
 ROUTE = "/v1/operator/inference-study/replay"
+VIEW = "/v1/operator/inference-study/economics"
 
 
 def test_historical_schedule_and_bursts():
@@ -141,7 +142,7 @@ def test_stdio_and_api_same_math(settings, tmp_path, monkeypatch):
         async with stdio(api, settings) as client:
             r = await tool(client, "compare_serving_replay", session_s=120)
             assert r.pop("workspace_id") == "home" and r.pop("compute_target") == "default"
-            assert r == api.post(ROUTE, json={"session_s": 120}).json()
+            assert r == api.get(VIEW, params={"session_s": 120}).json()
             assert r["available"] and len(r["rows"]) == 2
             for args in (
                 {"traffic": "missing"},
@@ -155,8 +156,28 @@ def test_stdio_and_api_same_math(settings, tmp_path, monkeypatch):
             assert (await tool(client, "compare_serving_replay"))["available"] is False
 
     with operator(settings) as api:
-        assert api.post(ROUTE, json={}).status_code == 409
+        assert api.get(VIEW, params={}).status_code == 409
         report.write_text(json.dumps(sample(settings.tenant)))
+        assert api.get(VIEW, params={"gpu_hour": -1}).status_code == 409
+        assert (
+            api.get(VIEW, params={"correct_only": "false"}).json()["prices"]["correct_only"]
+            is False
+        )
+        assert api.post(VIEW, json={}).status_code == 405
         asyncio.run(test_operator())
         report.write_text("x" * 525000)
         assert api.get(ROUTE).status_code == 409
+
+
+def test_score_uses_file_for_historical_split():
+    import runpy
+    from pathlib import Path
+
+    score = runpy.run_path(str(Path(__file__).parents[1] / "scripts" / "score_structured.py"))
+    split = score["historical_split"]
+    assert split("raw.json.gz", 64) == "frontier-64"
+    assert split("stress.json.gz", 512) == "stress-512"
+    with pytest.raises(ValueError):
+        split("stress.json.gz", 64)
+    with pytest.raises(ValueError):
+        split("wrong.json.gz", 512)

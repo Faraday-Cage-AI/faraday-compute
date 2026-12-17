@@ -1,5 +1,6 @@
 <script lang="ts">
     import { untrack } from "svelte";
+    import { SvelteURLSearchParams } from "svelte/reactivity";
     import { Button } from "#lib/components/ui/button/index.js";
     import { useStudio } from "#lib/state/context.ts";
     import {
@@ -42,19 +43,20 @@
         busy = true;
         error = false;
         try {
-            const r = await studio.post<Replay | { available: false }>(
-                "/v1/operator/inference-study/replay",
-                defaults
-                    ? {}
-                    : {
-                          traffic: choice || traffic || null,
-                          reference_input: input,
-                          reference_output: output,
-                          other_hour: other,
-                          session_s: minutes * 60,
-                          gpu_hour: rate ?? null,
-                          correct_only: correctOnly,
-                      },
+            const query = new SvelteURLSearchParams();
+            if (!defaults) {
+                const selection = choice || traffic;
+                if (selection) query.set("traffic", selection);
+                query.set("reference_input", String(input));
+                query.set("reference_output", String(output));
+                query.set("other_hour", String(other));
+                query.set("session_s", String(minutes * 60));
+                query.set("correct_only", String(correctOnly));
+                if (rate !== undefined) query.set("gpu_hour", String(rate));
+            }
+            const r = await studio.api<Replay | { available: false }>(
+                "/v1/operator/inference-study/economics" +
+                    (query.size ? "?" + query.toString() : ""),
             );
             if (epoch !== studio.epoch || version !== token) return;
             report = r.available ? r : null;
