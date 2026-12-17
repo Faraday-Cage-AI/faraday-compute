@@ -148,3 +148,80 @@ The `economics` fields help diagnose a miss.
 All projections assume the same hourly cost and repeat the measured
 traffic pattern, including its quiet periods. A test on a shared adapter
 cannot predict the cost of hosting a different adapter for every workspace.
+
+## Compare structured LoRA decisions in Studio and MCP
+
+The structured study measures one specific product interface. Each order, QA
+check, SLA check, freight load or build becomes a classification request. A
+stock lookup becomes a set of row candidates with two predicted pointers.
+Python parses the record, calculates quantities, puts the two operands on a
+common bounded scale, anonymizes SKU keys and formats the reply. A frozen
+transformer with a trained LoRA adapter and classifier scores every candidate.
+There is no external fallback. A rules engine can also solve these synthetic
+tasks. This experiment does not establish performance for open-ended chat,
+unfamiliar schemas, unrelated models sharing a GPU or customer traffic.
+
+### Collect a synthetic replay
+
+Run in a fresh private working directory. Set REPO to the checkout. Install
+Faraday with its training extra and a CUDA-compatible PyTorch. Stage the reviewed
+local safetensors snapshots in models/4b, models/8b, models/14b or models/23b.
+The worker supports Qwen3 base families at 4B, 8B and 14B and Luciole 23B.
+Use the corresponding Qwen3 or Luciole instruct checkpoints. Create e.g.
+8b.done containing a JSON object with the reviewed snapshot digest in the
+sha256 field, as computed by faraday_compute.model_snapshot.inspect_model.
+No remote model code, cloud provisioning or paid provider calls are required
+by the scripts. A rented machine still incurs charges throughout the run.
+
+For an optional historical match, stage raw.jsonl (64) and stress.jsonl
+(512) before preparation. Each synthetic line supplies id, task and input.
+Keep answer CSVs on the grading machine. The matched CSVs must have the same
+ordered id and raw_prompt plus stock, reserved, quantity, QA and expected.
+Historical API results also require luna, haiku and each model's _usd and
+_latency_ms columns. Omit both files and CSV flags for standalone replays.
+
+```sh
+umask 077
+python "$REPO/scripts/structured_gpu.py" prepare
+python "$REPO/scripts/structured_gpu.py" 8b
+# Repeat for the other reviewed sizes in the same directory.
+# Copy result/ to the grading machine and verify checksums before teardown.
+uv run --project "$REPO" --with tiktoken python "$REPO/scripts/score_structured.py" \
+  result --tenant demo --hourly 1.43 --gpu a100-sxm4-80gb --output replay.json
+```
+
+Use the actual tenant, device slug and hourly rate. Add --orders orders.csv
+and --stress stress.csv when using historical inputs. Each run saves a LoRA
+adapter, classifier readout, symbol map, train/dev prompt hashes, development
+losses and blind predictions. Training excludes exact evaluation prompts and
+selects checkpoints by development loss. Templates and encoded features can
+recur across splits. Recreate the exclusion file before changing the test sets.
+A single run is evidence about these records, not a confidence interval.
+
+Set FARADAY_SERVING_REPLAY to the absolute path of replay.json before starting
+the home operator. Open **Inference → Benchmarks → Serving economics**. This
+installation is independent of FARADAY_INFERENCE_STUDY. Keep the underlying
+artifacts private. Only aggregate measurements are exposed. The receipt
+digest identifies the input manifest and does not authenticate its author.
+
+### Interpret the readout
+
+* The 32 requests/s window reproduces the original two-minute schedule.
+  The pooled windows use independent 8 requests/s streams with staggered
+  bursts. Rush aligns those bursts. All streams use the same checkpoint.
+* The clock includes parsing, coalescing, inference, formatting, queueing,
+  idle intervals and draining the queue. The benchmark runs within a worker.
+  API transit is excluded. A queue over 12 seconds stops that window and
+  yields an overload warning with no price estimate.
+* Request prices use o200k_base on the original text and formatted reply.
+  The model consumes four symbols per candidate. The details show model and
+  padding counts separately. Billing by correct answers removes wrong
+  requests from revenue, retaining their full serving cost.
+* The example prices are editable assumptions. The target price is half
+  the reference bill. At a 70% margin the budget for serving is 15% of that
+  bill. The required throughput assumes an unchanged mix and accuracy.
+  Local weight loading and graph warmup are spread across the selected
+  session length. Provisioning, downloads, training, storage and unmodeled
+  operating expenses must be budgeted separately. Raise the hourly overhead
+  to account for additional costs. Inspect p95 and errors before using a
+  price estimate. Historical API receipts are independent of these scenarios.

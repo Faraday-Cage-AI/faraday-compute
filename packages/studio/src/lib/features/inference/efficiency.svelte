@@ -1,4 +1,5 @@
 <script lang="ts">
+    import Replay from "./replay.svelte";
     import { untrack } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { useStudio } from "#lib/state/context.ts";
@@ -14,6 +15,7 @@
         type Offer,
     } from "./efficiency.ts";
     const studio = useStudio();
+    let hasReplay = $state(false);
     const path = "/v1/operator/inference-study";
     let study = $state<Study | null>(null),
         model = $state(""),
@@ -153,23 +155,28 @@
 </script>
 
 <div class="flex flex-col gap-4">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-        <div>
-            <h2 class="text-base font-semibold">Inference benchmarks</h2>
-            {#if study?.available}<p class="mt-1 text-sm text-muted-foreground">
-                    {study.count} synthetic cases · {study.max_tokens} output tokens
-                    max · Study {study.study.slice(0, 8)}
-                </p>{/if}
+    {#if studio.connected}<Replay onavailable={(ok) => (hasReplay = ok)} />{/if}
+    {#if !hasReplay || study?.available}
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+                <h2 class="text-base font-semibold">Inference benchmarks</h2>
+                {#if study?.available}<p
+                        class="mt-1 text-sm text-muted-foreground"
+                    >
+                        {study.count} synthetic cases · {study.max_tokens} output
+                        tokens max · Study {study.study.slice(0, 8)}
+                    </p>{/if}
+            </div>
+            {#if studio.connected}<Button
+                    variant="outline"
+                    size="sm"
+                    disabled={reading || sending}
+                    onclick={() => void refresh()}
+                >
+                    Refresh
+                </Button>{/if}
         </div>
-        {#if studio.connected}<Button
-                variant="outline"
-                size="sm"
-                disabled={reading || sending}
-                onclick={() => void refresh()}
-            >
-                Refresh
-            </Button>{/if}
-    </div>
+    {/if}
     {#if problem}<p class="text-sm text-destructive" role="alert">
             {problem}
         </p>{/if}
@@ -453,7 +460,7 @@
         {:else}<p class="text-sm text-muted-foreground">
                 No benchmark runs yet.
             </p>{/if}
-    {:else if study}
+    {:else if study && !hasReplay}
         <div class="rounded-lg border p-5 text-sm text-muted-foreground">
             No study installed. Set <code>FARADAY_INFERENCE_STUDY</code> on the operator
             to a folder with a model, synthetic prompts and reference answers.

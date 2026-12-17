@@ -1,0 +1,383 @@
+<script lang="ts">
+    import { untrack } from "svelte";
+    import { Button } from "#lib/components/ui/button/index.js";
+    import { useStudio } from "#lib/state/context.ts";
+    import {
+        columns,
+        display,
+        fmt,
+        label,
+        sorted,
+        type Metric,
+        type Replay,
+    } from "./replay.ts";
+    let { onavailable }: { onavailable: (ok: boolean) => void } = $props();
+    const studio = useStudio();
+    let report = $state<Replay | null>(null),
+        busy = $state(false),
+        error = $state(false);
+    let traffic = $state(""),
+        model = $state(""),
+        metric = $state<Metric>("usd_per_1000_correct"),
+        up = $state(true);
+    let input = $state(0.1),
+        output = $state(0.5),
+        other = $state(0.25),
+        minutes = $state(60),
+        correctOnly = $state(true);
+    let rate = $state<number | undefined>();
+    const metrics = Object.keys(columns) as Metric[];
+    const rows = $derived(sorted(report?.rows ?? [], metric, up));
+    const selected = $derived(rows.find((x) => x.model === model) ?? rows[0]);
+    const field =
+        "bg-background rounded-md border border-input text-sm px-2 h-9 w-full";
+    let token = 0;
+    function sort(m: Metric) {
+        up = metric === m ? !up : !["accuracy", "margin", "rps"].includes(m);
+        metric = m;
+    }
+    async function refresh(choice?: string, defaults = false) {
+        const version = ++token;
+        const epoch = studio.epoch;
+        busy = true;
+        error = false;
+        try {
+            const r = await studio.post<Replay | { available: false }>(
+                "/v1/operator/inference-study/replay",
+                defaults
+                    ? {}
+                    : {
+                          traffic: choice || traffic || null,
+                          reference_input: input,
+                          reference_output: output,
+                          other_hour: other,
+                          session_s: minutes * 60,
+                          gpu_hour: rate ?? null,
+                          correct_only: correctOnly,
+                      },
+            );
+            if (epoch !== studio.epoch || version !== token) return;
+            report = r.available ? r : null;
+            onavailable(r.available);
+            if (r.available) {
+                traffic = r.traffic;
+                rate = r.hourly;
+                input = r.prices.reference_input;
+                output = r.prices.reference_output;
+                other = r.prices.other_hour;
+                minutes = r.prices.session_s / 60;
+                correctOnly = r.prices.correct_only;
+                if (!r.rows.some((x) => x.model === model))
+                    model =
+                        r.rows.find((x) => x.model.endsWith("-8b"))?.model ??
+                        r.rows[0].model;
+            }
+        } catch {
+            if (epoch === studio.epoch && version === token) error = true;
+        } finally {
+            if (version === token) busy = false;
+        }
+    }
+    $effect(() => {
+        const epoch = studio.epoch;
+        if (studio.connected) untrack(() => void refresh(undefined, true));
+        return () => {
+            ++token;
+            if (epoch !== studio.epoch) {
+                report = null;
+                model = "";
+                error = false;
+                onavailable(false);
+            }
+        };
+    });
+</script>
+
+{#if error}
+    <p role="alert" class="text-sm text-destructive">
+        Couldn’t load this replay. Check the operator and pricing inputs.
+        <button class="underline" onclick={() => void refresh(undefined, true)}>
+            Reset
+        </button>
+    </p>
+{/if}
+{#if report && selected}
+    <section
+        class="rounded-xl border bg-card text-card-foreground"
+        aria-label="Serving economics"
+        aria-busy={busy}
+    >
+        <div class="flex flex-wrap items-center justify-between gap-3 p-4">
+            <div>
+                <h2 class="text-base font-semibold">Serving economics</h2>
+                <p class="mt-1 text-xs text-muted-foreground">
+                    Synthetic records · {report.gpu.toUpperCase()} · {fmt(
+                        selected.requests,
+                        0,
+                    )} requests
+                </p>
+            </div>
+            <label
+                class="flex items-center gap-2 text-xs text-muted-foreground"
+            >
+                Traffic
+                <select
+                    class={field + " text-foreground"}
+                    disabled={busy}
+                    value={traffic}
+                    onchange={(e) => void refresh(e.currentTarget.value)}
+                >
+                    {#each report.choices as t (t)}<option value={t}>
+                            {label(t)}
+                        </option>{/each}
+                </select>
+            </label>
+        </div>
+        <div class="border-y bg-muted/30 px-4 py-3 text-sm">
+            <strong>Half the reference price</strong>
+            <span class="text-muted-foreground">
+                · 70% margin target · {report.prices.correct_only
+                    ? "Only correct answers billed"
+                    : "All replies billed"}
+            </span>
+            <details class="mt-2">
+                <summary class="cursor-pointer text-xs font-medium">
+                    {fmt(report.prices.session_s / 60)} min session · {fmt(
+                        report.hourly + report.prices.other_hour,
+                        3,
+                    )} USD/h · Edit assumptions
+                </summary>
+                <form
+                    class="mt-3 grid gap-3 text-xs sm:grid-cols-3 lg:grid-cols-5"
+                    onsubmit={(e) => {
+                        e.preventDefault();
+                        void refresh();
+                    }}
+                >
+                    <label>
+                        GPU $/hour<input
+                            class={field}
+                            type="number"
+                            required
+                            step="any"
+                            min=".000001"
+                            bind:value={rate}
+                        />
+                    </label>
+                    <label>
+                        Other $/hour<input
+                            class={field}
+                            type="number"
+                            required
+                            step="any"
+                            min="0"
+                            bind:value={other}
+                        />
+                    </label>
+                    <label>
+                        Serving minutes<input
+                            class={field}
+                            type="number"
+                            required
+                            min="0.01"
+                            max="16000"
+                            step="any"
+                            bind:value={minutes}
+                        />
+                    </label>
+                    <label>
+                        Input $/1M<input
+                            class={field}
+                            type="number"
+                            required
+                            step="any"
+                            min=".000001"
+                            bind:value={input}
+                        />
+                    </label>
+                    <label>
+                        Output $/1M<input
+                            class={field}
+                            type="number"
+                            required
+                            step="any"
+                            min=".000001"
+                            bind:value={output}
+                        />
+                    </label>
+                    <div
+                        class="col-span-full flex flex-wrap items-center gap-3"
+                    >
+                        <label class="flex items-center gap-2">
+                            <input
+                                type="checkbox"
+                                bind:checked={correctOnly}
+                            />Bill only correct answers
+                        </label>
+                        <Button type="submit" size="sm" disabled={busy}>
+                            Recalculate
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={busy}
+                            onclick={() => void refresh(undefined, true)}
+                        >
+                            Reset
+                        </Button>
+                    </div>
+                </form>
+            </details>
+        </div>
+        <div class="overflow-x-auto">
+            <table
+                class="w-full text-right text-xs whitespace-nowrap tabular-nums"
+            >
+                <caption class="sr-only">
+                    Serving costs and accuracy by model. Select a model for
+                    details.
+                </caption>
+                <thead class="text-muted-foreground">
+                    <tr>
+                        {#each metrics as key (key)}
+                            <th
+                                class="px-3 py-3 font-medium first:text-left"
+                                aria-sort={metric === key
+                                    ? up
+                                        ? "ascending"
+                                        : "descending"
+                                    : "none"}
+                            >
+                                <button onclick={() => sort(key)}>
+                                    {columns[key]}{metric === key
+                                        ? up
+                                            ? " ↑"
+                                            : " ↓"
+                                        : ""}
+                                </button>
+                            </th>
+                        {/each}
+                    </tr>
+                </thead>
+                <tbody>
+                    {#each rows as row (row.model)}
+                        <tr class="border-t" class:bg-muted={row === selected}>
+                            {#each metrics as key (key)}
+                                <td class="px-3 py-3 first:text-left">
+                                    {#if key === "model"}
+                                        <button
+                                            class="font-medium text-primary underline-offset-4 hover:underline"
+                                            aria-pressed={selected === row}
+                                            onclick={() => (model = row.model)}
+                                        >
+                                            {display(row, key)}
+                                        </button>
+                                    {:else if key === "margin"}
+                                        <span
+                                            class="rounded-md border bg-background px-2 py-1 font-semibold"
+                                        >
+                                            {display(row, key)}
+                                        </span>
+                                    {:else}{display(row, key)}{/if}
+                                </td>
+                            {/each}
+                        </tr>
+                    {/each}
+                </tbody>
+            </table>
+        </div>
+        <div class="flex flex-col gap-3 border-t p-4 text-sm">
+            <div class="flex flex-wrap items-baseline gap-2">
+                <h3 class="font-semibold">{label(selected.model)}</h3>
+                <span>
+                    {fmt(selected.correct, 0)} of {fmt(selected.requests, 0)} correct
+                </span>
+                <span class="text-muted-foreground">
+                    {#if selected.required_rps !== null}
+                        · {fmt(selected.required_rps)} req/s needed at this mix ·
+                        {(selected.margin ?? -1) >= 0.7
+                            ? "Meets cost target"
+                            : "Below target margin"}
+                    {:else}
+                        · No billable answers{/if}
+                </span>
+            </div>
+            <div
+                class="grid gap-3 text-xs tabular-nums sm:grid-cols-2 lg:grid-cols-4"
+            >
+                {#each [["Serving cost", "$" + fmt(selected.cost_usd, 6)], ["Revenue", "$" + fmt(selected.revenue_usd, 6)], ["Worker busy", fmt((100 * selected.busy_s) / selected.seconds) + "%"], ["Billed window", fmt(selected.seconds, 2) + " s"]] as item (item[0])}
+                    <div>
+                        <div class="text-muted-foreground">{item[0]}</div>
+                        <div class="mt-1 text-base font-medium">{item[1]}</div>
+                    </div>
+                {/each}
+            </div>
+            {#each Object.entries(report.overloaded) as [window, models] (window)}
+                <p class="text-xs text-muted-foreground">
+                    Queue exceeded 12 seconds on {label(window)} for {models
+                        .map(label)
+                        .join(", ")}. This window stopped early and has no
+                    margin estimate for those models.
+                </p>
+            {/each}
+            {#if report.references.length}
+                <div class="rounded-md border p-3 text-xs leading-relaxed">
+                    <h4 class="mb-1 font-medium">
+                        Previous API runs on these same orders
+                    </h4>
+                    {#each report.references as ref (ref.model)}
+                        <div>
+                            {label(ref.model)} · {ref.correct}/{ref.requests} correct
+                            · {fmt(ref.p50_ms)} / {fmt(ref.p95_ms)} ms p50/p95 · {"$" +
+                                fmt(ref.usd, 6)} total
+                        </div>
+                    {/each}
+                    <p class="mt-1 text-muted-foreground">
+                        API times include the network. Worker times start at
+                        scheduled arrival and include queueing.
+                    </p>
+                </div>
+            {/if}
+            <details class="text-xs">
+                <summary class="cursor-pointer font-medium">
+                    Errors and token counts
+                </summary>
+                <ul class="my-2 grid gap-1 sm:grid-cols-2">
+                    {#each Object.entries(selected.tasks) as [name, task] (name)}
+                        <li>
+                            {label(name)} · {task.correct}/{task.requests} correct
+                            · {task.unsafe} false positives
+                        </li>
+                    {/each}
+                </ul>
+                <p class="leading-relaxed text-muted-foreground">
+                    Visible text uses {fmt(selected.input_tokens, 0)} input and {fmt(
+                        selected.output_tokens,
+                        0,
+                    )} output tokens (o200k_base). The classifier processed {fmt(
+                        selected.model_tokens,
+                        0,
+                    )} input tokens, {fmt(selected.padded_tokens, 0)} with padding.
+                    That costs {"$" +
+                        fmt(selected.cost_per_million_model_inputs, 5)} per million
+                    unpadded model inputs. Loading and warmup took {fmt(
+                        selected.startup_s,
+                        2,
+                    )} s from local weights. Fitting took {fmt(
+                        selected.fit_s,
+                        2,
+                    )} s.
+                </p>
+            </details>
+            <p class="text-xs leading-relaxed text-muted-foreground">
+                Prices use {"$" + fmt(report.prices.reference_input, 4)} input and
+                {"$" + fmt(report.prices.reference_output, 4)} output per million
+                visible tokens. Costs include quiet time and a share of startup. Training
+                and base downloads are separate. These structured tasks use a LoRA
+                classifier and formatted replies. Free-form generation is untested
+                here.
+            </p>
+        </div>
+    </section>
+{/if}

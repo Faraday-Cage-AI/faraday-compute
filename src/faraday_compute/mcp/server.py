@@ -48,7 +48,7 @@ async def capabilities(op, args):
         "workflows": {
             "synthetic_tables": ["train_table_model", "predict_table"],
             "study": ["inference_study", "quote_inference_study", "start_inference_study"],
-            "capacity": ["estimate_serving_cost", "endpoint_readiness"],
+            "capacity": ["estimate_serving_cost", "compare_serving_replay", "endpoint_readiness"],
             "prepare": [
                 "preview_synthetic",
                 "preview_paste",
@@ -119,6 +119,7 @@ READS = {
     "list_compute_targets": (Contract, compute.list_compute_targets),
     "predict_table": (tables.Predict, tables.predict_table),
     "estimate_serving_cost": (economics.Scenario, economics.estimate_serving_cost),
+    "compare_serving_replay": (economics.Prices, economics.compare_serving_replay),
     "endpoint_readiness": (inference.Endpoint, inference.endpoint_readiness),
     "capabilities": (Contract, capabilities),
     "find_open_models": (OpenModelSearch, find_open_models),
