@@ -29,6 +29,11 @@ interface TrainingVariants {
 
 /** A source snapshot or dataset as `GET /v1/data/workspace` lists it. */
 export interface DataArtifact {
+    training_review?: {
+        version: number;
+        added: number;
+        source_dataset: string;
+    };
     training_variants?: TrainingVariants;
     id: string;
     kind: string;

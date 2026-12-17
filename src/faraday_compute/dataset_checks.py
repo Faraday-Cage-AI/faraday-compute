@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import BoundedSemaphore
 
-from . import cpu_trial, harbor_bridge
+from . import cpu_revisions, cpu_trial, harbor_bridge
 from .config import Settings
 from .dataset_environment import from_dataset
 from .environment_runtime import ReplaySession
@@ -130,9 +130,20 @@ class DatasetChecks:
                 else:
                     package = from_dataset(self.source, dataset, destination=scratch)
                 if trial:
-                    if not can_train(self.source.artifacts.load("datasets", dataset)):
+                    parent = self.source.artifacts.load("datasets", dataset)
+                    if not can_train(parent):
                         raise Conflict("This dataset is not approved for CPU training here")
-                    result = cpu_trial.run(scratch, package, trial)
+                    if isinstance(trial, cpu_revisions.Revision):
+                        return cpu_revisions.evaluate(
+                            self.source, scratch, package, parent, trial, can_train
+                        )
+                    previous = None
+                    if review := parent.get("training_review"):
+                        prior = review["source_dataset"]
+                        if not can_train(self.source.artifacts.load("datasets", prior)):
+                            raise Conflict("Check the previous dataset permissions.")
+                        previous = from_dataset(self.source, prior, destination=scratch)
+                    result = cpu_trial.run(scratch, package, trial, previous)
                 else:
                     result = check_grader(scratch, package)
                 if expected_dev_sha256 and expected_dev_sha256 != result["dev_sha256"]:
@@ -145,6 +156,8 @@ class DatasetChecks:
                         if not can_train(current):
                             raise Conflict("Dataset permissions changed during training")
                         return result
+                    if review := current.get("training_review"):
+                        result["previous_dataset"] = review["source_dataset"]
                     if can_train and can_train(current):
                         train = scratch.artifacts.tasks(package["id"], "train")
                         if mode := cpu_trial.offer(train, package["metric"]):

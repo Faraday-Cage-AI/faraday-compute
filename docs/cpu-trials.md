@@ -4,7 +4,7 @@ Use this to check whether a small classifier can handle a repetitive task before
 paying for a GPU. The CPU belongs to the workspace operator. No model provider
 receives the examples.
 
-1. On **Overview**, choose **Try 60 examples**. Review the synthetic stock
+1. On **Overview**, choose **Stock decisions**. Review the synthetic stock
    decisions, approve the dataset and evaluation copy, then select **Save and
    build evals**. You can also use **Upload and train** with approved labels.
 2. Choose **Train and compare** after the grader passes. Studio fits on training
@@ -29,6 +29,32 @@ evals** for a temporary check. In a workspace without managed compute, choose
 Review the storage terms and approve again before **Save and build evals**.
 **Train and compare** now fits a word classifier. Try an active hold and a
 released order to see how the wording affects the prediction.
+
+### Improve a classifier after a wrong answer
+
+1. In **Try an input**, use a new synthetic order such as
+   “Order 803 was cleared to ship. Reply hold or release.” Run the prediction.
+   Choose **Teach this example**, select the correct label, then **Add for review**.
+   Repeat for other independent cases. Edits to development examples stay out of this flow.
+2. For an independent comparison, add a CSV, TSV, JSON or JSONL file in
+   **Test on fresh cases**. Include `input` and `answer` columns. For company
+   data, use a group ID column consistent with the original upload. Only use
+   examples covered by the same rights and permissions as the original dataset.
+   Studio hashes the group IDs locally. Check the parsed cases before approving.
+3. **Preview retraining** refits the previous model and the proposed one on the
+   workspace CPU. Compare the fresh cases, then inspect the same development
+   cases and check new errors. The practice score shows whether the model
+   learned the additions. It cannot tell you how well the model generalizes.
+4. Choose **Edit examples** to revise the batch, or **Save new version** to keep
+   the additions in a separate dataset. The original and both evaluation splits
+   stay unchanged. Fresh checks are temporary. They disappear when you leave
+   the comparison. Reopening the new dataset compares against its parent.
+
+Use 1–64 new training examples per revision, up to 1,000 total rows, and
+optionally up to 64 fresh checks. Repeated inputs, group aliases and recognized
+order or ticket references across these sets are rejected. Verify independence
+yourself, as wording changes can hide duplicate cases. These comparisons do
+not score the reserved final test.
 
 ## What gets trained
 
@@ -85,3 +111,13 @@ the same mode, approval and digest. The operator rebuilds the models from the
 training split, skips development scoring and returns the two predictions.
 The probe accepts up to 4,000 characters. Never submit secrets or contact data.
 Use [workspace MCP](workspace-mcp.md#compare-a-cpu-candidate) for scores without examples.
+
+For the HTTP API, submit a preview to
+`POST /v1/data/datasets/{id}/cpu-revisions/preview`. Use the
+[review fields](workspace-mcp.md#review-additions-and-check-fresh-cases)
+with the dataset ID in the URL. Include `include_examples: true` only when
+you can view the individual decisions. For an approved save, send the same
+training rows and review fields to `POST /v1/data/datasets/{id}/cpu-revisions`
+with the returned `preview_id` and `approve_storage: true`. Leave out
+`checks` and `approved_for_evaluation` entirely. Storage is idempotent for an
+identical dataset and review. No GPU or provider request is made.

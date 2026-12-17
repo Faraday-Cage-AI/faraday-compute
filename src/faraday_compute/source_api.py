@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from pydantic import Field, StrictBool, field_validator
 from starlette.concurrency import run_in_threadpool
 
-from . import cpu_trial
+from . import cpu_revisions, cpu_trial
 from .api_examples import SOURCE_EXAMPLES
 from .api_schema import json_request
 from .config import Settings
@@ -80,6 +80,16 @@ def data_router(
             "group_counts": manifest.get("group_counts"),
             **(
                 {
+                    "training_review": {
+                        k: manifest["training_review"][k]
+                        for k in ("source_dataset", "added", "version")
+                    }
+                }
+                if "training_review" in manifest
+                else {}
+            ),
+            **(
+                {
                     "training_variants": {
                         key: manifest["training_variants"][key]
                         for key in ("added", "recipe", "source_dataset")
@@ -90,7 +100,7 @@ def data_router(
             ),
         }
 
-    async def approved_rows(request: Request, model=ReviewedUpload) -> ReviewedUpload:
+    async def approved_rows(request: Request, model=ReviewedUpload):
         raw = bytearray()
         async for chunk in request.stream():
             if len(raw) + len(chunk) > MAX_UPLOAD:
@@ -203,6 +213,41 @@ def data_router(
     def train_trial(identifier: str, body: cpu_trial.TrialRequest, request: Request):
         """Fit temporary CPU models on training rows. Compare only on the pinned dev split."""
         return checks.run(identifier, trial=body, can_train=trial_gate(request))
+
+    @router.post(
+        "/datasets/{identifier}/cpu-revisions/preview",
+        openapi_extra=json_request(
+            cpu_revisions.PreviewRevision,
+            examples={},
+            limit=MAX_UPLOAD,
+            description="Reviewed additions and optional separate checks. No data saved.",
+        ),
+    )
+    async def preview_cpu_revision(identifier: str, request: Request):
+        """Refit in temporary storage. Keep practice results separate from development scores."""
+        body = await approved_rows(request, cpu_revisions.PreviewRevision)
+        return await run_in_threadpool(
+            checks.run, identifier, trial=body, can_train=trial_gate(request)
+        )
+
+    @router.post(
+        "/datasets/{identifier}/cpu-revisions",
+        status_code=201,
+        openapi_extra=json_request(
+            cpu_revisions.SaveRevision,
+            examples={},
+            limit=MAX_UPLOAD,
+            description="Save only the reviewed additions. Omit temporary checks.",
+        ),
+    )
+    async def save_cpu_revision(identifier: str, request: Request):
+        """Save only the reviewed version, with identical development and test partitions."""
+        body = await approved_rows(request, cpu_revisions.SaveRevision)
+        result = await run_in_threadpool(
+            checks.run, identifier, trial=body, can_train=trial_gate(request)
+        )
+        dataset = await run_in_threadpool(store.load, "datasets", result["preview_id"])
+        return {**result, "dataset": describe(dataset)}
 
     @router.post("/datasets/{identifier}/benchmark-plan")
     def dataset_benchmark(identifier: str, body: DatasetBenchmark, request: Request):
