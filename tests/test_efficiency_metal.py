@@ -154,3 +154,60 @@ def test_phrase_marker_uses_causal_context_before_right_padding(name):
     assert count + pad == 66 and pad > 0
     np = pytest.importorskip("numpy")
     np.testing.assert_allclose(pair[0], single[0], atol=2e-5)
+
+
+def test_deep_glossary_preserves_large_marker_states(tmp_path):
+    """Exercise a state beyond the FP16 range through the 4-bit LoRA loader."""
+    import json
+
+    mx = pytest.importorskip("mlx.core")
+    qwen = pytest.importorskip("mlx_lm.models.qwen3")
+    if not mx.metal.is_available():
+        pytest.skip("requires Apple GPU")
+    from faraday_compute.efficiency.metal import load
+    from faraday_compute.efficiency.operands import EarlyReadout
+    from faraday_compute.efficiency.phrases import encode
+
+    mx.random.seed(912)
+    config = dict(
+        model_type="qwen3",
+        hidden_size=64,
+        num_hidden_layers=11,
+        intermediate_size=128,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=16,
+        rms_norm_eps=1e-6,
+        vocab_size=16,
+        max_position_embeddings=128,
+        rope_theta=10000,
+        tie_word_embeddings=False,
+    )
+    model = qwen.Model(qwen.ModelArgs(**config))
+    model.model.embed_tokens.weight[1, 0] = 131072.0
+    base, adapter = tmp_path / "base", tmp_path / "adapter"
+    base.mkdir()
+    adapter.mkdir()
+    (base / "config.json").write_text(json.dumps(config))
+    model.save_weights(str(base / "model.safetensors"))
+    (adapter / "adapter_config.json").write_text(
+        json.dumps(dict(r=2, peft_type="LORA", lora_alpha=4, bias="none"))
+    )
+    key = "base_model.model.model.layers.0.self_attn.q_proj.lora_"
+    mx.save_safetensors(
+        str(adapter / "adapter_model.safetensors"),
+        {key + "A.weight": mx.ones((2, 64)) * 0.05, key + "B.weight": mx.ones((64, 2)) * 0.1},
+    )
+
+    def tokenize(text, **kwargs):
+        return {"input_ids": [1] if isinstance(text, str) else [[2] for _ in text]}
+
+    runner, meta = load(base, adapter, 4, head=EarlyReadout(10, "glossary"))
+    assert meta["compute"] == "bfloat16"
+    assert runner.model.model.layers[0].self_attn.q_proj.scales.dtype == mx.bfloat16
+    vectors, _, _ = encode(runner, tokenize, ["import", "imported"], "metal")
+    assert vectors.shape == (2, 64)
+    assert (vectors[:, 0] > 0.99).all()
+
+    _, meta = load(base, adapter, 4, head=EarlyReadout(1, "glossary"))
+    assert meta["compute"] == "float16"
