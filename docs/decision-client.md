@@ -157,3 +157,16 @@ Studio and the `compare_serving_capacity` MCP tool show the same measurements.
 A single failed or wrong decision disqualifies a window regardless of margin.
 The resource estimate charges for the whole shared CPU allocation. A separate
 training instance, GPU time and cold start need separate accounting.
+
+### Check how much idle time you can afford
+
+The capacity API and `compare_serving_capacity` return `margin_minutes` on each
+window. This is the fewest whole minutes per paid hour that the measured traffic
+pattern must repeat to reach a 70% serving margin at half the reference rates.
+A null value means even a full hour falls short. The estimate keeps both
+replicas paid, prices the network at each load and excludes revenue for failures.
+Changing `duty` changes the projected margin. The threshold itself depends on
+prices, costs and measured traffic, including any lulls already in that pattern.
+
+In Studio, sort by **Min for 70%**. Use the **Goal** column to check accuracy
+and latency as well. A run can meet its financial threshold and still fail.

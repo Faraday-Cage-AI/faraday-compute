@@ -155,6 +155,7 @@ def test_failures_are_separate_from_wrong_answers_and_not_revenue(study, monkeyp
         http.headers["Authorization"] = "Bearer " + settings.token
         row = http.get(URL + "/capacity?classifiers=true").json()["windows"][0]
         assert row["pressure"] == _pressure()
+        assert 1 <= row["margin_minutes"] <= 60
         assert row["failures"] == 9 and row["unsafe"] == 1
         assert row["correct"] == 1014 and row["requests"] == 1024 and not row["passes"]
         assert row["revenue_hour"] == pytest.approx(

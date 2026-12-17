@@ -155,20 +155,32 @@ def price(w: Window, s: Scenario):
     compute = 2 * w.vcpu * 3600 * (0.0000089944 + 2 * 0.0000009889)
     fixed = compute + 0.0225 + 4 * 0.005 + 0.01 + s.reserve_hour
     repeats = 3600 * s.duty / w.seconds
-    # Estimate transfer from approximate HTTP sizes plus a 20% allowance.
-    # Assume 10 calls per TLS connection, up to 24 open even in quiet periods.
-    lcu = max(
-        24 / 3000,
-        w.calls * repeats / 3600 / 10 / 25,
-        1.2 * (w.sent_bytes + w.received_bytes) * repeats / 1e9,
-    )
-    network = 0.008 * lcu + 0.09 * 1.2 * w.received_bytes * repeats / 1e9
+
+    def transfer(repeats: float) -> float:
+        # Estimate transfer from approximate HTTP sizes plus a 20% allowance.
+        # Assume 10 calls per TLS connection, up to 24 open even in quiet periods.
+        lcu = max(
+            24 / 3000,
+            w.calls * repeats / 3600 / 10 / 25,
+            1.2 * (w.sent_bytes + w.received_bytes) * repeats / 1e9,
+        )
+        return 0.008 * lcu + 0.09 * 1.2 * w.received_bytes * repeats / 1e9
+
+    network = transfer(repeats)
     cost = fixed + network
     # Short, uncached list prices on minified inputs and unwrapped outputs.
     # Never charge for an error or a wrong answer.
     reference = (w.correct_input * s.reference_input + w.correct_output * s.reference_output) / 1e6
     revenue = 0.5 * reference * repeats
     limit = 0.30 * revenue
+    # Re-price whole minutes using the same connection floor and fixed costs.
+    # This measures utilization only. A fast or profitable error still fails.
+    margin_minutes = None
+    for minutes in range(1, 61):
+        copies = 3600 * (minutes / 60) / w.seconds
+        if fixed + transfer(copies) <= 0.30 * (0.5 * reference * copies):
+            margin_minutes = minutes
+            break
     worst = max(w.p95_ms, *(m.p95_ms for m in w.models.values()))
     return {
         **w.model_dump(exclude_none=True),
@@ -182,6 +194,7 @@ def price(w: Window, s: Scenario):
         "cost_hour": cost,
         "revenue_hour": revenue,
         "margin": 1 - cost / revenue if revenue else None,
+        "margin_minutes": margin_minutes,
         "max_reserve_hour": limit - (cost - s.reserve_hour),
         "cost_per_1000_correct": cost * 1000 / (correct * repeats) if correct else None,
         "cost_per_million_tokens": cost * 1e6 / ((w.correct_input + w.correct_output) * repeats)

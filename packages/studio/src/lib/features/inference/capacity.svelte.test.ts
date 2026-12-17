@@ -33,6 +33,7 @@ function sample(receipt: string, passes: boolean) {
         revenue_hour: 1.5,
         max_reserve_hour: 0.34,
         margin: 0.76,
+        margin_minutes: passes ? 48 : null,
         cost_per_million_tokens: 0.005,
         cost_per_1000_correct: passes ? 0.00081 : 0.00076,
         passes,
@@ -62,9 +63,20 @@ it("selects a passing measurement, shows the slow run and prices idle time", asy
     const heading = page.getByText(/CPU capacity/);
     await heading.click();
     await expect.element(page.getByText("Luciole 23B")).toBeVisible();
+    await expect
+        .element(page.getByText(/needs 48 active minutes/))
+        .toBeVisible();
+    await page.getByRole("button", { name: /Min for 70%/ }).click();
+    await expect
+        .element(page.getByText("48 min", { exact: true }))
+        .toBeVisible();
+    await expect.element(page.getByText("Out of reach")).toBeVisible();
     await expect.element(page.getByText("Slow", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Direct · abcde" }).click();
     await expect.element(page.getByText("Qwen3 8B refit")).toBeVisible();
+    await expect
+        .element(page.getByText(/even at 60 active minutes/))
+        .toBeVisible();
     await page.getByRole("button", { name: /Margin/ }).click();
     await page.getByLabelText("Traffic per paid hour").selectOptions("25");
     await expect.poll(() => paths.at(-1)).toContain("duty=0.25");
