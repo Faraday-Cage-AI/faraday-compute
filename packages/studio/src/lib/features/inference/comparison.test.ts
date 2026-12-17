@@ -5,6 +5,7 @@ import {
     costLabel,
     difference,
     marginTarget,
+    discountedMargin,
     validPoint,
     type Row,
     type Limits,
@@ -98,4 +99,18 @@ it("copies a read-only selection and filters without row text or credentials", (
         prompt("home", row, { ...limits, minimum_accuracy_pct: 102 }),
     ).toBeNull();
     expect(prompt("ws-aabbcc0011223344")).toBeNull();
+});
+
+it("compares all serving costs with half the reference price on equal units", () => {
+    const balanced = discountedMargin(0.003, 0.003, 0.04)!;
+    expect(balanced.pct).toBeCloseTo(70);
+    expect(balanced.remaining).toBe(0);
+    expect(balanced.price).toBeCloseTo(0.02);
+    expect(discountedMargin(0.003, 0.004, 0.04)!.remaining).toBeCloseTo(-0.001);
+    expect(discountedMargin(0.003, 0, 0.04)!.remaining).toBeCloseTo(0.003);
+    expect(discountedMargin(0.03, 0, 0.04)!.pct).toBeCloseTo(-50);
+    expect(discountedMargin(null, 0, 0.04)).toBeNull();
+    expect(discountedMargin(0.1, -1, 0.5)).toBeNull();
+    for (const price of [0, -2, undefined, Infinity, NaN, Number.MIN_VALUE])
+        expect(discountedMargin(0.1, 0, price)).toBeNull();
 });

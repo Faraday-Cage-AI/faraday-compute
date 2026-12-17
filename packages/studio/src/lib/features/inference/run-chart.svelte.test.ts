@@ -66,8 +66,22 @@ it("swaps the two selected results, opens the matching run and excludes unpriced
         .element(page.getByRole("combobox", { name: "Compare to" }))
         .toHaveValue(rows[2].run_id + "-Generation");
     await page.getByText("Price for a 70% margin").click();
-    await page.getByRole("spinbutton").fill("0.01");
+    await page.getByRole("spinbutton", { name: /Other costs/ }).fill("0.01");
     await expect.element(page.getByText("$0.1", { exact: true })).toBeVisible();
+    await expect
+        .element(page.getByText("≥ $0.2", { exact: true }))
+        .toBeVisible();
+    const competitor = page.getByRole("spinbutton", {
+        name: /Competitor price/,
+    });
+    await competitor.fill("0.2");
+    await expect.element(page.getByText("70%", { exact: true })).toBeVisible();
+    await competitor.fill("0.15");
+    await expect.element(page.getByText("Cost above target")).toBeVisible();
+    await expect.element(page.getByText("60%", { exact: true })).toBeVisible();
+    await competitor.fill("0");
+    await expect.element(page.getByRole("alert")).toHaveTextContent("positive");
+    await competitor.fill("");
     await expect
         .element(page.getByText("≥ $0.2", { exact: true }))
         .toBeVisible();
@@ -78,6 +92,16 @@ it("keeps equal results individually selectable without inventing a price", asyn
     const other = { ...same, run_id: item(2, null).run_id, model: "model-2" };
     const select = await show([same, other]);
     await expect.element(button("Cost")).toBeDisabled();
+    await expect
+        .element(page.getByText("Warm cost / 1k correct"))
+        .not.toBeInTheDocument();
+    await expect
+        .element(page.getByText("89 of 100 correct", { exact: true }).first())
+        .toBeVisible();
+    await page.getByText("Run details").click();
+    await expect
+        .element(page.getByText("model-2 · Generation", { exact: true }))
+        .toBeVisible();
     await page
         .getByRole("combobox", { name: "Inspect" })
         .selectOptions(other.run_id + "-Generation");
