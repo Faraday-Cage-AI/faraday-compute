@@ -1,3 +1,4 @@
+import type { FunctionRow } from "./on-demand.ts";
 export type Score = { correct: number; requests: number; unsafe: number };
 export type Row = Score & {
     model: string;
@@ -34,10 +35,12 @@ export type Replay = {
     hourly: number;
     receipts: string;
     rows: Row[];
+    functions?: FunctionRow[];
     prices: {
         correct_only: boolean;
         session_s: number;
         other_hour: number;
+        build_usd?: number;
         reference_input: number;
         reference_output: number;
     };
@@ -67,6 +70,8 @@ export const fmt = (n: number | null, digits = 1) =>
         : n.toLocaleString("en-US", { maximumFractionDigits: digits });
 export function label(value: string) {
     const named: Record<string, string> = {
+        "final-32": "New holdout · 32 req/s",
+        "blind-32": "Development check · 32 req/s",
         "original-32": "Original orders · 32 req/s",
         "frontier-64": "Frontier match · 64 orders",
         "stress-512": "Stress test · 512 orders",

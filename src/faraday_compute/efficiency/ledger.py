@@ -75,12 +75,73 @@ class Measurement(Score):
         return self
 
 
+class FunctionRun(Score):
+    """One private Lambda serving a compiled head. No prompt text or AWS identifiers."""
+
+    model: Name
+    traffic: Name
+    digest: Digest
+    receipt: Digest
+    archive: Digest
+    group: Digest
+    region: Literal["us-east-1"]
+    platform: Literal["lambda-arm64-128mb"]
+    method: Literal["direct", "ensemble"]
+    direct_correct: Count
+    seconds: Positive
+    compile_s: Positive
+    # Billable invocations include attempts that fail or are retried.
+    calls: Count
+    cold: Count
+    throttles: Count
+    failures: Count
+    billed_ms: Count
+    response_bytes: Count
+    init_ms: Value
+    handler_p95_ms: Value
+    p50_ms: Value
+    p95_ms: Value
+    input_tokens: Count
+    output_tokens: Count
+    correct_input: Count
+    correct_output: Count
+    tasks: dict[Task, Score]
+
+    @model_validator(mode="after")
+    def check(self):
+        if (
+            self.p50_ms > self.p95_ms
+            or self.p95_ms > self.seconds * 1000 + 0.001
+            or self.direct_correct > self.requests
+            or self.correct + self.unsafe + self.failures > self.requests
+            or self.cold > self.calls
+            or self.calls * 32 < self.requests - self.failures
+            or self.billed_ms < self.calls
+            or self.init_ms > self.billed_ms
+            or self.handler_p95_ms > self.billed_ms
+            or bool(self.init_ms) != bool(self.cold)
+            or self.response_bytes < self.calls
+            or self.input_tokens < self.requests
+            or self.correct_input > self.input_tokens
+            or self.correct_output > self.output_tokens
+            or bool(self.correct_input) != bool(self.correct)
+            or bool(self.correct_output) != bool(self.correct)
+            or any(
+                sum(getattr(x, k) for x in self.tasks.values()) != getattr(self, k)
+                for k in ("requests", "correct", "unsafe")
+            )
+        ):
+            raise ValueError("Inconsistent Lambda measurement")
+        return self
+
+
 class Evidence(StrictModel):
     tenant: Name
     evidence_kind: Literal["synthetic-structured-v1"]
     gpu: Name
     gpu_hour: Positive
     receipts: Digest
+    functions: list[FunctionRun] = Field(default_factory=list, max_length=96)
     rows: list[Measurement] = Field(min_length=1, max_length=128)
     overloaded: dict[Name, list[Name]] = Field(default_factory=dict, max_length=32)
     references: list[Reference] = Field(default_factory=list, max_length=8)
@@ -100,6 +161,27 @@ class Evidence(StrictModel):
             if key in seen or jobs.setdefault(x.traffic, signature) != signature:
                 raise ValueError("Unmatched or duplicate rows")
             seen.add(key)
+        receipts = set()
+        groups = {}
+        for x in self.functions:
+            signature = (
+                x.digest,
+                x.requests,
+                x.input_tokens,
+                {k: v.requests for k, v in x.tasks.items()},
+            )
+            if jobs.setdefault(x.traffic, signature) != signature or x.receipt in receipts:
+                raise ValueError("Unmatched Lambda traffic or duplicate receipt")
+            if not any(row.model == x.model for row in self.rows):
+                raise ValueError("Missing source checkpoint")
+            receipts.add(x.receipt)
+            peers = groups.setdefault(x.group, [])
+            if any(
+                peer.model == x.model or peer.traffic != x.traffic or peer.method != x.method
+                for peer in peers
+            ):
+                raise ValueError("Invalid concurrent group")
+            peers.append(x)
         for traffic, models in self.overloaded.items():
             if (
                 not models
@@ -123,6 +205,7 @@ class Prices(StrictModel):
     session_s: Positive = 3600.0
     correct_only: StrictBool = True
     gpu_hour: Positive | None = None
+    build_usd: Value = 0
     traffic: Name | None = None
 
 
@@ -168,6 +251,58 @@ def installed(path: Path | None, tenant: str) -> Evidence | None:
     return evidence
 
 
+def function_cost(x: FunctionRun, prices: Prices, peers: list[FunctionRun]):
+    # Lambda US East (N. Virginia), first paid Arm tier. One GB is 1e9
+    # bytes here for a conservative transfer allowance. No credits applied.
+    elapsed = max(peer.seconds for peer in peers)
+    request = (x.calls + x.throttles) * 0.20 / 1e6
+    duration = x.billed_ms * 0.125 * 0.0000133334 / 1000
+    transfer = x.response_bytes * 0.09 / 1e9
+    variable = request + duration + transfer
+    overhead = elapsed * prices.other_hour / 3600
+    assigned = overhead / len(peers)
+    build = prices.build_usd * elapsed / prices.session_s
+    cost = variable + assigned + build
+    inp = x.correct_input if prices.correct_only else x.input_tokens
+    out = x.correct_output if prices.correct_only else x.output_tokens
+    ref = (inp * prices.reference_input + out * prices.reference_output) / 1e6
+    sale = ref / 2
+    limit = 0.30 * sale
+    # At k times this request rate, k * (limit - variable) must cover
+    # fixed cost. This projection assumes unchanged mix and batch density.
+    fixed = assigned + build
+    needed = None
+    if limit > variable:
+        needed = fixed / (limit - variable)
+    elif sale and limit == variable and not fixed:
+        needed = 0.0
+    return {
+        **x.model_dump(),
+        "accuracy": x.correct / x.requests,
+        "group_seconds": elapsed,
+        "build_usd": build,
+        "rps": x.requests / x.seconds,
+        "aws_usd_per_1000_correct": variable * 1000 / x.correct if x.correct else None,
+        "checkpoints": len(peers),
+        "requests_usd": request,
+        "duration_usd": duration,
+        "transfer_usd": transfer,
+        "variable_usd": variable,
+        "overhead_usd": assigned,
+        "cost_usd": cost,
+        "cost_per_million": cost * 1e6 / (inp + out) if inp + out else None,
+        "usd_per_1000_correct": 1000 * cost / x.correct if x.correct else None,
+        "reference_usd": ref,
+        "revenue_usd": sale,
+        "margin": 1 - cost / sale if sale else None,
+        "standalone_margin": 1 - (variable + overhead + build) / sale if sale else None,
+        "cost_to_budget_ratio": cost / limit if limit else None,
+        "required_throughput_ratio": needed,
+        "max_other_hour": (limit - variable - build) * 3600 / elapsed * len(peers),
+        "meets_cost_target": bool(sale and cost <= limit),
+    }
+
+
 def estimate(evidence: Evidence | None, prices: Prices):
     if evidence is None:
         return {"available": False}
@@ -177,7 +312,21 @@ def estimate(evidence: Evidence | None, prices: Prices):
         raise ValueError("Unknown traffic")
     rows = [x for x in evidence.rows if x.traffic == traffic]
     hourly = prices.gpu_hour or evidence.gpu_hour
+    extra = {}
+    if evidence.functions:
+        concurrent = {}
+        for x in evidence.functions:
+            concurrent.setdefault(x.group, []).append(x)
+        extra["functions"] = [
+            function_cost(x, prices, concurrent[x.group]) for x in evidence.functions
+        ]
+        extra["function_basis"] = (
+            "US East Arm Lambda at 128 MB. One overhead allocation across simultaneous "
+            "checkpoints. Includes billed starts, retries and estimated transfer. "
+            "Client latency includes the queue and network. Build cost defaults to zero."
+        )
     return {
+        **extra,
         "available": True,
         "kind": evidence.evidence_kind,
         "receipts": evidence.receipts,
