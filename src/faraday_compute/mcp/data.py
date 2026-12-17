@@ -10,6 +10,7 @@ from pydantic import Field, StrictBool, TypeAdapter
 from ..connectors import strict_json
 from ..learning_models import Actor, Contract, Digest, Name
 from ..models import StrictModel
+from ..record_practice import practice_examples
 from ..reviewed_uploads import (
     CONTACT,
     CONTROL,
@@ -151,6 +152,19 @@ async def preview_synthetic(op, args):
     rows = TypeAdapter(list[Example]).validate_python(preview["rows"])
     if len(rows) != args.count or preview["evidence_kind"] != "synthetic":
         raise Problem("Unexpected generator response.")
+    identifier = op.remember("data", {**preview, "rows": rows})
+    return page(op, Review(preview_id=identifier))
+
+
+async def preview_record_practice(op, args):
+    """Make fresh synthetic repair, parts, shipment or inspection cases. See monitor_inference
+    practice_tasks for suggestions. Pass only the task name, seed and optional count or offset.
+    Review the calculation and all rows before saving. No model calls or training.
+    """
+    preview = await op.request("data/record-practice", args.model_dump())
+    if encode(preview) != encode(practice_examples(args)):
+        raise Problem("The practice cases did not match the local generator.")
+    rows = TypeAdapter(list[Example]).validate_python(preview["rows"])
     identifier = op.remember("data", {**preview, "rows": rows})
     return page(op, Review(preview_id=identifier))
 

@@ -49,7 +49,9 @@ async def monitor_inference(op, args):
     """Inspect one endpoint's batches, p95, token estimates and human-reviewed quality.
     No model calls or trace text. Pass one group of approved_trace_ids
     per preview_trace_environment call.
-    Later failures are reported signals, never labels or permission to retrain.
+    Answer checks compare the current and prior windows. Flags and reported
+    failures are review signals, never labels or permission to retrain.
+    Offer preview_record_practice for suggested practice_tasks with a fresh seed.
     """
     result = Monitor.model_validate(
         await op.request(
@@ -58,6 +60,9 @@ async def monitor_inference(op, args):
     )
     if (
         result.endpoint != args.model
+        or result.answer_checks.endpoint != args.model
+        or result.answer_checks.endpoint_digest != result.endpoint_digest
+        or result.answer_checks.results.current.requests != result.requests
         or result.target_ms != args.target_ms
         or result.requests > args.limit
     ):

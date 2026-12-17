@@ -21,6 +21,7 @@ from .environment_models import DatasetBenchmark
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
 from .learning_models import Actor, Contract, Name
+from .record_practice import RecordPractice, practice_examples
 from .reviewed_uploads import MAX_UPLOAD, ReviewedUpload, build_reviewed, save_reviewed
 from .source_data import SourceStore
 from .source_demo import run_data_demo
@@ -105,6 +106,11 @@ def data_router(
     def generate_examples(body: SyntheticExamples):
         """Preview an exact number of synthetic examples. No uploads, writes or model calls."""
         return synthetic_examples(body)
+
+    @router.post("/record-practice")
+    def record_practice(body: RecordPractice):
+        """Generate synthetic practice cases from a public task name and seed only."""
+        return practice_examples(body)
 
     @router.post("/synthetic-examples/draft")
     def suggest_rule(body: DraftRecipe):

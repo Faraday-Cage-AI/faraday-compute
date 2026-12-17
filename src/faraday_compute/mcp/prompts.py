@@ -25,6 +25,10 @@ TASKS = {
         "Find compatible endpoints and plan a comparison on the same development cases.",
     ),
     "infer": ("Try inference", "Check readiness and quote a synthetic request before sending it."),
+    "monitor": (
+        "Check recent replies",
+        "Find recurring problems, missed errors and false alarms. Preview a check without saving.",
+    ),
     "performance": (
         "Inspect benchmarks",
         "Compare accuracy, p95 latency and serving cost. Flag estimates and missing prices.",

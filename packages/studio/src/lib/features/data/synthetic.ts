@@ -14,6 +14,19 @@ export type Recipe = Rule & {
     seed: number;
     pairs: boolean;
 };
+export const practiceTasks = {
+    repair: "Repairs remaining",
+    shipment: "Unshipped units",
+    inspection: "Inspection limits",
+    parts: "Stock shortages",
+} as const;
+export type PracticeTask = keyof typeof practiceTasks;
+export type PracticeRecipe = {
+    task: PracticeTask;
+    count: number;
+    seed: number;
+};
+export type PracticeSet = { recipe: PracticeRecipe; data: Generated };
 export const stockRecipe: Recipe = {
     task: "compare",
     left: "Available",
@@ -43,11 +56,19 @@ export type Generated = {
 
 export async function requestExamples(
     studio: Studio,
-    recipe: Recipe,
+    recipe: Recipe | PracticeRecipe,
     offset = 0,
 ) {
-    const { count, edge_percent, task, pairs } = recipe;
-    const data = await studio.post<Generated>(generationPath, {
+    const { count, task } = recipe;
+    const practice = !("pairs" in recipe);
+    const edge_percent = practice ? 50 : recipe.edge_percent;
+    const pairs = practice ? false : recipe.pairs;
+    const data = await studio.post<
+        Generated & {
+            version?: string;
+            recipe?: PracticeRecipe & { offset: number };
+        }
+    >(practice ? "/v1/data/record-practice" : generationPath, {
         ...recipe,
         offset,
     });
@@ -58,7 +79,14 @@ export async function requestExamples(
         data.count !== count ||
         data.rows?.length !== count ||
         data.edge_cases !== edges(offset + count) - edges(offset) ||
-        data.metric !== (task === "extract" ? "json_match" : "exact_match") ||
+        data.metric !==
+            (practice || task === "extract" ? "json_match" : "exact_match") ||
+        (practice &&
+            (data.version !== "record-practice-v1" ||
+                data.recipe?.task !== task ||
+                data.recipe.seed !== recipe.seed ||
+                data.recipe.offset !== offset ||
+                data.recipe.count !== count)) ||
         new Set(data.rows.map((r) => r.group)).size !== count ||
         data.rows.some(
             (r, i) =>

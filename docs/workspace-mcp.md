@@ -74,7 +74,7 @@ New workspaces start without managed compute or registered endpoints.
 Open the prompts menu in a client that supports MCP prompts. Choose
 `faraday-auto` to resume work or `faraday-sample` to try synthetic stock
 decisions. The other tasks are `faraday-train`, `faraday-runs`, `faraday-infer`,
-`faraday-compare` and `faraday-performance`. All seven open without arguments
+`faraday-compare`, `faraday-monitor` and `faraday-performance`. All eight open without arguments
 or network requests to the operator. Submitting one asks the client to follow
 the read-only steps for the configured workspace.
 
@@ -113,6 +113,7 @@ suggestions only use read-only tools. A quote can still identify blockers.
 | `runs` | Inspect a running job or browse recent runs |
 | `compare` | Check the evaluation environment and choose endpoints for matched tasks |
 | `infer` | Check endpoint readiness and quote a short synthetic request |
+| `monitor` | Review recurring mistakes, try a rule and preview new practice cases |
 | `performance` | Inspect home inference studies or scoped workspace comparison reports |
 
 The optional `expected_workspace` and `expected_tenant` fields let a Studio
@@ -487,6 +488,10 @@ model requests. A successful replay verifies the task package, not model quality
   content. Preview one group from `approved_trace_ids` at a time via `preview_trace_environment`
   using the same target and a new name. Approval and retention remain separate.
   See [Monitor](inference.md#monitor-an-endpoint) for the scoring rules.
+- Use `try_answer_checks` for six synthetic replies. `preview_answer_checks` tests
+  the proposed rule. `save_answer_checks` requires approval of the exact preview.
+  Use `preview_record_practice` for fresh examples of a suggested task, then
+  `review_data`. See [Answer checks](answer-checks.md#through-mcp).
 - Call `quote_inference` with a registered `model`, approved non-sensitive
   `prompts` and `max_tokens`. Review the destination, capture policy, request IDs,
   budget and total hold. Default delivery accepts a single prompt or a packed

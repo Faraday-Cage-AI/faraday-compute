@@ -294,10 +294,12 @@ def test_stdio_bounded_comparison_reports_only_saved_aggregates(settings, wire):
             await refused(client, "start_benchmark", **approval(plan))
             for _ in range(100):
                 report = await tool(client, "benchmark_status", run_id=run["id"])
-                if report["status"] == "completed":
+                # The last case is saved before the worker commits its terminal state.
+                # Costs and grades are final only after both commits.
+                if not report["active"]:
                     break
                 await asyncio.sleep(0.05)
-            assert report["status"] == "completed"
+            assert not report["active"] and report["status"] == "completed"
             assert len(wire["requests"]) == 2
             assert all(r["complete"] for r in report["comparison_metrics"]["rows"])
             assert all(

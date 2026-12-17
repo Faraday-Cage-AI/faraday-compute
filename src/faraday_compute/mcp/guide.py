@@ -13,7 +13,9 @@ from .operator import Page, Problem
 
 
 class Guide(Contract):
-    goal: Literal["auto", "sample", "train", "runs", "infer", "compare", "performance"] = Field(
+    goal: Literal[
+        "auto", "sample", "train", "runs", "infer", "compare", "performance", "monitor"
+    ] = Field(
         default="auto",
         description="Auto resumes active work first. Sample needs no data or compute.",
     )
@@ -177,6 +179,29 @@ async def plan(op, goal):
         return sample()
     if goal == "infer":
         return await predict(op)
+    if goal == "monitor":
+        page = await benchmarks.list_endpoints(op, Page(limit=2))
+        if not page["items"]:
+            return (
+                "Try answer checks",
+                "Inspect synthetic replies without starting a model.",
+                "inference",
+                [("try_answer_checks", {})],
+            )
+        if len(page["items"]) != 1 or page["next_offset"] is not None:
+            return (
+                "Choose an endpoint",
+                "Use monitor_inference with one listed name.",
+                "inference",
+                [("list_endpoints", {})],
+            )
+        return (
+            "Review endpoint quality",
+            "Check recurring mistakes and coverage. For practice_tasks, offer "
+            "preview_record_practice with a fresh seed. Preview checks before saving.",
+            "inference",
+            [("monitor_inference", {"model": page["items"][0]["name"]})],
+        )
     if goal == "performance":
         if op.workspace == "home":
             return (
