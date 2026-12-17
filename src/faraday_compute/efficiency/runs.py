@@ -199,9 +199,15 @@ def execute(folder, job, req, study, expected, info, lock):
                         raise ValueError("Unexpected receipt")
                     check_head(req, entry)
                     if "reader" in entry:
-                        if not study.operations_sha256 or "reader" in info:
+                        if (
+                            not study.operations_sha256
+                            or "reader" in info
+                            or bits != req.variants[0].bits
+                        ):
                             raise ValueError("Unexpected document reader")
-                        info["reader"] = record_cpu.report(job, entry["reader"], expected)
+                        info["reader"] = record_cpu.report(
+                            job, entry["reader"], expected, compiled=req.field_kernel == "phrases"
+                        )
                     if "cpu_control" in entry:
                         if req.classifier_layers is None or seen:
                             raise ValueError("Unexpected CPU control")

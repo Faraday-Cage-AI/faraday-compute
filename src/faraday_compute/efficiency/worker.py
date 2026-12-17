@@ -125,11 +125,12 @@ def run(folder, tenant, request, bits, record):
         measure(engine, tok, warm, 1, "decode", study.max_tokens, calibration=initial)
     if annotations:
         first = next(v for v in request.variants if v.mode == "operands")
-        if bits == first.bits:
-            extra["reader"] = record_cpu.control(Path.cwd(), annotations, prompts)
         start = perf_counter()
         reader = operands.train(engine, tok, annotations, study.backend)
         fitted_doc = dict(fit_s=perf_counter() - start, fit_examples=len(annotations))
+        if bits == first.bits:
+            opts = dict(vocabulary=reader.vocabulary) if request.field_kernel == "phrases" else {}
+            extra["reader"] = record_cpu.control(Path.cwd(), annotations, prompts, **opts)
     for repeat in range(request.repeats):
         for v in variants if repeat % 2 == 0 else variants[::-1]:
             if v.mode == "operands":

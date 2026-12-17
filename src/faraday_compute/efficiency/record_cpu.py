@@ -1,4 +1,4 @@
-"""Train a CPU span selector from supervised text, independently of GPU checkpoints."""
+"""Serve a standalone span selector or a vocabulary compiled from a phrase reader."""
 
 import hashlib
 import itertools
@@ -16,7 +16,7 @@ from pydantic import Field, StrictInt
 
 from ..learning_models import Digest
 from ..models import StrictModel
-from . import records
+from . import phrases, records
 from .records import OPERATIONS, Record
 
 
@@ -92,7 +92,19 @@ def fit(training, epochs=12):
 
 def predict(prompt, w):
     r = Record.parse(prompt)
-    op, rank = scores(features(r), w)
+    if w.get("format") == phrases.FORMAT:
+        return decode_phrases(r, phrases.scores(phrases.groups(r), w["vocabulary"]))
+    return execute(r, *scores(features(r), w))
+
+
+def decode_phrases(r, pair):
+    ops, rank = pair
+    if not any(ops) or not any(map(any, rank)):
+        return None
+    return execute(r, ops.index(max(ops)), rank)
+
+
+def execute(r, op, rank):
     # Each role only needs its first three candidates, since at most two can be occupied.
     size = 2 if op == 0 else 3
     top = [
@@ -134,14 +146,16 @@ class Prediction(Key):
     predictions: list[Answer | None] = Field(min_length=1, max_length=32)
 
 
-def control(job, examples, prompts):
+def control(job, examples, prompts, *, vocabulary=None):
     start = perf_counter()
-    weights = fit(examples)
-    fit_s = perf_counter() - start
+    weights = (
+        fit(examples) if vocabulary is None else dict(format=phrases.FORMAT, vocabulary=vocabulary)
+    )
     data = json.dumps(weights, sort_keys=True, separators=(",", ":")).encode()
     if len(data) > 2 * 1024 * 1024:
         raise ValueError("CPU model exceeds size limit")
     (job / "reader.json").write_bytes(data)
+    fit_s = perf_counter() - start
     start = perf_counter()
     predictions = [predict(p, weights) for p in prompts]
     return dict(
@@ -152,12 +166,14 @@ def control(job, examples, prompts):
     )
 
 
-def report(job, raw, expected):
+def report(job, raw, expected, *, compiled=False):
+    data = (job / "reader.json").read_bytes()
     predictions = raw["predictions"]
     if (
         len(predictions) != len(expected)
         or any(not math.isfinite(raw[k]) or raw[k] <= 0 for k in ("fit_s", "seconds"))
-        or hashlib.sha256((job / "reader.json").read_bytes()).hexdigest() != raw["sha256"]
+        or hashlib.sha256(data).hexdigest() != raw["sha256"]
+        or (_weights(data).get("format") == phrases.FORMAT) != compiled
     ):
         raise ValueError("Incomplete CPU document pass")
     valid = [Answer.model_validate(x).model_dump() if x is not None else None for x in predictions]
@@ -200,6 +216,8 @@ def serve(folder: Path | None, tenant: str, trial: Trial):
     if hashlib.sha256(data).hexdigest() != trial.sha256:
         raise ValueError("CPU weights changed")
     weights = _weights(data)
+    if (status.get("field_kernel") == "phrases") != (weights.get("format") == phrases.FORMAT):
+        raise ValueError("Unexpected CPU reader format")
     return Prediction(
         run_id=trial.run_id,
         sha256=trial.sha256,

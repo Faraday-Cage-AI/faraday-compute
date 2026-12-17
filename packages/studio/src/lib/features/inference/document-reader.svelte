@@ -9,6 +9,9 @@
         passes,
     }: { run: string; reader: Reader; passes: Pass[] } = $props();
     const studio = useStudio();
+    const phrases = $derived(
+        passes.find((pass) => pass.field_kernel === "phrases"),
+    );
     const examples = {
         Shipment:
             "ORDER AB-68401\nRevised demand 320 | Boxes shipped 5 @ 45 each | Superseded total 211 | Ref 780",
@@ -74,8 +77,13 @@
         <div>
             <h3 class="font-semibold">Document accuracy</h3>
             <p class="mt-1 text-xs text-muted-foreground">
-                Each score counts complete records. The CPU reader trains
-                separately on the same examples.
+                {#if phrases}
+                    The GPU reads new words. The CPU uses only the vocabulary
+                    learned at {phrases.bits} bit. All three fields must match.
+                {:else}
+                    Each score counts complete records. The CPU reader trains
+                    separately on the same examples.
+                {/if}
             </p>
         </div>
         <p class="font-medium tabular-nums">
@@ -107,11 +115,14 @@
                         <tr class="border-t">
                             <th class="py-2 pr-2 text-left font-medium">
                                 {#if "mode" in row}
-                                    {row.mode === "operands"
-                                        ? "Field extraction"
-                                        : row.mode} · {row.bits} bit · batch {row.width}
+                                    {row.field_kernel === "phrases"
+                                        ? "GPU phrases"
+                                        : row.mode === "operands"
+                                          ? "Field extraction"
+                                          : row.mode} · {row.bits} bit · batch {row.width}
                                     · pass {row.repeat}
-                                {:else}CPU reader{/if}
+                                {:else if phrases}CPU · training words{:else}CPU
+                                    reader{/if}
                             </th>
                             {#each Object.keys(reader.documents) as name (name)}
                                 {@const result = row.documents[name]}
