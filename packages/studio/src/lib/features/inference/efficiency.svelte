@@ -220,6 +220,7 @@
             });
             if (epoch !== studio.epoch) return;
             chosen = id;
+            configure = false;
             await refresh();
         } catch {
             if (epoch === studio.epoch)
@@ -266,18 +267,24 @@
     {#if !hasReplay || study?.available}
         <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
-                <h2 class="text-base font-semibold">Inference benchmarks</h2>
+                <h2 class="text-base font-semibold">
+                    {hasResults ? "Runs" : "Inference benchmarks"}
+                </h2>
                 {#if study?.available}<p
                         class="mt-1 text-sm text-muted-foreground"
                     >
-                        {study.count} synthetic cases · {study.max_tokens} output
-                        tokens max · Study {study.study.slice(0, 8)}
+                        {#if !hasResults}{study.count.toLocaleString()} synthetic
+                            cases ·
+                        {/if}{study.max_tokens} output tokens max · Study {study.study.slice(
+                            0,
+                            8,
+                        )}
                     </p>{/if}
             </div>
             <div class="flex flex-wrap items-center gap-2">
                 {#if studio.connected && study?.available && study.can_run && hasResults && !busy}
                     <Button
-                        variant="outline"
+                        class="rounded-full bg-foreground px-4 text-background hover:bg-foreground/85"
                         size="sm"
                         aria-expanded={configure}
                         aria-controls="local-settings"
@@ -287,7 +294,7 @@
                     </Button>
                 {/if}
                 {#if studio.connected}<Button
-                        variant="outline"
+                        variant="ghost"
                         size="sm"
                         disabled={reading || sending}
                         onclick={() => void refresh()}
@@ -307,10 +314,21 @@
             </Button>
         </div>
     {:else if study?.available}
-        {#if study.can_run}
+        {#if study.can_run && busy}
+            <div class="flex items-center gap-3 py-2 text-sm" role="status">
+                <span
+                    class="size-2 shrink-0 rounded-full bg-primary motion-safe:animate-pulse"
+                ></span>
+                <span class="min-w-0 wrap-anywhere">Running {busy.model}</span>
+                <span class="ml-auto text-muted-foreground tabular-nums">
+                    {busy.rows.length} of {busy.expected}
+                    {busy.expected === 1 ? "pass" : "passes"} saved
+                </span>
+            </div>
+        {:else if study.can_run}
             <div
                 id="local-settings"
-                hidden={hasResults && !configure && !busy}
+                hidden={hasResults && !configure}
                 class="rounded-lg border bg-card p-4"
             >
                 <div
@@ -350,7 +368,7 @@
                         </span><select class={field} bind:value={preset}>
                             {#if study.can_extract}
                                 <option value="documents">
-                                    Compare JSON and field extraction
+                                    JSON vs. fields
                                 </option>
                                 <option value="operands">
                                     Train field extraction
@@ -408,7 +426,7 @@
                         <select
                             class={field}
                             bind:value={documentLayers}
-                            disabled={!!busy || sending}
+                            disabled={sending}
                         >
                             <option value={null}>All layers</option>
                             <option value="compact">Layer 1 · compact</option>
@@ -440,27 +458,22 @@
                     </label>
                     {#if documentLayers === "expanded_roles"}
                         <p class="mt-2 text-sm text-muted-foreground">
-                            For unfamiliar forms. Adds up to 8,192 model words
-                            to your glossary during setup. The reader runs on
-                            CPU.
+                            Adds up to 8,192 words to the CPU reader. Your
+                            glossary stays unchanged.
                         </p>
                     {:else if documentLayers === "roles"}
                         <p class="mt-2 text-sm text-muted-foreground">
-                            Learn which quantities belong together, such as
-                            boxes shipped and units per box. Uses your approved
-                            field names.
+                            Uses your field names to pair quantities like boxes
+                            and units per box.
                         </p>
                     {:else if documentLayers === "glossary" || documentLayers === "deepGlossary"}
                         <p class="mt-2 text-sm text-muted-foreground">
-                            The CPU reader learns the field names in your
-                            glossary up front. Compare accuracy on new forms
-                            before choosing a depth.
+                            Prepares the CPU reader with your glossary.
                         </p>
                     {:else if documentLayers === "dictionary"}
                         <p class="mt-2 text-sm text-muted-foreground">
-                            Prepare up to 24,000 extra words from the model
-                            once. Compare CPU accuracy with the GPU on new
-                            wording.
+                            Prepares up to 24,000 extra words for the CPU
+                            reader.
                         </p>
                     {:else if documentLayers === "phrases"}
                         <p class="mt-2 text-sm text-muted-foreground">
@@ -494,7 +507,7 @@
                             <select
                                 class={field}
                                 bind:value={layers}
-                                disabled={!!busy || sending}
+                                disabled={sending}
                                 onchange={() => {
                                     distill = false;
                                 }}
@@ -572,7 +585,7 @@
                                 type="checkbox"
                                 class="mt-1 accent-primary"
                                 bind:checked={distill}
-                                disabled={!!busy || sending}
+                                disabled={sending}
                             />
                             <span>
                                 <span class="font-medium">
@@ -591,29 +604,18 @@
                     class="mt-4 flex flex-wrap items-center justify-between gap-3"
                 >
                     <p class="text-sm text-muted-foreground" aria-live="polite">
-                        {#if busy}Running {busy.model} · {busy.rows.length} of {busy.expected}
-                            {busy.expected === 1 ? "pass" : "passes"} saved
-                        {:else}{passCount}
-                            {passCount === 1 ? "pass" : "passes"}
-                            · Local {study.backend === "metal"
-                                ? "Apple"
-                                : "CUDA"} GPU · {study.hourly_usd === null
-                                ? "No cost rate set"
-                                : "$" + study.hourly_usd + "/hr"}{/if}
+                        {passCount}
+                        {passCount === 1 ? "pass" : "passes"}
+                        · Local {study.backend === "metal" ? "Apple" : "CUDA"} GPU
+                        · {study.hourly_usd === null
+                            ? "No cost rate set"
+                            : "$" + study.hourly_usd + "/hr"}
                     </p>
                     <Button
-                        disabled={!!busy ||
-                            sending ||
-                            reading ||
-                            !model ||
-                            !!problem}
+                        disabled={sending || reading || !model || !!problem}
                         onclick={() => void submit()}
                     >
-                        {sending
-                            ? "Starting…"
-                            : busy
-                              ? "Running…"
-                              : "Run locally"}
+                        {sending ? "Starting…" : "Run locally"}
                     </Button>
                 </div>
             </div>

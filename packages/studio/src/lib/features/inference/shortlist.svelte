@@ -141,12 +141,12 @@
 
 <section
     aria-label="Compare completed runs"
-    class="@container flex min-w-0 flex-col gap-5 border-b pt-4 pb-6"
+    class="@container flex min-w-0 flex-col gap-6 border-b pt-4 pb-6"
 >
-    <div class="flex flex-wrap items-end justify-between gap-3">
+    <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
             <h2
-                class="text-[1.85rem] leading-tight font-semibold tracking-[-.04em]"
+                class="text-[2.15rem] leading-tight font-semibold tracking-[-.04em]"
             >
                 Compare runs
             </h2>
@@ -154,8 +154,8 @@
                 {#if updating && !error && !invalid}
                     Updating comparison…
                 {:else}
-                    {study.count.toLocaleString()} cases · Best run per model and
-                    method
+                    {study.count.toLocaleString()} synthetic cases · Best per model
+                    and method
                 {/if}
             </p>
         </div>
@@ -177,6 +177,40 @@
                 <Sliders data-icon="inline-start" />Filters{#if appliedCount}
                     ({appliedCount}){/if}
             </Button>
+            {#if report && report.choices.length > 1}
+                <div
+                    role="group"
+                    aria-label="Comparison view"
+                    class="flex w-fit items-center gap-1 rounded-lg bg-muted p-1"
+                >
+                    <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={updating || invalid || error}
+                        class="size-8 rounded-md aria-pressed:bg-background aria-pressed:shadow-xs"
+                        title="Chart"
+                        aria-pressed={chart}
+                        onclick={() => (chart = true)}
+                    >
+                        <ChartIcon class="size-4" /><span class="sr-only">
+                            Chart
+                        </span>
+                    </Button>
+                    <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={updating || invalid || error}
+                        class="size-8 rounded-md aria-pressed:bg-background aria-pressed:shadow-xs"
+                        title="Table"
+                        aria-pressed={!chart}
+                        onclick={() => (chart = false)}
+                    >
+                        <ListIcon class="size-4" /><span class="sr-only">
+                            Table
+                        </span>
+                    </Button>
+                </div>
+            {/if}
         </div>
     </div>
     <div id="comparison-limits" hidden={!filtering && !invalid}>
@@ -234,32 +268,6 @@
             inert={updating}
         >
             {#if report.choices.length}
-                {#if report.choices.length > 1}
-                    <div
-                        role="group"
-                        aria-label="Comparison view"
-                        class="flex w-fit items-center gap-1 rounded-lg bg-muted p-1"
-                    >
-                        <Button
-                            variant="ghost"
-                            size="sm"
-                            class="h-7 aria-pressed:bg-background aria-pressed:shadow-xs"
-                            aria-pressed={chart}
-                            onclick={() => (chart = true)}
-                        >
-                            <ChartIcon />Chart
-                        </Button>
-                        <Button
-                            variant="ghost"
-                            size="sm"
-                            class="h-7 aria-pressed:bg-background aria-pressed:shadow-xs"
-                            aria-pressed={!chart}
-                            onclick={() => (chart = false)}
-                        >
-                            <ListIcon />Table
-                        </Button>
-                    </div>
-                {/if}
                 {#if report.choices.length > 1}
                     <div hidden={!chart}>
                         <RunChart
@@ -394,11 +402,13 @@
                 class="text-xs leading-relaxed text-muted-foreground"
                 role="status"
             >
-                {report.matching} of {report.configurations} configurations
+                {#if report.matching !== report.configurations}
+                    {report.matching} of {report.configurations} runs ·
+                {/if}
                 {#if report.unpriced === report.configurations}
-                    · Costs unavailable
+                    No cost rate set
                 {:else}
-                    · Warm cost excludes startup, idle time and training
+                    Warm cost excludes startup, idle time and training
                     {#if report.unpriced}
                         · {report.unpriced} unpriced
                     {/if}

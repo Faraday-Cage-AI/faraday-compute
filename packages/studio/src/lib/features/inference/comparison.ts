@@ -177,3 +177,26 @@ export function marginTarget(warm: number | null, extra: number) {
     const reference = price * 2;
     return Number.isFinite(reference) ? { price, reference } : null;
 }
+
+/** Model a 50% discount on a separately entered price per 1,000 correct answers. */
+export function discountedMargin(
+    warm: number | null,
+    extra: number,
+    reference: number | undefined,
+) {
+    if (
+        reference === undefined ||
+        !Number.isFinite(reference) ||
+        reference <= 0
+    )
+        return null;
+    const target = marginTarget(warm, extra);
+    if (!target || warm === null) return null;
+    const price = reference / 2;
+    const cost = warm + extra;
+    const pct = (1 - cost / price) * 100;
+    if (!Number.isFinite(pct)) return null;
+    const delta = price * 0.3 - cost;
+    const atTarget = Math.abs(delta) <= Number.EPSILON * Math.max(cost, price);
+    return { price, pct, remaining: atTarget ? 0 : delta };
+}

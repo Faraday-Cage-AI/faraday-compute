@@ -10,6 +10,7 @@
         difference,
         comparisonPrompt,
         marginTarget,
+        discountedMargin,
         type Limits,
         type Row,
     } from "./comparison.ts";
@@ -36,6 +37,7 @@
         preference ?? (criteria.rank_by === "cost" ? "cost" : "latency"),
     );
     let extra = $state<number>();
+    let comparator = $state<number>();
     const priced = $derived(
         rows.filter((row) => row.warm_usd_per_1000_correct !== null),
     );
@@ -45,7 +47,10 @@
     const canvas = $derived(Math.max(width, 270));
     const intervals = $derived(canvas < 440 ? 2 : 4);
     const key = (row: Row) => row.run_id + "-" + row.path;
-    const label = (row: Row) => row.model + " · " + row.path;
+    const samePath = $derived(choices.every((r) => r.path === choices[0].path));
+    function label(row: Row) {
+        return samePath ? row.model : row.model + " · " + row.path;
+    }
     let primary = $state("");
     let baseline = $state("");
     const selected = $derived(
@@ -86,7 +91,7 @@
             delta: difference(selected.p95_ms, reference.p95_ms, true),
         },
         {
-            title: "Warm / 1k correct",
+            title: "Warm cost / 1k correct",
             value: costLabel(selected.warm_usd_per_1000_correct),
             base: costLabel(reference.warm_usd_per_1000_correct),
             delta: difference(
@@ -106,9 +111,17 @@
     const balance = $derived(
         marginTarget(selected.warm_usd_per_1000_correct, extra ?? 0),
     );
+    const discount = $derived(
+        discountedMargin(
+            selected.warm_usd_per_1000_correct,
+            extra ?? 0,
+            comparator,
+        ),
+    );
     function caption(row: Row) {
         return [
-            label(row),
+            row.model,
+            row.path,
             row.accuracy_pct.toFixed(2) + "%",
             latency(row),
             costLabel(row.warm_usd_per_1000_correct),
@@ -139,17 +152,25 @@
     }
 </script>
 
-<div class="grid min-w-0 gap-5 @min-[58rem]:grid-cols-[minmax(0,1fr)_28rem]">
+<div
+    class="grid min-w-0 gap-6 @min-[58rem]:grid-cols-[minmax(0,1fr)_30rem] @min-[58rem]:gap-10"
+>
     <div class="min-w-0 pt-1" bind:clientWidth={width}>
         <div class="flex flex-wrap items-center justify-between gap-1 text-sm">
-            <h3 class="font-medium">Accuracy</h3>
+            <h3 class="font-medium">
+                Accuracy{#if samePath}<span
+                        class="ml-2 font-normal text-muted-foreground"
+                    >
+                        · {selected.path}
+                    </span>{/if}
+            </h3>
             <div role="group" aria-label="Horizontal axis" class="flex gap-1">
                 <Button
                     variant="ghost"
                     size="sm"
                     aria-pressed={!cost}
                     onclick={() => (preference = "latency")}
-                    class="aria-pressed:bg-accent aria-pressed:text-primary"
+                    class="rounded-full text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
                 >
                     Latency
                 </Button>
@@ -159,7 +180,7 @@
                     disabled={priced.length < 2}
                     aria-pressed={cost}
                     onclick={() => (preference = "cost")}
-                    class="aria-pressed:bg-accent aria-pressed:text-primary"
+                    class="rounded-full text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
                 >
                     Cost
                 </Button>
@@ -180,6 +201,7 @@
                     y1={26 + n * 164}
                     y2={26 + n * 164}
                     stroke="var(--border)"
+                    stroke-dasharray={n === 1 ? undefined : "3 3"}
                 />
                 <text
                     x={left - 10}
@@ -234,9 +256,9 @@
                         fill={active
                             ? "var(--primary)"
                             : base
-                              ? "white"
+                              ? "var(--background)"
                               : "#a09f99"}
-                        stroke={base ? "var(--primary)" : "white"}
+                        stroke={base ? "var(--primary)" : "var(--background)"}
                         stroke-width="2"
                     />
                     {#if active}<circle
@@ -245,6 +267,22 @@
                             opacity=".13"
                         />{/if}
                 </g>
+            {/each}
+            {#each choices as row (key(row))}
+                {#if row !== selected && row !== reference && choices.length <= 6 && row.model.length <= 16 && canvas > 440 && choices.every((r) => r === row || Math.abs(x(r) - x(row)) > Math.max(r.model.length, row.model.length) * 8 + 18 || Math.abs(y(r) - y(row)) > 48)}
+                    <text
+                        x={x(row)}
+                        y={y(row) - 12}
+                        text-anchor={x(row) > canvas / 2 ? "end" : "start"}
+                        class="pointer-events-none"
+                        stroke="var(--background)"
+                        stroke-width="4"
+                        paint-order="stroke"
+                        fill="var(--muted-foreground)"
+                    >
+                        {row.model}
+                    </text>
+                {/if}
             {/each}
             {#each [selected, reference] as row, i (key(row))}
                 {@const right = x(row) > canvas / 2}
@@ -257,7 +295,7 @@
                     y={Math.min(195, y(row) + (above ? -13 : 22))}
                     text-anchor={right ? "end" : "start"}
                     class="pointer-events-none font-medium"
-                    stroke="white"
+                    stroke="var(--background)"
                     stroke-width="4"
                     paint-order="stroke"
                     fill={i === 0 ? "var(--primary)" : "var(--foreground)"}
@@ -275,106 +313,107 @@
             {#if cost && choices.length !== rows.length}
                 · {rows.length - choices.length} unpriced hidden{/if}
         </p>
-        <div class="mt-4 grid grid-cols-2 gap-4 border-t pt-3">
-            {#each [selected, reference] as row, index (key(row))}
+    </div>
+    <div
+        class="flex min-w-0 flex-col gap-4 @min-[58rem]:border-l @min-[58rem]:pl-9"
+    >
+        <div class="grid grid-cols-2 gap-4">
+            {#each [selected, reference] as row, index (index)}
                 <div class="min-w-0">
-                    <div
-                        class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium"
-                    >
-                        <span class="flex min-w-0 items-center gap-2">
-                            <span
-                                class={[
-                                    "size-2 shrink-0 rounded-full border border-primary",
-                                    index === 0 && "bg-primary",
-                                ]}
-                            ></span>
-                            <span class="min-w-0 wrap-anywhere">
-                                {row.model}
-                            </span>
+                    <label class="flex min-w-0 items-center gap-2">
+                        <span class="sr-only">
+                            {index ? "Compare to" : "Inspect"}
                         </span>
                         <span
-                            class="text-xs font-normal text-muted-foreground tabular-nums"
+                            class={[
+                                "size-2.5 shrink-0 rounded-full border-[1.5px] border-primary",
+                                !index && "bg-primary",
+                            ]}
+                        ></span>
+                        <select
+                            class="min-w-0 flex-1 truncate rounded-md bg-transparent py-1.5 pr-1 text-base font-semibold tracking-tight hover:bg-muted focus-visible:ring-2 focus-visible:ring-primary"
+                            value={key(row)}
+                            onchange={(e) => {
+                                const value = e.currentTarget.value;
+                                if (index) baseline = value;
+                                else
+                                    inspect(
+                                        choices.find((r) => key(r) === value)!,
+                                    );
+                            }}
                         >
-                            {row.correct.toLocaleString()}/{row.attempts.toLocaleString()}
-                            correct
-                        </span>
-                    </div>
+                            {#each index ? others : choices as item (key(item))}
+                                <option value={key(item)}>{label(item)}</option>
+                            {/each}
+                        </select>
+                    </label>
                     <p
-                        class="mt-1 text-xs leading-relaxed wrap-anywhere text-muted-foreground"
+                        class={[
+                            "mt-2 text-[clamp(1.65rem,4cqw,2.5rem)] leading-tight font-semibold tracking-[-0.045em] tabular-nums",
+                            !index && "text-primary",
+                        ]}
                     >
-                        {detail(row)}
+                        {row.accuracy_pct.toFixed(2)}<span
+                            class="ml-0.5 text-[.72em]"
+                        >
+                            %
+                        </span>
+                    </p>
+                    <p class="mt-1 text-xs text-muted-foreground tabular-nums">
+                        {row.correct.toLocaleString()} of {row.attempts.toLocaleString()}
+                        correct
                     </p>
                 </div>
             {/each}
         </div>
-    </div>
-    <div class="flex min-w-0 flex-col gap-3 rounded-xl bg-muted/75 p-4">
-        <div class="grid min-w-0 gap-2">
-            <label
-                class="grid grid-cols-[6rem_minmax(0,1fr)] items-center gap-1 text-xs font-medium"
-            >
-                <span class="inline-flex items-center gap-1.5">
-                    <span class="size-2 shrink-0 rounded-full bg-primary"
-                    ></span> Inspect
-                </span>
-                <select
-                    class="min-w-0 truncate rounded-md border bg-background p-1.5 text-sm font-normal"
-                    value={key(selected)}
-                    onchange={(e) =>
-                        inspect(
-                            choices.find(
-                                (r) => key(r) === e.currentTarget.value,
-                            )!,
-                        )}
-                >
-                    {#each choices as row (key(row))}<option value={key(row)}>
-                            {label(row)}
-                        </option>{/each}
-                </select>
-            </label>
-            <label
-                class="grid grid-cols-[6rem_minmax(0,1fr)] items-center gap-1 text-xs font-medium"
-            >
-                <span class="inline-flex items-center gap-1.5">
-                    <span
-                        class="size-2 shrink-0 rounded-full border border-primary"
-                    ></span> Compare to
-                </span>
-                <select
-                    class="min-w-0 truncate rounded-md border bg-background p-1.5 text-sm font-normal"
-                    value={key(reference)}
-                    onchange={(e) => (baseline = e.currentTarget.value)}
-                >
-                    {#each others as row (key(row))}<option value={key(row)}>
-                            {label(row)}
-                        </option>{/each}
-                </select>
-            </label>
-        </div>
         <dl
-            class="grid gap-2 text-sm tabular-nums"
+            class="text-sm tabular-nums"
             aria-live="polite"
             aria-label="Selected run compared with baseline"
         >
-            {#each metrics as item (item.title)}
-                <div
-                    class="grid grid-cols-[minmax(0,1fr)_auto_auto] items-baseline gap-3 border-b pb-2"
-                >
-                    <dt class="text-muted-foreground">{item.title}</dt>
-                    <dd class="text-right font-medium">
-                        <span class="sr-only">Selected </span>{item.value}
-                        <span
-                            class="block text-xs font-normal text-muted-foreground"
+            {#each metrics as item, index (item.title)}
+                {#if index !== 2 || selected.warm_usd_per_1000_correct !== null || reference.warm_usd_per_1000_correct !== null}
+                    <div
+                        class="flex flex-wrap items-baseline justify-between gap-x-3 border-t py-3"
+                    >
+                        <dt class="text-muted-foreground">{item.title}</dt>
+                        <dd class="font-medium">
+                            {#if item.delta}{item.delta}{:else}—{/if}
+                        </dd>
+                        <dd
+                            class={index === 0
+                                ? "sr-only"
+                                : "mt-1 grid basis-full grid-cols-2 gap-4 font-medium"}
                         >
-                            vs {item.base}
-                        </span>
-                    </dd>
-                    <dd class="min-w-16 text-right text-xs font-medium">
-                        {item.delta ?? "—"}
-                    </dd>
-                </div>
+                            <span>
+                                <span class="sr-only">
+                                    Selected
+                                </span>{item.value}
+                            </span>
+                            <span>
+                                <span class="sr-only">
+                                    Baseline
+                                </span>{item.base}
+                            </span>
+                        </dd>
+                    </div>
+                {/if}
             {/each}
         </dl>
+        <details class="border-t pt-3 text-sm">
+            <summary class="cursor-pointer font-medium">Run details</summary>
+            <div
+                class="mt-2 space-y-2 text-xs leading-relaxed text-muted-foreground"
+            >
+                {#each [selected, reference] as row (key(row))}
+                    <p class="wrap-anywhere">
+                        <span class="font-medium text-foreground">
+                            {row.model} · {row.path}
+                        </span><br />{detail(row)}
+                    </p>
+                {/each}
+            </div>
+        </details>
         {#if selected.warm_usd_per_1000_correct !== null}
             <details class="border-t pt-2 text-sm">
                 <summary class="cursor-pointer font-medium">
@@ -394,26 +433,79 @@
                             class="w-24 rounded-md border bg-background p-1.5"
                         />
                     </label>
-                    {#if balance}
+                    <label
+                        class="flex flex-wrap items-center justify-between gap-2"
+                    >
+                        Competitor price per 1,000 correct (USD)
+                        <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            placeholder="Optional"
+                            bind:value={comparator}
+                            class="w-24 rounded-md border bg-background p-1.5"
+                        />
+                    </label>
+                    {#if balance && comparator != null && !discount}
+                        <p role="alert">Enter a positive competitor price.</p>
+                    {:else if balance}
                         <dl aria-live="polite" class="grid gap-1 tabular-nums">
-                            <div class="flex flex-wrap justify-between gap-1">
-                                <dt>Price per 1,000 correct</dt>
-                                <dd class="font-semibold">
-                                    {costLabel(balance.price)}
-                                </dd>
-                            </div>
-                            <div class="flex flex-wrap justify-between gap-1">
-                                <dt>Reference price for 50% off</dt>
-                                <dd class="font-semibold">
-                                    ≥ {costLabel(balance.reference)}
-                                </dd>
-                            </div>
+                            {#if discount}
+                                <div
+                                    class="flex flex-wrap justify-between gap-1"
+                                >
+                                    <dt>Price at 50% off</dt>
+                                    <dd>{costLabel(discount.price)}</dd>
+                                </div>
+                                <div
+                                    class="flex flex-wrap justify-between gap-1"
+                                >
+                                    <dt>Estimated margin</dt>
+                                    <dd class="font-semibold">
+                                        {discount.pct.toLocaleString("en-US", {
+                                            maximumFractionDigits: 2,
+                                        })}%
+                                    </dd>
+                                </div>
+                                <div
+                                    class="flex flex-wrap justify-between gap-1"
+                                >
+                                    <dt>
+                                        {discount.remaining < 0
+                                            ? "Cost above target"
+                                            : "Room for other costs"}
+                                    </dt>
+                                    <dd>
+                                        {costLabel(
+                                            Math.abs(discount.remaining),
+                                        )}
+                                    </dd>
+                                </div>
+                            {:else}
+                                <div
+                                    class="flex flex-wrap justify-between gap-1"
+                                >
+                                    <dt>Price per 1,000 correct</dt>
+                                    <dd class="font-semibold">
+                                        {costLabel(balance.price)}
+                                    </dd>
+                                </div>
+                                <div
+                                    class="flex flex-wrap justify-between gap-1"
+                                >
+                                    <dt>Reference price for 50% off</dt>
+                                    <dd class="font-semibold">
+                                        ≥ {costLabel(balance.reference)}
+                                    </dd>
+                                </div>
+                            {/if}
                         </dl>
                     {:else}
                         <p role="alert">Enter a nonnegative cost.</p>
                     {/if}
                     <p class="text-muted-foreground">
-                        Estimate includes warm compute plus the costs you enter.
+                        Warm compute plus other costs. Use the same tasks and
+                        scoring for both prices.
                     </p>
                 </div>
             </details>
