@@ -462,7 +462,7 @@
                     max={field.max}
                     step={field.step}
                     pattern={field.pattern}
-                    title={field.pattern ? field.hint : undefined}
+                    title={field.pattern ? field.patternHint : undefined}
                     maxlength={field.maxLength}
                     placeholder={field.placeholder}
                     required={field.required}

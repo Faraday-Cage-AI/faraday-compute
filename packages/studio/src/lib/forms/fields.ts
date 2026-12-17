@@ -55,6 +55,8 @@ export interface FieldSpec {
     max?: number | string;
     step?: number | string;
     pattern?: string;
+    /** Only format guidance belongs in the browser pattern validation prompt. */
+    patternHint?: string;
     maxLength?: number;
     /** Textarea and JSON rows. Defaults to 4. */
     rows?: number;
