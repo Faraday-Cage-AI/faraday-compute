@@ -31,6 +31,7 @@
     import type { DataArtifact } from "./types.ts";
     import {
         independent,
+        practiceOrders,
         parseUpload,
         cleanUpload,
         pairCoverage,
@@ -84,12 +85,14 @@
         stock,
         practiceSet,
         initialFile,
+        initialOrders = false,
     }: {
         close: () => void;
         generate?: boolean;
         stock?: Generated;
         practiceSet?: PracticeSet;
         initialFile?: File;
+        initialOrders?: boolean;
     } = $props();
     const studio = useStudio();
     const epoch = untrack(() => studio.epoch);
@@ -724,6 +727,7 @@
     // A quick start enters the same review, split and approval flow as the generator.
     untrack(() => {
         if (initialFile) void readFile(initialFile);
+        else if (initialOrders) load(practiceOrders(), "orders.csv", true);
         else if (practiceSet) {
             const { recipe, data } = practiceSet;
             load(
@@ -744,7 +748,7 @@
 </script>
 
 <section
-    class="mx-auto w-full max-w-5xl min-w-0 rounded-xl border bg-card p-4 shadow-xs sm:p-6"
+    class="mx-auto w-full max-w-5xl min-w-0 bg-card py-2 sm:py-4"
     aria-label="Upload and train"
 >
     <div class="mb-5 flex items-center justify-between gap-2 border-b pb-4">
@@ -788,7 +792,7 @@
         </Button>
     </div>
     <h2
-        class="scroll-mt-24 text-xl font-semibold tracking-tight outline-none sm:text-2xl"
+        class="scroll-mt-24 font-serif text-[1.85rem] leading-tight tracking-tight outline-none sm:text-[2.35rem]"
         tabindex="-1"
         bind:this={heading}
     >
