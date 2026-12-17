@@ -119,6 +119,25 @@ def check_head(req, entry):
         raise ValueError("Classifier does not match the request")
 
 
+def control_report(raw, expected, token_labels):
+    elapsed = raw["seconds"]
+    if type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed <= 0:
+        raise ValueError("Invalid CPU time")
+    pairs = list(zip(raw["predictions"], expected, strict=True))
+    mixed = isinstance(token_labels, TaskLabels)
+    for i, (guess, _) in enumerate(pairs):
+        allowed = token_labels.specs[token_labels.tasks[i]].labels if mixed else token_labels
+        if guess not in allowed:
+            raise ValueError("Invalid CPU prediction")
+    return {
+        "seconds": elapsed,
+        "count": len(pairs),
+        "correct": sum(x == y for x, y in pairs),
+        "false_ship": sum(x == "ship" and y == "hold" for x, y in pairs),
+        **({"worst_task_accuracy": token_labels.weakest(pairs)} if mixed else {}),
+    }
+
+
 def execute(folder, job, req, study, expected, info, lock):
     try:
         token_labels = None
@@ -156,6 +175,12 @@ def execute(folder, job, req, study, expected, info, lock):
                     if key not in requested or key in seen or key[0] != bits:
                         raise ValueError("Unexpected receipt")
                     check_head(req, entry)
+                    if "cpu_control" in entry:
+                        if req.classifier_layers is None or seen:
+                            raise ValueError("Unexpected CPU control")
+                        info["cpu_control"] = control_report(
+                            entry["cpu_control"], expected, token_labels
+                        )
                     seen.add(key)
                     info["rows"].append(
                         report(

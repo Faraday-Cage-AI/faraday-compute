@@ -113,6 +113,56 @@ class Layer:
         return self.kv
 
 
+def final_state(model, rows, block, pad):
+    """A final query needs every visible key and value but only one residual."""
+    import mlx.core as mx
+
+    dec = model.model
+    (layer,) = dec.layers
+    att = layer.self_attn
+    b = len(block.indices)
+    left = mx.array(block.padding)
+
+    def kv(x, offset):
+        n, length = x.shape[:2]
+        shape = (n, length, att.n_kv_heads, -1)
+        k = att.k_proj(x).reshape(shape)
+        if model.model_type == "qwen3":
+            k = att.k_norm(k)
+        v = att.v_proj(x).reshape(shape)
+        return att.rope(k.transpose(0, 2, 1, 3), offset=offset), v.transpose(0, 2, 1, 3)
+
+    inputs = dec.embed_tokens(mx.array(padded(rows, block, pad)))
+    norm = layer.input_layernorm(inputs)
+    length = inputs.shape[1]
+    # The masked gap sits after the prefix. Its width must never enter RoPE.
+    k, v = kv(norm, block.prefix - left)
+    if block.prefix:
+        earlier = layer.input_layernorm(dec.embed_tokens(mx.array(block.initial(rows))))
+
+        def prepend(x, rest):
+            prefix = (
+                mx.take(x, mx.array(block.sources), axis=0)
+                if block.sources
+                else mx.broadcast_to(x, (b, *x.shape[1:]))
+            )
+            return mx.concatenate((prefix, rest), axis=2)
+
+        pk, pv = kv(earlier, 0)
+        k, v = prepend(pk, k), prepend(pv, v)
+    q = att.q_proj(norm[:, -1:, :]).reshape(b, 1, att.n_heads, -1)
+    if model.model_type == "qwen3":
+        q = att.q_norm(q)
+    q = att.rope(q.transpose(0, 2, 1, 3), offset=block.prefix + length - 1 - left)
+    mask = None
+    if any(block.padding):
+        col = mx.arange(block.prefix + length)
+        mask = ((col < block.prefix) | (col >= block.prefix + left[:, None]))[:, None, None, :]
+    context = mx.fast.scaled_dot_product_attention(q, k, v, scale=att.scale, mask=mask)
+    h = inputs[:, -1:, :] + att.o_proj(context.reshape(b, 1, -1))
+    return dec.norm(h + layer.mlp(layer.post_attention_layernorm(h)))[:, 0, :]
+
+
 class Metal:
     def __init__(self, model, head=None):
         self.model = model
@@ -125,6 +175,10 @@ class Metal:
 
         net = self.model
         decoder = net.model
+        if self.head and len(decoder.layers) == 1:
+            hidden = final_state(net, rows, block, pad)
+            logits = prefill(hidden, net.lm_head(hidden), block.indices)
+            return [[self.head.ids[i]] for i in mx.argmax(logits, axis=-1).tolist()]
         left = mx.array(block.padding)
         prefix = block.prefix
         ids = mx.array(padded(rows, block, pad))

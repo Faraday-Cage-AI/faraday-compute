@@ -246,14 +246,15 @@ def test_numeric_fit_uses_real_qwen_states_and_leaves_other_tokens_available(off
 
 @pytest.mark.parametrize("tied", [True, False])
 @pytest.mark.parametrize("depth", [1, "all"])
-def test_projection_agrees_with_reference(offline_model_kernels, tied, depth):
+@pytest.mark.parametrize("mode", ["decode", "prefix", "grouped"])
+def test_projection_agrees_with_reference(offline_model_kernels, tied, depth, mode):
     torch = pytest.importorskip("torch")
     from types import SimpleNamespace
 
     from transformers import Qwen3Config, Qwen3ForCausalLM
 
     from faraday_compute.efficiency.classifier import Head, Restrict
-    from faraday_compute.efficiency.cuda import Cuda
+    from faraday_compute.efficiency.cuda import Cuda, final_state
 
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(81)
@@ -273,6 +274,8 @@ def test_projection_agrees_with_reference(offline_model_kernels, tied, depth):
             )
         ).eval()
     rows = [[14 if i % 2 else 32] * 20 + [x] * x for i, x in enumerate([5, 2, 4, 7])]
+    if mode == "prefix":
+        rows = [[15] * 20 + row[20:] for row in rows]
     head = Head(depth, (17, 37, 57))
     base = net.get_output_embeddings().weight.detach().clone()
     info = head.torch(net)
@@ -282,11 +285,17 @@ def test_projection_agrees_with_reference(offline_model_kernels, tied, depth):
     fit = SimpleNamespace(tokens=(0, 2))
     bound = Restrict(fit, False).bind(rows)
     runner = Cuda(net, head)
-    (block,) = batches(rows, 4, "grouped", output=1)
+    (block,) = batches(rows, 4, mode, output=1)
     with pytest.raises(ValueError, match="classifier"):
         runner.decode(rows, block, 0, -1, 2, True, prefill=bound)
     got = runner.decode(rows, block, 0, -1, 1, True, prefill=bound)
     with torch.inference_mode():
+        if depth == 1:
+            actual = final_state(net, rows, block, 0)
+            expected = torch.stack(
+                [net.model(torch.tensor([rows[i]])).last_hidden_state[0, -1] for i in block.indices]
+            )
+            torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-5)
         for i, seq in zip(block.indices, got, strict=True):
             state = net.model(torch.tensor([rows[i]])).last_hidden_state[0, -1]
             best = (base[[17, 57]] @ state).argmax().item()

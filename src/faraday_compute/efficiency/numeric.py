@@ -193,11 +193,15 @@ class Calibration:
     symbols: tuple = ()
     cutoffs: tuple = ()
 
-    def parameters(self, prompt):
+    def branch(self, prompt):
         code = self.symbols.index(category_value(prompt, self.category)) if self.category else None
         threshold = self.cutoffs[code] if self.cutoffs else self.threshold
         values = features(prompt, self.fields)
         group = int(sum(a * b for a, b in zip(self.weights, values, strict=True)) >= threshold)
+        return group, code
+
+    def parameters(self, prompt):
+        group, code = self.branch(prompt)
         offset = self.offsets[group] if code is None else self.offsets[group, code]
         return self.tokens, self.vectors[group], offset
 

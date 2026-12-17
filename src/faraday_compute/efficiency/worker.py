@@ -9,7 +9,7 @@ from time import perf_counter
 
 from ..model_snapshot import inspect_model
 from . import distill
-from .classifier import Head, Restrict
+from .classifier import Head, Restrict, cpu_control
 from .measure import measure
 from .study import Request, calibration_data, digest, load_study, questions
 
@@ -83,6 +83,7 @@ def run(folder, tenant, request, bits, record):
     if not head:
         measure(engine, tok, ["Return the word ready."], 1, "decode", study.max_tokens)
     arms = [(None, {})]
+    extra = {}
     if rows is not None:
         from .numeric import train
 
@@ -110,6 +111,8 @@ def run(folder, tenant, request, bits, record):
                 for adjustment, meta_fit in arms
             ]
             initial = Restrict(initial, True)
+            if bits == request.variants[0].bits:
+                extra["cpu_control"] = cpu_control(fitted, rows, held)
         # Trigger first-use correction kernels on a fit example outside the timed passes.
         measure(engine, tok, warm, 1, "decode", study.max_tokens, calibration=initial)
     for repeat in range(request.repeats):
@@ -118,7 +121,8 @@ def run(folder, tenant, request, bits, record):
                 result = measure(
                     engine, tok, prompts, v.width, v.mode, study.max_tokens, calibration=adjustment
                 )
-                record(dict(**meta, **fit, repeat=repeat + 1, result=result))
+                record(dict(**meta, **fit, **extra, repeat=repeat + 1, result=result))
+                extra.clear()
 
     if transfer is not None:
         output = measure(

@@ -515,7 +515,9 @@ microdollar. With no rate, the hold is zero and cost is unknown. This preview
 does not allocate an instance. Pass the preview's `run_id`, `approval_digest`,
 `approved: true` and approved `max_hold_usd` to `start_local_classifier`. Both
 host and caller caps apply. Read `inference_study` with the same `run_id`
-until terminal. Compare the weakest task in each pass. For full-depth
+until terminal. Check the weakest task in each pass against the optional
+`cpu_control` aggregate. Its `seconds` field covers the whole held-out set
+in memory. For full-depth
 classification set `classifier_layers` to `"all"`. Use Studio for the
 unrestricted output baseline.
 
