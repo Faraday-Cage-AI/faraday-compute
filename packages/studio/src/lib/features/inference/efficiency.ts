@@ -43,6 +43,7 @@ export interface Pass {
     count: number;
     correct: number;
     false_ship: number;
+    worst_task_accuracy?: number;
     truncated: number;
     seconds: number;
     p50_ms: number;
@@ -101,6 +102,7 @@ export interface Study {
     category_calibration?: boolean;
     learn_cutoffs?: boolean;
     single_token?: boolean;
+    task_count?: number;
     student_capacity?: boolean;
     can_distill?: boolean;
     study: string;
@@ -162,6 +164,10 @@ export function aggregate(runs: Run[]) {
             memory: first.weight_bytes / 2 ** 30,
             load: first.load_s,
             accuracy: (100 * correct) / rows,
+            weakest: passes.every((p) => p.worst_task_accuracy != null)
+                ? 100 *
+                  Math.min(...passes.map((p) => p.worst_task_accuracy ?? 0))
+                : null,
             correct: correct / passes.length,
             count: first.count,
             errors: sum((p) => p.false_ship) / passes.length,
@@ -190,6 +196,7 @@ export const columns = [
     ["mode", "Cache"],
     ["width", "Batch"],
     ["accuracy", "Accuracy"],
+    ["weakest", "Lowest task accuracy"],
     ["errors", "False ship"],
     ["truncated", "Cut off"],
     ["good", "$/1k correct"],
@@ -223,7 +230,12 @@ export function display(row: Score, key: Column) {
     if (key === "bits" && value === 16)
         return row.compute === "bfloat16" ? "BF16" : "FP16";
     if (typeof value === "string") return value;
-    if (key === "accuracy" || key === "reuse" || key === "waste")
+    if (
+        key === "accuracy" ||
+        key === "weakest" ||
+        key === "reuse" ||
+        key === "waste"
+    )
         return value.toFixed(1) + "%";
     if (["price", "good", "million", "fitCost"].includes(key))
         return "$" + value.toFixed(5);

@@ -36,7 +36,7 @@ def review(folder, tenant, job):
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", job):
         raise ValueError("Unexpected job name")
     study, stamp = load_study(folder, tenant)
-    if study.numeric and study.numeric.single_token:
+    if study.single_token:
         raise ValueError("Single-token scoring requires a paired local study")
     target = folder / "sagemaker" / job
     raw = (target / "launch.json").read_bytes()

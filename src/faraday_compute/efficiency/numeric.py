@@ -193,48 +193,63 @@ class Calibration:
     symbols: tuple = ()
     cutoffs: tuple = ()
 
+    def parameters(self, prompt):
+        code = self.symbols.index(category_value(prompt, self.category)) if self.category else None
+        threshold = self.cutoffs[code] if self.cutoffs else self.threshold
+        values = features(prompt, self.fields)
+        group = int(sum(a * b for a, b in zip(self.weights, values, strict=True)) >= threshold)
+        offset = self.offsets[group] if code is None else self.offsets[group, code]
+        return self.tokens, self.vectors[group], offset
+
     def bind(self, prompts):
-        codes = (
-            [self.symbols.index(category_value(p, self.category)) for p in prompts]
-            if self.category
-            else None
+        return _correction([self.parameters(p) for p in prompts])
+
+
+@dataclass
+class MixedCalibration:
+    fits: dict[str, Calibration]
+    tasks: tuple[str, ...]
+
+    def bind(self, prompts):
+        return _correction(
+            [self.fits[t].parameters(p) for t, p in zip(self.tasks, prompts, strict=True)]
         )
-        groups = [
-            int(
-                sum(a * b for a, b in zip(self.weights, features(p, self.fields), strict=True))
-                >= (self.cutoffs[codes[i]] if self.cutoffs else self.threshold)
-            )
-            for i, p in enumerate(prompts)
-        ]
 
-        def adjust(hidden, scores, indices):
-            # Only the first generated position is modified. Use the complete
-            # vocabulary as usual, including the model's own stop tokens.
-            choose = [groups[i] for i in indices]
-            if hasattr(hidden, "detach"):
-                import torch
 
-                def array(x):
-                    return torch.as_tensor(x, device=hidden.device)
+def _correction(parameters):
+    """Only touch two logits per row. Keep the original prompt indices through sorting."""
+    import numpy as np
 
-                h = hidden.float()
-            else:
-                import mlx.core as mx
+    def adjust(hidden, scores, indices):
+        pairs, vectors, offsets = zip(*(parameters[i] for i in indices), strict=True)
+        if hasattr(hidden, "detach"):
+            import torch
 
-                array = mx.array
-                h = hidden.astype(mx.float32)
-            offsets = (
-                self.offsets[choose]
-                if codes is None
-                else self.offsets[choose, [codes[i] for i in indices]]
-            )
-            delta = ((h * array(self.vectors[choose])).sum(-1) + array(offsets)) / 2
-            left, right = self.tokens
-            scores[:, left] = scores[:, left] - delta
-            scores[:, right] = scores[:, right] + delta
-            return scores
+            def array(x):
+                return torch.as_tensor(x, device=hidden.device)
 
-        return adjust
+            h = hidden.float()
+        else:
+            import mlx.core as mx
+
+            array = mx.array
+            h = hidden.astype(mx.float32)
+
+        delta = (
+            (h * array(np.stack(vectors))).sum(-1) + array(np.array(offsets, dtype=np.float32))
+        ) / 2
+        rows = array(list(range(len(indices))))
+        tokens = array(list(pairs))
+        left, right = tokens[:, 0], tokens[:, 1]
+        lower = scores[rows, left] - delta
+        higher = scores[rows, right] + delta
+        if hasattr(hidden, "detach"):
+            lower, higher = lower.to(scores.dtype), higher.to(scores.dtype)
+        scores[rows, left] = lower
+        scores[rows, right] = higher
+        return scores
+
+    return adjust
 
 
 def train(engine, tok, spec, rows):

@@ -59,11 +59,13 @@
         ),
     );
     const visibleColumns = $derived(
-        rows.some((row) => row.fit !== null)
-            ? columns
-            : columns.filter(
-                  ([key]) => !["adjustment", "fit", "fitCost"].includes(key),
-              ),
+        columns.filter(([key]) => {
+            if (key === "weakest")
+                return rows.some((row) => row.weakest !== null);
+            if (["adjustment", "fit", "fitCost"].includes(key))
+                return rows.some((row) => row.fit !== null);
+            return true;
+        }),
     );
     const variants = $derived(
         precision[bits].flatMap((b) =>
@@ -174,7 +176,7 @@
         ascending =
             sort === key
                 ? !ascending
-                : !["speed", "accuracy", "reuse"].includes(key);
+                : !["speed", "accuracy", "weakest", "reuse"].includes(key);
         sort = key;
     }
 </script>
@@ -322,12 +324,20 @@
                         />
                         <span>
                             <span class="font-medium">
-                                {study.category_calibration
-                                    ? "Compare numeric and category calibration"
-                                    : "Compare numeric calibration"}
+                                {#if study.task_count}
+                                    Compare calibration across {study.task_count}
+                                    tasks
+                                {:else}
+                                    {study.category_calibration
+                                        ? "Compare numeric and category calibration"
+                                        : "Compare numeric calibration"}
+                                {/if}
                             </span>
                             <span class="block text-muted-foreground">
-                                {#if study.learn_cutoffs}
+                                {#if study.task_count}
+                                    Each task uses its own examples. All share
+                                    one model.
+                                {:else if study.learn_cutoffs}
                                     Learn {study.category_calibration
                                         ? "a cutoff per category"
                                         : "a cutoff"}

@@ -18,8 +18,8 @@ STUDENT = (
 )
 PASS = (
     "device compute bits mode width repeat load_s weight_bytes hourly_usd count correct "
-    "calibrated fit_s fit_examples fit_usd false_ship truncated seconds p50_ms p95_ms "
-    "processed_tokens generated_tokens "
+    "calibrated fit_s fit_examples fit_usd worst_task_accuracy false_ship truncated "
+    "seconds p50_ms p95_ms processed_tokens generated_tokens "
     "decode_steps finished_steps reused_tokens padding_tokens warm_usd "
     "usd_per_1000 usd_per_1000_correct usd_per_million_tokens"
 )
@@ -58,7 +58,7 @@ async def inference_study(op, args):
     result = fields(
         info,
         "available study count max_tokens models backend can_run can_calibrate "
-        "category_calibration learn_cutoffs single_token can_distill student_capacity",
+        "category_calibration learn_cutoffs single_token task_count can_distill student_capacity",
     )
     if args.run_id is None:
         result["offers"] = [fields(x, OFFER) for x in info["offers"]]
