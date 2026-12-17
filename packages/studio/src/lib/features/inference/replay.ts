@@ -92,7 +92,8 @@ export function label(value: string) {
     return value
         .replace(/^qwen3-/, "Qwen3 ")
         .replace(/^luciole-/, "Luciole ")
-        .replace(/(\d)b$/, "$1B");
+        .replace(/(\d)b(?=-refit$|$)/, "$1B")
+        .replace(/-refit$/, " refit");
 }
 export function display(row: Row, metric: Metric) {
     const n = row[metric];

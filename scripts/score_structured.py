@@ -180,9 +180,10 @@ def main():
         if not (folder / "done").is_file():
             continue
         meta = json.loads((folder / "meta.json").read_text())
-        m = folder.name
+        m = folder.name.removesuffix("-refit")
+        check(folder.name == (m + "-refit" if meta.get("refit", False) else m))
         check(m in ("4b", "8b", "14b", "23b"))
-        model = f"luciole-{m}" if m == "23b" else f"qwen3-{m}"
+        model = ("luciole-" if m == "23b" else "qwen3-") + folder.name
         for failed in sorted(folder.glob("*.overload")):
             overloads.setdefault(failed.stem, []).append(model)
         for file in sorted(folder.rglob("*")):

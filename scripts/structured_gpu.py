@@ -25,6 +25,7 @@ from faraday_compute.efficiency.structured import (
     boundary,
     encode,
     examples,
+    refit_cases,
     render,
     stream,
     varied,
@@ -47,25 +48,34 @@ def hash_prompt(x):
     return hashlib.sha256(x.encode()).hexdigest()
 
 
-def prepare():
+def schedule(refit):
+    if not refit:
+        return windows
+    return windows + (("varied", 512, 12, 2168421),)
+
+
+def prepare(refit):
     held = set()
-    for w in windows:
+    for w in schedule(refit):
         held.update(hash_prompt(x.prompt) for x in stream(*w)[1])
     for name in ("raw", "stress"):
         if Path(name + ".jsonl").is_file():
             for line in Path(name + ".jsonl").read_text().splitlines():
                 held.add(hash_prompt(json.loads(line)["input"]))
-    Path("exclude.json").write_text(json.dumps(sorted(held)))
+    Path("exclude-refit.json" if refit else "exclude.json").write_text(json.dumps(sorted(held)))
 
 
-def supervised():
+def supervised(refit):
     rng = random.Random(1024)
-    seen = set(json.loads(Path("exclude.json").read_text()))
+    seen = set(json.loads(Path("exclude-refit.json" if refit else "exclude.json").read_text()))
     outputs = []
     for size, seed in [(23040, 77889), (1000, 83141)]:
         rows = []
         hashes = []
-        for x in varied(size, seed) + boundary(size // 2, seed + 2):
+        samples = varied(size, seed) + boundary(size // 2, seed + 2)
+        if refit and not outputs:
+            samples.extend(refit_cases(seed))
+        for x in samples:
             h = hash_prompt(x.prompt)
             if h in seen:
                 continue
@@ -105,7 +115,7 @@ def forward(model, head, x):
     return head(nn.normalize(last, dim=-1) * math.sqrt(last.shape[-1]))
 
 
-def fit(base, symbols, out, steps=420):
+def fit(base, symbols, out, steps, refit):
     config = base.config
     depth = config.num_hidden_layers
     device = base.device
@@ -127,10 +137,13 @@ def fit(base, symbols, out, steps=420):
     params = [p for p in net.parameters() if p.requires_grad]
     print("parameters", net.get_nb_trainable_parameters())
     opt = torch.optim.AdamW(
-        [dict(params=params, lr=0.00065), dict(params=list(head.parameters()), lr=0.002)],
+        [
+            dict(params=params, lr=0.00048 if refit else 0.00065),
+            dict(params=list(head.parameters()), lr=0.0015 if refit else 0.002),
+        ],
         weight_decay=0.002,
     )
-    train, dev = supervised()
+    train, dev = supervised(refit)
 
     def tensors(source):
         return (
@@ -200,11 +213,12 @@ def fit(base, symbols, out, steps=420):
 
 
 @torch.inference_mode()
-def engines(net, head, symbols):
+def engines(net, head, symbols, refit):
     if net.device.type == "cpu":
         return {}
     cache = {}
-    for size in (16, 64, 256):
+    sizes = (8, 16, 32, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256) if refit else (16, 64, 256)
+    for size in sizes:
         buf = torch.full((size, 4), symbols["A"], device=net.device, dtype=torch.long)
         stream_gpu = torch.cuda.Stream()
         stream_gpu.wait_stream(torch.cuda.current_stream())
@@ -290,13 +304,13 @@ def replay(infer, offsets, requests, seconds, wait=0.020):
     return dict(elapsed=clock() - start, busy=busy, padded=paid_rows, batches=batches, rows=rows)
 
 
-def run(m, steps):
+def run(m, steps, refit):
     if steps < 1:
         raise ValueError("Choose positive training steps")
     source = json.loads(Path(m + ".done").read_text())
     inspect_model(Path("models") / m, source["sha256"])
     start = clock()
-    out = Path("result") / m
+    out = Path("result") / (m + "-refit" if refit else m)
     out.mkdir(parents=True, exist_ok=False, mode=0o700)
     path = Path("models") / m
     torch.manual_seed(8901)
@@ -316,11 +330,11 @@ def run(m, steps):
     torch.cuda.synchronize()
     loaded = clock()
     print("load", m, type(base).__name__, round(loaded - start, 2))
-    net, head, info = fit(base, symbols, out, steps)
+    net, head, info = fit(base, symbols, out, steps, refit)
     torch.cuda.synchronize()
     trained = clock()
     try:
-        graphs = engines(net, head, symbols)
+        graphs = engines(net, head, symbols, refit)
     except Exception as exc:
         print("using eager", type(exc).__name__, str(exc)[:160])
         graphs = {}
@@ -333,6 +347,7 @@ def run(m, steps):
     ready = clock()
     meta = dict(
         base=source,
+        refit=refit,
         gpu=torch.cuda.get_device_name(),
         framework=[torch.__version__, transformers.__version__, peft.__version__],
         load_s=loaded - start,
@@ -359,7 +374,7 @@ def run(m, steps):
         data["ids"] = [x["id"] for x in blind]
         data["input_digest"] = hash_prompt(json.dumps(requests))
         save(name, data)
-    for shape, rps, seconds, seed in windows:
+    for shape, rps, seconds, seed in schedule(refit):
         offsets, cases = stream(shape, rps, seconds, seed)
         requests = [(x.kind, x.prompt) for x in cases]
         digest = hashlib.sha256(
@@ -373,7 +388,7 @@ def run(m, steps):
         del cases
         name = f"{shape}-{rps}"
         try:
-            result = replay(infer, offsets, requests, seconds)
+            result = replay(infer, offsets, requests, seconds, wait=0.035 if refit else 0.020)
         except TimeoutError:
             print(name, "overloaded")
             (out / (name + ".overload")).touch()
@@ -386,9 +401,15 @@ def run(m, steps):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("model", choices=("prepare", "4b", "8b", "14b", "23b"))
-    parser.add_argument("--steps", type=int, default=420)
+    parser.add_argument("--steps", type=int)
+    parser.add_argument(
+        "--refit",
+        action="store_true",
+        help="Expand training coverage and use finer graphs with a 35 ms pooled wait",
+    )
     args = parser.parse_args()
     if args.model == "prepare":
-        prepare()
+        prepare(args.refit)
     else:
-        run(args.model, args.steps)
+        steps = args.steps if args.steps is not None else (540 if args.refit else 420)
+        run(args.model, steps, args.refit)

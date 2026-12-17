@@ -225,3 +225,27 @@ digest identifies the input manifest and does not authenticate its author.
   operating expenses must be budgeted separately. Raise the hourly overhead
   to account for additional costs. Inspect p95 and errors before using a
   price estimate. Historical API receipts are independent of these scenarios.
+
+### Compare a refit with the original
+
+Pass `--refit` to both preparation and training for 4B, 8B, 14B or 23B.
+For example, run these commands in the same study directory.
+
+```sh
+python "$REPO/scripts/structured_gpu.py" prepare --refit
+python "$REPO/scripts/structured_gpu.py" 8b --refit
+```
+
+The refit reserves an extra seven-task window at 512 requests/s, adds close
+orders across all four QA grades and extra inventory lookups to training,
+and uses 540 steps with lower learning rates. It captures 13 graph sizes
+for smaller padding gaps. Pooled windows allow 35 ms to collect requests.
+The historical CSV replays keep the original 20 ms delay. The additional
+graphs need memory and time to capture. Check the measured warmup and
+p95 under both steady and synchronized demand before choosing a recipe.
+
+The refit lives in a separate result directory, for example result/8b-refit.
+Rerun the scorer on result to compare both profiles. Only finished runs are
+included. Keep the original templates and seeds fixed for comparisons.
+Changes to sampling, optimization and serving are bundled in this experiment.
+Measure them separately before assigning credit to any one change.

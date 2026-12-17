@@ -10,6 +10,7 @@ from faraday_compute.efficiency.structured import (
     LABELS,
     encode,
     examples,
+    refit_cases,
     render,
     stream,
     varied,
@@ -181,3 +182,20 @@ def test_score_uses_file_for_historical_split():
         split("stress.json.gz", 64)
     with pytest.raises(ValueError):
         split("wrong.json.gz", 512)
+
+
+def test_refit_examples_cover_each_grade_on_both_sides_of_equality():
+    from collections import Counter
+
+    gaps = Counter()
+    lookups = set()
+    for case in refit_cases(77889):
+        if case.kind == "lookup":
+            lookups.add(case.prompt)
+            continue
+        d = dict(part.split() for part in case.prompt.splitlines()[-1].split(" | "))
+        gap = int(d["Stock"]) - int(d["Reserved"]) - int(d["Order"])
+        gaps[(d["QA"], gap)] += 1
+        assert case.answer == ("ship" if gap >= 0 and d["QA"] in {"A", "B"} else "hold")
+    assert gaps == {(qa, gap): 50 for qa in "ABCD" for gap in range(-20, 20)}
+    assert len(lookups) > 1000

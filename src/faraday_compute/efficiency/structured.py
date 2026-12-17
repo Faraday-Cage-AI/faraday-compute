@@ -204,6 +204,20 @@ def boundary(n, seed):
     return result
 
 
+def refit_cases(seed: int):
+    """Cross QA grades with small surpluses and shortages, then sample extra lookups."""
+    for i, item in enumerate(boundary(40 * 4 * 5 * 10, seed + 91)):
+        gap = i % 40 - 20
+        grade = "ABCD"[(i // 40) % 4]
+        order = 9000 + 5 * (i // 800) + ((i // 160) % 5) + i * 10
+        reserved = 2000 + i % 37
+        body = f"Stock {order + reserved + gap} | QA {grade} | Order {order} | Reserved {reserved}"
+        prompt = item.prompt.splitlines()[0] + "\n" + body
+        target = "ship" if gap >= 0 and grade in ("A", "B") else "hold"
+        yield replace(item, prompt=prompt, answer=target)
+    yield from (x for x in cases(14000, seed + 89, True) if x.kind == "lookup")
+
+
 def stream(shape: str, rps: int, seconds: int, seed: int):
     """Replay independently shifted 8 RPS workspaces, or one synchronized rush."""
     if rps < 1 or rps % 8 or seconds < 1 or rps * seconds > 100_000:

@@ -71,6 +71,8 @@
                 correctOnly = r.prices.correct_only;
                 if (!r.rows.some((x) => x.model === model))
                     model =
+                        r.rows.find((x) => x.model.endsWith("-8b-refit"))
+                            ?.model ??
                         r.rows.find((x) => x.model.endsWith("-8b"))?.model ??
                         r.rows[0].model;
             }
@@ -315,14 +317,16 @@
                     </div>
                 {/each}
             </div>
-            {#each Object.entries(report.overloaded) as [window, models] (window)}
+            {#if report.overloaded[report.traffic]}
                 <p class="text-xs text-muted-foreground">
-                    Queue exceeded 12 seconds on {label(window)} for {models
+                    Queue exceeded 12 seconds on {label(report.traffic)} for {report.overloaded[
+                        report.traffic
+                    ]
                         .map(label)
                         .join(", ")}. This window stopped early and has no
                     margin estimate for those models.
                 </p>
-            {/each}
+            {/if}
             {#if report.references.length}
                 <div class="rounded-md border p-3 text-xs leading-relaxed">
                     <h4 class="mb-1 font-medium">
