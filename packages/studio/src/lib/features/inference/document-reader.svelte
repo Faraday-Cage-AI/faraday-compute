@@ -1,0 +1,176 @@
+<script lang="ts">
+    import { useStudio } from "#lib/state/context.ts";
+    import { Button } from "#lib/components/ui/button/index.js";
+    import type { Reader, Pass } from "./efficiency.ts";
+
+    let {
+        run,
+        reader,
+        passes,
+    }: { run: string; reader: Reader; passes: Pass[] } = $props();
+    const studio = useStudio();
+    const examples = {
+        Shipment:
+            "ORDER AB-68401\nRevised demand 320 | Boxes shipped 5 @ 45 each | Superseded total 211 | Ref 780",
+        Repair: "Field repair log RM-10230\nTechnician corrected count to 45 | Passed after repair 36 | Original ticket count 15",
+        Inspection:
+            "Quality inspection QA-12346\nAllowed defects 5 | Recorded rejects 8 | False positives 4 | Inspected 120",
+        Parts: "Parts inventory PM-43210\nFree 21 units + usable return 6 | Units needed 30 | Restricted inventory 5",
+    };
+    type Answer = { id: string; units: number; yes_no: "yes" | "no" };
+    let prompt = $state(examples.Shipment),
+        busy = $state(false),
+        answer = $state<Answer | null>(null),
+        problem = $state("");
+    function reset(value: string) {
+        prompt = value;
+        answer = null;
+        problem = "";
+    }
+    async function predict() {
+        busy = true;
+        reset(prompt);
+        const epoch = studio.epoch;
+        try {
+            const res = await studio.post<{
+                run_id: string;
+                sha256: string;
+                execution: string;
+                provider_requests: number;
+                predictions: (Answer | null)[];
+            }>("/v1/operator/inference-study/predict-documents", {
+                run_id: run,
+                sha256: reader.sha256,
+                evidence_kind: "synthetic",
+                prompts: [prompt],
+            });
+            if (epoch !== studio.epoch) return;
+            if (
+                res.run_id !== run ||
+                res.sha256 !== reader.sha256 ||
+                res.execution !== "operator_cpu" ||
+                res.provider_requests !== 0 ||
+                res.predictions.length !== 1
+            )
+                throw new Error();
+            answer = res.predictions[0];
+            if (!answer)
+                problem = "The reader could not calculate a valid result.";
+        } catch {
+            if (epoch === studio.epoch)
+                problem =
+                    "Check that the record has one ID and 2 to 9 whole numbers.";
+        } finally {
+            busy = false;
+        }
+    }
+</script>
+
+<section
+    class="rounded-lg border bg-card p-4 text-sm"
+    aria-label="Document reader"
+>
+    <div class="flex flex-wrap justify-between gap-3">
+        <div>
+            <h3 class="font-semibold">Document accuracy</h3>
+            <p class="mt-1 text-xs text-muted-foreground">
+                Each score counts complete records. The CPU reader trains
+                separately on the same examples.
+            </p>
+        </div>
+        <p class="font-medium tabular-nums">
+            CPU · {((reader.seconds * 1000) / reader.count).toFixed(3)} ms per record
+            in memory
+        </p>
+    </div>
+    <div class="my-3 overflow-x-auto">
+        <table class="w-full text-right text-xs whitespace-nowrap tabular-nums">
+            <caption class="sr-only">
+                Correct records per task. CPU time covers in-memory predictions.
+            </caption>
+            <thead class="text-muted-foreground">
+                <tr>
+                    <th class="py-2 text-left">Method</th>
+                    {#each Object.keys(reader.documents) as name (name)}
+                        <th class="px-2 capitalize">{name}</th>
+                    {/each}
+                    <th class="pl-2">All records</th>
+                </tr>
+            </thead>
+            <tbody>
+                {#each [...passes, reader] as row, i (i)}
+                    {#if row.documents}
+                        <tr class="border-t">
+                            <th class="py-2 pr-2 text-left font-medium">
+                                {#if "mode" in row}
+                                    {row.mode === "operands"
+                                        ? "Field extraction"
+                                        : row.mode} · {row.bits} bit · batch {row.width}
+                                    · pass {row.repeat}
+                                {:else}CPU reader{/if}
+                            </th>
+                            {#each Object.keys(reader.documents) as name (name)}
+                                {@const result = row.documents[name]}
+                                <td class="px-2">
+                                    {result
+                                        ? result.correct + "/" + result.count
+                                        : "—"}
+                                </td>
+                            {/each}
+                            <td class="pl-2 font-medium">
+                                {row.correct}/{row.count}
+                            </td>
+                        </tr>
+                    {/if}
+                {/each}
+            </tbody>
+        </table>
+    </div>
+    <details class="border-t pt-3">
+        <summary class="cursor-pointer font-medium">
+            Try a synthetic record
+        </summary>
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+            {#each Object.entries(examples) as [title, value] (title)}
+                <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onclick={() => reset(value)}
+                >
+                    {title}
+                </Button>
+            {/each}
+        </div>
+        <label class="mt-3 block space-y-2 text-xs text-muted-foreground">
+            <span>
+                Use fictional records only. Check predictions before acting.
+            </span>
+            <textarea
+                class="block w-full rounded-md border bg-background p-3 text-sm text-foreground"
+                maxlength="750"
+                rows="3"
+                disabled={busy}
+                value={prompt}
+                oninput={(event) => reset(event.currentTarget.value)}
+            ></textarea>
+        </label>
+        <div class="mt-3 flex flex-wrap items-center gap-3">
+            <Button
+                size="sm"
+                disabled={busy || !prompt.trim()}
+                onclick={() => void predict()}
+            >
+                {busy ? "Reading…" : "Run on CPU"}
+            </Button>
+            <div aria-live="polite">
+                {#if answer}<span class="tabular-nums">
+                        {answer.id} · {answer.units} units · {answer.yes_no}
+                    </span>
+                {:else if problem}<span class="text-destructive">
+                        {problem}
+                    </span>{/if}
+            </div>
+        </div>
+    </details>
+</section>

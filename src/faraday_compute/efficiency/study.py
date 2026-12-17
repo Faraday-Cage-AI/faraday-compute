@@ -13,6 +13,7 @@ from pydantic import Field, StrictBool, model_validator
 
 from ..learning_models import Digest, Name
 from ..models import StrictModel
+from . import records
 
 
 def digest(path):
@@ -58,6 +59,7 @@ class Transfer(StrictModel):
 
 
 class Study(StrictModel):
+    operations_sha256: Digest | None = None
     transfer: Transfer | None = None
     numeric: NumericSpec | None = None
     tasks: dict[Name, NumericSpec] | None = Field(None, min_length=2, max_length=8)
@@ -82,6 +84,8 @@ class Study(StrictModel):
     def unique(self):
         if len(set(c.name for c in self.checkpoints)) != len(self.checkpoints):
             raise ValueError("Duplicate model")
+        if self.operations_sha256 and (self.specs or self.transfer):
+            raise ValueError("Use document operations in a separate study")
         if self.tasks and (
             self.numeric or self.transfer or not all(spec.single_token for spec in self.specs)
         ):
@@ -107,8 +111,14 @@ class Study(StrictModel):
 
 class Variant(StrictModel):
     bits: Literal[4, 8, 16]
-    mode: Literal["off", "decode", "sorted", "prefix", "compact", "adaptive", "grouped"]
+    mode: Literal["off", "decode", "sorted", "prefix", "compact", "adaptive", "grouped", "operands"]
     width: Literal[1, 4, 8, 16, 32, 64, 128]
+
+    @model_validator(mode="after")
+    def supported(self):
+        if self.mode == "operands" and self.width > 16:
+            raise ValueError("Document extraction supports up to 16 rows per batch")
+        return self
 
 
 ClassifierLayers = Literal["all"] | Annotated[int, Field(strict=True, ge=1, le=128)]
@@ -124,9 +134,14 @@ class Request(StrictModel):
     calibrate: StrictBool = False
     distill: StrictBool = False
     classifier_layers: ClassifierLayers | None = None
+    document_layers: Literal[1, 3, 6, 15] | None = None
 
     @model_validator(mode="after")
     def distinct(self):
+        if self.document_layers is not None and any(v.mode != "operands" for v in self.variants):
+            raise ValueError("A shortened document model can only extract fields")
+        if self.calibrate and any(v.mode == "operands" for v in self.variants):
+            raise ValueError("Document extraction has its own fit")
         if self.classifier_layers is not None and (not self.calibrate or self.distill):
             raise ValueError("Use paired calibration without transfer for a classifier")
         if self.distill and not self.calibrate:
@@ -176,6 +191,8 @@ def questions(folder, study):
 
 def labels(folder, study):
     rows = read_rows(folder / "answers.jsonl", study.answers_sha256)
+    if study.operations_sha256:
+        return records.references(rows, questions(folder, study))
     if any(
         set(r) != {"id", "expected"}
         or not isinstance(r["expected"], str)
@@ -280,18 +297,34 @@ def summarize(result, expected, hourly_usd, *, token_labels=None):
     counts = [0] * len(batches)
     longest = [0] * len(batches)
     mixed = isinstance(token_labels, TaskLabels)
+    documents = isinstance(expected[0], records.Reference)
+    extract = result["mode"] == "operands"
+    if extract and not documents:
+        raise ValueError("Missing document references")
     for index, a in enumerate(answers):
         i = a["batch"]
-        if not 0 <= i < len(batches) or not 1 <= a["tokens"] <= 128 or type(a["stop"]) is not bool:
+        tokens = a["tokens"]
+        if (
+            type(i) is not int
+            or not 0 <= i < len(batches)
+            or type(tokens) is not int
+            or (tokens != 0 if extract else not 1 <= tokens <= 128)
+            or type(a["stop"]) is not bool
+            or (extract and not a["stop"])
+        ):
             raise ValueError("Invalid request receipt")
         counts[i] += 1
         longest[i] = max(longest[i], a["tokens"])
         latency.append(durations[i] * 1000)
         allowed = token_labels.specs[token_labels.tasks[index]].labels if mixed else token_labels
-        decisions.append(decision(a, allowed))
+        if documents:
+            decisions.append(records.parse_answer(a["output"]) if a["stop"] else None)
+        else:
+            decisions.append(decision(a, allowed))
     if counts != [x["rows"] for x in batches] or min(counts) < 1 or max(counts) > result["width"]:
         raise ValueError("Batch coverage mismatch")
-    pairs = list(zip(decisions, expected, strict=True))
+    targets = [ref.answer for ref in expected] if documents else expected
+    pairs = list(zip(decisions, targets, strict=True))
     correct = sum(x == y for x, y in pairs)
     n = len(answers)
     rate = hourly_usd / 3600 if hourly_usd else None
@@ -301,13 +334,16 @@ def summarize(result, expected, hourly_usd, *, token_labels=None):
     # including the last step that generates EOS. This is work, not wall time.
     possible = sum(nrows * (tokens - 1) for nrows, tokens in zip(counts, longest, strict=True))
     actual = generated - n if result["mode"] in ("compact", "adaptive", "grouped") else possible
+    if extract:
+        actual = 0
     return {
         "mode": result["mode"],
         "decode_steps": actual,
-        "finished_steps": actual - (generated - n),
+        "finished_steps": 0 if extract else actual - (generated - n),
         "width": result["width"],
         "count": n,
         "correct": correct,
+        **(records.breakdown(decisions, expected) if documents else {}),
         **({"worst_task_accuracy": token_labels.weakest(pairs)} if mixed else {}),
         "false_ship": sum(x == "ship" and y == "hold" for x, y in pairs),
         "truncated": decisions.count(None),
@@ -322,6 +358,6 @@ def summarize(result, expected, hourly_usd, *, token_labels=None):
         "usd_per_1000": 1000 * spend / n if spend else None,
         "usd_per_1000_correct": 1000 * spend / correct if spend and correct else None,
         "usd_per_million_tokens": 1e6 * spend / (generated + result["prompt_tokens"])
-        if spend
+        if spend and not extract
         else None,
     }

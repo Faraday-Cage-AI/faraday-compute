@@ -5,6 +5,7 @@ export const modes = {
     compact: "Active rows",
     adaptive: "Length + active rows",
     grouped: "Repeated instructions",
+    operands: "Field extraction",
     off: "Cache off",
 };
 export type Mode = keyof typeof modes;
@@ -15,6 +16,8 @@ export const precision = {
     sweep: [16, 8, 4],
 };
 export const presets: Record<string, Mode[]> = {
+    documents: ["grouped", "operands"],
+    operands: ["operands"],
     compare: ["decode", "sorted", "prefix"],
     mixed: ["decode", "prefix", "compact", "adaptive"],
     compact: ["compact"],
@@ -26,8 +29,19 @@ export const presets: Record<string, Mode[]> = {
     prefix: ["prefix"],
     off: ["off"],
 };
+type TaskBreakdown = Record<string, { correct: number; count: number }>;
+export interface Reader {
+    seconds: number;
+    fit_s: number;
+    count: number;
+    correct: number;
+    sha256: string;
+    documents: TaskBreakdown;
+}
 export interface Pass {
+    documents?: TaskBreakdown;
     calibrated?: boolean;
+    document_layers?: number;
     classifier_layers?: number;
     total_layers?: number;
     label_count?: number;
@@ -75,6 +89,7 @@ export interface Student {
     cpu_s: number;
 }
 export interface Run {
+    reader?: Reader;
     cpu_control?: {
         seconds: number;
         count: number;
@@ -82,6 +97,7 @@ export interface Run {
         worst_task_accuracy?: number;
         false_ship: number;
     };
+    document_layers?: number;
     classifier_layers?: number | "all";
     distill?: boolean;
     students?: Student[];
@@ -111,6 +127,7 @@ export interface Study {
     can_run: boolean;
     can_calibrate?: boolean;
     can_classify?: boolean;
+    can_extract?: boolean;
     category_calibration?: boolean;
     learn_cutoffs?: boolean;
     single_token?: boolean;
@@ -141,6 +158,7 @@ export function aggregate(runs: Run[]) {
                 row.width,
                 row.hourly_usd,
                 row.calibrated ?? false,
+                row.document_layers,
                 row.classifier_layers,
                 row.total_layers,
                 row.label_count,
@@ -167,14 +185,28 @@ export function aggregate(runs: Run[]) {
         return {
             key,
             model: first.model,
-            decoder: first.classifier_layers
-                ? "2 labels · " +
-                  first.classifier_layers +
-                  "/" +
-                  first.total_layers +
-                  " layers"
-                : "Full vocabulary",
-            adjustment: first.calibrated ? "Calibrated" : "Original",
+            decoder:
+                first.mode === "operands"
+                    ? first.document_layers
+                        ? "Fields · " +
+                          first.document_layers +
+                          "/" +
+                          first.total_layers +
+                          " layers"
+                        : "Fields + arithmetic"
+                    : first.classifier_layers
+                      ? "2 labels · " +
+                        first.classifier_layers +
+                        "/" +
+                        first.total_layers +
+                        " layers"
+                      : "Full vocabulary",
+            adjustment:
+                first.mode === "operands"
+                    ? "Trained"
+                    : first.calibrated
+                      ? "Calibrated"
+                      : "Original",
             fit: first.fit_s ?? null,
             fitCost: first.fit_usd ?? null,
             device: first.device,
@@ -199,13 +231,18 @@ export function aggregate(runs: Run[]) {
             speed: rows / sum((p) => p.seconds),
             price: spend === null ? null : (1000 * spend) / rows,
             good: spend === null || !correct ? null : (1000 * spend) / correct,
-            million: spend === null ? null : (1e6 * spend) / tokens,
+            million:
+                spend === null || first.mode === "operands"
+                    ? null
+                    : (1e6 * spend) / tokens,
             waste: steps
                 ? (100 * sum((p) => p.finished_steps ?? 0)) / steps
                 : null,
             reuse:
-                (100 * sum((p) => p.reused_tokens)) /
-                sum((p) => p.processed_tokens),
+                first.mode === "operands"
+                    ? null
+                    : (100 * sum((p) => p.reused_tokens)) /
+                      sum((p) => p.processed_tokens),
         };
     });
 }

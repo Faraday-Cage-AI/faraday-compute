@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
-from . import distill
+from . import distill, record_cpu, records
 from .study import Request, TaskLabels, calibration_data, labels, load_study, questions, summarize
 
 
@@ -66,8 +66,9 @@ def work(folder, tenant, job, bits, fd):
 
 
 def report(model, entry, expected, price, *, token_labels=None):
-    if entry.get("calibrated") and (
-        entry["calibrated"] is not True
+    extract = entry["result"]["mode"] == "operands"
+    if (entry.get("calibrated") or extract) and (
+        (not extract and entry["calibrated"] is not True)
         or not math.isfinite(entry["fit_s"])
         or entry["fit_s"] <= 0
         or type(entry["fit_examples"]) is not int
@@ -84,18 +85,23 @@ def report(model, entry, expected, price, *, token_labels=None):
             if "classifier_layers" in entry
             else {}
         ),
+        **(
+            {key: entry[key] for key in ("document_layers", "total_layers")}
+            if "document_layers" in entry
+            else {}
+        ),
         "repeat": entry["repeat"],
         "load_s": entry["load_s"],
         "weight_bytes": entry["weight_bytes"],
         "hourly_usd": price,
         **(
             {
-                "calibrated": True,
+                "calibrated": not extract,
                 "fit_s": entry["fit_s"],
                 "fit_examples": entry["fit_examples"],
                 "fit_usd": entry["fit_s"] * price / 3600 if price else None,
             }
-            if entry.get("calibrated")
+            if entry.get("calibrated") or extract
             else {}
         ),
         **summarize(entry["result"], expected, price, token_labels=token_labels),
@@ -103,6 +109,20 @@ def report(model, entry, expected, price, *, token_labels=None):
 
 
 def check_head(req, entry):
+    if req.document_layers is not None:
+        actual, total = entry.get("document_layers"), entry.get("total_layers")
+        if (
+            type(actual) is not int
+            or type(total) is not int
+            or actual != req.document_layers
+            or not 1 <= actual < total
+            or "classifier_layers" in entry
+            or "label_count" in entry
+        ):
+            raise ValueError("Document depth mismatch")
+        return
+    if "document_layers" in entry:
+        raise ValueError("Unexpected document depth")
     depth = req.classifier_layers
     actual, total, labels = (
         entry.get(k) for k in ("classifier_layers", "total_layers", "label_count")
@@ -175,6 +195,10 @@ def execute(folder, job, req, study, expected, info, lock):
                     if key not in requested or key in seen or key[0] != bits:
                         raise ValueError("Unexpected receipt")
                     check_head(req, entry)
+                    if "reader" in entry:
+                        if not study.operations_sha256 or "reader" in info:
+                            raise ValueError("Unexpected document reader")
+                        info["reader"] = record_cpu.report(job, entry["reader"], expected)
                     if "cpu_control" in entry:
                         if req.classifier_layers is None or seen:
                             raise ValueError("Unexpected CPU control")
@@ -196,7 +220,8 @@ def execute(folder, job, req, study, expected, info, lock):
                 )
             info["failed_bits"] = errors
             save(job / "summary.json", info)
-        if errors or seen != requested:
+        missing_reader = any(v.mode == "operands" for v in req.variants) and "reader" not in info
+        if errors or seen != requested or missing_reader:
             info["state"] = "partial" if info["rows"] else "failed"
         else:
             info["state"] = "completed"
@@ -242,6 +267,10 @@ def start(folder, tenant, req: Request):
         raise ValueError("Stale or unapproved request")
     study.checkpoint(req.model)
     expected = labels(folder, study)
+    if any(v.mode == "operands" for v in req.variants):
+        if not study.operations_sha256:
+            raise ValueError("No document operations installed")
+        records.training(folder, study, questions(folder, study))
     if req.classifier_layers is not None and not study.single_token:
         raise ValueError("Classifier requires single-token labels")
     if study.single_token and not req.calibrate:
@@ -259,6 +288,8 @@ def start(folder, tenant, req: Request):
         job, info = new_run(folder, req.id, stamp, "local")
         if req.distill:
             info["distill"] = True
+        if req.document_layers is not None:
+            info["document_layers"] = req.document_layers
         if req.classifier_layers is not None:
             info["classifier_layers"] = req.classifier_layers
         info["model"] = req.model
@@ -318,5 +349,6 @@ def overview(folder, tenant, run_id: UUID | None = None):
         "learn_cutoffs": any(s.learn_cutoffs for s in study.specs),
         "single_token": study.single_token,
         "can_classify": study.single_token,
+        "can_extract": bool(study.operations_sha256),
         "runs": runs,
     }

@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 
-from . import capacity, distill, student_capacity, try_head
+from . import capacity, distill, record_cpu, student_capacity, try_head
 from .ledger import Evidence, Prices, estimate, installed
 from .offers import Approval, approve, offers
 from .runs import Busy, overview, start
@@ -77,6 +77,13 @@ def study_router(tenant):
             return list(try_head.available(packages, replay_evidence()).values())
         except (OSError, ValueError):
             raise HTTPException(409, "Check the installed model packages.") from None
+
+    @router.post("/predict-documents")
+    def predict_records(trial: record_cpu.Trial) -> record_cpu.Prediction:
+        try:
+            return record_cpu.serve(folder, tenant, trial)
+        except (OSError, ValueError, KeyError, TypeError, IndexError, RecursionError):
+            raise HTTPException(409, "Check the document reader and synthetic records.") from None
 
     @router.post("/predict-student")
     def predict_student(trial: distill.Trial) -> distill.Prediction:

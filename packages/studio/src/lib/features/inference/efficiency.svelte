@@ -1,4 +1,5 @@
 <script lang="ts">
+    import DocumentReader from "./document-reader.svelte";
     import Capacity from "./capacity.svelte";
     import StudentCard from "./efficiency-student.svelte";
     import Replay from "./replay.svelte";
@@ -25,6 +26,7 @@
     let distill = $state(false);
     let calibrate = $state(false);
     let layers = $state<number | "all" | null>(null);
+    let documentLayers = $state<number | null>(null);
     let preset = $state("compare"),
         width = $state(32),
         repeats = $state(2);
@@ -61,6 +63,7 @@
     );
     const visibleColumns = $derived(
         columns.filter(([key]) => {
+            if (study?.can_extract && key === "errors") return false;
             if (key === "decoder")
                 return rows.some((row) => row.decoder !== "Full vocabulary");
             if (key === "weakest")
@@ -87,8 +90,17 @@
             if (next.available && !next.models.includes(model))
                 model = next.models[0];
             if (study?.study !== next.study) {
+                if (next.can_extract) {
+                    preset = "documents";
+                    width = 8;
+                    bits = "int4";
+                    repeats = 1;
+                } else if (preset === "documents" || preset === "operands") {
+                    preset = "compare";
+                }
                 calibrate = next.single_token === true;
                 layers = null;
+                documentLayers = null;
                 distill = false;
                 chosen = "";
             }
@@ -154,6 +166,11 @@
                 study: study.study,
                 model,
                 variants,
+                ...(study.can_extract &&
+                preset === "operands" &&
+                documentLayers !== null
+                    ? { document_layers: documentLayers }
+                    : {}),
                 ...(study.can_classify && layers !== null
                     ? { classifier_layers: layers }
                     : {}),
@@ -271,10 +288,17 @@
                         </select>
                     </label>
                     <label class="space-y-1">
-                        <span>KV cache</span><select
-                            class={field}
-                            bind:value={preset}
-                        >
+                        <span>
+                            {study.can_extract ? "Approach" : "KV cache"}
+                        </span><select class={field} bind:value={preset}>
+                            {#if study.can_extract}
+                                <option value="documents">
+                                    Compare JSON and field extraction
+                                </option>
+                                <option value="operands">
+                                    Train field extraction
+                                </option>
+                            {/if}
                             <option value="compare">
                                 Compare three modes
                             </option><option value="instructions">
@@ -301,7 +325,7 @@
                             class={field}
                             bind:value={width}
                         >
-                            {#each [1, 4, 8, 16, 32, 64, 128] as n (n)}<option
+                            {#each study.can_extract ? [1, 4, 8, 16] : [1, 4, 8, 16, 32, 64, 128] as n (n)}<option
                                     value={n}
                                 >
                                     {n}
@@ -319,6 +343,26 @@
                         </select>
                     </label>
                 </div>
+                {#if study.can_extract && preset === "operands"}
+                    <label
+                        class="mt-3 block max-w-sm space-y-1 text-sm font-medium"
+                    >
+                        <span>Decoder layers</span>
+                        <select class={field} bind:value={documentLayers}>
+                            <option value={null}>All layers</option>
+                            {#each [1, 3, 6, 15] as n (n)}
+                                <option value={n}>Stop at layer {n}</option>
+                            {/each}
+                        </select>
+                    </label>
+                {/if}
+                {#if study.can_extract && (preset === "documents" || preset === "operands")}
+                    <p class="mt-3 text-sm text-muted-foreground">
+                        The model selects a calculation and its inputs in one
+                        pass. A CPU reader learns from the same examples. Both
+                        must return the correct ID, quantity and decision.
+                    </p>
+                {/if}
                 {#if study.can_classify}
                     <div class="mt-4 flex flex-wrap items-end gap-x-4 gap-y-2">
                         <label class="space-y-1 text-sm font-medium">
@@ -511,8 +555,10 @@
                         <option value="all">Compare all runs</option>
                         {#each runs as run (run.id)}
                             <option value={run.id}>
-                                {run.model} · {#if run.classifier_layers}Two
-                                    labels · {run.classifier_layers === "all"
+                                {run.model} · {#if run.document_layers}Fields · {run.document_layers}
+                                    layers ·
+                                {/if}{#if run.classifier_layers}Two labels · {run.classifier_layers ===
+                                    "all"
                                         ? "all layers"
                                         : run.classifier_layers + "L"} ·
                                 {/if}{run.rows[0]?.device ?? run.source} · {new Date(
@@ -537,6 +583,13 @@
                           "-bit support."
                         : ""} See the operator log before retrying.
                 </p>
+            {/if}
+            {#if chosen !== "all" && active.state === "completed" && active.source === "local" && active.reader}
+                {#key active.id}<DocumentReader
+                        run={active.id}
+                        reader={active.reader}
+                        passes={active.rows}
+                    />{/key}
             {/if}
             {#if chosen !== "all" && active.state === "completed" && active.source === "local" && active.cpu_control}
                 {@const cpu = active.cpu_control}
@@ -596,10 +649,13 @@
                                             class="px-3 py-3 font-medium hover:text-foreground"
                                             onclick={() => change(key)}
                                         >
-                                            {study.single_token &&
-                                            key === "truncated"
-                                                ? "Invalid"
-                                                : title}{sort === key
+                                            {study.can_extract && key === "mode"
+                                                ? "Approach"
+                                                : (study.single_token ||
+                                                        study.can_extract) &&
+                                                    key === "truncated"
+                                                  ? "Invalid"
+                                                  : title}{sort === key
                                                 ? ascending
                                                     ? " ↑"
                                                     : " ↓"
@@ -635,9 +691,12 @@
                 </div>
                 <p class="text-xs leading-relaxed text-muted-foreground">
                     Warm GPU cost excludes startup, idle time and networking.
-                    Accuracy requires a complete, exact answer. False ship
-                    counts orders released in error. Missing prices are
-                    unpriced.
+                    {#if study.can_extract}Field extraction returns structured
+                        values without generating tokens. Check depth and
+                        accuracy before choosing a faster setting. Invalid or
+                        incomplete records count as errors.{:else}Accuracy
+                        requires a complete, exact answer. False ship counts
+                        orders released in error.{/if}
                 </p>
                 <details class="text-xs leading-relaxed text-muted-foreground">
                     <summary class="cursor-pointer font-medium text-foreground">

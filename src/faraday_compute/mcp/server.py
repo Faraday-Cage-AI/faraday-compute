@@ -50,6 +50,9 @@ async def capabilities(op, args):
             "study": [
                 "inference_study",
                 "predict_distilled_batch",
+                "quote_local_documents",
+                "start_local_documents",
+                "predict_document_batch",
                 "quote_local_classifier",
                 "start_local_classifier",
                 "quote_inference_study",
@@ -132,6 +135,8 @@ READS = {
     "quote_checkpoint_transfer": (checkpoints.Route, checkpoints.quote_checkpoint_transfer),
     "checkpoint_status": (checkpoints.Route, checkpoints.checkpoint_status),
     "inference_study": (study.Results, study.inference_study),
+    "quote_local_documents": (study.Documents, study.quote_local_documents),
+    "predict_document_batch": (study.record_cpu.Trial, study.predict_document_batch),
     "quote_local_classifier": (study.LocalClassifier, study.quote_local_classifier),
     "quote_inference_study": (study.Job, study.quote_inference_study),
     "list_compute_targets": (Contract, compute.list_compute_targets),
@@ -178,6 +183,7 @@ READS = {
 }
 WRITES = {
     "transfer_checkpoint": (checkpoints.Approval, checkpoints.transfer_checkpoint),
+    "start_local_documents": (Start, study.start_local_documents),
     "start_local_classifier": (Start, study.start_local_classifier),
     "start_inference_study": (Start, study.start_inference_study),
     "train_table_model": (tables.Table, tables.train_table_model),

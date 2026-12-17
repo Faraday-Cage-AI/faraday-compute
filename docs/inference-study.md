@@ -30,6 +30,87 @@ in the staged `settings.json` before hashing and approving the job. This adds
 12 passes (width 32, three precisions, two repetitions). The existing
 time limit and spending controls still apply. Older sweeps stay unchanged.
 
+### Extract numbers from a record
+
+Choose **Inference → Benchmarks → Approach** on a document study. **Compare JSON and field extraction**
+runs ordinary generation and a trained field reader against the same questions.
+For a faster test, select **Train field extraction**. Choose all layers, or
+stop after 1, 3, 6 or 15 decoder layers. A shortened run requires more layers
+in the original checkpoint than the selected depth. Run the full model first
+to establish accuracy. An early exit can miss meaning in unfamiliar wording.
+
+To try the example, reuse the operator's existing checkpoint manifest and
+create a new directory. Run this from the repository in the operator environment.
+
+```sh
+python examples/document_study.py "$FARADAY_INFERENCE_STUDY" /private/document-study --tenant demo
+export FARADAY_INFERENCE_STUDY=/private/document-study
+```
+
+Use your operator's tenant in place of `demo`. Restart the local operator
+with the new directory. This creates 128 annotations and 48 test records.
+The script copies the model pins, hourly rate and backend settings. It
+doesn't copy any questions, answers or saved runs. These studies require
+an attached GPU with the local Metal or CUDA training dependencies.
+They don't submit a SageMaker job.
+
+Each synthetic record has one ID like `AB-18493` and 2 to 9 unsigned whole
+numbers up to nine digits each. The body after the last line containing
+`---` must be ASCII and fit in 750 characters. The field reader uses the
+body alone. Generation gets the full prompt. The four calculations are fixed.
+
+| Operation | Slots in order | Units | Yes |
+| --- | --- | --- | --- |
+| repair | corrected, passed | corrected − passed | units > 0 |
+| shipment | demand, boxes, per box | demand − boxes × per box | units > 0 |
+| inspection | rejects, false positives, limit | rejects − false positives | units > limit |
+| parts | needed, free, returned | max(0, needed − free − returned) | units > 0 |
+
+To make your own study, hash `operations.jsonl` into `operations_sha256`
+in the manifest. Provide 16 to 512 examples across all four operations.
+Slots are zero-based positions among the numbers, skipping the ID.
+For example, the original quantity below is a distractor.
+
+```json
+{"id":"fit-1","input":"Order AB-18493 original 25 revised 20 shipped 3 boxes of 4","operation":"shipment","slots":[1,2,3]}
+```
+
+Keep evaluation rows in `prompts.jsonl` with just `id` and `input`. Put
+`id`, `task` (the operation name) and `expected` (a JSON string with exactly
+`id`, `units` and `yes_no`) in `answers.jsonl`. The row ID joins the two
+files. The ID in the result must match the business record. Use separate
+row IDs, records and references for training and evaluation. Keep some styles
+entirely out of training to measure format changes.
+
+The backbone includes the installed LoRA. Two ridge regressions learn the
+calculation and the roles of number positions from hidden states. The worker
+replaces identifiers and quantities before computing the states, then uses
+the original values for arithmetic. It fits these projections per precision
+and discards them after benchmarking. This step leaves the LoRA unchanged.
+Only complete, correctly typed answers count. Invalid selections and negative
+balances fail. Extraction produces no generated tokens, so use cost per correct
+record. Warm costs exclude fitting, startup, idle time and networking.
+
+The saved CPU reader is a separate averaged perceptron trained on the same
+annotations. **Try a synthetic record** runs it locally. To send up to 32
+records in order, use the authenticated operator endpoint
+`POST /v1/operator/inference-study/predict-documents` or the
+[workspace MCP tools](workspace-mcp.md#inspect-a-studio-inference-study).
+
+```json
+{
+  "evidence_kind": "synthetic",
+  "run_id": "<completed local run UUID>",
+  "sha256": "<reader.sha256 from that run>",
+  "prompts": ["Order XY-23870 revised demand 20 shipped 3 boxes of 4"]
+}
+```
+
+The response binds predictions to the run and weights. A null entry indicates
+an invalid calculation. A valid result can still be wrong. Test predictions
+on reviewed synthetic examples before making any operational decisions.
+This endpoint runs on the home operator. It never calls a provider.
+
 ### Repeated instructions
 
 For a mix of tasks in one request, select **Compare repeated instructions**.

@@ -521,6 +521,19 @@ in memory. For full-depth
 classification set `classifier_layers` to `"all"`. Use Studio for the
 unrestricted output baseline.
 
+For a [synthetic document study](inference-study.md#extract-numbers-from-a-record),
+check `can_extract` and `can_run`. Call `quote_local_documents` with one
+installed model, for example
+`{"model":"qwen3-8b","bits":4,"width":8,"compare_generation":true}`.
+To test a shortened reader, set `compare_generation` to false and include
+`document_layers` (1, 3, 6 or 15). Review the preview and use the same approval
+fields as above with `start_local_documents`. A zero hold with an unpriced
+device indicates unknown operating cost. Read `inference_study` using
+the returned run ID. Compare the per-task pass counts with the independent
+CPU `reader` totals. Once the run is complete, `predict_document_batch`
+takes `run_id`, `sha256` from the reader, `evidence_kind` set to `synthetic`
+and a list of 1 to 32 fictional `prompts`. This returns predictions in order.
+
 To queue a new AWS sweep, choose one ready job, keep the compute target fixed
 and call `quote_inference_study` with its `job`. The operator must already have
 reserved the budget, staged the exact job and started its worker. The client

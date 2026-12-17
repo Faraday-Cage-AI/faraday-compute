@@ -134,7 +134,9 @@ it("compares repeated instructions at the same width without combining the passe
         },
     ]);
     expect(rows).toHaveLength(2);
-    expect(rows.map((r) => r.reuse).sort((a, b) => a - b)).toEqual([0, 50]);
+    expect(rows.map((r) => r.reuse ?? -1).sort((a, b) => a - b)).toEqual([
+        0, 50,
+    ]);
 });
 
 it("shows the lowest task accuracy across repeats only for mixed studies", () => {
@@ -177,4 +179,44 @@ it("keeps restricted output, decoder depth and calibration distinct", () => {
         "2 labels · 36/36 layers",
     ]);
     expect(rows.every((r) => r.repeats === 1)).toBe(true);
+});
+
+it("does not price calculated fields as generated tokens", () => {
+    const [row] = aggregate([
+        {
+            ...run,
+            rows: [
+                {
+                    ...pass,
+                    mode: "operands",
+                    generated_tokens: 0,
+                    fit_s: 0.8,
+                    decode_steps: 0,
+                },
+            ],
+        },
+    ]);
+    expect(row.decoder).toBe("Fields + arithmetic");
+    expect(row.adjustment).toBe("Trained");
+    expect(row.million).toBeNull();
+    expect(row.reuse).toBeNull();
+    expect(display(row, "good")).toBe("$" + ((1000 * 0.001) / 4).toFixed(5));
+    expect(presets.documents).toEqual(["grouped", "operands"]);
+});
+
+it("separates full and shortened readers for the same model", () => {
+    const original = { ...pass, mode: "operands" as const };
+    const rows = aggregate([
+        {
+            ...run,
+            rows: [
+                original,
+                { ...original, document_layers: 3, total_layers: 36 },
+            ],
+        },
+    ]);
+    expect(rows.map((row) => row.decoder)).toEqual([
+        "Fields + arithmetic",
+        "Fields · 3/36 layers",
+    ]);
 });
