@@ -14,7 +14,8 @@ RUN = "id model source started state failed_bits billable_seconds job_usd"
 PASS = (
     "device compute bits mode width repeat load_s weight_bytes hourly_usd count correct "
     "false_ship truncated seconds p50_ms p95_ms processed_tokens generated_tokens "
-    "reused_tokens padding_tokens warm_usd usd_per_1000 usd_per_1000_correct usd_per_million_tokens"
+    "decode_steps finished_steps reused_tokens padding_tokens warm_usd "
+    "usd_per_1000 usd_per_1000_correct usd_per_million_tokens"
 )
 OFFER = "job model instance seconds reserved_cents state result_id"
 

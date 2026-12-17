@@ -279,6 +279,30 @@ def test_full_replay_import_needs_each_expected_pass_and_completion(study):
             for mode in ("decode", "prefix", "sorted"):
                 add(16, width, mode, i)
     verify("completed", complete=True)
+    params = json.loads(settings.read_bytes())
+    runs.save(settings, dict(**params, mixed_decode=True))
+    verify("partial", complete=True)
+    for bits in (16, 8, 4):
+        for mode in ("compact", "adaptive"):
+            for i in (1, 2):
+                add(bits, 32, mode, i)
+    verify("completed", complete=True)
+    verify("partial")
+    del rows[-12:]
+    runs.save(settings, params)
     verify("partial", complete=False)
     rows.pop()
     verify("partial", complete=True)
+
+
+def test_finished_work_excludes_prefill_and_keeps_pricing():
+    raw = receipt()["result"]
+    raw["answers"][0]["tokens"] = 1
+    raw["answers"][1]["tokens"] = 4
+    labels = ["ship", "hold"]
+    dense = summarize(raw, labels, 1)
+    assert (dense["decode_steps"], dense["finished_steps"]) == (6, 3)
+    for mode in ("compact", "adaptive"):
+        active = summarize(dict(raw, mode=mode), labels, 1)
+        assert (active["decode_steps"], active["finished_steps"]) == (3, 0)
+        assert active["usd_per_million_tokens"] == dense["usd_per_million_tokens"]

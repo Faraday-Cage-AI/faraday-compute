@@ -1,6 +1,6 @@
 """Optional local Apple GPU runner for merged Qwen3 LoRA inference."""
 
-from .plan import padded
+from .plan import Streams, padded
 
 
 def load(base, adapter, bits):
@@ -118,8 +118,8 @@ class Metal:
             shared = [Layer(0, mx.array([0])) for _ in decoder.layers]
             decoder(mx.array([rows[block.indices[0]][:prefix]]), cache=shared)
             layers = [Layer(prefix, left, prefix, layer.kv) for layer in shared]
-        answers = [[] for _ in block.indices]
-        for _ in range(maximum):
+        streams = Streams(block, eos)
+        for step in range(maximum):
             hidden = decoder(ids, cache=layers)[:, -1, :]
             logits = (
                 decoder.embed_tokens.as_linear(hidden)
@@ -127,14 +127,28 @@ class Metal:
                 else net.lm_head(hidden)
             )
             tokens = mx.argmax(logits, axis=-1)
-            for seq, token in zip(answers, tokens.tolist(), strict=True):
-                if not seq or seq[-1] != eos:
-                    seq.append(token)
-            if all(seq[-1] == eos for seq in answers):
+            keep = streams.advance(tokens.tolist())
+            if keep == [] or step + 1 == maximum:
                 break
+            if keep is not None:
+                index = mx.array(keep)
+                tokens = mx.take(tokens, index, axis=0)
+                left = mx.take(left, index, axis=0)
+                if cache:
+                    layers = [
+                        Layer(
+                            prefix,
+                            left,
+                            layer.width,
+                            tuple(mx.take(x, index, axis=0) for x in layer.kv),
+                        )
+                        for layer in layers
+                    ]
+                else:
+                    history = mx.take(history, index, axis=0)
             ids = tokens[:, None]
             if not cache:
                 history = mx.concatenate((history, ids), axis=1)
                 ids = history
                 layers = [Layer(0, left) for _ in decoder.layers]
-        return answers
+        return streams.answers

@@ -53,7 +53,7 @@ class Study(StrictModel):
 
 class Variant(StrictModel):
     bits: Literal[4, 8, 16]
-    mode: Literal["off", "decode", "sorted", "prefix"]
+    mode: Literal["off", "decode", "sorted", "prefix", "compact", "adaptive"]
     width: Literal[1, 4, 8, 16, 32, 64, 128]
 
 
@@ -139,11 +139,13 @@ def summarize(result, expected, hourly_usd):
     latency = []
     decisions = []
     counts = [0] * len(batches)
+    longest = [0] * len(batches)
     for a in answers:
         i = a["batch"]
         if not 0 <= i < len(batches) or not 1 <= a["tokens"] <= 128 or type(a["stop"]) is not bool:
             raise ValueError("Invalid request receipt")
         counts[i] += 1
+        longest[i] = max(longest[i], a["tokens"])
         latency.append(durations[i] * 1000)
         decisions.append(a["output"].strip().casefold() if a["stop"] else None)
     if counts != [x["rows"] for x in batches] or min(counts) < 1 or max(counts) > result["width"]:
@@ -154,8 +156,14 @@ def summarize(result, expected, hourly_usd):
     rate = hourly_usd / 3600 if hourly_usd else None
     spend = rate * result["seconds"] if rate else None
     generated = sum(x["tokens"] for x in answers)
+    # The first token comes from prefill. Count subsequent decoder row steps,
+    # including the last step that generates EOS. This is work, not wall time.
+    possible = sum(nrows * (tokens - 1) for nrows, tokens in zip(counts, longest, strict=True))
+    actual = generated - n if result["mode"] in ("compact", "adaptive") else possible
     return {
         "mode": result["mode"],
+        "decode_steps": actual,
+        "finished_steps": actual - (generated - n),
         "width": result["width"],
         "count": n,
         "correct": correct,

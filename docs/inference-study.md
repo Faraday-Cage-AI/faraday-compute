@@ -11,6 +11,25 @@ first-token groups. Shared prefix also computes the common token prefix once
 per batch. Cache off recomputes previous tokens on each step. Caches end at the
 batch boundary. No stored answers, label constraints or fallback model are used.
 
+For a mix of short decisions and long replies, try **Compare mixed lengths**.
+This compares Decode KV and Shared prefix with two opt-in modes.
+**Drop finished rows** (`compact`) keeps input order and removes a row and
+its KV state after its stop token. **Group by length and drop finished
+rows** (`adaptive`) first sorts by token length, limits the longest input
+to 1.5 times the shortest in each batch and shares an exact prefix of at
+least 16 tokens when possible. The worker restores the input order.
+
+**After stop** is the fraction of decoder row steps spent on already
+finished answers. Prefill is excluded. A dash means no decoder steps or
+a legacy run without counters. The MCP tool `inference_study` exposes
+`finished_steps` and `decode_steps` for each pass. Compare measured
+throughput, correctness and cost. Moving cache rows can outweigh savings.
+
+To add these two modes to a new SageMaker sweep, set `"mixed_decode": true`
+in the staged `settings.json` before hashing and approving the job. This adds
+12 passes (width 32, three precisions, two repetitions). The existing
+time limit and spending controls still apply. Older sweeps stay unchanged.
+
 Test 8- and 4-bit weights separately. Faster throughput is useful only at an
 acceptable accuracy and latency. The live service keeps its own admission limits
 and defaults. The 64 and 128 settings exercise offline workloads with an 8,192
@@ -84,7 +103,7 @@ support that lookup and approval of a prepared AWS job.
 `POST` at the same path takes a new UUID as `id`, that digest as `study`,
 `model`, `approved: true`, `repeats` from 1 to 5 and up to 12 unique variants,
 each with `bits` (16, 8 or 4), `width` (1, 4, 8, 16, 32, 64 or 128) and
-`mode` (decode, sorted, prefix or off). A 202 acknowledges dispatch. Poll
+`mode` (decode, sorted, prefix, compact, adaptive or off). A 202 acknowledges dispatch. Poll
 the GET for completion. A second submission while busy or with a used ID
 returns 409. A child runs for up to 30 minutes per precision. The operator
 keeps private per-case receipts and worker errors under `runs/`. Apply the

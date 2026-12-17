@@ -227,10 +227,16 @@
                         >
                             <option value="compare">
                                 Compare three modes
+                            </option><option value="mixed">
+                                Compare mixed lengths
+                            </option><option value="compact">
+                                Drop finished rows
+                            </option><option value="adaptive">
+                                Group by length and drop finished rows
                             </option><option value="decode">
                                 Decode only
                             </option><option value="sorted">
-                                Group by length
+                                Group by prefix and length
                             </option><option value="prefix">
                                 Share exact prefix
                             </option><option value="off">Cache off</option>
@@ -446,6 +452,9 @@
                         pass’s 95th percentile. Rates use total time and total
                         requests. Token cost combines input and output. KV reuse
                         only counts exact input tokens skipped within a batch.
+                        After stop shows the share of decoder row steps spent on
+                        finished replies. It excludes prefill. Use tasks per
+                        second and cost per correct answer to judge the effect.
                         Load includes model setup and any quantization. GiB
                         counts weights. Larger batches are offline tests. No
                         serving settings change.
