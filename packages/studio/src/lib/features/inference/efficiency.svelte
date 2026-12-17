@@ -189,13 +189,14 @@
                 preset === "operands" &&
                 documentLayers !== null
                     ? documentLayers === "roles" ||
+                      documentLayers === "expanded_roles" ||
                       documentLayers === "deepGlossary"
                         ? {
                               document_layers: 10,
                               field_kernel:
-                                  documentLayers === "roles"
-                                      ? "roles"
-                                      : "glossary",
+                                  documentLayers === "deepGlossary"
+                                      ? "glossary"
+                                      : documentLayers,
                           }
                         : typeof documentLayers === "string"
                           ? { document_layers: 1, field_kernel: documentLayers }
@@ -425,6 +426,9 @@
                                 <option value="roles">
                                     10 layers · field roles
                                 </option>
+                                <option value="expanded_roles">
+                                    10 layers · expanded field roles
+                                </option>
                             {/if}
                             <option value="dictionary">
                                 Layer 1 · expanded vocabulary
@@ -434,7 +438,13 @@
                             {/each}
                         </select>
                     </label>
-                    {#if documentLayers === "roles"}
+                    {#if documentLayers === "expanded_roles"}
+                        <p class="mt-2 text-sm text-muted-foreground">
+                            For unfamiliar forms. Adds up to 8,192 model words
+                            to your glossary during setup. The reader runs on
+                            CPU.
+                        </p>
+                    {:else if documentLayers === "roles"}
                         <p class="mt-2 text-sm text-muted-foreground">
                             Learn which quantities belong together, such as
                             boxes shipped and units per box. Uses your approved

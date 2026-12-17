@@ -32,6 +32,48 @@ function sample(id: string, fast = false): Run {
     };
 }
 
+it("distinguishes the expanded export from the glossary-only reader", async () => {
+    const expanded = sample("B");
+    expanded.rows[0].field_kernel = "expanded_roles";
+    render(Readers, {
+        runs: [sample("A"), expanded],
+        count: 100,
+        select: vi.fn(),
+    });
+    await page.getByText(/Compare CPU readers/).click();
+    const rows = page.getByRole("row");
+    await expect.element(rows.nth(1)).toHaveTextContent("field roles");
+    await expect.element(rows.nth(2)).toHaveTextContent("expanded field roles");
+});
+
+it("reorders readers by task without assigning overall timings or wording scores to the task", async () => {
+    const first = sample("A");
+    const second = sample("B", true);
+    first.reader!.documents = {
+        repair: { count: 50, correct: 48 },
+        parts: { count: 50, correct: 36 },
+    };
+    second.reader!.documents = {
+        repair: { count: 50, correct: 26 },
+        parts: { count: 50, correct: 47 },
+    };
+    render(Readers, { runs: [first, second], count: 100, select: vi.fn() });
+    await page.getByText(/Compare CPU readers/).click();
+    const task = page.getByRole("combobox", {
+        name: "Compare reader accuracy by task",
+    });
+    const row = page.getByRole("row").nth(1);
+    await expect.element(row).toHaveTextContent("84/100");
+    await task.selectOptions("parts");
+    await expect.element(row).toHaveTextContent("47/50");
+    await expect.element(row).not.toHaveTextContent("23/50");
+    await expect
+        .element(page.getByText("Time averages all 100 records in memory."))
+        .toBeVisible();
+    await task.selectOptions("repair");
+    await expect.element(row).toHaveTextContent("48/50");
+});
+
 it("compares CPU exports with the same coverage and opens the selected run", async () => {
     const select = vi.fn();
     const invalid = sample("wrong count");

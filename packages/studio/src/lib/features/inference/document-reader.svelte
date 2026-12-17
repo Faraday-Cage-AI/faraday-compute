@@ -1,7 +1,7 @@
 <script lang="ts">
     import { useStudio } from "#lib/state/context.ts";
     import { Button } from "#lib/components/ui/button/index.js";
-    import type { Reader, Pass } from "./efficiency.ts";
+    import { readerName, type Reader, type Pass } from "./efficiency.ts";
 
     let {
         run,
@@ -15,6 +15,7 @@
                 pass.field_kernel === "phrases" ||
                 pass.field_kernel === "dictionary" ||
                 pass.field_kernel === "glossary" ||
+                pass.field_kernel === "expanded_roles" ||
                 pass.field_kernel === "roles",
         ),
     );
@@ -108,7 +109,10 @@
         <div>
             <h3 class="font-semibold">Document accuracy</h3>
             <p class="mt-1 text-xs text-muted-foreground">
-                {#if phrases?.field_kernel === "roles"}
+                {#if phrases?.field_kernel === "expanded_roles"}
+                    The CPU reader uses training words, your glossary and up to
+                    8,192 model words. Check accuracy on new wording below.
+                {:else if phrases?.field_kernel === "roles"}
                     Each task learns its own field roles. The CPU uses training
                     words and approved field names. The GPU can read new words.
                 {:else if phrases?.field_kernel === "glossary"}
@@ -164,8 +168,10 @@
                         <tr class="border-t">
                             <th class="py-2 pr-2 text-left font-medium">
                                 {#if "mode" in row}
-                                    {row.field_kernel === "roles"
-                                        ? "GPU · field roles"
+                                    {row.field_kernel === "roles" ||
+                                    row.field_kernel === "expanded_roles"
+                                        ? "GPU · " +
+                                          readerName(row.field_kernel)
                                         : row.field_kernel === "glossary"
                                           ? row.document_layers === 1
                                               ? "GPU · layer 1"
@@ -178,8 +184,10 @@
                                               : row.mode} · {row.bits} bit · batch
                                     {row.width}
                                     · pass {row.repeat}
-                                {:else if phrases?.field_kernel === "roles"}CPU
-                                    · field roles{:else if phrases?.field_kernel === "glossary"}CPU
+                                {:else if phrases?.field_kernel === "roles" || phrases?.field_kernel === "expanded_roles"}CPU
+                                    · {readerName(
+                                        phrases.field_kernel,
+                                    )}{:else if phrases?.field_kernel === "glossary"}CPU
                                     · approved words{:else if phrases?.field_kernel === "dictionary"}CPU
                                     · expanded vocabulary{:else if phrases}CPU ·
                                     training words{:else}CPU reader{/if}

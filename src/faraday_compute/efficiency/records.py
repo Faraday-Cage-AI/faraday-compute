@@ -7,8 +7,11 @@ from typing import Literal
 
 _REFERENCE = re.compile(r"\b[A-Z]{2,5}-[0-9]{5,6}\b")
 _QUANTITY = re.compile(r"[0-9]+")
-FieldKernel = Literal["compact", "attention", "phrases", "dictionary", "glossary", "roles"]
-GLOSSARY_KERNELS = ("glossary", "roles")
+FieldKernel = Literal[
+    "compact", "attention", "phrases", "dictionary", "glossary", "roles", "expanded_roles"
+]
+ROLE_KERNELS = ("roles", "expanded_roles")
+GLOSSARY_KERNELS = ("glossary", *ROLE_KERNELS)
 OPERATIONS = ("repair", "shipment", "inspection", "parts")
 
 
@@ -193,7 +196,7 @@ def glossary(folder, study):
 
 
 def supported_depth(kernel, depth):
-    if kernel == "roles":
+    if kernel in ROLE_KERNELS:
         return depth == 10
     if kernel == "glossary":
         return depth in (1, 10)

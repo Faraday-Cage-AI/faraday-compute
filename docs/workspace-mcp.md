@@ -664,6 +664,12 @@ separately. List `inference_study` again and compare the completed runs'
 retrieve the reader hash and task breakdown. Use the same pinned study
 for both runs. Accelerator measurements are separate.
 
+To test unfamiliar forms, quote `field_kernel="expanded_roles"` at the
+same depth. This option requires a glossary and compiles up to 8,192 extra
+words from the checkpoint tokenizer. Include `reader.fit_s` in the setup
+comparison and check `reader.documents` separately for each task. Keep the
+existing reader pinned until the new one passes your checks.
+
 To queue a new AWS sweep, choose one ready job, keep the compute target fixed
 and call `quote_inference_study` with its `job`. The operator must already have
 reserved the budget, staged the exact job and started its worker. The client

@@ -129,7 +129,19 @@ together. The two factors of a shipment and the two sources of usable parts
 are interchangeable. The numeric values stay out of training. The scoring
 pass checks the complete result, including the integer quantity.
 
+For unfamiliar wording, try **10 layers · expanded field roles** on the same
+study. It averages two fits for annotated words, applies stronger ridge
+regularization to the quantity selectors for other words and
+precomputes up to 8,192 extra lowercase words from the checkpoint tokenizer.
+Only training words, approved terms and tokenizer entries enter this export.
+It takes longer to prepare and adds no model calls when serving. It does
+not modify the glossary. Keep the original field roles option when the
+reader must use just training and approved words. Check each domain for
+regressions before changing readers.
+
 Open **Compare CPU readers** to check the fitted exports on the same records.
+Select a task to rank readers by correct answers for that task. Export and
+per-record time still cover the whole study.
 The time column measures mean in-memory prediction time. It excludes loading,
 network and queueing. Use a timed serving replay to estimate margins. The
 reader only supports the four synthetic operations and may misassign fields

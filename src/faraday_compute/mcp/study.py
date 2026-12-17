@@ -330,8 +330,9 @@ async def quote_local_documents(op, args):
     for new words on GPU. "dictionary" adds up to 24,000 tokenizer words to the
     CPU reader at setup. When can_use_glossary is true, "glossary" uses approved
     field names at 1 or 10 layers. With that same glossary, "roles" at 10 layers
-    learns how to choose quantities separately for each operation. Compare its
-    results with "glossary" on the same records. CPU variants ignore missing words.
+    learns how to choose quantities separately for each operation. "expanded_roles"
+    at 10 layers adds up to 8,192 model words and regularizes field scores for
+    unfamiliar forms. It takes longer to prepare. CPU variants ignore missing words.
     An unpriced device gives zero hold and unknown
     operating cost. Show the model, settings and maximum hold before requesting approval.
     """
