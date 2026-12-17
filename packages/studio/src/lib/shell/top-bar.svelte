@@ -95,7 +95,9 @@
             >
                 <Building class="size-4" />
                 <span class="max-w-32 truncate max-lg:sr-only">
-                    {studio.workspace.workspace_name}
+                    {sidebar.state === "collapsed" && !sidebar.isMobile
+                        ? studio.workspace.workspace_name
+                        : "Workspaces"}
                 </span>
                 <Chevrons
                     class="size-3.5 text-muted-foreground max-lg:hidden"
