@@ -16,7 +16,7 @@ from pydantic import Field, model_validator
 
 from ..learning_models import Digest, Name
 from ..models import StrictModel
-from .compiled import Compiled
+from .compiled import Compiled, package
 from .ledger import Evidence
 
 Quantity = Annotated[int, Field(strict=True, ge=0, le=10**9)]
@@ -171,6 +171,20 @@ def _decode(verified: bytes) -> Compiled:
             raise ValueError("Invalid table")
         with z.open(files[0]) as src:
             blob = src.read(256 * 1024 + 1)
+        # Regenerate the expected runtime locally. Compression can differ across
+        # zlib versions. Only bounded, byte-identical source files are accepted.
+        with zipfile.ZipFile(io.BytesIO(package(blob))) as expected:
+            if sorted(z.namelist()) != sorted(expected.namelist()):
+                raise ValueError("Unexpected packaged files")
+            for name in expected.namelist():
+                if name == "runtime/checkpoint.bin":
+                    continue
+                content = expected.read(name)
+                if z.getinfo(name).file_size != len(content):
+                    raise ValueError("Incompatible runtime")
+                with z.open(name) as src:
+                    if src.read(len(content) + 1) != content:
+                        raise ValueError("Incompatible runtime")
     return Compiled(blob, hashlib.sha256(blob).hexdigest())
 
 

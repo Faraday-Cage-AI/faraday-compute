@@ -1,6 +1,8 @@
 import asyncio
 import hashlib
+import io
 import json
+import zipfile
 
 import pytest
 from test_workspace_mcp import operator, refused, stdio, tool
@@ -323,7 +325,10 @@ def test_lambda_replay_mcp_matches_http(settings, tmp_path, monkeypatch):
 def test_local_package_is_tenant_scoped_pinned_and_read_only(settings, tmp_path, monkeypatch):
     from faraday_compute.efficiency.compiled import compile_scores, domain, package
 
-    raw = package(compile_scores(dict.fromkeys(domain(), [1, 0, -1])))
+    scores = dict.fromkeys(domain(), [1, 0, -1])
+    # Deliberately contrary scores. A hardcoded business rule must fail this test.
+    scores.update(AAIJ=[0, 4, 0], LBAA=[0, 0, 4], LBAB=[0, 4, 0])
+    raw = package(compile_scores(scores))
     digest = hashlib.sha256(raw).hexdigest()
     folder = tmp_path / "table"
     folder.mkdir()
@@ -385,6 +390,10 @@ def test_local_package_is_tenant_scoped_pinned_and_read_only(settings, tmp_path,
         ),
     ]
 
+    reversed_keys = dict(examples[-1][0], first="SKU-22000-1", second="SKU-22000-0")
+    examples.append((reversed_keys, list(reversed(examples[-1][1]))))
+    examples.append((dict(args["example"], available=1), "ship"))
+
     async def invoke():
         async with stdio(api, settings) as client:
             listed = await tool(client, "list_compiled_models")
@@ -413,6 +422,22 @@ def test_local_package_is_tenant_scoped_pinned_and_read_only(settings, tmp_path,
         ):
             assert api.post(src + "/predict", json=dict(args, example=invalid)).status_code == 422
         asyncio.run(invoke())
+        # A digest that agrees with the replay still cannot authorize a
+        # checkpoint built with a different numeric encoding.
+        other = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(raw)) as old, zipfile.ZipFile(other, "w") as new:
+            for name in old.namelist():
+                body = old.read(name)
+                if name == "runtime/codec.py":
+                    body = body.replace(b"SYMBOLS = ", b"RETIRED= ")
+                    assert body != old.read(name)
+                new.writestr(name, body)
+        sha = hashlib.sha256(other.getvalue()).hexdigest()
+        (folder / (sha + ".zip")).write_bytes(other.getvalue())
+        other_doc = dict(doc, functions=[dict(doc["functions"][0], archive=sha)])
+        report.write_text(json.dumps(other_doc))
+        assert api.post(src + "/predict", json=dict(args, archive=sha)).status_code == 409
+        report.write_text(json.dumps(doc))
         file.write_bytes(b"bad")
         assert api.post(src + "/predict", json=args).status_code == 409
         file.write_bytes(raw)
