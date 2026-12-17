@@ -72,11 +72,11 @@
     <SyntheticGenerator {busy} {load} {feedback} startOpen />
 {:else}
     <p class="mt-1 text-sm text-muted-foreground">
-        Start with inputs and approved answers. Review the cleaned rows before
-        anything leaves your browser.
+        Include an input and an approved answer in each row. Review changes in
+        your browser before saving.
     </p>
     <label
-        class="group relative mt-6 flex min-h-52 flex-col items-center justify-center rounded-xl border-2 border-dashed border-primary/25 bg-primary/[0.025] p-6 text-center transition-colors focus-within:ring-2 focus-within:ring-ring hover:border-primary/60 hover:bg-primary/5"
+        class="group relative mt-6 flex min-h-52 flex-col items-center justify-center rounded-2xl border border-dashed border-primary/40 bg-primary/[0.025] p-6 text-center transition-colors focus-within:ring-2 focus-within:ring-ring hover:border-primary/60 hover:bg-primary/5"
     >
         <UploadCloudIcon class="mb-3 size-8 text-primary" strokeWidth={1.65} />
         <span class="text-base font-semibold">

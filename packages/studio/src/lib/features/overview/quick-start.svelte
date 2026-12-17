@@ -56,7 +56,7 @@
 
 <section
     aria-label="Next step"
-    class="@container flex min-w-0 items-center justify-between gap-3"
+    class="@container flex min-w-0 items-center justify-between gap-3 pb-2"
 >
     <div class="flex min-w-0 flex-1 flex-col items-start gap-4">
         {#if pending}
@@ -118,7 +118,7 @@
                             : "Train your first model"}
                 </h2>
                 <p
-                    class="max-w-[33rem] text-base leading-relaxed text-muted-foreground"
+                    class="max-w-[30rem] text-[1.04rem] leading-relaxed text-muted-foreground"
                 >
                     {prepared
                         ? available
@@ -126,7 +126,7 @@
                             : "You can prepare a draft now. Connect compute before starting a managed run."
                         : drafts
                           ? "Open a draft in Training or start with a new file."
-                          : "Drop a CSV, TSV, JSON or JSONL file here. Review your examples before saving."}
+                          : "Drop a CSV, TSV, JSON or JSONL file here to review and clean your examples."}
                 </p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
@@ -141,6 +141,7 @@
                 {/if}
                 <Button
                     variant={prepared || drafts ? "outline" : "default"}
+                    class="h-10 rounded-lg px-4 has-data-[icon=inline-start]:pl-3"
                     data-quick="upload"
                     onclick={upload}
                 >
@@ -151,14 +152,14 @@
                         variant="ghost"
                         onclick={() => openNewLearningDraft(studio)}
                     >
-                        New draft
+                        <PlusIcon data-icon="inline-start" /> New draft
                     </Button>
                 {/if}
             </div>
         {/if}
     </div>
 
-    <div class="hidden shrink-0 basis-[31%] @min-[38rem]:block">
+    <div class="hidden shrink-0 basis-[35%] @min-[42rem]:block">
         <FieldLines />
     </div>
 </section>

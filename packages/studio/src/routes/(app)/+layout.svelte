@@ -58,7 +58,7 @@
             id="main"
             tabindex="-1"
             bind:this={main}
-            class="w-full flex-1 p-4 outline-none md:p-6"
+            class="mx-auto w-full max-w-[98rem] min-w-0 flex-1 px-4 py-6 outline-none md:px-7 md:py-7 xl:px-11 xl:py-9"
         >
             {#if studio.workspace}
                 {#if studio.workspace.workspace_role === "viewer"}<p

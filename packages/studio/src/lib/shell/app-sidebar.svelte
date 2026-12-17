@@ -74,7 +74,7 @@
                 {@const count = counts[item.id]}
                 <Sidebar.MenuItem data-page={item.id}>
                     <Sidebar.MenuButton
-                        class="h-9 gap-2.5 text-[0.94rem] [&_svg]:stroke-[1.65] data-active:[&_svg]:text-primary"
+                        class="h-9 gap-3 rounded-lg text-[0.96rem] [&_svg]:stroke-[1.65] data-active:[&_svg]:text-primary"
                         isActive={item.id === current?.id}
                         tooltipContent={item.label}
                     >
@@ -160,10 +160,10 @@
 
     <Sidebar.Content>
         {#each sections.filter((section) => section.id !== "resources") as section (section.id)}
-            <Sidebar.Group class="py-1.5">
+            <Sidebar.Group class="py-2">
                 {#if section.label}
                     <Sidebar.GroupLabel
-                        class="text-[0.8rem] text-muted-foreground"
+                        class="text-[0.84rem] font-medium text-muted-foreground"
                     >
                         {section.label}
                     </Sidebar.GroupLabel>
@@ -183,7 +183,13 @@
                 aria-hidden="true"
                 class="flex size-6 shrink-0 items-center justify-center rounded-md bg-accent text-xs font-semibold text-accent-foreground"
             >
-                F
+                {(
+                    studio.workspace?.workspace_name ||
+                    studio.workspace?.tenant ||
+                    "F"
+                )
+                    .slice(0, 1)
+                    .toUpperCase()}
             </span>
             <span
                 class="flex min-w-0 flex-col leading-tight group-data-[collapsible=icon]:hidden"

@@ -103,6 +103,8 @@ export class Studio {
     workspaceId = $state("home");
     invitation = $state("");
     workspaceMenu = $state(false);
+    // Keep the layout across navigation without persisting workspace data.
+    folderList = $state(false);
     token = $state("");
     session = $state<CompanySession | null>(null);
     checkingSession = $state(true);
