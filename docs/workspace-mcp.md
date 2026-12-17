@@ -610,11 +610,16 @@ For concurrent arrivals, create one `DocumentBatcher` inside each connected
 Python MCP client session. Use a separate instance per workspace and reader.
 Set `compute_target` to the same target you used for the run. It defaults to
 `"default"`.
-Each group closes after 8 ms or 16 submissions. The tool accepts up to 32.
-The delay is a grouping window. Dispatch also depends on available capacity
-and the event loop. The client limits concurrent calls to eight and raises
-`asyncio.QueueFull` at 32 outstanding groups. Failures are returned to the
-callers without automatic retries. Use fictional records only.
+By default, the reader collects up to 16 records for up to 8 ms and makes
+one call at a time. If that call is still running, new records stay together
+until it finishes. A group that has already waited 8 ms starts as soon as
+the reader has capacity. The collection window does not limit total latency.
+
+Set `max_in_flight` from 1 to 8 if your transport can handle parallel calls.
+Each call accepts at most 32 records. The queue is bounded at 32 groups,
+including active calls. Excess submissions raise `asyncio.QueueFull`.
+The client does not retry failures. Closing the session normally drains
+accepted work. Cancellation drops unsent work. Use fictional records only.
 
 ```python
 import asyncio
