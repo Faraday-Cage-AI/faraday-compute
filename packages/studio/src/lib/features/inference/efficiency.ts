@@ -96,6 +96,7 @@ export interface Study {
     can_run: boolean;
     can_calibrate?: boolean;
     category_calibration?: boolean;
+    learn_cutoffs?: boolean;
     can_distill?: boolean;
     study: string;
     count: number;

@@ -127,6 +127,7 @@ def test_student_run_and_stdio_predictions(study, monkeypatch):
         async with stdio(remote, settings) as client:
             result = await tool(client, "inference_study", run_id=key)
             assert result["students"] == [student]
+            assert result["learn_cutoffs"] is False
             name = "predict_distilled_batch"
             response = await tool(client, name, **trial)
             assert (

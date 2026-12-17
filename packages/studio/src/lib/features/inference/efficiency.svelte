@@ -307,8 +307,15 @@
                                     : "Compare numeric calibration"}
                             </span>
                             <span class="block text-muted-foreground">
-                                Fit on separate examples. Run the original and
-                                calibrated model on the same test cases.
+                                {#if study.learn_cutoffs}
+                                    Learn {study.category_calibration
+                                        ? "a cutoff per category"
+                                        : "a cutoff"}
+                                    from training examples.
+                                {:else}
+                                    Fit on separate examples.
+                                {/if}
+                                Compare both models on the same test cases.
                             </span>
                         </span>
                     </label>

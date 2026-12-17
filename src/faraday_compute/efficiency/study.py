@@ -29,6 +29,7 @@ class Checkpoint(StrictModel):
 
 
 class NumericSpec(StrictModel):
+    learn_cutoffs: StrictBool = False
     category: str | None = Field(None, pattern=r"^[A-Za-z][A-Za-z0-9_]{0,47}$")
     sha256: Digest
     fields: list[Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,47}$")]] = Field(

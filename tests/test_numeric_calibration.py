@@ -137,6 +137,7 @@ def test_category_coverage_precedes_worker_and_never_uses_test_labels(study):
     manifest = folder / "study.json"
     cfg = json.loads(manifest.read_bytes())
     cfg["numeric"]["category"] = "Grade"
+    cfg["numeric"]["learn_cutoffs"] = True
 
     def write(name, records):
         path = folder / (name + ".jsonl")
@@ -162,6 +163,7 @@ def test_category_coverage_precedes_worker_and_never_uses_test_labels(study):
         api.headers["Authorization"] = "Bearer " + settings.token
         info = api.get(URL).json()
         assert info["category_calibration"] is True
+        assert info["learn_cutoffs"] is True
         assert "Grade" not in json.dumps(info)
     extras = [dict(id=f"t{i}", input=f"A {i} | B 77 | Grade new") for i in range(16)]
     cfg["transfer"] = dict(sha256=write("transfer", extras))
@@ -187,3 +189,22 @@ def test_reject_ambiguous_or_sparse_category():
     for symbols in (["ok"], list("abcdefghijklm"), ["ok", "skip", "ok"]):
         with pytest.raises(ValueError, match="categories"):
             categories([{"input": "QA " + s} for s in symbols] * 7, [], "QA")
+
+
+def test_learned_integer_cutoffs_keep_ties_and_require_coverage():
+    np = pytest.importorskip("numpy")
+    from faraday_compute.efficiency.numeric import learned_partition
+
+    y = np.array([0] * 4 + [1] * 4)
+    # Both values exceed 32-bit precision. Fractional cutoffs would risk rounding.
+    x = np.array([9999999998] * 4 + [9999999999] * 4, dtype=np.int64)[:, None]
+    assert learned_partition(x, y) == ((1,), (9999999999,))
+    assert learned_partition(-x, y) == ((1,), (-9999999998,))
+    assert learned_partition(np.array([-70] * 4 + [100] * 4)[:, None], y) == ((1,), (0,))
+    x[3] = x[4]
+    with pytest.raises(ValueError, match="both sides"):
+        learned_partition(x, y)
+    with pytest.raises(ValueError, match="both sides"):
+        learned_partition(np.arange(16)[:, None], np.tile(y, 2), np.array([0] * 9 + [1] * 7))
+    with pytest.raises(ValueError):
+        NumericSpec(sha256="a" * 64, fields=["A"], labels=["no", "yes"], learn_cutoffs=1)
