@@ -33,6 +33,7 @@
             max_pending: number;
             peak_pending: number;
             rejected: number;
+            withdrawn?: number;
         };
         compute_hour: number;
         network_hour: number;
@@ -360,6 +361,12 @@
                         <span>
                             {fmt(x.pressure.rejected, 0)} rejected before dispatch
                         </span>
+                        {#if x.pressure.withdrawn}
+                            <span>
+                                {fmt(x.pressure.withdrawn, 0)} cancelled or expired
+                                in queue
+                            </span>
+                        {/if}
                         <span>
                             Peak queue {fmt(x.pressure.peak_pending, 0)} / {fmt(
                                 x.pressure.max_pending,

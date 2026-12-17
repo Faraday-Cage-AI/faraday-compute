@@ -93,6 +93,7 @@ it("distinguishes full queues from incorrect and unsafe decisions", async () => 
             max_in_flight: 1,
             peak_pending: 256,
             rejected: 17,
+            withdrawn: 2,
         },
         models: {
             quote: {
@@ -117,6 +118,9 @@ it("distinguishes full queues from incorrect and unsafe decisions", async () => 
         .element(page.getByText("4 wrong answers · 2 unsafe"))
         .toBeVisible();
     await expect.element(page.getByText("20 failed · 2 unsafe")).toBeVisible();
+    await expect
+        .element(page.getByText("2 cancelled or expired in queue"))
+        .toBeVisible();
     await expect.element(page.getByText("Peak queue 256 / 256")).toBeVisible();
     await expect.element(page.getByText("13 CPU throttles")).toBeVisible();
     await expect

@@ -31,6 +31,7 @@ class Pressure(StrictModel):
     max_in_flight: int = Field(strict=True, ge=1, le=1024)
     peak_pending: Count
     rejected: Count
+    withdrawn: Count = 0
 
     @model_validator(mode="after")
     def consistent(self):
@@ -71,14 +72,15 @@ class Window(StrictModel):
         correct = sum(s.correct for s in self.models.values())
         dispatched = requests
         if self.pressure:
-            if self.pressure.training_vcpu > self.vcpu or self.pressure.rejected > sum(
-                s.failures for s in self.models.values()
-            ):
+            if self.pressure.training_vcpu > self.vcpu or (
+                self.pressure.rejected + self.pressure.withdrawn
+            ) > sum(s.failures for s in self.models.values()):
                 raise ValueError("Check concurrent load and failed requests")
-            # A full queue rejects a decision before it consumes any HTTP bytes.
-            # It still counts against correctness, throughput and the release gate.
-            dispatched -= self.pressure.rejected
-            if self.pressure.peak_pending > dispatched or self.pressure.peak_pending == 0:
+            # Rejected rows never occupy a slot. A cancelled or expired row
+            # can occupy one until it is withdrawn from the waiting queue.
+            admitted = requests - self.pressure.rejected
+            dispatched = admitted - self.pressure.withdrawn
+            if self.pressure.peak_pending > admitted or self.pressure.peak_pending == 0:
                 raise ValueError("Impossible peak pending count")
         if (
             self.vcpu not in (0.25, 0.5, 1, 2, 4)

@@ -138,13 +138,16 @@ running inside the measured CPU quota. For example, a training job targeting
 0.34 of a CPU can share a 1 vCPU allocation with four separate queues.
 
 ```json
-{"training_vcpu":0.34,"max_pending":256,"max_in_flight":1,"peak_pending":256,"rejected":17}
+{"training_vcpu":0.34,"max_pending":256,"max_in_flight":1,"peak_pending":256,"rejected":17,"withdrawn":2}
 ```
 
 - `max_pending` and `max_in_flight` are limits per queue. Count a decision
   until its POST finishes. Record the highest pending count for any queue.
 - Count each full-queue rejection in the affected task's `requests` and
   `failures` and in the window's `pressure.rejected`. No POST was sent.
+- Count an admitted row that expires or is cancelled while waiting in
+  both the task's failures and `pressure.withdrawn`. A timeout after
+  dispatch counts as a failure only. Keep the HTTP traffic in the totals.
 - Record a wrong reply separately from a failed request. `unsafe` counts
   wrong replies that would permit a prohibited action.
 - Keep the same schedule, task counts, offered training CPU, queue limits

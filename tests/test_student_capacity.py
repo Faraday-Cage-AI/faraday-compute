@@ -131,7 +131,14 @@ def test_each_teacher_must_cover_the_same_load_profiles(study, monkeypatch, chan
 
 def _pressure(**overrides):
     return (
-        dict(training_vcpu=0.25, max_pending=256, max_in_flight=1, peak_pending=256, rejected=8)
+        dict(
+            training_vcpu=0.25,
+            max_pending=256,
+            max_in_flight=1,
+            peak_pending=256,
+            rejected=8,
+            withdrawn=0,
+        )
         | overrides
     )
 
@@ -168,6 +175,8 @@ def test_failures_are_separate_from_wrong_answers_and_not_revenue(study, monkeyp
     [
         {"training_vcpu": 0.6},
         {"rejected": 9},
+        {"withdrawn": 1},
+        {"withdrawn": -1},
         {"peak_pending": 257},
         {"max_pending": 0},
         {"peak_pending": 255},
@@ -221,4 +230,21 @@ def test_pressure_matches_offered_load_not_outcome(study, monkeypatch, change):
         Report.model_validate(data | dict(windows=[a, b, a | dict(receipt="e" * 64)]))
     b["pressure"].update(change)
     with pytest.raises(ValueError, match="Match target rates"):
+        Report.model_validate(data)
+
+
+def test_waiting_rows_may_expire_before_dispatch(study, monkeypatch):
+    _, _, data = install(study, monkeypatch)
+    w = data["windows"][0]
+    w["models"]["quote"].update(correct=32, failures=992)
+    w.update(
+        calls=1,
+        pressure=_pressure(rejected=0, withdrawn=992),
+        correct_input=1000,
+        correct_output=32,
+    )
+    Report.model_validate(data)
+    # Without the 992 withdrawn rows this would imply a POST with 1024 rows.
+    del w["pressure"]["withdrawn"]
+    with pytest.raises(ValueError):
         Report.model_validate(data)
