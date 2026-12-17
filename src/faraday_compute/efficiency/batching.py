@@ -20,19 +20,27 @@ class BatchError(RuntimeError):
     """No valid decision was received. The client never retries automatically."""
 
 
+_TIMEOUT = 15.0
+_Batch = list[tuple[dict, asyncio.Future]]
+
+
 class _Batcher(ABC):
-    def __init__(self, client: "AsyncClient", wait_ms: int, max_pending: int):
+    def __init__(self, client: "AsyncClient", wait_ms: int, max_pending: int, max_in_flight: int):
         if type(wait_ms) is not int or not 0 <= wait_ms <= 50:
             raise ValueError("Collection delay must be 0 to 50 ms")
         if type(max_pending) is not int or not 1 <= max_pending <= 1024:
             raise ValueError("Pending limit must be 1 to 1024 decisions")
+        if type(max_in_flight) is not int or not 1 <= max_in_flight <= 1024:
+            raise ValueError("Concurrent batches must be 1 to 1024")
+        self._max_in_flight = max_in_flight
+        self._ready = False
         self._client = client
         self._wait = wait_ms / 1000
         self._limit = max_pending
         self._pending = 0
-        self._queue: list[tuple[dict, asyncio.Future]] = []
+        self._queue: _Batch = []
         self._timer: asyncio.TimerHandle | None = None
-        self._jobs: set[asyncio.Task] = set()
+        self._jobs: dict[asyncio.Task, _Batch] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
 
@@ -56,8 +64,24 @@ class _Batcher(ABC):
     async def __aexit__(self, *exc):
         self._closed = True
         self._flush()
-        if self._jobs:
-            await asyncio.gather(*self._jobs)
+        try:
+            while self._jobs:
+                # Yield even when every task is done but completion callbacks are queued.
+                await asyncio.wait(self._jobs)
+        except BaseException:
+            self._ready = False
+            for _, future in self._queue:
+                future.cancel()
+            self._pending -= len(self._queue)
+            self._queue.clear()
+            for task, batch in self._jobs.items():
+                # A task cancelled before its first tick never enters _send.
+                for _, future in batch:
+                    future.cancel()
+                task.cancel()
+            if self._jobs:
+                await asyncio.gather(*self._jobs, return_exceptions=True)
+            raise
 
     async def predict(self, example: dict):
         """Return the matching label or inventory list. Refuse excess work immediately."""
@@ -72,27 +96,42 @@ class _Batcher(ABC):
         self._pending += 1
         if not self._wait or len(self._queue) >= min(32, self._limit):
             self._flush()
-        elif self._timer is None:
+        elif self._timer is None and not self._ready:
             self._timer = loop.call_later(self._wait, self._flush)
-        return await future
+        # Backpressure must not renew the timeout for every wave of requests.
+        # Give each caller its own clock so an old row cannot time out newer ones.
+        try:
+            async with asyncio.timeout(self._wait + _TIMEOUT):
+                return await future
+        except TimeoutError:
+            raise BatchError("Could not verify this batch") from None
 
     def _flush(self):
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
-        if self._queue:
-            batch, self._queue = self._queue, []
+        # Under load leave rows together until a transport slot opens. This
+        # lets the next request absorb the backlog instead of dispatching
+        # many small POSTs that compete for the same operator CPU.
+        while self._queue and len(self._jobs) < self._max_in_flight:
+            batch, self._queue = self._queue[:32], self._queue[32:]
             task = asyncio.create_task(self._send(batch))
-            self._jobs.add(task)
-            task.add_done_callback(self._jobs.discard)
+            self._jobs[task] = batch
+            task.add_done_callback(self._finished)
+        self._ready = bool(self._queue)
+
+    def _finished(self, task):
+        del self._jobs[task]
+        if self._ready:
+            self._flush()
 
     async def _send(self, batch):
-        live = [(row, f) for row, f in batch if not f.cancelled()]
+        live = [(row, future) for row, future in batch if not future.done()]
         try:
             if not live:
                 return
             rows = [r for r, _ in live]
-            async with asyncio.timeout(15):
+            async with asyncio.timeout(_TIMEOUT):
                 response = await self._client.post(
                     self._url,
                     json=self._payload(rows),
@@ -134,9 +173,17 @@ class DecisionBatcher(_Batcher):
     _url = "/v1/operator/inference-study/predict-batch"
 
     def __init__(
-        self, client: "AsyncClient", archive: str, *, wait_ms: int = 20, max_pending: int = 256
+        self,
+        client: "AsyncClient",
+        archive: str,
+        *,
+        wait_ms: int = 20,
+        max_pending: int = 256,
+        max_in_flight: int | None = None,
     ):
-        super().__init__(client, wait_ms, max_pending)
+        super().__init__(
+            client, wait_ms, max_pending, max_pending if max_in_flight is None else max_in_flight
+        )
         self._archive = TypeAdapter(Digest).validate_python(archive)
 
     def _row(self, example):
@@ -168,6 +215,8 @@ class StudentBatcher(_Batcher):
 
     Copy the run ID, teacher precision and SHA-256 from the same Studio result.
     Each decision costs one queue slot, even after a request has been dispatched.
+    Allow one outstanding POST by default. Pending rows form the next batch
+    while the server is busy. Increase max_in_flight for a high-latency link.
     """
 
     _url = "/v1/operator/inference-study/predict-student"
@@ -182,8 +231,9 @@ class StudentBatcher(_Batcher):
         evidence_kind: Literal["synthetic"],
         wait_ms: int = 20,
         max_pending: int = 256,
+        max_in_flight: int = 1,
     ):
-        super().__init__(client, wait_ms, max_pending)
+        super().__init__(client, wait_ms, max_pending, max_in_flight)
         self._pin = distill.Student(
             run_id=run_id, bits=bits, sha256=sha256, evidence_kind=evidence_kind
         ).model_dump(mode="json")

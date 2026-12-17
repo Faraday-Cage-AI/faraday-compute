@@ -34,13 +34,17 @@ asyncio.run(main())
 ```
 
 The first pending item starts a 20 ms collection timer. A full batch of
-32 dispatches immediately. Results return to the originating callers in
+32 dispatches as soon as a transport slot is free. Results return to the originating callers in
 input order within each batch. The timer only controls collection. Network
 and server queueing can still dominate latency. Pending work is bounded to
 256 decisions by default and raises `asyncio.QueueFull` on overflow.
 Exiting the context flushes queued work. Cancellation after dispatch does
 not prevent the server from processing that example. A failed or mismatched
 response raises `BatchError` for all live callers in that batch.
+Set `max_in_flight` to limit simultaneous POSTs per queue. By default
+`DecisionBatcher` allows up to the pending limit. Each caller gets the
+collection interval plus 15 seconds, including time waiting for a slot.
+Expired or cancelled rows are skipped before dispatch.
 There are no automatic retries, redirects or alternate model calls.
 
 ## Batch a trained CPU classifier
@@ -76,6 +80,14 @@ async def predict_cases(operator, result, student):
 ```
 
 The timer and pending limits are the same as for `DecisionBatcher`.
+`StudentBatcher` sends one POST at a time per pinned classifier by default.
+Rows that arrive while the server is busy can share the next batch of up
+to 32. This limits contention on small CPU instances. For a longer network
+round trip, compare `max_in_flight=2` with the default under the expected
+burst profile. Measure rejections and tail latency as well as throughput.
+The limit applies to one batcher. Independent clients still compete for
+the same server resources.
+
 One invalid category can fail a whole batch. Validate categories before
 submission. The client checks the run, digest, precision, synthetic scope,
 CPU execution, zero provider calls and response length before returning
