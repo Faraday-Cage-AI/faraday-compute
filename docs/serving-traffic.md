@@ -226,6 +226,39 @@ digest identifies the input manifest and does not authenticate its author.
   to account for additional costs. Inspect p95 and errors before using a
   price estimate. Historical API receipts are independent of these scenarios.
 
+### Compare cost at the same quality and latency
+
+**Inference → Benchmarks → Dedicated GPU** shows the lowest cost per correct answer
+among completed models on the selected traffic that meet every limit.
+The defaults are 70% margin at half the reference rates, at least 99%
+accuracy on **each** task, no observed false positives and p95 at most
+250 ms. Adjust the accuracy and latency limits in the pricing inputs.
+The selection is descriptive. It never routes requests or changes deployment.
+
+Both the economics endpoint and `compare_serving_replay` accept
+`min_task_accuracy` (a fraction from 0 through 1) and `max_p95_ms`.
+`lowest_qualifying_model` is null when no measured run qualifies.
+Equal costs are ranked by lower p95, then model ID. Review each row’s
+`limits_missed`, sample counts and domain breakdown. A small set with
+no errors does not establish the production failure rate. Overloaded runs
+with incomplete measurements remain separate.
+
+* `busy_usd`, `idle_usd` and `startup_usd` split the same serving cost.
+  Busy time is worker processing time, which includes host work.
+  Waiting covers the rest of the replay. Startup amortizes the measured
+  load and warmup over the selected serving period. All three use
+  the sum of GPU and other hourly costs.
+* `cost_limit_usd` is 30% of billable revenue. `max_all_in_hourly`
+  is the highest hourly spend that fits that budget at the measured
+  throughput with this startup allocation.
+* `busy_cost_ratio` divides active cost alone by that budget. A value
+  above one means removing all waiting and startup would still miss the
+  margin target at the same processing speed. It is null without billable
+  revenue. Treat this as a bound, since changing batch size or load can
+  change both throughput and latency.
+
+
+
 ### Compare a refit with the original
 
 Pass `--refit` to both preparation and training for 4B, 8B, 14B or 23B.

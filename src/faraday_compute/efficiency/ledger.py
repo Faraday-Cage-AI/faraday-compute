@@ -221,6 +221,8 @@ class Prices(StrictModel):
     gpu_hour: Positive | None = None
     build_usd: Value = 0
     traffic: Name | None = None
+    min_task_accuracy: float = Field(0.99, strict=True, ge=0, le=1, allow_inf_nan=False)
+    max_p95_ms: Positive = 250
 
 
 def compare(x: Measurement, settings: Prices, hourly: float):
@@ -238,12 +240,37 @@ def compare(x: Measurement, settings: Prices, hourly: float):
         session_s=settings.session_s,
     )
     cost = rates["cost_usd"]
+    per_second = (hourly + settings.other_hour) / 3600
+    active = per_second * x.busy_s
+    warm = per_second * x.seconds
+    allowance = rates["revenue_usd"] * 0.30
+    weakest = min(score.correct / score.requests for score in x.tasks.values())
+    misses = []
+    if not rates["meets_cost_target"]:
+        misses.append("margin")
+    if not x.correct or weakest < settings.min_task_accuracy:
+        misses.append("task_accuracy")
+    if x.unsafe:
+        misses.append("false_positive")
+    if x.p95_ms > settings.max_p95_ms:
+        misses.append("latency")
     return {
+        "limits_missed": misses,
+        "worst_task_accuracy": weakest,
+        "busy_usd": active,
+        "idle_usd": warm - active,
+        "startup_usd": max(0.0, cost - warm),
+        "cost_limit_usd": allowance,
+        # A lower bound, holding busy time fixed and removing all waiting and startup.
+        "busy_cost_ratio": active / allowance if allowance else None,
+        "max_all_in_hourly": allowance
+        * 3600
+        / (x.seconds * (1 + x.startup_s / settings.session_s)),
         **x.model_dump(),
         **rates,
         "rps": x.requests / x.seconds,
         "accuracy": x.correct / x.requests,
-        "warm_usd": (hourly + settings.other_hour) * x.seconds / 3600,
+        "warm_usd": warm,
         "usd_per_1000_correct": 1000 * cost / x.correct if x.correct else None,
         "required_rps": x.requests / x.seconds * rates["required_throughput_ratio"]
         if rates["required_throughput_ratio"]
@@ -341,8 +368,14 @@ def estimate(evidence: Evidence | None, prices: Prices):
             "checkpoints. Includes billed starts, retries and estimated transfer. "
             "Client latency includes the queue and network. Build cost defaults to zero."
         )
+    results = [compare(x, prices, hourly) for x in rows]
+    eligible = [r for r in results if not r["limits_missed"]]
+    best = min(
+        eligible, key=lambda r: (r["usd_per_1000_correct"], r["p95_ms"], r["model"]), default=None
+    )
     return {
         **extra,
+        "lowest_qualifying_model": best["model"] if best else None,
         "available": True,
         "kind": evidence.evidence_kind,
         "receipts": evidence.receipts,
@@ -356,7 +389,7 @@ def estimate(evidence: Evidence | None, prices: Prices):
         "target": 0.70,
         "basis": "o200k_base visible text. Local worker queue through formatting. "
         "Startup amortized. Training excluded. List-price comparison.",
-        "rows": [compare(x, prices, hourly) for x in rows],
+        "rows": results,
         "overloaded": evidence.overloaded,
         "references": [r.model_dump() for r in evidence.references if r.digest == rows[0].digest],
     }

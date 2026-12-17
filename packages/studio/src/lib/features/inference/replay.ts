@@ -15,6 +15,14 @@ export type Row = Score & {
     padded_tokens: number;
     cost_usd: number;
     warm_usd: number;
+    busy_usd: number;
+    idle_usd: number;
+    startup_usd: number;
+    cost_limit_usd: number;
+    max_all_in_hourly: number;
+    worst_task_accuracy: number;
+    limits_missed: string[];
+    busy_cost_ratio: number | null;
     revenue_usd: number;
     headroom_usd_per_paid_hour: number;
     cost_per_million: number | null;
@@ -32,12 +40,15 @@ export type Replay = {
     choices: string[];
     gpu: string;
     measured_hourly: number;
+    lowest_qualifying_model: string | null;
     hourly: number;
     receipts: string;
     rows: Row[];
     functions?: FunctionRow[];
     prices: {
         correct_only: boolean;
+        min_task_accuracy: number;
+        max_p95_ms: number;
         session_s: number;
         other_hour: number;
         build_usd?: number;
@@ -144,4 +155,29 @@ export function sorted(rows: Row[], key: Metric, ascending: boolean) {
                 : String(x).localeCompare(String(y), "en", { numeric: true });
         return (ascending ? 1 : -1) * diff;
     });
+}
+
+export function limitSummary(row: Row) {
+    const issues = {
+        margin: "margin",
+        task_accuracy: "task accuracy",
+        false_positive: "false positives",
+        latency: "p95 latency",
+    } as Record<string, string>;
+    return row.limits_missed.map((key) => issues[key] ?? key).join(", ");
+}
+export function costHint(row: Row) {
+    if (row.busy_cost_ratio === null) return "No billable tokens.";
+    if (row.limits_missed.includes("margin")) {
+        if (row.busy_cost_ratio > 1)
+            return (
+                "Even with no waiting or startup, busy time alone costs " +
+                (row.busy_cost_ratio < 1.01
+                    ? "over 1"
+                    : row.busy_cost_ratio.toFixed(2)) +
+                "× the budget."
+            );
+        return "Busy time fits the budget. Waiting and startup push this run over.";
+    }
+    return "All three costs fit the budget.";
 }
