@@ -87,7 +87,10 @@ async def compare_serving_replay(op, args: Prices):
     Inputs are USD/hour and USD/million visible text tokens. The default charges only correct
     replies at half list price. When installed, functions lists all private Lambda tests
     independently of GPU traffic selection. build_usd is per checkpoint and amortized
-    over session_s. The lowest qualifying GPU row meets the margin, per-task accuracy,
+    over session_s. For each function, cost_limit_usd is the spend allowed at 70% margin.
+    required_rps holds the workload mix and batching constant. max_overhead_per_million_calls
+    replaces hourly overhead with a fee per million attempts, including throttles.
+    The lowest qualifying GPU row meets the margin, per-task accuracy,
     zero false positives and p95 limits. Busy cost excludes startup and waiting.
     Training is separate. No GPU or provider calls are made.
     """

@@ -298,7 +298,8 @@ def function_cost(x: FunctionRun, prices: Prices, peers: list[FunctionRun]):
     # Lambda US East (N. Virginia), first paid Arm tier. One GB is 1e9
     # bytes here for a conservative transfer allowance. No credits applied.
     elapsed = max(peer.seconds for peer in peers)
-    request = (x.calls + x.throttles) * 0.20 / 1e6
+    attempts = x.calls + x.throttles
+    request = attempts * 0.20 / 1e6
     duration = x.billed_ms * 0.125 * 0.0000133334 / 1000
     transfer = x.response_bytes * 0.09 / 1e9
     variable = request + duration + transfer
@@ -319,6 +320,9 @@ def function_cost(x: FunctionRun, prices: Prices, peers: list[FunctionRun]):
         needed = fixed / (limit - variable)
     elif sale and limit == variable and not fixed:
         needed = 0.0
+    # How much could a metered service charge *instead of* hourly overhead?
+    # This checkpoint only pays for its own attempts, even in shared windows.
+    allowance = limit - variable - build
     return {
         **x.model_dump(),
         "accuracy": x.correct / x.requests,
@@ -341,7 +345,12 @@ def function_cost(x: FunctionRun, prices: Prices, peers: list[FunctionRun]):
         "standalone_margin": 1 - (variable + overhead + build) / sale if sale else None,
         "cost_to_budget_ratio": cost / limit if limit else None,
         "required_throughput_ratio": needed,
-        "max_other_hour": (limit - variable - build) * 3600 / elapsed * len(peers),
+        "cost_limit_usd": limit,
+        "max_other_hour": allowance * 3600 / elapsed * len(peers),
+        "max_overhead_per_million_calls": allowance * 1e6 / attempts
+        if sale and attempts and allowance >= 0
+        else None,
+        "required_rps": needed * x.requests / x.seconds if needed is not None else None,
         "meets_cost_target": bool(sale and cost <= limit),
     }
 

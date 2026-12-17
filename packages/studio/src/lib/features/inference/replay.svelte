@@ -181,15 +181,20 @@
         aria-label="Serving economics"
         aria-busy={busy}
     >
-        <div class="flex flex-wrap items-center justify-between gap-3 p-4">
+        <div
+            class="flex flex-wrap items-center justify-between gap-3 px-5 pt-5 pb-3"
+        >
             <div>
-                <h2 class="text-base font-semibold">Serving economics</h2>
+                <h2 class="text-lg font-semibold tracking-tight">
+                    Serving economics
+                </h2>
                 <p class="mt-1 text-xs text-muted-foreground">
-                    {#if showFunctions}Trained model scores · AWS us-east-1{:else}
-                        Synthetic records · {report.gpu.toUpperCase()} · {fmt(
-                            selected.requests,
-                            0,
-                        )} requests{/if}
+                    Synthetic replay · {showFunctions
+                        ? "AWS us-east-1"
+                        : report.gpu.toUpperCase() +
+                          " · " +
+                          fmt(selected.requests, 0) +
+                          " requests"}
                 </p>
             </div>
             {#if report.functions?.length}
@@ -230,20 +235,22 @@
                 </label>
             {/if}
         </div>
-        <div class="border-y bg-muted/30 px-4 py-3 text-sm">
-            <strong>Half the reference price</strong>
-            <span class="text-muted-foreground">
-                · 70% margin target · {report.prices.correct_only
-                    ? "Only correct answers billed"
-                    : "All replies billed"}
-            </span>
-            <details class="mt-2">
-                <summary class="cursor-pointer text-xs font-medium">
-                    {fmt(report.prices.session_s / 60)} min session · {fmt(
-                        (showFunctions ? 0 : report.hourly) +
-                            report.prices.other_hour,
-                        3,
-                    )} USD/h {showFunctions ? "overhead" : ""} · Edit assumptions
+        <div class="border-b px-5 pb-4 text-xs">
+            <details>
+                <summary class="cursor-pointer leading-relaxed">
+                    <span class="font-medium">Edit assumptions</span>
+                    <span class="text-muted-foreground">
+                        · Half the reference price · {report.prices.correct_only
+                            ? "Only correct answers billed"
+                            : "All replies billed"}
+                        · {"$" +
+                            fmt(
+                                (showFunctions ? 0 : report.hourly) +
+                                    report.prices.other_hour,
+                                4,
+                            )}/h {showFunctions ? "overhead" : "total"}
+                        · {fmt(report.prices.session_s / 60)} min
+                    </span>
                 </summary>
                 <form
                     class="mt-3 grid gap-3 text-xs sm:grid-cols-3 lg:grid-cols-5"

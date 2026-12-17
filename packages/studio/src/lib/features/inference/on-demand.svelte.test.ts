@@ -44,6 +44,9 @@ function fixture(model: string, id: string): FunctionRow {
         margin: 0.8,
         standalone_margin: 0.63,
         max_other_hour: 0.4,
+        cost_limit_usd: 0.00018,
+        required_rps: 20,
+        max_overhead_per_million_calls: 1.97530864,
         meets_cost_target: true,
     };
 }
@@ -64,8 +67,9 @@ it("keeps the active checkpoint selected after sorting and explains the overhead
     await expect
         .element(page.getByRole("heading", { name: "Qwen3 8B refit" }))
         .toBeVisible();
+    await page.getByText("Overhead and billing").click();
     await expect
-        .element(page.getByText(/With all overhead assigned/))
+        .element(page.getByText(/all overhead assigned/))
         .toHaveTextContent("63%");
     await page.getByRole("button", { name: /Qwen3 4B/ }).click();
     await page.getByRole("button", { name: /Checkpoint/ }).click();
@@ -132,10 +136,11 @@ it("distinguishes an expanded comparison from the earlier average", async () => 
     const record = fixture("luciole-23b", "c");
     record.method = "expanded";
     render(OnDemand, { records: [record], other: 0.25, build: 0 });
+    await page.getByText("AWS usage and accuracy").click();
     await expect
         .element(page.getByRole("button", { name: /Luciole 23B.*Expanded/ }))
         .toBeVisible();
-    await page.getByText("AWS usage and accuracy").click();
+
     await expect
         .element(page.getByText(/Direct scores/))
         .toHaveTextContent("shifted and rescaled inputs");
@@ -168,4 +173,51 @@ it("queues independent examples and clears answers when the batch changes", asyn
         .element(page.getByText("ship", { exact: true }))
         .not.toBeInTheDocument();
     await expect.element(page.getByText("Batch · 1 / 32")).toBeVisible();
+});
+
+it("shows the cost ceiling and prices attempts separately from records", async () => {
+    const row = {
+        ...fixture("qwen3-8b", "x"),
+        margin: 0.6,
+        required_rps: 41.213,
+        meets_cost_target: false,
+        overhead_usd: 0.00022,
+        cost_usd: 0.00024,
+    };
+    render(OnDemand, { records: [row], other: 0.25, build: 0 });
+    await expect.element(page.getByText("41.3 req/s")).toBeVisible();
+    await expect.element(page.getByText("$0.00018")).toBeVisible();
+    await page.getByText("Overhead and billing").click();
+    await expect
+        .element(page.getByText("$1.9753 per million calls"))
+        .toBeVisible();
+    await expect.element(page.getByText(/81 attempts/)).toBeVisible();
+    await page.getByText("AWS usage and accuracy").click();
+    await expect
+        .element(page.getByRole("button", { name: /Checkpoint/ }))
+        .toBeVisible();
+});
+
+it("leaves the projected rate out when no correct answers can be billed", async () => {
+    const row = {
+        ...fixture("qwen3-8b", "x"),
+        margin: null,
+        required_rps: null,
+        correct: 0,
+        accuracy: 0,
+        revenue_usd: 0,
+        cost_limit_usd: 0,
+        max_overhead_per_million_calls: null,
+        meets_cost_target: false,
+        usd_per_1000_correct: null,
+    };
+    render(OnDemand, { records: [row], other: 0.25, build: 0 });
+    await expect.element(page.getByText("No billable answers")).toBeVisible();
+    await page.getByText("Overhead and billing").click();
+    await expect
+        .element(page.getByText(/Projected rate/))
+        .not.toBeInTheDocument();
+    await expect
+        .element(page.getByText(/per million calls/))
+        .not.toBeInTheDocument();
 });
