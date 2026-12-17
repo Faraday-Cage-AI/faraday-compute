@@ -104,3 +104,17 @@ it("weights finished work by decoder steps and keeps missing counters unknown", 
     ]);
     expect(display(active, "waste")).toBe("0.0%");
 });
+
+it("separates paired results and does not sum the shared fit on repeats", () => {
+    const tuned = { ...pass, calibrated: true, fit_s: 3, fit_usd: 0.004 };
+    const rows = aggregate([
+        { ...run, rows: [pass, tuned, { ...tuned, repeat: 2 }] },
+    ]);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].adjustment).toBe("Original");
+    expect(rows[0].fit).toBeNull();
+    expect(rows[1].adjustment).toBe("Calibrated");
+    expect(rows[1].repeats).toBe(2);
+    expect(rows[1].fit).toBe(3);
+    expect(display(rows[1], "fitCost")).toBe("$0.00400");
+});

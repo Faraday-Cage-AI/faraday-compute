@@ -45,3 +45,27 @@ def test_metal_compaction_keeps_the_correct_cache_after_successive_stops():
     for i, answer in zip(block.indices, actual, strict=True):
         seq = control[i]
         assert answer == (seq[: seq.index(eos) + 1] if eos in seq else seq)
+
+    # Fit observations and the calibrated correction use the same original-row indices.
+    import numpy as np
+
+    from faraday_compute.efficiency.numeric import Calibration
+
+    adjusted = Calibration(
+        ("A",),
+        (3, 4),
+        (1,),
+        0,
+        np.zeros((2, 64), dtype=np.float32),
+        np.array([-500, 500], dtype=np.float32),
+    )
+    hook = adjusted.bind([f"A {-1 if i % 2 else 1}" for i in range(len(rows))])
+    seen = []
+
+    def observe(hidden, scores, indices):
+        seen.append(tuple(indices))
+        return hook(hidden, scores, indices)
+
+    changed = runner.decode(rows, block, 0, -1, 2, True, prefill=observe)
+    assert seen == [tuple(block.indices)]
+    assert [x[0] for x in changed] == [3 if i % 2 else 4 for i in block.indices]

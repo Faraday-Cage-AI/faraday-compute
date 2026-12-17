@@ -5,7 +5,7 @@ import json
 import math
 import statistics
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import Field, StrictBool, model_validator
@@ -28,7 +28,24 @@ class Checkpoint(StrictModel):
     config_sha256: Digest
 
 
+class NumericSpec(StrictModel):
+    sha256: Digest
+    fields: list[Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,47}$")]] = Field(
+        min_length=1, max_length=5
+    )
+    labels: list[Annotated[str, Field(pattern=r"^[a-z]{1,32}$")]] = Field(
+        min_length=2, max_length=2
+    )
+
+    @model_validator(mode="after")
+    def distinct(self):
+        if len(set(self.fields)) != len(self.fields) or len(set(self.labels)) != 2:
+            raise ValueError("Need distinct fields and labels")
+        return self
+
+
 class Study(StrictModel):
+    numeric: NumericSpec | None = None
     tenant: Name
     evidence_kind: Literal["synthetic"]
     backend: Literal["metal", "cuda"]
@@ -64,6 +81,7 @@ class Request(StrictModel):
     variants: list[Variant] = Field(min_length=1, max_length=12)
     repeats: int = Field(strict=True, ge=1, le=5)
     approved: StrictBool
+    calibrate: StrictBool = False
 
     @model_validator(mode="after")
     def distinct(self):
@@ -120,6 +138,37 @@ def labels(folder, study):
     if set(lookup) != {r["id"] for r in prompts}:
         raise ValueError("Prompt/answer mismatch")
     return [lookup[r["id"]] for r in prompts]
+
+
+def calibration_data(folder, study):
+    """Validate the separate fit split before starting a worker, and again in that worker."""
+    from .numeric import features, record_key
+
+    spec = study.numeric
+    if spec is None:
+        raise ValueError("No numeric calibration installed")
+    rows = read_rows(folder / "calibration.jsonl", spec.sha256)
+    if not 16 <= len(rows) <= 512 or any(
+        set(r) != {"id", "input", "expected"}
+        or type(r["input"]) is not str
+        or len(r["input"]) > 8192
+        or not r["input"].strip()
+        or r["expected"] not in spec.labels
+        for r in rows
+    ):
+        raise ValueError("Expected labeled calibration rows")
+    if {r["expected"] for r in rows} != set(spec.labels):
+        raise ValueError("Both labels must be present")
+    reserved_ids = set()
+    reserved_records = set()
+    for r in [*questions(folder, study), *rows]:
+        features(r["input"], spec.fields)
+        key = record_key(r["input"])
+        if r["id"] in reserved_ids or key in reserved_records:
+            raise ValueError("Duplicate or overlapping fit and evaluation data")
+        reserved_records.add(key)
+        reserved_ids.add(r["id"])
+    return rows
 
 
 def summarize(result, expected, hourly_usd):

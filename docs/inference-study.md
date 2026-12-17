@@ -117,6 +117,59 @@ returns 409. A child runs for up to 30 minutes per precision. The operator
 keeps private per-case receipts and worker errors under `runs/`. Apply the
 same storage and retention policy to these files as to the input dataset.
 
+## Compare numeric calibration
+
+For a binary decision with integer fields, Studio can fit a small correction
+to the first-token scores of an existing LoRA checkpoint. Both passes use
+the same prompts, full output vocabulary, precision, batch mode and token
+limit. This is a separate post-training step. It leaves the saved adapter
+unchanged. Use an operator with the training dependencies and NumPy installed.
+
+1. Choose two distinct lowercase single-token labels, for example `hold` and
+   `ship`. The tokenizer must encode each as one ordinary token.
+2. Place the record on the last line of each prompt. Use a flat JSON object
+   or fields separated by pipes, such as
+   `Reserved 3 | QA B | Stock 11 | Order 9`. The named numeric columns
+   must be signed or unsigned decimal integers of at most ten digits.
+3. Put 16 to 512 synthetic fitting examples into a separate
+   `calibration.jsonl` with `id`, `input` and `expected` on each row. Include both
+   labels. Reserve independent evaluation cases in the two existing files.
+   Repeated IDs or repeated field maps are rejected, even across splits.
+   Split related cases and source groups before installation. Field matching
+   alone cannot detect semantically equivalent records.
+4. Add a `numeric` entry in `study.json` with the digest and one to five
+   field names. For example, before saving the manifest, run
+
+```python
+manifest["numeric"] = dict(
+    sha256=digest(folder / "calibration.jsonl"),
+    fields=["Stock", "Reserved", "Order"],
+    labels=["hold", "ship"],
+)
+```
+
+5. In **Inference → Benchmarks**, select **Compare numeric calibration** and
+   **Run locally**. Client integrations set `calibrate` to `true` on the
+   local study request. This doubles the number of passes. Each precision
+   fits once. Repetitions alternate which variant runs first. A missing
+   comparison pass prevents a completed result.
+
+The worker chooses a linear split using integer coefficients from −1 to 1
+and a threshold from −2 to 2. Each side needs at least four training rows.
+It fits a ridge regression on the model’s hidden states on each side. At
+the first generated position the correction changes the difference between
+the two label logits. Other tokens and the stop token remain available.
+A different model, precision or study requires a new fit. Validate on
+fresh, representative tasks before considering production use.
+
+The `inference_study` MCP tool reports `can_calibrate` and the paired
+results. Calibrated rows include `fit_examples`, `fit_s` and `fit_usd`.
+This setup cost is repeated for context on each fitted row. Count it once
+per precision per run. Warm cost excludes loading and fitting. The fitted
+parameters and training examples remain local. The separate SageMaker
+sweep does not accept a local calibration split.
+
+
 ## Read the measurements
 
 Each pass includes tokenization, planning, decoding, synchronization and text

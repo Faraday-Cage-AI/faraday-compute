@@ -24,6 +24,10 @@ export const presets: Record<string, Mode[]> = {
     off: ["off"],
 };
 export interface Pass {
+    calibrated?: boolean;
+    fit_s?: number;
+    fit_examples?: number;
+    fit_usd?: number | null;
     model: string;
     device: string;
     bits: number;
@@ -73,6 +77,7 @@ export interface Study {
     offers?: Offer[];
     available: boolean;
     can_run: boolean;
+    can_calibrate?: boolean;
     study: string;
     count: number;
     backend: "metal" | "cuda";
@@ -96,6 +101,7 @@ export function aggregate(runs: Run[]) {
                 row.mode,
                 row.width,
                 row.hourly_usd,
+                row.calibrated ?? false,
             ]);
             const group = groups.get(key) ?? [];
             group.push(row);
@@ -119,6 +125,9 @@ export function aggregate(runs: Run[]) {
         return {
             key,
             model: first.model,
+            adjustment: first.calibrated ? "Calibrated" : "Original",
+            fit: first.fit_s ?? null,
+            fitCost: first.fit_usd ?? null,
             device: first.device,
             repeats: passes.length,
             bits: first.bits,
@@ -150,6 +159,7 @@ export function aggregate(runs: Run[]) {
 export type Score = ReturnType<typeof aggregate>[number];
 export const columns = [
     ["model", "Model"],
+    ["adjustment", "Scoring"],
     ["device", "GPU"],
     ["bits", "Bits"],
     ["mode", "Cache"],
@@ -166,6 +176,8 @@ export const columns = [
     ["reuse", "KV reuse"],
     ["waste", "After stop"],
     ["load", "Load s"],
+    ["fit", "Fit s"],
+    ["fitCost", "Fit cost"],
     ["memory", "GiB"],
     ["repeats", "Passes"],
 ] as const;
@@ -188,7 +200,7 @@ export function display(row: Score, key: Column) {
     if (typeof value === "string") return value;
     if (key === "accuracy" || key === "reuse" || key === "waste")
         return value.toFixed(1) + "%";
-    if (["price", "good", "million"].includes(key))
+    if (["price", "good", "million", "fitCost"].includes(key))
         return "$" + value.toFixed(5);
     return value.toLocaleString("en-US", { maximumFractionDigits: 2 });
 }

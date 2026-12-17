@@ -42,6 +42,8 @@ def archive(folder, tenant, model, settings, replay, hourly_usd, billable_second
     rows = []
     seen = set()
     for entry in trace["passes"]:
+        if any(k in entry for k in ("calibrated", "fit_s", "fit_examples")):
+            raise ValueError("SageMaker sweeps do not fit local calibration data")
         raw = entry["result"]
         profile = Variant(bits=entry["bits"], mode=raw["mode"], width=raw["width"])
         key = profile.bits, profile.width, profile.mode, entry["repeat"]

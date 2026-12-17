@@ -7,7 +7,7 @@ class Cuda:
     def __init__(self, model):
         self.model = model
 
-    def decode(self, rows, block, pad, eos, maximum, cache):
+    def decode(self, rows, block, pad, eos, maximum, cache, *, prefill=None):
         import torch
 
         model = self.model
@@ -27,16 +27,32 @@ class Cuda:
             streams = Streams(block, eos)
             for step in range(maximum):
                 positions = mask.cumsum(-1).sub_(1).clamp_min_(0)
-                res = model(
-                    input_ids=ids,
-                    attention_mask=mask,
-                    position_ids=positions[:, -ids.shape[1] :],
-                    cache=past,
-                    use_cache=cache,
-                    logits_to_keep=1,
-                    return_dict=True,
-                )
-                tokens = res.logits[:, -1, :].argmax(-1)
+                captured = []
+                handle = None
+                if step == 0 and prefill is not None:
+                    # Capture the exact input to the Qwen unembedding. Avoid
+                    # materializing the full sequence at every hidden layer.
+                    handle = model.get_output_embeddings().register_forward_pre_hook(
+                        lambda module, args, out=captured: out.append(args[0][:, -1, :])
+                    )
+                try:
+                    res = model(
+                        input_ids=ids,
+                        attention_mask=mask,
+                        position_ids=positions[:, -ids.shape[1] :],
+                        cache=past,
+                        use_cache=cache,
+                        logits_to_keep=1,
+                        return_dict=True,
+                    )
+                finally:
+                    if handle is not None:
+                        handle.remove()
+                logits = res.logits[:, -1, :]
+                if handle is not None:
+                    (hidden,) = captured
+                    logits = prefill(hidden, logits, block.indices)
+                tokens = logits.argmax(-1)
                 keep = streams.advance(tokens.tolist())
                 if keep == [] or step + 1 == maximum:
                     break
