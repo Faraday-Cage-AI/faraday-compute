@@ -56,7 +56,10 @@ run ID and a `students` list. For a two-column support example with a tier
 field, reuse the authenticated HTTPX client from the example above.
 
 ```python
+import asyncio
+
 from faraday_compute.efficiency.batching import StudentBatcher
+
 
 async def predict_cases(operator, result, student):
     async with StudentBatcher(
