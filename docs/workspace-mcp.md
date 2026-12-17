@@ -69,6 +69,36 @@ Call [`find_open_models`](open-models.md) with a family like `Inkling` or an exa
 Use `training_catalog` and `list_endpoints` to inspect compute and inference separately.
 New workspaces start without managed compute or registered endpoints.
 
+## Get one suggested next step
+
+Ask your client to **call `next_step` and show the plan**. On a multi-target
+installation, first call `list_compute_targets` and choose a target. Keep that
+target for every call. Example for a fresh workspace:
+
+```json
+{"goal":"sample","expected_workspace":"home","compute_target":"default"}
+```
+
+The result includes a title, a Studio path and ordered `calls`. Each call has
+a tool name and arguments. Inspect each result before continuing. The guide
+makes no model requests, retains no examples and reserves no budget. Its
+suggestions only use read-only tools. A quote can still identify blockers.
+
+| Goal | Where to start |
+| --- | --- |
+| `auto` (default) | Follow an active run, inspect existing data, or try the sample |
+| `sample` | Preview 60 synthetic stock decisions without a GPU |
+| `train` | Check the development split and preview a LoRA run when available |
+| `runs` | Inspect a running job or browse recent runs |
+| `compare` | Check the evaluation environment and choose endpoints for matched tasks |
+| `infer` | Check endpoint readiness and quote a short synthetic request |
+| `performance` | Inspect home inference studies or scoped workspace comparison reports |
+
+The optional `expected_workspace` and `expected_tenant` fields let a Studio
+handoff fail closed if the client is connected elsewhere. Neither changes the
+connection. The process still checks the operator session on each call.
+Inspect `capabilities` for the complete tool list and approval rules.
+
 ## Choose compute
 
 Start with `list_compute_targets` (no arguments). Each row identifies an operator,
