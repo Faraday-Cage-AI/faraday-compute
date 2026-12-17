@@ -126,3 +126,29 @@ def test_extra_evidence_can_change_prediction_without_changing_runtime():
     scores[other] = [0.0, 1.0, 0.0]
     assert decide(compile_scores(scores, support=counts)) == "hold"
     assert decide(compile_expanded(scores, counts)) == "ship"
+
+
+def test_operator_inventory_matches_packaged_scores_for_all_grades_and_boundaries():
+    from faraday_compute.efficiency import try_head
+
+    # Include ties and deliberately unsafe scores so a rule shortcut cannot pass.
+    scores = {key: [0, (i * 17 % 5) - 2, 0] for i, key in enumerate(domain())}
+    scores[encode("release", "Stock 1 | Reserved 1 | Order 7 | QA D").features[0]] = [0, 2, 0]
+    blob = compile_scores(scores)
+    operator = try_head._decode(package(blob))
+    reference = Compiled(blob, hashlib.sha256(blob).hexdigest())
+    wrong = try_head.Release(task="release", stock=1, reserved=1, qa="D", order=7)
+    assert try_head._one(operator, wrong) == "ship"
+    values = [*range(24), 10**9 - 1, 10**9]
+    for stock in values:
+        for needed in values:
+            prompt = f"Available = {stock}, Required = {needed}"
+            available = try_head.Available(task="available", available=stock, required=needed)
+            assert try_head._one(operator, available) == reference.infer("available", prompt)
+            for grade in "ABCD":
+                for reserved in (0, 11, 10**9):
+                    prompt = f"Stock {stock} | Reserved {reserved} | QA {grade} | Order {needed}"
+                    release = try_head.Release(
+                        task="release", stock=stock, reserved=reserved, qa=grade, order=needed
+                    )
+                    assert try_head._one(operator, release) == reference.infer("release", prompt)
