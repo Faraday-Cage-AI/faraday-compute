@@ -44,7 +44,8 @@ export interface Pass {
     wording?: TaskBreakdown;
     calibrated?: boolean;
     document_layers?: number;
-    field_kernel?: "compact" | "attention" | "phrases" | "dictionary";
+    field_kernel?:
+        "compact" | "attention" | "phrases" | "dictionary" | "glossary";
     classifier_layers?: number;
     total_layers?: number;
     label_count?: number;
@@ -101,7 +102,8 @@ export interface Run {
         false_ship: number;
     };
     document_layers?: number;
-    field_kernel?: "compact" | "attention" | "phrases" | "dictionary";
+    field_kernel?:
+        "compact" | "attention" | "phrases" | "dictionary" | "glossary";
     classifier_layers?: number | "all";
     distill?: boolean;
     students?: Student[];
@@ -132,6 +134,7 @@ export interface Study {
     can_calibrate?: boolean;
     can_classify?: boolean;
     can_extract?: boolean;
+    can_use_glossary?: boolean;
     category_calibration?: boolean;
     learn_cutoffs?: boolean;
     single_token?: boolean;

@@ -27,7 +27,14 @@
     let calibrate = $state(false);
     let layers = $state<number | "all" | null>(null);
     let documentLayers = $state<
-        number | "compact" | "attention" | "phrases" | "dictionary" | null
+        | number
+        | "compact"
+        | "attention"
+        | "phrases"
+        | "dictionary"
+        | "glossary"
+        | "deepGlossary"
+        | null
     >(null);
     let preset = $state("compare"),
         width = $state(32),
@@ -171,9 +178,11 @@
                 ...(study.can_extract &&
                 preset === "operands" &&
                 documentLayers !== null
-                    ? typeof documentLayers === "string"
-                        ? { document_layers: 1, field_kernel: documentLayers }
-                        : { document_layers: documentLayers }
+                    ? documentLayers === "deepGlossary"
+                        ? { document_layers: 10, field_kernel: "glossary" }
+                        : typeof documentLayers === "string"
+                          ? { document_layers: 1, field_kernel: documentLayers }
+                          : { document_layers: documentLayers }
                     : {}),
                 ...(study.can_classify && layers !== null
                     ? { classifier_layers: layers }
@@ -363,6 +372,14 @@
                                 Layer 1 · attention only
                             </option>
                             <option value="phrases">Layer 1 · phrases</option>
+                            {#if study.can_use_glossary}
+                                <option value="glossary">
+                                    Layer 1 · approved words
+                                </option>
+                                <option value="deepGlossary">
+                                    10 layers · approved words
+                                </option>
+                            {/if}
                             <option value="dictionary">
                                 Layer 1 · expanded vocabulary
                             </option>
@@ -371,7 +388,13 @@
                             {/each}
                         </select>
                     </label>
-                    {#if documentLayers === "dictionary"}
+                    {#if documentLayers === "glossary" || documentLayers === "deepGlossary"}
+                        <p class="mt-2 text-sm text-muted-foreground">
+                            The CPU reader learns the field names in your
+                            glossary up front. Compare accuracy on new forms
+                            before choosing a depth.
+                        </p>
+                    {:else if documentLayers === "dictionary"}
                         <p class="mt-2 text-sm text-muted-foreground">
                             Prepare up to 24,000 extra words from the model
                             once. Compare CPU accuracy with the GPU on new
@@ -595,7 +618,14 @@
                         {#each runs as run (run.id)}
                             <option value={run.id}>
                                 {run.model} · {#if run.document_layers}Fields · {run.field_kernel
-                                        ? "Layer 1 · " + run.field_kernel
+                                        ? (run.document_layers === 1
+                                              ? "Layer 1"
+                                              : run.document_layers +
+                                                " layers") +
+                                          " · " +
+                                          (run.field_kernel === "glossary"
+                                              ? "approved words"
+                                              : run.field_kernel)
                                         : run.document_layers === 1
                                           ? "Layer 1"
                                           : run.document_layers + " layers"} ·

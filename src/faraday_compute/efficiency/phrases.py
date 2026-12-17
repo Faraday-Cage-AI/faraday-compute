@@ -58,7 +58,8 @@ def encode(engine, tok, words, backend):
     if width > 512:
         raise ValueError("Word exceeds context")
     # As for the original reader, materialize at most 8192 positions at a time.
-    batch = 8192 // width
+    deep = getattr(getattr(engine, "head", None), "depth", 1) > 1
+    batch = (2048 if deep else 8192) // width
     states = []
     for pos in range(0, len(tokens), batch):
         block = tokens[pos : pos + batch]
@@ -68,13 +69,23 @@ def encode(engine, tok, words, backend):
         if backend == "metal":
             import mlx.core as mx
 
-            y = field_kernel.metal(engine.model, padded, rows, cols, attention_only=True)
+            if deep:
+                hidden = engine.model.model(mx.array(padded))
+                y = hidden[mx.array(rows), mx.array(cols)]
+            else:
+                y = field_kernel.metal(engine.model, padded, rows, cols, attention_only=True)
             states.append(np.asarray(y.astype(mx.float32)))
         elif backend == "cuda":
             import torch
 
             with torch.inference_mode():
-                y = field_kernel.cuda(engine.model, padded, rows, cols, attention_only=True)
+                if deep:
+                    hidden = engine.model.model(
+                        input_ids=torch.tensor(padded, device=engine.model.device), use_cache=False
+                    ).last_hidden_state
+                    y = hidden[rows, cols]
+                else:
+                    y = field_kernel.cuda(engine.model, padded, rows, cols, attention_only=True)
                 states.append(y.float().cpu().numpy())
         else:
             raise ValueError("Unknown backend")
@@ -201,11 +212,17 @@ def _terms(tok, training):
     return list(bank)
 
 
-def compile_dictionary(engine, tok, reader, backend):
+def compile_dictionary(engine, tok, reader, backend, *, terms=None):
     """Pack contributions in little-endian half precision for CPU-only serving."""
     import numpy as np
 
-    words = _terms(tok, reader.vocabulary)
+    words = (
+        _terms(tok, reader.vocabulary)
+        if terms is None
+        else sorted(set(terms) - reader.vocabulary.keys())
+    )
+    if not words:
+        raise ValueError("The glossary adds no new words")
     block = bytearray()
     for i in range(0, len(words), 512):
         x, _, _ = encode(engine, tok, words[i : i + 512], backend)
@@ -213,7 +230,10 @@ def compile_dictionary(engine, tok, reader, backend):
         if not np.isfinite(result).all():
             raise ValueError("Expected finite word contributions")
         block.extend(result.tobytes())
-    return {"terms": " ".join(words), "scores": base64.b64encode(block).decode("ascii")}
+    packed = {"terms": " ".join(words), "scores": base64.b64encode(block).decode("ascii")}
+    if terms is not None:
+        packed["glossary"] = True
+    return packed
 
 
 def expand(bank):

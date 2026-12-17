@@ -60,6 +60,7 @@ class Transfer(StrictModel):
 
 class Study(StrictModel):
     operations_sha256: Digest | None = None
+    glossary_sha256: Digest | None = None
     transfer: Transfer | None = None
     numeric: NumericSpec | None = None
     tasks: dict[Name, NumericSpec] | None = Field(None, min_length=2, max_length=8)
@@ -84,6 +85,8 @@ class Study(StrictModel):
     def unique(self):
         if len(set(c.name for c in self.checkpoints)) != len(self.checkpoints):
             raise ValueError("Duplicate model")
+        if self.glossary_sha256 and not self.operations_sha256:
+            raise ValueError("A glossary requires document operations")
         if self.operations_sha256 and (self.specs or self.transfer):
             raise ValueError("Use document operations in a separate study")
         if self.tasks and (
@@ -134,13 +137,13 @@ class Request(StrictModel):
     calibrate: StrictBool = False
     distill: StrictBool = False
     classifier_layers: ClassifierLayers | None = None
-    document_layers: Literal[1, 3, 6, 15] | None = None
-    field_kernel: Literal["compact", "attention", "phrases", "dictionary"] | None = None
+    document_layers: Literal[1, 3, 6, 10, 15] | None = None
+    field_kernel: Literal["compact", "attention", "phrases", "dictionary", "glossary"] | None = None
 
     @model_validator(mode="after")
     def distinct(self):
-        if self.field_kernel and self.document_layers != 1:
-            raise ValueError("Optimized field kernels require one layer")
+        if not records.supported_depth(self.field_kernel, self.document_layers):
+            raise ValueError("Use one layer for field kernels or one or ten for a glossary")
         if self.document_layers is not None and any(v.mode != "operands" for v in self.variants):
             raise ValueError("A shortened document model can only extract fields")
         if self.calibrate and any(v.mode == "operands" for v in self.variants):

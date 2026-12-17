@@ -63,9 +63,15 @@ def example(i, rng, alternate):
     return dict(id=str(i), input=request), task, positions, result
 
 
-def prepare(source, target, tenant):
+def prepare(source, target, tenant, glossary=None):
     """Reuse only checkpoint pins, backend and hourly cost. Never copy the source data."""
     template, _ = load_study(source, tenant)
+    if glossary is not None:
+        if glossary.is_symlink() or not glossary.is_file():
+            raise ValueError("Use a regular glossary file")
+        with glossary.open("rb") as stream:
+            approved = stream.read(32769)
+        records.glossary_terms(approved)
     rng = random.Random(6371)
     fit, held, answers = [], [], []
     for i in range(176):
@@ -83,6 +89,10 @@ def prepare(source, target, tenant):
         path = target / f"{name}.jsonl"
         path.write_text("".join(json.dumps(row) + "\n" for row in values))
         config[name + "_sha256"] = digest(path)
+    if glossary is not None:
+        path = target / "glossary.txt"
+        path.write_bytes(approved)
+        config["glossary_sha256"] = digest(path)
     (target / "study.json").write_text(json.dumps(dict(**config, max_tokens=64)))
     study, pin = load_study(target, tenant)
     records.training(target, study, questions(target, study))
@@ -95,5 +105,6 @@ if __name__ == "__main__":
     cli.add_argument("source", type=Path)
     cli.add_argument("target", type=Path)
     cli.add_argument("--tenant", required=True)
+    cli.add_argument("--glossary", type=Path, help="Approved field names for CPU inference")
     args = cli.parse_args()
-    print(prepare(args.source, args.target, args.tenant))
+    print(prepare(args.source, args.target, args.tenant, args.glossary))

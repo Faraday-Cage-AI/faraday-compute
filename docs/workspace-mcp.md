@@ -538,6 +538,13 @@ new words at prediction time. Check
 takes `run_id`, `sha256` from the reader, `evidence_kind` set to `synthetic`
 and a list of 1 to 32 fictional `prompts`. This returns predictions in order.
 
+If `inference_study` returns `can_use_glossary`, try `quote_local_documents`
+with `field_kernel="glossary"`, `document_layers=1` or `10`, and
+`compare_generation=false`. Follow the same approval flow for each quote.
+The operator installs the approved field names with
+[`--glossary`](inference-study.md). MCP never accepts a glossary path.
+The same prediction tool runs the resulting CPU reader.
+
 To queue a new AWS sweep, choose one ready job, keep the compute target fixed
 and call `quote_inference_study` with its `job`. The operator must already have
 reserved the budget, staged the exact job and started its worker. The client

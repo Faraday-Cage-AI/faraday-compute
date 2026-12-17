@@ -157,3 +157,39 @@ def breakdown(decisions, expected):
         wording=wording,
         worst_task_accuracy=min(x["correct"] / x["count"] for x in counts.values()),
     )
+
+
+def glossary_terms(data: bytes) -> list[str]:
+    """Only approved field names. Never source terms from questions or expected outputs."""
+    if not 1 <= len(data) <= 32768 or not re.fullmatch(rb"[A-Za-z \r\n\t_-]+", data):
+        raise ValueError("Use a short list of ASCII field names")
+    terms = sorted(set(re.findall("[a-z]+", data.decode("ascii").lower())))
+    if not 1 <= len(terms) <= 2048 or any(len(w) > 20 for w in terms):
+        raise ValueError("Use at most 2048 distinct words of up to 20 letters")
+    words = [w for w in terms if len(w) > 1]
+    if not words:
+        raise ValueError("Add a word with at least two letters")
+    return words
+
+
+def glossary(folder, study):
+    import hashlib
+
+    path = folder / "glossary.txt"
+    if (
+        not study.glossary_sha256
+        or path.is_symlink()
+        or not path.is_file()
+        or path.stat().st_size > 32768
+    ):
+        raise ValueError("Missing or oversized glossary")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != study.glossary_sha256:
+        raise ValueError("Glossary changed")
+    return glossary_terms(data)
+
+
+def supported_depth(kernel, depth):
+    if kernel == "glossary":
+        return depth in (1, 10)
+    return (not kernel and depth != 10) or depth == 1

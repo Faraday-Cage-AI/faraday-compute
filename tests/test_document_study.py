@@ -161,7 +161,7 @@ def test_fit_is_pinned_and_inputs_separate(study):
         approved=True,
         variants=[dict(mode="operands", width=8, bits=4)],
     )
-    for depth in (None, 3, 6, 15):
+    for depth in (None, 3, 6, 10, 15):
         with pytest.raises(ValueError, match="one layer"):
             Request(**fields, document_layers=depth, field_kernel="compact")
     compact = Request(**fields, document_layers=1, field_kernel="compact")
@@ -249,6 +249,17 @@ def test_mcp_document_readout_is_pinned_and_scoped(study, monkeypatch):
         async with stdio(api, settings) as client:
             index = await tool(client, "inference_study")
             assert index["can_extract"]
+            assert not index.get("can_use_glossary")
+            await refused(
+                client,
+                "quote_local_documents",
+                model="test",
+                bits=4,
+                width=4,
+                compare_generation=False,
+                document_layers=10,
+                field_kernel="glossary",
+            )
             args = dict(model="test", bits=4, width=4, compare_generation=False)
             await refused(client, "quote_local_documents", **dict(args, model="canary"))
             await refused(
@@ -349,7 +360,20 @@ def test_torch_decoder_reads_real_positions_despite_padding(offline_model_kernel
                 attn_implementation="sdpa",
             )
         ).eval()
+    from faraday_compute.efficiency import phrases
+
     engine = Cuda(model)
+    engine.head = operands.EarlyReadout(10, "glossary")
+    vectors, count, _ = phrases.encode(engine, Tokenizer(), ["warranty", "boxes"], "cuda")
+    with torch.inference_mode():
+        expected = model.model(
+            input_ids=torch.tensor([[9, 1], [6, 1]]), use_cache=False
+        ).last_hidden_state[:, 1]
+    torch.testing.assert_close(
+        torch.from_numpy(vectors), torch.nn.functional.normalize(expected), atol=1e-5, rtol=1e-4
+    )
+    assert count == 12
+    engine.head = None
     rows = [records.Record.parse(doc) for doc in DOCS]
     tok = Tokenizer()
     both, real, padding = operands.extract(engine, tok, rows, "cuda")
@@ -492,6 +516,11 @@ def test_phrase_projection_uses_only_fit_terms_and_reuses_known_scores(monkeypat
     bank = phrases.compile_dictionary(engine, tokenizer, fit, "test")
     assert calls[-1] == ["new", "additional"]
     assert list(phrases.expand(bank)) == calls[-1]
+    curated = phrases.compile_dictionary(engine, None, fit, "test", terms=["new", "repair", "new"])
+    assert curated["glossary"] is True
+    assert list(phrases.expand(curated)) == ["new"] == calls[-1]
+    with pytest.raises(ValueError, match="no new words"):
+        phrases.compile_dictionary(engine, None, fit, "test", terms=["repair"])
 
 
 def test_expanded_vocabulary_is_bound_to_the_run_and_never_shadows_training(tmp_path):
@@ -516,6 +545,14 @@ def test_expanded_vocabulary_is_bound_to_the_run_and_never_shadows_training(tmp_
     assert record_cpu.report(tmp_path, raw, [ref], kernel="dictionary")["correct"] == 1
     with pytest.raises(ValueError, match="Incomplete"):
         record_cpu.report(tmp_path, raw, [ref], kernel="phrases")
+    with pytest.raises(ValueError, match="Incomplete"):
+        record_cpu.report(tmp_path, raw, [ref], kernel="glossary")
+    approved = record_cpu.control(
+        tmp_path, [], [record], vocabulary=table, dictionary=dict(bank, glossary=True)
+    )
+    assert record_cpu.report(tmp_path, approved, [ref], kernel="glossary")["correct"] == 1
+    with pytest.raises(ValueError, match="Incomplete"):
+        record_cpu.report(tmp_path, approved, [ref], kernel="dictionary")
     with pytest.raises(ValueError, match="shadows"):
         record_cpu.control(
             tmp_path, [], [record], vocabulary=table, dictionary=dictionary("passed", 1.0)
@@ -527,3 +564,50 @@ def test_expanded_vocabulary_is_bound_to_the_run_and_never_shadows_training(tmp_
     ]:
         with pytest.raises(ValueError):
             phrases.expand(malformed)
+
+
+def test_mcp_glossary_never_exposes_field_names_and_requires_valid_pins(study, tmp_path):
+    folder, settings = study
+    install(folder)
+    path = folder / "glossary.txt"
+    path.write_text("Dispatch_Count dispatch WARRANTY")
+    config = json.loads((folder / "study.json").read_text())
+    runs.save(folder / "study.json", dict(config, glossary_sha256=digest(path)))
+    cfg, _ = load_study(folder, settings.tenant)
+    assert records.glossary(folder, cfg) == ["count", "dispatch", "warranty"]
+
+    async def exercise():
+        async with stdio(api, settings) as client:
+            info = await tool(client, "inference_study")
+            assert info["can_use_glossary"] and "warranty" not in json.dumps(info)
+            args = dict(
+                model="test", bits=4, width=4, compare_generation=False, field_kernel="glossary"
+            )
+            q = await tool(client, "quote_local_documents", **args, document_layers=10)
+            fast = await tool(client, "quote_local_documents", **args, document_layers=1)
+            assert q["parameters"]["document_layers"] == 10
+            assert q["parameters"]["field_kernel"] == "glossary"
+            assert q["approval_digest"] != fast["approval_digest"]
+            assert "warranty" not in json.dumps(q)
+            await refused(client, "quote_local_documents", **args, document_layers=3)
+            await refused(
+                client,
+                "quote_local_documents",
+                **dict(args, field_kernel="dictionary"),
+                document_layers=10,
+            )
+            path.write_text("altered")
+            await refused(client, "start_local_documents", **approval(q))
+
+    with operator(settings) as api:
+        asyncio.run(exercise())
+    with pytest.raises(ValueError, match="changed"):
+        records.glossary(folder, cfg)
+    target = tmp_path / "other.txt"
+    path.rename(target)
+    path.symlink_to(target)
+    with pytest.raises(ValueError, match="Missing"):
+        records.glossary(folder, cfg)
+    for data in (b"", b"a I", b"label: rejected", b"id 333", b"quantity " * 4097, b"x" * 21):
+        with pytest.raises(ValueError):
+            records.glossary_terms(data)
