@@ -5,7 +5,7 @@ import TabsHarness from "#lib/test/tabs-harness.svelte";
 
 const white = "rgb(255, 255, 255)";
 // --muted-foreground, which keeps unselected tabs at WCAG AA contrast on --muted.
-const muted = "rgb(102, 112, 133)";
+const muted = "rgb(105, 105, 100)";
 
 it("styles the selected tab from bits-ui's data-state attribute", async () => {
     await render(TabsHarness);
