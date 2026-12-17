@@ -82,7 +82,7 @@ def run(folder, tenant, request, bits, record):
     start = perf_counter()
     tok = AutoTokenizer.from_pretrained(c.base, local_files_only=True, trust_remote_code=False)
     head = (
-        operands.EarlyReadout(request.document_layers)
+        operands.EarlyReadout(request.document_layers, request.compact_fields)
         if request.document_layers is not None
         else Head.build(request, study, tok)
     )

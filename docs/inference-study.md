@@ -39,6 +39,17 @@ stop after 1, 3, 6 or 15 decoder layers. A shortened run requires more layers
 in the original checkpoint than the selected depth. Run the full model first
 to establish accuracy. An early exit can miss meaning in unfamiliar wording.
 
+Choose **Layer 1 · compact** to compare with **Stop at layer 1** on the same
+checkpoint, precision, records and batch size. In MCP, set `document_layers=1`,
+`compact_fields=true` and `compare_generation=false` on `quote_local_documents`.
+The API also accepts `compact_fields` on a one-layer, extraction-only study.
+The default is off. Both modes use the entire record body. Compact mode projects
+each distinct token once per batch before restoring positions for causal attention.
+It finishes the output projection and feed-forward network only at the positions
+the reader uses. No state crosses batches. Numerical rounding can change predictions.
+Check exact answers along with latency. This timing applies to the field reader
+and excludes free-form generation.
+
 To try the example, reuse the operator's existing checkpoint manifest and
 create a new directory. Run this from the repository in the operator environment.
 

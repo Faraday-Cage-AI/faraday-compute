@@ -52,6 +52,7 @@ def archive(folder, tenant, model, settings, replay, hourly_usd, billable_second
                 "fit_s",
                 "fit_examples",
                 "document_layers",
+                "compact_fields",
                 "classifier_layers",
                 "total_layers",
                 "label_count",

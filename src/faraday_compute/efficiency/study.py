@@ -135,9 +135,12 @@ class Request(StrictModel):
     distill: StrictBool = False
     classifier_layers: ClassifierLayers | None = None
     document_layers: Literal[1, 3, 6, 15] | None = None
+    compact_fields: StrictBool = False
 
     @model_validator(mode="after")
     def distinct(self):
+        if self.compact_fields and self.document_layers != 1:
+            raise ValueError("Compact fields require one layer")
         if self.document_layers is not None and any(v.mode != "operands" for v in self.variants):
             raise ValueError("A shortened document model can only extract fields")
         if self.calibrate and any(v.mode == "operands" for v in self.variants):

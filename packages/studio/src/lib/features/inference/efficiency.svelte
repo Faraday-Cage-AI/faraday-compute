@@ -26,7 +26,7 @@
     let distill = $state(false);
     let calibrate = $state(false);
     let layers = $state<number | "all" | null>(null);
-    let documentLayers = $state<number | null>(null);
+    let documentLayers = $state<number | "compact" | null>(null);
     let preset = $state("compare"),
         width = $state(32),
         repeats = $state(2);
@@ -169,7 +169,9 @@
                 ...(study.can_extract &&
                 preset === "operands" &&
                 documentLayers !== null
-                    ? { document_layers: documentLayers }
+                    ? documentLayers === "compact"
+                        ? { document_layers: 1, compact_fields: true }
+                        : { document_layers: documentLayers }
                     : {}),
                 ...(study.can_classify && layers !== null
                     ? { classifier_layers: layers }
@@ -348,13 +350,25 @@
                         class="mt-3 block max-w-sm space-y-1 text-sm font-medium"
                     >
                         <span>Decoder layers</span>
-                        <select class={field} bind:value={documentLayers}>
+                        <select
+                            class={field}
+                            bind:value={documentLayers}
+                            disabled={!!busy || sending}
+                        >
                             <option value={null}>All layers</option>
+                            <option value="compact">Layer 1 · compact</option>
                             {#each [1, 3, 6, 15] as n (n)}
                                 <option value={n}>Stop at layer {n}</option>
                             {/each}
                         </select>
                     </label>
+                    {#if documentLayers === "compact"}
+                        <p class="mt-2 text-sm text-muted-foreground">
+                            Reads the full record once. Repeated words share
+                            work within the batch. Compare with “Stop at layer
+                            1” to check accuracy and speed.
+                        </p>
+                    {/if}
                 {/if}
                 {#if study.can_extract && (preset === "documents" || preset === "operands")}
                     <p class="mt-3 text-sm text-muted-foreground">
@@ -555,8 +569,11 @@
                         <option value="all">Compare all runs</option>
                         {#each runs as run (run.id)}
                             <option value={run.id}>
-                                {run.model} · {#if run.document_layers}Fields · {run.document_layers}
-                                    layers ·
+                                {run.model} · {#if run.document_layers}Fields · {run.compact_fields
+                                        ? "Layer 1 · compact"
+                                        : run.document_layers === 1
+                                          ? "Layer 1"
+                                          : run.document_layers + " layers"} ·
                                 {/if}{#if run.classifier_layers}Two labels · {run.classifier_layers ===
                                     "all"
                                         ? "all layers"

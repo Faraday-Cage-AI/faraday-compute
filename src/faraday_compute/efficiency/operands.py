@@ -10,6 +10,7 @@ from functools import lru_cache
 from itertools import permutations
 from time import perf_counter
 
+from . import field_kernel
 from .records import OPERATIONS, Record
 
 # The states after a quantity also encode short right-hand descriptions.
@@ -25,13 +26,19 @@ class EarlyReadout:
     """
 
     depth: int
+    compact_fields: bool = False
 
     def trim(self, net):
+        if self.compact_fields and self.depth != 1:
+            raise ValueError("Compact fields require one layer")
         total = len(net.model.layers)
         if not 1 <= self.depth < total:
             raise ValueError("Expected an intermediate layer")
         net.model.layers = net.model.layers[: self.depth]
-        return dict(document_layers=self.depth, total_layers=total)
+        info = dict(document_layers=self.depth, total_layers=total)
+        if self.compact_fields:
+            info["compact_fields"] = True
+        return info
 
     def metal(self, net):
         import mlx.nn as nn
@@ -82,20 +89,28 @@ def extract(engine, tok, records, backend):
     ii = [i for i, p in enumerate(positions) for _ in p]
     jj = [j for p in positions for j in p]
     model = engine.model
+    compact = isinstance(engine.head, EarlyReadout) and engine.head.compact_fields
     if backend == "metal":
         import mlx.core as mx
 
-        states = model.model(mx.array(tokens))
-        selected = states[mx.array(ii), mx.array(jj)]
+        if compact:
+            selected = field_kernel.metal(model, tokens, ii, jj)
+        else:
+            states = model.model(mx.array(tokens))
+            selected = states[mx.array(ii), mx.array(jj)]
         values = np.asarray(selected.astype(mx.float32))
     elif backend == "cuda":
         import torch
 
         with torch.inference_mode():
-            states = model.model(
-                input_ids=torch.tensor(tokens, device=model.device), use_cache=False
-            ).last_hidden_state
-            values = states[ii, jj].float().cpu().numpy()
+            if compact:
+                selected = field_kernel.cuda(model, tokens, ii, jj)
+            else:
+                states = model.model(
+                    input_ids=torch.tensor(tokens, device=model.device), use_cache=False
+                ).last_hidden_state
+                selected = states[ii, jj]
+            values = selected.float().cpu().numpy()
     else:
         raise ValueError("Unknown backend")
     if not np.isfinite(values).all():

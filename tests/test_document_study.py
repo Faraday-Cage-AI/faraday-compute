@@ -139,6 +139,16 @@ def test_fit_is_pinned_and_inputs_separate(study):
         approved=True,
         variants=[dict(mode="operands", width=8, bits=4)],
     )
+    for depth in (None, 3, 6, 15):
+        with pytest.raises(ValueError, match="one layer"):
+            Request(**fields, document_layers=depth, compact_fields=True)
+    compact = Request(**fields, document_layers=1, compact_fields=True)
+    entry = dict(document_layers=1, total_layers=36, compact_fields=True)
+    runs.check_head(compact, entry)
+    with pytest.raises(ValueError, match="kernel"):
+        runs.check_head(compact, dict(document_layers=1, total_layers=36))
+    with pytest.raises(ValueError, match="kernel"):
+        runs.check_head(Request(**fields, document_layers=1), entry)
     shorter = Request(**fields, document_layers=3)
     runs.check_head(shorter, {"document_layers": 3, "total_layers": 36})
     with pytest.raises(ValueError, match="depth"):
@@ -189,6 +199,7 @@ def test_mcp_document_readout_is_pinned_and_scoped(study, monkeypatch):
         held = questions(folder, cfg)
         fit = records.training(folder, cfg, held)
         entry = receipt()
+        entry.update(document_layers=1, total_layers=36, compact_fields=True)
         entry.update(
             reader=record_cpu.control(job, fit, DOCS), fit_s=0.4, fit_examples=len(fit), bits=bits
         )
@@ -215,7 +226,13 @@ def test_mcp_document_readout_is_pinned_and_scoped(study, monkeypatch):
             )
             preview = await tool(client, "quote_local_documents", **args, document_layers=3)
             assert preview["parameters"]["document_layers"] == 3
-            q = await tool(client, "quote_local_documents", **args)
+            await refused(
+                client, "quote_local_documents", **args, compact_fields=True, document_layers=3
+            )
+            q = await tool(
+                client, "quote_local_documents", **args, document_layers=1, compact_fields=True
+            )
+            assert q["parameters"]["compact_fields"] is True
             assert q["total_hold_usd"] == "0.000000" and q["passes"] == 1
             await refused(client, "start_local_documents", **approval(q, approved=False))
             job = await tool(client, "start_local_documents", **approval(q))
@@ -226,6 +243,7 @@ def test_mcp_document_readout_is_pinned_and_scoped(study, monkeypatch):
                     break
                 await asyncio.sleep(0.02)
             assert data["run"]["state"] == "completed"
+            assert data["run"]["compact_fields"] is data["items"][0]["compact_fields"] is True
             assert "prompts" not in str(data) and "AB-18493" not in str(data)
             assert data["items"][0]["correct"] == 0 and data["reader"]["correct"] == 4
             params = dict(
@@ -304,6 +322,15 @@ def test_torch_decoder_reads_real_positions_despite_padding(offline_model_kernel
     assert trimmed[1:] == (real, padding)
     assert trimmed[0].shape == both.shape
     assert not torch.equal(torch.from_numpy(both), torch.from_numpy(trimmed[0]))
+    engine.head = operands.EarlyReadout(1, compact_fields=True)
+    compact = operands.extract(engine, tok, rows, "cuda")
+    assert compact[1:] == trimmed[1:]
+    torch.testing.assert_close(
+        torch.from_numpy(compact[0]), torch.from_numpy(trimmed[0]), rtol=1e-4, atol=1e-5
+    )
+    model.model.layers[0].self_attn.sliding_window = 4
+    with pytest.raises(ValueError, match="full attention"):
+        operands.extract(engine, tok, rows, "cuda")
 
 
 def test_mcp_document_counts_do_not_expose_nested_values():

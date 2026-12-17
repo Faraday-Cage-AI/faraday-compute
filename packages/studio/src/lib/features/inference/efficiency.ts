@@ -42,6 +42,7 @@ export interface Pass {
     documents?: TaskBreakdown;
     calibrated?: boolean;
     document_layers?: number;
+    compact_fields?: boolean;
     classifier_layers?: number;
     total_layers?: number;
     label_count?: number;
@@ -98,6 +99,7 @@ export interface Run {
         false_ship: number;
     };
     document_layers?: number;
+    compact_fields?: boolean;
     classifier_layers?: number | "all";
     distill?: boolean;
     students?: Student[];
@@ -159,6 +161,7 @@ export function aggregate(runs: Run[]) {
                 row.hourly_usd,
                 row.calibrated ?? false,
                 row.document_layers,
+                row.compact_fields ?? false,
                 row.classifier_layers,
                 row.total_layers,
                 row.label_count,
@@ -192,7 +195,8 @@ export function aggregate(runs: Run[]) {
                           first.document_layers +
                           "/" +
                           first.total_layers +
-                          " layers"
+                          " layers" +
+                          (first.compact_fields ? " · compact" : "")
                         : "Fields + arithmetic"
                     : first.classifier_layers
                       ? "2 labels · " +
