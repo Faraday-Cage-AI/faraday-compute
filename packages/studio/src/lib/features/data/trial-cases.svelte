@@ -6,39 +6,43 @@
         examples,
         useInput,
     }: { examples: TrialCase[]; useInput: (text: string) => void } = $props();
-    type Selection = "all" | ReturnType<typeof outcome>;
+    type Selection = "all" | "new" | ReturnType<typeof outcome>;
     const names = {
         fixed: "Fixed",
         regressed: "New errors",
         missed: "Both missed",
         both: "Both correct",
         all: "All cases",
+        new: "New wording",
     };
-    const filters: Selection[] = [
+    const filters: Selection[] = $derived([
         "all",
         "fixed",
         "regressed",
         "missed",
         "both",
-    ];
+        ...(examples.some((e) => e.new_wording) ? ["new" as const] : []),
+    ]);
     const cases = $derived(
         examples.map((e, i) => ({ ...e, position: i + 1, kind: outcome(e) })),
     );
     let selected = $state<Selection>();
     let index = $state(0);
-    const filter = $derived(
-        selected ??
-            (cases.some((c) => c.kind === "regressed")
-                ? "regressed"
-                : cases.some((c) => c.kind === "missed")
-                  ? "missed"
-                  : cases.some((c) => c.kind === "fixed")
-                    ? "fixed"
-                    : "all"),
-    );
-    const subset = $derived(
-        cases.filter((c) => filter === "all" || c.kind === filter),
-    );
+    function firstFilter(): Selection {
+        if (cases.some((c) => c.kind === "regressed")) return "regressed";
+        if (cases.some((c) => c.kind === "missed")) return "missed";
+        if (cases.some((c) => c.kind === "fixed")) return "fixed";
+        return "all";
+    }
+    const filter = $derived(selected ?? firstFilter());
+    function matching(key: string) {
+        return cases.filter(
+            (c) =>
+                key === "all" ||
+                (key === "new" ? c.new_wording : c.kind === key),
+        );
+    }
+    const subset = $derived(matching(filter));
     const current = $derived(subset[index]);
 </script>
 
@@ -54,10 +58,7 @@
             }}
         >
             {#each filters as key (key)}
-                {@const count =
-                    key === "all"
-                        ? cases.length
-                        : cases.filter((c) => c.kind === key).length}
+                {@const count = matching(key).length}
                 <option value={key} disabled={!count}>
                     {names[key]} · {count}
                 </option>

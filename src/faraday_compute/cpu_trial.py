@@ -53,6 +53,17 @@ class Score(Contract):
     p95_ms: float = Field(ge=0, allow_inf_nan=False)
 
 
+class WordingScore(Contract):
+    count: int = Field(strict=True, ge=0)
+    baseline_correct: int = Field(strict=True, ge=0)
+    candidate_correct: int = Field(strict=True, ge=0)
+
+
+def _pattern(text: str):
+    """Compare input templates after folding case, whitespace and digit runs."""
+    return tuple(re.split(r"\d+", " ".join(text.casefold().split())))
+
+
 class Result(Contract):
     dataset_id: Digest
     dev_sha256: Digest
@@ -65,6 +76,7 @@ class Result(Contract):
     test_reserved: int = Field(strict=True, ge=1, le=1000)
     baseline: Score
     candidate: Score
+    new_wording: WordingScore | None
     fixed: int = Field(strict=True, ge=0)
     regressed: int = Field(strict=True, ge=0)
     fit_ms: float = Field(ge=0, allow_inf_nan=False)
@@ -73,6 +85,16 @@ class Result(Contract):
 
     @model_validator(mode="after")
     def paired(self):
+        fresh = self.new_wording
+        if (self.method == "word_classifier") != (fresh is not None):
+            raise ValueError("Wording scores require a word classifier")
+        if fresh and (
+            fresh.count > self.dev
+            or not 0 <= self.baseline.correct - fresh.baseline_correct <= self.dev - fresh.count
+            or not 0 <= self.candidate.correct - fresh.candidate_correct <= self.dev - fresh.count
+            or max(fresh.baseline_correct, fresh.candidate_correct) > fresh.count
+        ):
+            raise ValueError("Invalid development wording counts")
         if (
             (self.mode == "records") != (self.method == "field_reader")
             or self.baseline.correct + self.fixed - self.regressed != self.candidate.correct
@@ -241,6 +263,13 @@ def run(scratch, package, spec: TrialRequest):
             "prediction": {"baseline": baseline(spec.probe), "candidate": candidate(spec.probe)},
         }
     dev = scratch.artifacts.tasks(package["id"], "dev")
+    # Diagnostic only. No template or development label affects the fitted models.
+    patterns = {_pattern(t["input"]) for t in train} if method == "word_classifier" else None
+    fresh = (
+        WordingScore(count=0, baseline_correct=0, candidate_correct=0)
+        if patterns is not None
+        else None
+    )
     times = [[], []]
     hits = [0, 0]
     fixed = regressed = 0
@@ -260,10 +289,16 @@ def run(scratch, package, spec: TrialRequest):
             hits[i] += correct[i]
         fixed += correct[1] and not correct[0]
         regressed += correct[0] and not correct[1]
+        novel = _pattern(task["input"]) not in patterns if patterns is not None else None
+        if novel and fresh is not None:
+            fresh.count += 1
+            fresh.baseline_correct += correct[0]
+            fresh.candidate_correct += correct[1]
         if spec.include_examples:
             examples.append(
                 dict(
                     input=task["input"],
+                    new_wording=novel,
                     expected=task["expected"],
                     baseline=predictions[0],
                     candidate=predictions[1],
@@ -283,6 +318,7 @@ def run(scratch, package, spec: TrialRequest):
         test_reserved=package["counts"]["test"],
         baseline=_score(hits[0], times[0]),
         candidate=_score(hits[1], times[1]),
+        new_wording=fresh,
         fixed=fixed,
         regressed=regressed,
         fit_ms=fit_ms,

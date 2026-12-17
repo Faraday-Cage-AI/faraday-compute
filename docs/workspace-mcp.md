@@ -397,7 +397,8 @@ and development digest. After approval call `train_cpu_trial` with the
 same `dataset_id`, the offered value as `mode`, `dev_sha256` as
 `expected_dev_sha256` and `approved: true`. Keep the compute target fixed.
 This fits temporary CPU models using only the training split, then reports
-aggregate development scores, timing, fixes and regressions. No GPU or provider
+aggregate development scores, timing, fixes and regressions. For word classifiers,
+`new_wording` reports the scores on unfamiliar text patterns separately. No GPU or provider
 hold is needed. Example bodies and manual inputs stay out of this tool.
 Open the [Studio trial](cpu-trials.md) to inspect individual cases.
 

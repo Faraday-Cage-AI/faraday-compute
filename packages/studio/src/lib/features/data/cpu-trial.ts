@@ -5,6 +5,7 @@ export type Prediction = { baseline: string | null; candidate: string | null };
 export type TrialCase = Prediction & {
     input: string;
     expected: string;
+    new_wording: boolean | null;
     baseline_correct: boolean;
     candidate_correct: boolean;
 };
@@ -30,6 +31,11 @@ export type Trial = {
     fit_ms: number;
     baseline: Score;
     candidate: Score;
+    new_wording: {
+        count: number;
+        baseline_correct: number;
+        candidate_correct: number;
+    } | null;
     examples: TrialCase[];
     rule?: {
         left: string;
@@ -66,6 +72,28 @@ function answer(s: unknown) {
 }
 function validPair(p: Prediction | undefined) {
     return !!p && answer(p.baseline) && answer(p.candidate);
+}
+
+function validWording(result: Trial) {
+    const scores = result.new_wording;
+    if (result.method !== "word_classifier")
+        return (
+            scores === null &&
+            result.examples.every((r) => r.new_wording === null)
+        );
+    if (
+        !scores ||
+        !result.examples.every((r) => typeof r.new_wording === "boolean")
+    )
+        return false;
+    const fresh = result.examples.filter((r) => r.new_wording);
+    return (
+        scores.count === fresh.length &&
+        scores.baseline_correct ===
+            fresh.filter((r) => r.baseline_correct).length &&
+        scores.candidate_correct ===
+            fresh.filter((r) => r.candidate_correct).length
+    );
 }
 
 // Keep the development rows, split, method and aggregate scores bound to the same run.
@@ -111,6 +139,7 @@ export function verifyTrial(result: Trial, report: EvalCheck) {
                 (r.baseline === null && r.baseline_correct) ||
                 (r.candidate === null && r.candidate_correct),
         ) ||
+        !validWording(result) ||
         result.fixed !==
             rows.filter((r) => r.candidate_correct && !r.baseline_correct)
                 .length ||

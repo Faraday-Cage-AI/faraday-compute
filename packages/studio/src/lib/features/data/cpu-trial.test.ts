@@ -45,10 +45,12 @@ const trial: Trial = {
     provider_requests: 0,
     baseline: { correct: 2, p50_ms: 0.2, p95_ms: 0.5 },
     candidate: { correct: 2, p50_ms: 0.23, p95_ms: 0.3 },
+    new_wording: { count: 2, baseline_correct: 1, candidate_correct: 0 },
     fixed: 1,
     regressed: 1,
     examples: ["hold", "ship", "hold", "ship"].map((expected, i) => ({
         input: "case " + i,
+        new_wording: i === 0 || i === 3,
         expected,
         baseline: "hold",
         candidate: i < 2 ? "ship" : "hold",
@@ -74,6 +76,21 @@ describe("CPU trials", () => {
             { method: "unknown" },
             { mode: "records" },
             { fixed: 0 },
+            { new_wording: null },
+            {
+                new_wording: {
+                    count: 2,
+                    baseline_correct: 1,
+                    candidate_correct: 2,
+                },
+            },
+            {
+                new_wording: {
+                    count: 0,
+                    baseline_correct: 1,
+                    candidate_correct: 0,
+                },
+            },
             { regressed: 0 },
             { candidate: { ...trial.candidate, correct: 3 } },
             { baseline: { ...trial.baseline, p95_ms: 0.01 } },

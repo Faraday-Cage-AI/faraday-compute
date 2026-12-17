@@ -52,6 +52,16 @@ The p50 and p95 values exclude fitting, storage and network time. Tiny samples
 can be misleading. Keep the final test for a separate release decision. A CPU
 trial does not start LoRA training, serve a model or deploy an endpoint.
 
+### Check for repeated wording
+
+For a word classifier, Studio shows a separate score on development inputs
+whose text pattern does not occur in training. The check folds case, collapses
+whitespace and replaces each run of digits with a placeholder. Changing only
+the order number does not count as new wording. Open **Review cases** or
+**Review errors** and filter by **New wording** when available. A new pattern
+can still mean the same thing. Test a few independent examples before making
+a release decision.
+
 ## Operator API
 
 Use an authenticated workspace client and its workspace prefix. Check the

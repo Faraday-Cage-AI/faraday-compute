@@ -229,11 +229,32 @@
                     {result.test_reserved} reserved for final testing. No model saved
                     or deployed.
                 </p>
+                {#if result.new_wording}
+                    {@const fresh = result.new_wording}
+                    <div
+                        class="rounded-md bg-muted/60 px-3 py-2 text-sm leading-relaxed"
+                    >
+                        {#if fresh.count}
+                            <span class="font-medium">New wording</span>
+                            · {fresh.candidate_correct}/{fresh.count} correct, compared
+                            with
+                            {fresh.baseline_correct}/{fresh.count} for the baseline.
+                        {:else}
+                            <span class="font-medium">No new wording.</span>
+                            All development cases follow a training pattern. Try a
+                            different phrasing below.
+                        {/if}
+                        <p class="text-xs text-muted-foreground">
+                            This check ignores numbers, spacing and
+                            capitalization.
+                        </p>
+                    </div>
+                {/if}
                 {#if result.regressed}
                     <p class="text-xs text-warning">
                         Review the new errors before using this approach.
                     </p>
-                {:else if result.dev < 20}
+                {:else if result.dev < 20 && result.new_wording?.count !== 0}
                     <p class="text-xs text-muted-foreground">
                         Small sample. Check more cases before relying on this
                         result.

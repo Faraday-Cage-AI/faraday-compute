@@ -102,10 +102,21 @@ def test_label_trial_and_freeform_probe(settings):
         path, body = request(report)
         score = api.post(path, json=body).json()
         assert score["method"] == "word_classifier"
+        assert score["new_wording"] == {"count": 0, "baseline_correct": 0, "candidate_correct": 0}
         assert score["candidate"]["correct"] == score["dev"]
         assert score["baseline"]["correct"] == report["controls"]["constant_hits"]
         tried = api.post(path, json={**body, "probe": "broken pump ref 172"}).json()
         assert tried["prediction"]["candidate"] == "hold"
+        for i, row in enumerate(rows):
+            row["prompt"] += " " + chr(97 + i // 26) + chr(97 + i % 26)
+        path, body = request(save(api, rows))
+        unique = api.post(path, json={**body, "include_examples": True}).json()
+        assert all(item["new_wording"] is True for item in unique["examples"])
+        assert unique["new_wording"] == {
+            "count": unique["dev"],
+            "baseline_correct": unique["baseline"]["correct"],
+            "candidate_correct": unique["candidate"]["correct"],
+        }
         for row in rows:
             row["answer"] = "same"
         assert "cpu_trial" not in save(api, rows)
@@ -126,6 +137,7 @@ def test_synthetic_inventory_boundary_and_invalid_input(settings):
         assert "rule" not in api.post(path, json=body).json()
         run = api.post(path, json={**body, "include_examples": True}).json()
         assert run["candidate"]["correct"] == run["dev"] and run["rule"]["above"] == "ship"
+        assert run["new_wording"] is None
         for probe, expected in [
             ("Available: 24\nRequested: 25", "hold"),
             ('{"Available":25,"Requested":25}', "ship"),

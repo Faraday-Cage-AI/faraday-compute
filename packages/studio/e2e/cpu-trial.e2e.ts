@@ -133,5 +133,6 @@ test("the messy sample keeps the cleaned rows and asks again before saving for t
         retained: false,
     });
     await expect(panel.getByRole("table")).toContainText("Word classifier");
+    await expect(panel).toContainText("No new wording.");
     expect(writes).toHaveLength(3);
 });
