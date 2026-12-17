@@ -162,7 +162,7 @@ async def plan(op, goal):
                 "Inspect inference benchmarks",
                 "Review recorded accuracy, latency and serving costs by model.",
                 "inference",
-                [("inference_study", {"limit": 5})],
+                [("compare_inference_runs", {})],
             )
         return (
             "Inspect workspace comparisons",

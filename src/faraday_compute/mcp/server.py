@@ -50,6 +50,7 @@ async def capabilities(op, args):
             "guide": ["next_step"],
             "synthetic_tables": ["train_table_model", "predict_table"],
             "study": [
+                "compare_inference_runs",
                 "inference_study",
                 "predict_distilled_batch",
                 "quote_local_documents",
@@ -137,6 +138,7 @@ READS = {
     "next_step": (guide.Guide, guide.next_step),
     "quote_checkpoint_transfer": (checkpoints.Route, checkpoints.quote_checkpoint_transfer),
     "checkpoint_status": (checkpoints.Route, checkpoints.checkpoint_status),
+    "compare_inference_runs": (study.shortlist.Criteria, study.compare_inference_runs),
     "inference_study": (study.Results, study.inference_study),
     "quote_local_documents": (study.Documents, study.quote_local_documents),
     "predict_document_batch": (study.record_cpu.Trial, study.predict_document_batch),
