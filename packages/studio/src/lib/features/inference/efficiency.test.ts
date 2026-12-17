@@ -151,3 +151,30 @@ it("shows the lowest task accuracy across repeats only for mixed studies", () =>
     ]);
     expect(display(mixed, "weakest")).toBe("0.0%");
 });
+
+it("keeps restricted output, decoder depth and calibration distinct", () => {
+    const first = {
+        ...pass,
+        classifier_layers: 1,
+        total_layers: 36,
+        label_count: 4,
+    };
+    const rows = aggregate([
+        {
+            ...run,
+            rows: [
+                pass,
+                first,
+                { ...first, calibrated: true },
+                { ...first, classifier_layers: 36 },
+            ],
+        },
+    ]);
+    expect(rows.map((r) => r.decoder)).toEqual([
+        "Full vocabulary",
+        "2 labels · 1/36 layers",
+        "2 labels · 1/36 layers",
+        "2 labels · 36/36 layers",
+    ]);
+    expect(rows.every((r) => r.repeats === 1)).toBe(true);
+});

@@ -3,7 +3,7 @@
 from .plan import Streams, padded
 
 
-def load(base, adapter, bits):
+def load(base, adapter, bits, *, head=None):
     import json
 
     import mlx.core as mx
@@ -50,6 +50,8 @@ def load(base, adapter, bits):
             layer.weight = (layer.weight + diff * (cfg["lora_alpha"] / cfg["r"])).astype(mx.float16)
     if params:
         raise ValueError("Unmapped LoRA weights")
+    # Verify the complete adapter before discarding any lazy decoder weights.
+    info = head.metal(net) if head else {}
     if bits < 16:
         nn.quantize(
             net,
@@ -70,7 +72,8 @@ def load(base, adapter, bits):
     for weight in weights:
         mx.eval(weight)
     mx.synchronize()
-    return Metal(net), dict(
+    return Metal(net, head), dict(
+        **info,
         device=mx.device_info()["device_name"],
         framework="mlx-lm " + mlx_lm.__version__,
         weight_bytes=size,
@@ -111,10 +114,13 @@ class Layer:
 
 
 class Metal:
-    def __init__(self, model):
+    def __init__(self, model, head=None):
         self.model = model
+        self.head = head
 
     def decode(self, rows, block, pad, eos, maximum, cache, *, prefill=None):
+        if self.head and (maximum != 1 or prefill is None):
+            raise ValueError("Expected one classifier token with a label selection")
         import mlx.core as mx
 
         net = self.model
@@ -139,15 +145,20 @@ class Metal:
             hidden = decoder(ids, cache=layers)[:, -1, :]
             logits = (
                 decoder.embed_tokens.as_linear(hidden)
-                if net.args.tie_word_embeddings
+                if net.args.tie_word_embeddings and self.head is None
                 else net.lm_head(hidden)
             )
             if step == 0 and prefill is not None:
                 logits = prefill(hidden, logits, block.indices)
-            if net.model_type == "nemotron" and not mx.isfinite(logits).all().item():
+            if (
+                net.model_type == "nemotron"
+                and self.head is None
+                and not mx.isfinite(logits).all().item()
+            ):
                 raise ValueError("Non-finite Nemotron logits")
             tokens = mx.argmax(logits, axis=-1)
-            keep = streams.advance(tokens.tolist())
+            values = tokens.tolist()
+            keep = streams.advance([self.head.ids[i] for i in values] if self.head else values)
             if keep == [] or step + 1 == maximum:
                 break
             if keep is not None:

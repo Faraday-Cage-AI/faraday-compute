@@ -198,7 +198,7 @@ order before choosing a precision.
 For a fixed binary task, set `manifest["numeric"]["single_token"] = True`
 and `manifest["max_tokens"] = 1` before saving the study. Studio requires
 a paired run for this mode. Each label must encode to one distinct,
-non-special token and decode back to the exact label. The original and
+non-special token and decode back to the exact label. By default, the original and
 calibrated models each generate one token from the full vocabulary. This
 removes the extra decoding step for a stop token. It does not measure the
 ability to generate a complete text response or stop after a label.
@@ -210,6 +210,33 @@ reading the API field `truncated`. The CPU trainer rejects the entire transfer
 pass if any label is invalid. The original text mode still requires a stop
 token. Keep the two modes separate in comparisons. Single-token runs require
 the local operator worker. SageMaker archives do not support this contract.
+
+### Test a two-label classifier
+
+Use **Inference → Benchmarks → Output** on an installed single-token study.
+Keep **Full vocabulary** as the control. Test **Two labels · all layers**
+to isolate the change in output choices. Then try **Two labels · first 1
+layer** or a deeper cut. The layer count stays fixed across all requests.
+Each run scores both uncalibrated and calibrated passes with the same output
+choices and depth. The first pass is a restricted classifier too.
+
+The local run API accepts `classifier_layers` set to `"all"` or an integer
+from 1 through 128 within the installed model depth. Set `calibrate: true`
+and omit `distill`. Omit `classifier_layers` for the full vocabulary.
+The worker checks the full checkpoint and adapter, then retains the initial
+decoder blocks, final normalization and output rows for all installed labels.
+It keeps the full input embedding. Each input selects only its task's pair
+after batching. No expected answer is passed to the worker for a test case.
+With tied embeddings the output projection has separate storage.
+
+Results show `classifier_layers`, `total_layers` and `label_count` (the
+number of distinct output tokens across the study). Report the parent model
+and the fraction actually executed. A one-layer classifier cannot demonstrate
+full-model cost or text quality. Recheck each domain on unseen data. Compare
+with a CPU classifier trained on the same quantities since the learned
+thresholds alone can sometimes explain every decision. The setting applies
+only to this local benchmark. It leaves live endpoints and prepared AWS jobs
+unchanged.
 
 ### Share one GPU between tasks
 

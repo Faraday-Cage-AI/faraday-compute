@@ -24,6 +24,7 @@
         bits = $state<keyof typeof precision>("native");
     let distill = $state(false);
     let calibrate = $state(false);
+    let layers = $state<number | "all" | null>(null);
     let preset = $state("compare"),
         width = $state(32),
         repeats = $state(2);
@@ -60,6 +61,8 @@
     );
     const visibleColumns = $derived(
         columns.filter(([key]) => {
+            if (key === "decoder")
+                return rows.some((row) => row.decoder !== "Full vocabulary");
             if (key === "weakest")
                 return rows.some((row) => row.weakest !== null);
             if (["adjustment", "fit", "fitCost"].includes(key))
@@ -85,6 +88,7 @@
                 model = next.models[0];
             if (study?.study !== next.study) {
                 calibrate = next.single_token === true;
+                layers = null;
                 distill = false;
                 chosen = "";
             }
@@ -150,11 +154,15 @@
                 study: study.study,
                 model,
                 variants,
+                ...(study.can_classify && layers !== null
+                    ? { classifier_layers: layers }
+                    : {}),
                 ...(study.can_calibrate && calibrate
                     ? { calibrate: true }
                     : {}),
                 ...(study.can_calibrate &&
                 calibrate &&
+                layers === null &&
                 study.can_distill &&
                 distill
                     ? { distill: true }
@@ -311,6 +319,42 @@
                         </select>
                     </label>
                 </div>
+                {#if study.can_classify}
+                    <div class="mt-4 flex flex-wrap items-end gap-x-4 gap-y-2">
+                        <label class="space-y-1 text-sm font-medium">
+                            <span>Output</span>
+                            <select
+                                class={field}
+                                bind:value={layers}
+                                disabled={!!busy || sending}
+                                onchange={() => {
+                                    distill = false;
+                                }}
+                            >
+                                <option value={null}>Full vocabulary</option>
+                                <option value="all">
+                                    Two labels · all layers
+                                </option>
+                                {#each [1, 2, 4, 8] as n (n)}
+                                    <option value={n}>
+                                        Two labels · first {n}
+                                        {n === 1 ? "layer" : "layers"}
+                                    </option>
+                                {/each}
+                            </select>
+                        </label>
+                        {#if layers !== null}
+                            <p
+                                class="max-w-lg pb-1 text-sm text-muted-foreground"
+                            >
+                                Each task allows two answers. {layers === "all"
+                                    ? "All layers run."
+                                    : "Later layers are skipped."}
+                                Check the lowest task accuracy before comparing speed.
+                            </p>
+                        {/if}
+                    </div>
+                {/if}
                 {#if study.can_calibrate}
                     <label class="mt-4 flex items-start gap-2 text-sm">
                         <input
@@ -354,7 +398,7 @@
                             </span>
                         </span>
                     </label>
-                    {#if calibrate && study.can_distill}
+                    {#if layers === null && calibrate && study.can_distill}
                         <label class="mt-3 flex items-start gap-2 text-sm">
                             <input
                                 type="checkbox"
@@ -467,8 +511,11 @@
                         <option value="all">Compare all runs</option>
                         {#each runs as run (run.id)}
                             <option value={run.id}>
-                                {run.model} · {run.rows[0]?.device ??
-                                    run.source} · {new Date(
+                                {run.model} · {#if run.classifier_layers}Two
+                                    labels · {run.classifier_layers === "all"
+                                        ? "all layers"
+                                        : run.classifier_layers + "L"} ·
+                                {/if}{run.rows[0]?.device ?? run.source} · {new Date(
                                     run.started,
                                 ).toLocaleString()} · {run.state}
                             </option>

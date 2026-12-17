@@ -4,10 +4,13 @@ from .plan import Streams, padded
 
 
 class Cuda:
-    def __init__(self, model):
+    def __init__(self, model, head=None):
         self.model = model
+        self.head = head
 
     def decode(self, rows, block, pad, eos, maximum, cache, *, prefill=None):
+        if self.head and (maximum != 1 or prefill is None):
+            raise ValueError("Expected one classifier token with a label selection")
         import torch
 
         model = self.model
@@ -56,7 +59,8 @@ class Cuda:
                     (hidden,) = captured
                     logits = prefill(hidden, logits, block.indices)
                 tokens = logits.argmax(-1)
-                keep = streams.advance(tokens.tolist())
+                values = tokens.tolist()
+                keep = streams.advance([self.head.ids[i] for i in values] if self.head else values)
                 if keep == [] or step + 1 == maximum:
                     break
                 past = res.cache if cache else None
