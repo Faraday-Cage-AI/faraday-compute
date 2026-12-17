@@ -21,7 +21,13 @@ def load(base, adapter, bits, *, head=None):
     # The MLX Nemotron block uses squared ReLU regardless of the config.
     if net.model_type == "nemotron" and net.args.hidden_act != "relu2":
         raise ValueError("Expected a squared-ReLU Nemotron decoder")
-    net.set_dtype(mx.float16)
+    from .operands import EarlyReadout
+
+    # Deep marker states can overflow FP16 before normalization, even on a single
+    # ordinary word. Use the CUDA reader's exponent range through merge and fit.
+    deep = isinstance(head, EarlyReadout) and head.kernel == "glossary" and head.depth > 1
+    dtype = mx.bfloat16 if deep else mx.float16
+    net.set_dtype(dtype)
     cfg = json.loads((adapter / "adapter_config.json").read_text())
     params = mx.load(str(adapter / "adapter_model.safetensors"))
     if (
@@ -47,7 +53,7 @@ def load(base, adapter, bits, *, head=None):
             ):
                 raise ValueError("LoRA dimension mismatch")
             diff = b.astype(mx.float32) @ a.astype(mx.float32)
-            layer.weight = (layer.weight + diff * (cfg["lora_alpha"] / cfg["r"])).astype(mx.float16)
+            layer.weight = (layer.weight + diff * (cfg["lora_alpha"] / cfg["r"])).astype(dtype)
     if params:
         raise ValueError("Unmapped LoRA weights")
     # Verify the complete adapter before discarding any lazy decoder weights.
@@ -77,7 +83,7 @@ def load(base, adapter, bits, *, head=None):
         device=mx.device_info()["device_name"],
         framework="mlx-lm " + mlx_lm.__version__,
         weight_bytes=size,
-        compute="float16",
+        compute="bfloat16" if deep else "float16",
     )
 
 
