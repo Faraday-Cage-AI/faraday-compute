@@ -22,6 +22,7 @@ import {
 import DetailHost from "#lib/shell/detail-host.svelte";
 import { studioContext } from "#lib/state/context.ts";
 import { connectHarness, createHarness } from "#lib/test/studio-harness.ts";
+import "../../layout.css";
 import Page from "./+page.svelte";
 
 vi.mock("#lib/features/environments/comparisons/actions.ts", () => ({
@@ -714,6 +715,21 @@ it("shows reviewed quality separately from delivery and previews only eligible e
     await expect.element(page.getByText("22 / 25")).toBeVisible();
     await expect.element(page.getByText("8 / 9")).toBeVisible();
     await expect.element(page.getByText("Expert correction")).toBeVisible();
+    await page.viewport(390, 844);
+    try {
+        const endpointBox = page
+            .getByRole("combobox", { name: "Endpoint", exact: true })
+            .element()
+            .getBoundingClientRect();
+        const recentBox = page
+            .getByRole("combobox", { name: "Recent requests" })
+            .element()
+            .getBoundingClientRect();
+        expect(endpointBox.width).toBeGreaterThan(240);
+        expect(endpointBox.bottom).toBeLessThanOrEqual(recentBox.top);
+    } finally {
+        await page.viewport(1280, 900);
+    }
     await expect
         .element(page.getByText(/X-Faraday-Batch-Window-Ms: auto/))
         .toBeVisible();

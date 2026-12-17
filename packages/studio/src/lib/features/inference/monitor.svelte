@@ -190,11 +190,11 @@
     {:else}
         <div class="flex flex-wrap items-end gap-3">
             <label
-                class="grid min-w-0 flex-1 gap-1 text-xs text-muted-foreground"
+                class="grid min-w-0 grow basis-full gap-1 text-xs text-muted-foreground sm:basis-64"
             >
                 Endpoint
                 <select
-                    class="h-9 min-w-40 rounded-md border bg-background px-3 text-sm text-foreground"
+                    class="h-9 w-full min-w-0 rounded-md border bg-background px-3 text-sm text-foreground"
                     value={name}
                     onchange={(e) => (selected = e.currentTarget.value)}
                 >
@@ -243,7 +243,7 @@
             {@const r = report}
             {#if r.requests === 0}
                 <div class="rounded-lg border p-5">
-                    <p class="mb-3 font-medium">
+                    <p class="mb-3 font-medium break-all">
                         No requests yet for {r.endpoint}.
                     </p>
                     <Button
@@ -273,8 +273,13 @@
                 <div class="rounded-lg border bg-card p-4">
                     <h3 class="font-medium">Serving</h3>
                     <p class="mt-1">
-                        {r.grouped} of {r.requests} requests shared {r.batch_groups}
-                        batches.
+                        {#if r.grouped}
+                            {r.grouped} of {r.requests} requests shared
+                            {r.batch_groups}
+                            {r.batch_groups === 1 ? "batch" : "batches"}.
+                        {:else}
+                            No batched requests in this sample.
+                        {/if}
                     </p>
                     {#if r.adaptive_supported}
                         <p class="mt-2">
