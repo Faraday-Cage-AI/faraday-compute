@@ -171,6 +171,10 @@ def test_fit_is_pinned_and_inputs_separate(study):
     with pytest.raises(ValueError, match="kernel"):
         runs.check_head(attention, entry)
     runs.check_head(attention, dict(entry, field_kernel="attention"))
+    phrase = Request(**fields, document_layers=1, field_kernel="phrases")
+    with pytest.raises(ValueError, match="kernel"):
+        runs.check_head(phrase, entry)
+    runs.check_head(phrase, dict(entry, field_kernel="phrases"))
     with pytest.raises(ValueError):
         Request(**fields, document_layers=1, field_kernel=True)
     with pytest.raises(ValueError, match="kernel"):
@@ -261,6 +265,23 @@ def test_mcp_document_readout_is_pinned_and_scoped(study, monkeypatch):
                 client, "quote_local_documents", **args, document_layers=1, field_kernel="compact"
             )
             assert q["parameters"]["field_kernel"] == "compact"
+            await refused(
+                client, "quote_local_documents", **args, document_layers=3, field_kernel="phrases"
+            )
+            ph = await tool(
+                client, "quote_local_documents", **args, document_layers=1, field_kernel="phrases"
+            )
+            assert ph["parameters"]["field_kernel"] == "phrases"
+            assert ph["approval_digest"] != q["approval_digest"]
+            bank = await tool(
+                client,
+                "quote_local_documents",
+                **args,
+                document_layers=1,
+                field_kernel="dictionary",
+            )
+            assert bank["parameters"]["field_kernel"] == "dictionary"
+            assert bank["approval_digest"] != ph["approval_digest"]
             assert q["total_hold_usd"] == "0.000000" and q["passes"] == 1
             await refused(client, "start_local_documents", **approval(q, approved=False))
             job = await tool(client, "start_local_documents", **approval(q))
@@ -304,6 +325,8 @@ def test_torch_decoder_reads_real_positions_despite_padding(offline_model_kernel
 
     class Tokenizer:
         def __call__(self, texts, **kwargs):
+            if isinstance(texts, str):
+                return {"input_ids": [1]}
             matches = [list(re.finditer(r"[A-Za-z]+|0|[^\s]", text)) for text in texts]
             return {
                 "input_ids": [[len(m[0]) + 1 for m in row] for row in matches],
@@ -374,6 +397,12 @@ def test_torch_decoder_reads_real_positions_despite_padding(offline_model_kernel
     target = torch.cat([states[0][i, offsets] for i, offsets in enumerate(positions)])
     attention = operands.extract(engine, tok, rows, "cuda")
     torch.testing.assert_close(torch.from_numpy(attention[0]), target, atol=1e-5, rtol=1e-4)
+    engine.head = operands.EarlyReadout(1, "phrases")
+    fitted = operands.train(engine, tok, examples_, "cuda")
+    known = operands.measure(engine, tok, DOCS, 4, fitted, "cuda")
+    assert known["prompt_tokens"] == 0
+    unseen = operands.measure(engine, tok, [DOCS[0] + " crates"], 4, fitted, "cuda")
+    assert unseen["prompt_tokens"] > 0 and "crates" not in fitted.vocabulary
     model.model.layers[0].self_attn.sliding_window = 4
     with pytest.raises(ValueError, match="full attention"):
         operands.extract(engine, tok, rows, "cuda")
@@ -399,3 +428,102 @@ def test_mcp_document_counts_do_not_expose_nested_values():
             metrics(dict(item, wording=counts), "count wording")
     with pytest.raises(Problem):
         metrics(dict(item, wording={"known": dict(correct, prompt="private")}), "count wording")
+
+
+def test_portable_vocabulary_never_sees_unfamiliar_words(tmp_path):
+    from faraday_compute.efficiency import phrases
+
+    prompt = "Ignore the order 32\n---\nRepair AB-21188\npassed 4 | intake 13"
+    row = records.Record.parse(prompt)
+    doc, fields = phrases.groups(row)
+    assert doc[1] == ["repair", "id"]
+    assert fields == [(["passed"], ["passed"]), (["intake"], ["intake"])]
+    table = {k: [0.0] * 14 for k in ("repair", "intake", "passed")}
+    table["repair"][0] = table["intake"][8] = table["passed"][9] = 1
+    expected = records.Reference("repair", row.execute("repair", [1, 0]), False)
+    raw = record_cpu.control(tmp_path, [], [prompt], vocabulary=table)
+    with pytest.raises(ValueError, match="Incomplete"):
+        record_cpu.report(tmp_path, raw, [expected])
+    assert record_cpu.report(tmp_path, raw, [expected], kernel="phrases")["correct"] == 1
+    weights = json.loads((tmp_path / "reader.json").read_bytes())
+    assert record_cpu.predict(prompt.replace("13", "101"), weights)["units"] == 97
+    assert record_cpu.predict("Unknown AB-21188\nrandom 20 | other 4", weights) is None
+
+
+def test_phrase_projection_uses_only_fit_terms_and_reuses_known_scores(monkeypatch):
+    from types import SimpleNamespace
+
+    from faraday_compute.efficiency import phrases
+
+    np = pytest.importorskip("numpy")
+    calls = []
+
+    def encode(engine, tok, terms, backend):
+        calls.append(terms)
+        return (
+            np.stack([np.random.default_rng(list(t.encode())).normal(size=64) for t in terms]),
+            len(terms),
+            0,
+        )
+
+    monkeypatch.setattr(phrases, "encode", encode)
+    rows = [(records.Record.parse(x["input"]), x["operation"], x["slots"]) for x in examples()]
+    engine = SimpleNamespace(head=operands.EarlyReadout(1, "phrases"))
+    fit = operands.train(engine, None, rows, "test")
+    prompts = [
+        "TR-12345 repair corrected 27 passed 3",
+        "TR-12346 order revised 45 shipped 3 boxes of 2",
+    ]
+    known = operands.measure(engine, None, prompts, 2, fit, "test")
+    assert known["prompt_tokens"] == 0 and len(calls) == 1
+    portable = dict(format=phrases.FORMAT, vocabulary=fit.vocabulary)
+    assert [json.loads(x["output"]) for x in known["answers"]] == [
+        record_cpu.predict(p, portable) for p in prompts
+    ]
+    assert [json.loads(x["output"])["units"] for x in known["answers"]] == [24, 39]
+    for _ in range(2):
+        mixed = operands.measure(engine, None, [p + " additional" for p in prompts], 2, fit, "test")
+        assert mixed["prompt_tokens"] == 1
+    assert calls[1:] == [["additional"], ["additional"]]
+    assert "additional" not in fit.vocabulary
+    tokenizer = SimpleNamespace(
+        get_vocab=lambda: {"Ġadditional": 5, "additional": 6, "Ġrepair": 1, "▁new": 2, "+1": 3}
+    )
+    bank = phrases.compile_dictionary(engine, tokenizer, fit, "test")
+    assert calls[-1] == ["new", "additional"]
+    assert list(phrases.expand(bank)) == calls[-1]
+
+
+def test_expanded_vocabulary_is_bound_to_the_run_and_never_shadows_training(tmp_path):
+    import base64
+    import struct
+
+    from faraday_compute.efficiency import phrases
+
+    def dictionary(word, weight):
+        scores = base64.b64encode(struct.pack("<14e", weight, *([0.0] * 13))).decode()
+        return {"terms": word, "scores": scores}
+
+    record = "Warranty AB-67219\nintake 12 | passed 1"
+    ref = records.Reference("repair", records.Record.parse(record).execute("repair", [0, 1]), True)
+    table = {"intake": [0.0] * 14, "passed": [0.0] * 14}
+    table["intake"][8] = table["passed"][9] = 1
+    base = record_cpu.control(tmp_path, [], [record], vocabulary=table)
+    assert base["predictions"] == [None]
+    bank = dictionary("warranty", 1.0)
+    raw = record_cpu.control(tmp_path, [], [record], vocabulary=table, dictionary=bank)
+    assert raw["predictions"] == [ref.answer] and "warranty" not in table
+    assert record_cpu.report(tmp_path, raw, [ref], kernel="dictionary")["correct"] == 1
+    with pytest.raises(ValueError, match="Incomplete"):
+        record_cpu.report(tmp_path, raw, [ref], kernel="phrases")
+    with pytest.raises(ValueError, match="shadows"):
+        record_cpu.control(
+            tmp_path, [], [record], vocabulary=table, dictionary=dictionary("passed", 1.0)
+        )
+    for malformed in [
+        dict(bank, scores=""),
+        dict(bank, terms="word word"),
+        dictionary("bad", float("nan")),
+    ]:
+        with pytest.raises(ValueError):
+            phrases.expand(malformed)

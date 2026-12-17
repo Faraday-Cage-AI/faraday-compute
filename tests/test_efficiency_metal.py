@@ -134,3 +134,23 @@ def test_last_query_keeps_the_visible_context(name, mode):
     actual = final_state(net, rows, block, 0)
     expected = mx.stack([net.model(mx.array([rows[i]]))[0, -1] for i in block.indices])
     assert mx.allclose(actual, expected, rtol=1e-4, atol=2e-5).item()
+
+
+@pytest.mark.parametrize("name", ["qwen3", "nemotron"])
+def test_phrase_marker_uses_causal_context_before_right_padding(name):
+    from types import SimpleNamespace
+
+    from faraday_compute.efficiency import phrases
+
+    engine = SimpleNamespace(model=tiny_decoder(name))
+
+    def tok(texts, **kwargs):
+        if isinstance(texts, str):
+            return {"input_ids": [2]}
+        return {"input_ids": [[ord(c) % 60 + 3 for c in t] for t in texts]}
+
+    single, _, _ = phrases.encode(engine, tok, ["crate"], "metal")
+    pair, count, pad = phrases.encode(engine, tok, ["crate", "tolerance"], "metal")
+    assert count + pad == 66 and pad > 0
+    np = pytest.importorskip("numpy")
+    np.testing.assert_allclose(pair[0], single[0], atol=2e-5)

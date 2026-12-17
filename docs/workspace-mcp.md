@@ -529,8 +529,12 @@ To test a shortened reader, set `compare_generation` to false and include
 `document_layers` (1, 3, 6 or 15). Review the preview and use the same approval
 fields as above with `start_local_documents`. A zero hold with an unpriced
 device indicates unknown operating cost. Read `inference_study` using
-the returned run ID. Compare the per-task pass counts with the independent
-CPU `reader` totals. Once the run is complete, `predict_document_batch`
+the returned run ID. Compare per-task scores with CPU `reader` totals.
+For `document_layers=1`, set `field_kernel="phrases"` to compile the training
+vocabulary into a CPU reader. Use `field_kernel="dictionary"` to prepare
+up to 24,000 additional words from the tokenizer. Only the GPU pass encodes
+new words at prediction time. Check
+`wording.new` for both methods. Once the run is complete, `predict_document_batch`
 takes `run_id`, `sha256` from the reader, `evidence_kind` set to `synthetic`
 and a list of 1 to 32 fictional `prompts`. This returns predictions in order.
 

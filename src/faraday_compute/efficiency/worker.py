@@ -8,7 +8,7 @@ from pathlib import Path
 from time import perf_counter
 
 from ..model_snapshot import inspect_model
-from . import distill, operands, record_cpu, records
+from . import distill, operands, phrases, record_cpu, records
 from .classifier import Head, Restrict, cpu_control
 from .measure import measure
 from .study import Request, calibration_data, digest, load_study, questions
@@ -125,11 +125,18 @@ def run(folder, tenant, request, bits, record):
         measure(engine, tok, warm, 1, "decode", study.max_tokens, calibration=initial)
     if annotations:
         first = next(v for v in request.variants if v.mode == "operands")
-        if bits == first.bits:
-            extra["reader"] = record_cpu.control(Path.cwd(), annotations, prompts)
         start = perf_counter()
         reader = operands.train(engine, tok, annotations, study.backend)
         fitted_doc = dict(fit_s=perf_counter() - start, fit_examples=len(annotations))
+        if bits == first.bits:
+            opts = dict(vocabulary=reader.vocabulary) if isinstance(reader, phrases.Reader) else {}
+            if request.field_kernel == "dictionary":
+                start = perf_counter()
+                opts["dictionary"] = phrases.compile_dictionary(engine, tok, reader, study.backend)
+                compile_s = perf_counter() - start
+            extra["reader"] = record_cpu.control(Path.cwd(), annotations, prompts, **opts)
+            if request.field_kernel == "dictionary":
+                extra["reader"]["fit_s"] += compile_s
     for repeat in range(request.repeats):
         for v in variants if repeat % 2 == 0 else variants[::-1]:
             if v.mode == "operands":

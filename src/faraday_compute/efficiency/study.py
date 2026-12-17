@@ -135,7 +135,7 @@ class Request(StrictModel):
     distill: StrictBool = False
     classifier_layers: ClassifierLayers | None = None
     document_layers: Literal[1, 3, 6, 15] | None = None
-    field_kernel: Literal["compact", "attention"] | None = None
+    field_kernel: Literal["compact", "attention", "phrases", "dictionary"] | None = None
 
     @model_validator(mode="after")
     def distinct(self):

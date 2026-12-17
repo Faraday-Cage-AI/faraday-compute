@@ -10,7 +10,7 @@ from functools import lru_cache
 from itertools import permutations
 from time import perf_counter
 
-from . import field_kernel
+from . import field_kernel, phrases, record_cpu
 from .records import OPERATIONS, Record
 
 # The states after a quantity also encode short right-hand descriptions.
@@ -29,7 +29,7 @@ class EarlyReadout:
     kernel: str | None = None
 
     def trim(self, net):
-        if self.kernel not in (None, "compact", "attention"):
+        if self.kernel not in (None, "compact", "attention", "phrases", "dictionary"):
             raise ValueError("Unknown field kernel")
         if self.kernel and self.depth != 1:
             raise ValueError("Optimized field kernels require one layer")
@@ -206,6 +206,8 @@ def predict(model, records, states):
 def train(engine, tok, examples, backend):
     import numpy as np
 
+    if getattr(getattr(engine, "head", None), "kernel", None) in ("phrases", "dictionary"):
+        return phrases.fit(engine, tok, examples, backend)
     records = [x[0] for x in examples]
     blocks = [batch[0] for batch in _blocks(engine, tok, records, backend, 16)]
     return fit(examples, np.vstack(blocks))
@@ -225,9 +227,14 @@ def measure(engine, tok, prompts, width, model, backend):
     for i in range(0, len(prompts), step):
         at = perf_counter()
         records = [Record.parse(p) for p in prompts[i : i + step]]
-        x, count, pad = extract(engine, tok, records, backend)
+        if isinstance(model, phrases.Reader):
+            pairs, count, pad = phrases.batch(engine, tok, records, model, backend)
+            outputs = [record_cpu.decode_phrases(r, p) for r, p in zip(records, pairs, strict=True)]
+        else:
+            x, count, pad = extract(engine, tok, records, backend)
+            outputs = predict(model, records, x)
         real += count
-        for obj in predict(model, records, x):
+        for obj in outputs:
             out = json.dumps(obj, separators=(",", ":"))
             answers.append(dict(output=out, tokens=0, stop=True, batch=len(batches)))
         batches.append(

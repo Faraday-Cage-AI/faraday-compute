@@ -65,6 +65,31 @@ words and verify the error count before selecting it for latency-sensitive work.
 Both optimized paths preserve causal attention over the record body. Neither
 path enables text generation or chooses a fallback.
 
+Use **Layer 1 · phrases** or `field_kernel="phrases"` to compare two ways to
+read short, labeled records. The worker encodes each training word with a
+number marker in three forms using the first attention layer. It fits two ridge
+classifiers on the heading, body, clauses and words near each quantity. It
+stores the contributions of up to 1,024 frequent training words per precision.
+The GPU pass reuses these contributions and encodes unseen words within
+each batch. Its prompt-token count measures just those fresh encodings. A
+batch of familiar words can run entirely on CPU. No test word updates the fit.
+
+The portable CPU reader keeps only the vocabulary from the first requested
+precision. It ignores missing words, which can change the answer. Compare
+the **New words** scores before serving. Its setup time covers writing the
+vocabulary. Budget separately for loading the checkpoint and fitting the
+classifiers. Neither path generates text. Use completed records per second
+and cost per correct record to compare them.
+
+Choose **Layer 1 · expanded vocabulary** or `field_kernel="dictionary"`
+to add up to 24,000 words from the model tokenizer to the portable reader.
+It takes the first distinct ASCII words of 2 to 20 letters in token ID order,
+excluding words already compiled. Only the first precision pays this extra
+setup cost, included in the CPU setup time. The reader stores 14 half-precision
+scores per extra word and ignores words outside the resulting vocabulary.
+The GPU pass is unchanged. Compare accuracy with **Layer 1 · phrases**,
+especially on unfamiliar wording. Adding more words can hurt some tasks.
+
 To try the example, reuse the operator's existing checkpoint manifest and
 create a new directory. Run this from the repository in the operator environment.
 
@@ -117,8 +142,8 @@ Only complete, correctly typed answers count. Invalid selections and negative
 balances fail. Extraction produces no generated tokens, so use cost per correct
 record. Warm costs exclude fitting, startup, idle time and networking.
 
-The saved CPU reader is a separate averaged perceptron trained on the same
-annotations. **Try a synthetic record** runs it locally. To send up to 32
+Except in phrases mode, the CPU reader is an averaged perceptron trained
+separately on the same annotations. **Try a synthetic record** runs it locally. To send up to 32
 records in order, use the authenticated operator endpoint
 `POST /v1/operator/inference-study/predict-documents` or the
 [workspace MCP tools](workspace-mcp.md#inspect-a-studio-inference-study).
