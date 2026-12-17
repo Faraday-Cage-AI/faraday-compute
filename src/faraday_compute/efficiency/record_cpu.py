@@ -21,21 +21,42 @@ from . import phrases, records
 from .records import OPERATIONS, Record
 
 _MAX_READER_BYTES = 2 * 1024 * 1024
+_FIELD_FORMAT = "field-context-v1"
+_WORDS = re.compile("[a-z]+")
+_SEPARATORS = re.compile(r"[|;.\n\[\]]+")
+_TOKEN = re.compile(r"[a-z]+|0|[@+]")
+_SINGLE = tuple((j, str(j)) for j in range(-4, 5) if j)
+_PAIR = tuple((j, f"{j}:") for j in range(-3, 3))
 
 
-def features(r):
+def features(r, *, field_context=False):
     """Use words for the operation and surrounding positions for operand roles."""
-    toks = re.findall(r"[a-z]+|0|[@+]", r.template.lower())
+    text = r.template.lower()
+    toks = _TOKEN.findall(text)
     words = ["^"] * 4 + toks + ["$"] * 4
     op = ["t" + w for w in toks if w != "0"]
     ctx = []
     for i, w in enumerate(words):
         if w != "0":
             continue
-        parts = [str(j) + words[i + j] for j in range(-4, 5) if j]
-        parts.extend(str(j) + ":" + words[i + j] + " " + words[i + j + 1] for j in range(-3, 3))
-        parts.extend(["l:" + words[i - 1], "r:" + words[i + 1]])
+        parts = [prefix + words[i + j] for j, prefix in _SINGLE]
+        parts += [prefix + words[i + j] + " " + words[i + j + 1] for j, prefix in _PAIR]
+        parts.append("l:" + words[i - 1])
+        parts.append("r:" + words[i + 1])
         ctx.append(parts)
+    if field_context:
+        # A value can precede or follow its label. Include words from its own
+        # field and keep the record heading separate from neighboring fields.
+        op += ["head:" + word for word in _WORDS.findall(text.partition("\n")[0])]
+        # Record.parse replaces every quantity with one zero. Compute each
+        # clause once even when several quantities share the same label.
+        slot = 0
+        for clause in _SEPARATORS.split(text):
+            if "0" in clause:
+                labels = ["field:" + word for word in _WORDS.findall(clause)]
+                for _ in range(clause.count("0")):
+                    ctx[slot].extend(labels)
+                    slot += 1
     return [op, *ctx]
 
 
@@ -61,12 +82,15 @@ def scores(rows, w):
     return op, scores
 
 
-def fit(training, epochs=12):
+def fit(training, epochs=12, *, field_context=True):
     """Averaged perceptron. Weight updates by remaining steps to sum all iterates."""
     w = {}
     total = {}
     rng = random.Random(785169)
-    rows = [(features(r), OPERATIONS.index(op), slots) for r, op, slots in training]
+    rows = [
+        (features(r, field_context=field_context), OPERATIONS.index(op), slots)
+        for r, op, slots in training
+    ]
     steps = epochs * len(rows)
 
     def adjust(f, j, y):
@@ -90,6 +114,8 @@ def fit(training, epochs=12):
                     adjust(terms[winner + 1], j, -1)
                     adjust(terms[hit + 1], j, 1)
             steps -= 1
+    if field_context:
+        total["format"] = _FIELD_FORMAT
     return total
 
 
@@ -97,7 +123,9 @@ def predict(prompt, w):
     r = Record.parse(prompt)
     if w.get("format") == phrases.FORMAT:
         return decode_phrases(r, phrases.scores(phrases.groups(r), w["vocabulary"]))
-    return execute(r, *scores(features(r), w))
+    # Saved span-only readers keep their original predictions and cost.
+    context = w.get("format") == _FIELD_FORMAT
+    return execute(r, *scores(features(r, field_context=context), w))
 
 
 def decode_phrases(r, pair):

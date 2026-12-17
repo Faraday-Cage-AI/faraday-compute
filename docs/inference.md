@@ -493,6 +493,8 @@ of inference dispatch and budget accounting. [Configuration, SDK and limits](tra
 
 ## Monitor an endpoint
 
+[Check answers and practice recurring mistakes](answer-checks.md) in Studio, through the API or over MCP. Try six synthetic replies before you connect a model.
+
 Choose **Inference → Monitor** in Studio or call
 `GET /v1/inference/endpoints/{name}/monitor?limit=100&target_ms=1000`
 with workspace access. Choose the underlying endpoint when using an alias.

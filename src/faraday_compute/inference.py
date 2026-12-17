@@ -34,6 +34,9 @@ class InferenceService:
                 CREATE TABLE IF NOT EXISTS inference_endpoints (
                     name TEXT PRIMARY KEY, enabled INTEGER NOT NULL, body TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS inference_answer_checks (
+                    endpoint TEXT PRIMARY KEY, body TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS inference_requests (
                     id TEXT PRIMARY KEY, endpoint TEXT NOT NULL,
                     status TEXT NOT NULL, body TEXT NOT NULL

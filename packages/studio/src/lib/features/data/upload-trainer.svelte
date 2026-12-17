@@ -7,6 +7,8 @@
         stockRecipe,
         type Generated,
         type Recipe,
+        type PracticeRecipe,
+        type PracticeSet,
     } from "./synthetic.ts";
     import UploadStart from "./upload-start.svelte";
     import { tick, untrack } from "svelte";
@@ -80,11 +82,13 @@
         close,
         generate = false,
         stock,
+        practiceSet,
         initialFile,
     }: {
         close: () => void;
         generate?: boolean;
         stock?: Generated;
+        practiceSet?: PracticeSet;
         initialFile?: File;
     } = $props();
     const studio = useStudio();
@@ -257,7 +261,7 @@
         reviewingVariants = false;
         await checkAndQuote();
     }
-    let generator = $state.raw<Recipe>();
+    let generator = $state.raw<Recipe | PracticeRecipe>();
     const generated = $derived(!!generator);
     const standalone = $derived(
         !!studio.workspace?.eval_suites &&
@@ -386,7 +390,7 @@
         content: string,
         file: string,
         practice = false,
-        recipe?: Recipe,
+        recipe?: Recipe | PracticeRecipe,
     ) {
         parsed = null;
         edits = [];
@@ -720,7 +724,16 @@
     // A quick start enters the same review, split and approval flow as the generator.
     untrack(() => {
         if (initialFile) void readFile(initialFile);
-        else if (stock)
+        else if (practiceSet) {
+            const { recipe, data } = practiceSet;
+            load(
+                JSON.stringify(data.rows),
+                "practice-" + recipe.task + "-" + recipe.seed + ".json",
+                true,
+                recipe,
+            );
+            name = "practice-" + recipe.task;
+        } else if (stock)
             load(
                 JSON.stringify(stock.rows),
                 "generated-compare-" + stockRecipe.seed + ".json",
@@ -831,11 +844,16 @@
                 size="sm"
                 disabled={busy}
                 onclick={() => {
+                    if (practiceSet) return close();
                     parsed = null;
                     resetFields();
                 }}
             >
-                {generated ? "Start over" : "Change file"}
+                {practiceSet
+                    ? "Back to monitor"
+                    : generated
+                      ? "Start over"
+                      : "Change file"}
             </Button>
         </div>
         {#if generated}
@@ -1048,25 +1066,30 @@
             {/if}
             {#if review.rows.length}
                 <div class="mt-3 overflow-auto rounded-lg border">
-                    <table class="w-full text-left text-sm">
-                        <thead class="bg-muted/60">
+                    <table class="w-full text-left text-sm max-sm:block">
+                        <thead class="bg-muted/60 max-sm:sr-only">
                             <tr>
                                 <th class="p-2">Row</th><th>
                                     {extras.length ? "Model input" : "Question"}
-                                </th><th> Approved </th>{#if paired}<th>
+                                </th><th> Expected </th>{#if paired}<th>
                                         Rejected
                                     </th>{/if}<th>
                                     <span class="sr-only">Action</span>
                                 </th>
                             </tr>
                         </thead>
-                        <tbody>
+                        <tbody class="max-sm:block">
                             {#each review.rows.slice(offset, offset + pageSize) as r (r.row)}
-                                <tr class="border-t">
-                                    <td class="p-2 text-muted-foreground">
+                                <tr
+                                    class="border-t max-sm:grid max-sm:gap-2 max-sm:p-3"
+                                >
+                                    <td
+                                        class="p-2 text-muted-foreground max-sm:p-0 max-sm:text-xs"
+                                    >
+                                        <span class="sm:hidden">Row </span>
                                         {r.row}
                                     </td><td
-                                        class="max-w-80 py-2 pr-3 wrap-anywhere whitespace-pre-wrap"
+                                        class="max-w-80 py-2 pr-3 wrap-anywhere whitespace-pre-wrap max-sm:max-w-none max-sm:p-0"
                                     >
                                         {#if extras.length && !showInput}
                                             <RecordFields input={r.prompt} />
@@ -1074,13 +1097,21 @@
                                             {r.prompt}
                                         {/if}
                                     </td><td
-                                        class="max-w-52 py-2 pr-3 wrap-anywhere whitespace-pre-wrap"
+                                        class="max-w-52 py-2 pr-3 wrap-anywhere whitespace-pre-wrap max-sm:max-w-none max-sm:rounded max-sm:bg-muted max-sm:p-2"
                                     >
-                                        {r.answer}
-                                    </td>{#if paired}<td
-                                            class="max-w-52 py-2 pr-3 wrap-anywhere whitespace-pre-wrap"
+                                        <span
+                                            class="mb-1 block text-xs text-muted-foreground sm:hidden"
                                         >
-                                            {r.rejected}
+                                            Expected answer
+                                        </span>{r.answer}
+                                    </td>{#if paired}<td
+                                            class="max-w-52 py-2 pr-3 wrap-anywhere whitespace-pre-wrap max-sm:max-w-none max-sm:p-0"
+                                        >
+                                            <span
+                                                class="mb-1 block text-xs text-muted-foreground sm:hidden"
+                                            >
+                                                Rejected answer
+                                            </span>{r.rejected}
                                         </td>{/if}<td class="text-right">
                                         <Button
                                             variant="ghost"

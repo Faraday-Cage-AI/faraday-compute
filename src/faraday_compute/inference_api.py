@@ -8,6 +8,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from pydantic import Field, SecretStr
 from starlette.concurrency import run_in_threadpool
 
+from . import answer_checks as checks
 from .aws_inference import access_plan as aws_access_plan
 from .inference import InferenceService
 from .inference_aliases import AliasCreate, AliasPromote, AliasRollback, AliasState
@@ -112,6 +113,11 @@ def inference_router(service: InferenceService, draining, traces=None) -> APIRou
     def setup_events(identifier: UUID):
         return setup_call(service.setups.events, identifier)
 
+    @router.get("/inference/checks/example")
+    def example_checks() -> checks.AnswerCheckExample:
+        """Run deterministic checks against six synthetic stock decisions."""
+        return checks.example()
+
     @router.get("/inference/trace-delivery")
     def trace_delivery():
         return service.traces.status()
@@ -169,6 +175,22 @@ def inference_router(service: InferenceService, draining, traces=None) -> APIRou
     ) -> Monitor:
         """Inspect recent receipts and consented reviews without invoking a model."""
         return inspect_endpoint(service, traces, name, limit, target_ms)
+
+    @router.post("/inference/endpoints/{name}/monitor/preview")
+    def preview_checks(
+        name: str,
+        body: checks.AnswerCheckChange,
+        limit: Annotated[int, Query(ge=1, le=256)] = 100,
+    ) -> checks.AnswerCheckPreview:
+        """Evaluate the proposed rule on the two most recent windows without saving."""
+        return inspect_endpoint(service, traces, name, limit, 1000, preview=body)
+
+    @router.post("/inference/endpoints/{name}/monitor/checks")
+    def save_checks(
+        name: str, body: checks.AnswerCheckSave, request: Request
+    ) -> checks.AnswerCheckSettings:
+        """Replace the operator rule only after approval of the current revision."""
+        return checks.save(service, name, body, actor(request))
 
     @router.post("/inference/endpoints/{name}/budget")
     def attach_budget(name: str, body: BudgetBinding):

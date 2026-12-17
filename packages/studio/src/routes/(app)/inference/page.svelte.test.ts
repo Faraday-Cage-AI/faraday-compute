@@ -768,3 +768,175 @@ it("discards a monitor response with a different endpoint digest", async () => {
     await expect.element(page.getByRole("alert")).toBeVisible();
     expect(writes(h)).toHaveLength(0);
 });
+
+it("shows recurring corrections and checks only the schema after operator review", async () => {
+    const trace = "f33852e6-5202-48f0-926d-a9d7cf291346";
+    const approval_digest = "c".repeat(64);
+    const prefix = "/v1/inference/endpoints/orders-v1/monitor";
+    const counts = {
+        requests: 3,
+        checked: 3,
+        flagged: 1,
+        caught: 1,
+        missed: 1,
+        false_alarms: 0,
+        correct_passes: 1,
+    };
+    let settings: unknown = {
+        revision: 0,
+        rule: { mode: "off", fields: {}, labels: [] },
+    };
+    const report = () => ({
+        endpoint: "orders-v1",
+        endpoint_digest: "a".repeat(64),
+        scope: "available",
+        settings,
+        results: {
+            current: counts,
+            previous: { ...counts, checked: 0 },
+            reasons: [{ issue: "missing_field", field: "units", count: 1 }],
+            flags: [
+                {
+                    request_id: trace,
+                    trace_id: trace,
+                    issue: "missing_field",
+                    field: "units",
+                    grade: "incorrect",
+                    reviewable: false,
+                },
+            ],
+        },
+    });
+    const h = await show({
+        data: { endpoints: [orders()] },
+        route: (path, options) => {
+            if (path.startsWith(prefix + "?"))
+                return Response.json({
+                    endpoint: "orders-v1",
+                    endpoint_digest: "a".repeat(64),
+                    requests: 3,
+                    target_ms: 1000,
+                    completed: 3,
+                    pending: 0,
+                    failed: 0,
+                    unknown: 0,
+                    reviewed: 3,
+                    correct: 1,
+                    flagged: 2,
+                    attention: [],
+                    approved_trace_ids: {},
+                    p50_ms: 8,
+                    p95_ms: 11,
+                    token_usd_per_1000_correct: null,
+                    estimated_token_usd: 0,
+                    priced: 0,
+                    reported_failures: 0,
+                    grouped: 0,
+                    batch_groups: 0,
+                    trace_coverage: 3,
+                    above_target: 0,
+                    duplicate_reviews: 0,
+                    corrections: [
+                        { reason: "wrong_number", trace_id: trace, count: 2 },
+                    ],
+                    answer_checks: report(),
+                    practice_tasks: { repair: 2 },
+                });
+            if (path.startsWith(prefix + "/preview?")) {
+                return Response.json({
+                    model_requests: 0,
+                    approval_digest,
+                    report: {
+                        ...report(),
+                        settings: {
+                            revision: 0,
+                            rule: JSON.parse(String(options.body)).rule,
+                        },
+                    },
+                });
+            }
+            if (path === "/v1/data/record-practice") {
+                return Response.json({
+                    recipe: JSON.parse(String(options.body)),
+                    version: "record-practice-v1",
+                    count: 60,
+                    evidence_kind: "synthetic",
+                    model_requests: 0,
+                    metric: "json_match",
+                    edge_cases: 30,
+                    rows: Array.from({ length: 60 }, (_, i) => ({
+                        row: i + 1,
+                        group: i.toString(16).padStart(64, "0"),
+                        prompt: "Units in repair order " + i,
+                        answer: JSON.stringify({ units: i + 1 }),
+                    })),
+                });
+            }
+            if (path === prefix + "/checks") {
+                settings = {
+                    revision: 1,
+                    rule: JSON.parse(String(options.body)).rule,
+                };
+                return Response.json(settings);
+            }
+        },
+    });
+    await page.getByRole("tab", { name: "Monitor" }).click();
+    await expect
+        .element(page.getByRole("button", { name: "Wrong number · 2" }))
+        .toBeVisible();
+    await page.getByRole("button", { name: "Add check" }).click();
+    await page
+        .getByLabelText(/Example reply/)
+        .fill('{"id":"never-send-this-value","units":9}');
+    await page.getByRole("button", { name: "Use example" }).click();
+    expect(writes(h)).toHaveLength(0);
+    await page
+        .getByRole("button", { name: "Preview on recent replies" })
+        .click();
+    await expect
+        .element(page.getByRole("button", { name: "Save check" }))
+        .toBeVisible();
+    const preview = JSON.parse(String(writes(h)[0].options.body));
+    expect(preview.rule.fields).toEqual({ id: "text", units: "integer" });
+    expect(JSON.stringify(preview)).not.toContain("never-send-this-value");
+    await page
+        .getByRole("combobox", { name: "Type for field 2" })
+        .selectOptions("count");
+    await expect
+        .element(page.getByRole("button", { name: "Save check" }))
+        .not.toBeInTheDocument();
+    await page
+        .getByRole("button", { name: "Preview on recent replies" })
+        .click();
+    await page.getByRole("button", { name: "Save check" }).click();
+    await expect
+        .element(page.getByRole("button", { name: "Edit check" }))
+        .toBeVisible();
+    expect(writes(h)).toHaveLength(3);
+    expect(JSON.parse(String(writes(h)[2].options.body))).toMatchObject({
+        approved: true,
+        approval_digest,
+        rule: { fields: { id: "text", units: "count" } },
+    });
+    await expect.element(page.getByText(/1 error caught/)).toBeVisible();
+    await page.getByRole("button", { name: "Missing field · units 1" }).click();
+    await expect
+        .element(page.getByRole("button", { name: "Show all flags" }))
+        .toBeVisible();
+    await page.getByRole("button", { name: "Preview 60 examples" }).click();
+    await expect
+        .element(page.getByRole("button", { name: "Back to monitor" }))
+        .toBeVisible();
+    expect(writes(h)).toHaveLength(4);
+    expect(JSON.parse(String(writes(h)[3].options.body))).toEqual({
+        task: "repair",
+        count: 60,
+        seed: expect.any(Number),
+        offset: 0,
+    });
+    await page.getByRole("button", { name: "Back to monitor" }).click();
+    await expect
+        .element(page.getByRole("button", { name: "Edit check" }))
+        .toBeVisible();
+});

@@ -13,6 +13,7 @@ from .. import __version__
 from ..learning_models import Contract
 from ..open_models import Results as OpenModelResults
 from ..open_models import Search as OpenModelSearch
+from ..record_practice import RecordPractice
 from ..source_data import encode
 from ..synthetic_examples import SyntheticExamples
 from ..trace_models import TraceExport
@@ -20,6 +21,7 @@ from ..trace_redaction import redact
 from . import (
     benchmarks,
     checkpoints,
+    checks,
     compute,
     data,
     economics,
@@ -73,9 +75,13 @@ async def capabilities(op, args):
                 "compare_serving_capacity",
                 "endpoint_readiness",
                 "monitor_inference",
+                "try_answer_checks",
+                "preview_answer_checks",
+                "save_answer_checks",
             ],
             "prepare": [
                 "preview_synthetic",
+                "preview_record_practice",
                 "preview_paste",
                 "review_data",
                 "save_data",
@@ -160,6 +166,8 @@ READS = {
     ),
     "endpoint_readiness": (inference.Endpoint, inference.endpoint_readiness),
     "monitor_inference": (inference.MonitorQuery, inference.monitor_inference),
+    "try_answer_checks": (Contract, checks.example),
+    "preview_answer_checks": (checks.Proposal, checks.preview),
     "capabilities": (Contract, capabilities),
     "find_open_models": (OpenModelSearch, find_open_models),
     "list_models": (serving.Inventory, serving.list_models),
@@ -177,6 +185,7 @@ READS = {
     "cost_plan": (training.Run, workflows.cost_plan),
     "workspace": (Page, data.workspace),
     "preview_synthetic": (SyntheticExamples, data.preview_synthetic),
+    "preview_record_practice": (RecordPractice, data.preview_record_practice),
     "preview_paste": (data.Paste, data.preview_paste),
     "review_data": (data.Review, data.review_data),
     "check_dataset": (data.Dataset, data.check_dataset),
@@ -190,6 +199,7 @@ READS = {
     "list_runs": (benchmarks.History, benchmarks.list_runs),
 }
 WRITES = {
+    "save_answer_checks": (checks.Approval, checks.save),
     "transfer_checkpoint": (checkpoints.Approval, checkpoints.transfer_checkpoint),
     "start_local_documents": (Start, study.start_local_documents),
     "start_local_classifier": (Start, study.start_local_classifier),

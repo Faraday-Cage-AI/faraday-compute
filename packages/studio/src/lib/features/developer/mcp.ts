@@ -21,6 +21,10 @@ export const tasks = {
         "Try inference",
         "Check endpoint readiness and quote one synthetic request. Show the cost before sending.",
     ],
+    monitor: [
+        "Check recent replies",
+        "Find recurring issues in reviewed traffic. Show coverage, missed errors and false alarms. Preview an answer check without saving.",
+    ],
     performance: [
         "Inspect benchmarks",
         "Summarize measured accuracy, latency and serving cost. Separate estimates from measurements.",

@@ -7,6 +7,14 @@
     import { showTraceEnvironmentPlan } from "#lib/features/traces/detail/environment-plan.ts";
     import type { TraceEnvironmentPlan } from "#lib/features/traces/detail/types.ts";
     import { useStudio } from "#lib/state/context.ts";
+    import Practice from "./practice.svelte";
+    import type {
+        PracticeTask,
+        PracticeSet,
+    } from "#lib/features/data/synthetic.ts";
+    import UploadTrainer from "#lib/features/data/upload-trainer.svelte";
+    import AnswerChecks from "./answer-checks.svelte";
+    import type { CheckReport } from "./checks.ts";
     import { openInferenceRequest } from "./open.ts";
     import { selectInferenceView } from "./catalog/catalog.ts";
 
@@ -20,6 +28,16 @@
         new_evidence: "Outcome changed",
         unverified_trace: "Trace could not be verified",
     };
+    const differences = {
+        missing_answer: "Missing answer",
+        invalid_json: "Invalid JSON",
+        missing_field: "Missing field",
+        extra_field: "Extra field",
+        wrong_type: "Wrong value type",
+        wrong_number: "Wrong number",
+        wrong_value: "Wrong value",
+        text_mismatch: "Different text",
+    } as const;
     type Report = {
         endpoint: string;
         endpoint_digest: string;
@@ -42,6 +60,13 @@
         reported_failures: number;
         trace_coverage: number;
         adaptive_supported: boolean;
+        answer_checks?: CheckReport;
+        practice_tasks?: Partial<Record<PracticeTask, number>>;
+        corrections?: {
+            reason: keyof typeof differences;
+            count: number;
+            trace_id: string;
+        }[];
         flagged: number;
         next_review: string | null;
         duplicate_reviews: number;
@@ -60,6 +85,26 @@
     let limit = $state(100);
     let target = $state(1000);
     let refresh = $state(0);
+    let live = $state(false);
+    let practice = $state.raw<{
+        epoch: number;
+        value: PracticeSet | "custom";
+    } | null>(null);
+    function closePractice() {
+        practice = null;
+        refresh++;
+    }
+    let panel = $state<ReturnType<typeof AnswerChecks>>();
+    let wasReviewing = false;
+    $effect(() => {
+        if (studio.detail?.view === "trace") wasReviewing = true;
+        else if (!studio.detail && wasReviewing) {
+            wasReviewing = false;
+            untrack(() => {
+                if (!panel?.busy()) refresh++;
+            });
+        }
+    });
     let report = $state.raw<Report | null>(null);
     let problem = $state(false);
     const endpoint = $derived(
@@ -132,22 +177,57 @@
             size +
             "&target_ms=" +
             requested;
-        untrack(() => studio.api<Report>(path, { signal: controller.signal }))
-            .then((data) => {
-                if (!active()) return;
+        let loading = false;
+        const paused = () =>
+            !live ||
+            document.hidden ||
+            studio.detail ||
+            studio.form ||
+            practice ||
+            panel?.busy();
+        async function load(automatic: boolean) {
+            if (loading || !active() || (automatic && paused())) return;
+            loading = true;
+            try {
+                const data = await studio.api<Report>(path, {
+                    signal: controller.signal,
+                });
+                if (!active() || (automatic && paused())) return;
                 if (
                     data.endpoint !== id ||
                     (digest && data.endpoint_digest !== digest) ||
+                    (data.answer_checks &&
+                        (data.answer_checks.endpoint !== id ||
+                            data.answer_checks.endpoint_digest !==
+                                data.endpoint_digest ||
+                            data.answer_checks.results.current.requests !==
+                                data.requests)) ||
                     data.target_ms !== requested ||
                     data.requests > size
                 )
                     throw new Error();
-                report = data;
-            })
-            .catch(() => {
-                if (active()) problem = true;
-            });
-        return () => controller.abort();
+                if (
+                    !automatic ||
+                    JSON.stringify(report) !== JSON.stringify(data)
+                )
+                    report = data;
+                problem = false;
+            } catch {
+                if (active() && (!automatic || !paused())) {
+                    problem = true;
+                    report = null;
+                    live = false;
+                }
+            } finally {
+                loading = false;
+            }
+        }
+        untrack(() => void load(false));
+        const timer = window.setInterval(() => void load(true), 15000);
+        return () => {
+            window.clearInterval(timer);
+            controller.abort();
+        };
     });
 
     async function preview(current: Report, ids: string[], metric: string) {
@@ -185,8 +265,17 @@
 <section class="flex flex-col gap-4 text-sm" aria-label="Endpoint monitor">
     {#if !studio.connected}
         <p>Connect to see request history.</p>
+    {:else if practice && practice.epoch === studio.epoch}
+        <UploadTrainer
+            generate
+            practiceSet={practice.value === "custom"
+                ? undefined
+                : practice.value}
+            close={closePractice}
+        />
     {:else if !name}
         <p>Add an endpoint to see request history.</p>
+        <AnswerChecks {limit} refresh={() => refresh++} />
     {:else}
         <div class="flex flex-wrap items-end gap-3">
             <label
@@ -229,6 +318,10 @@
                         </option>{/each}
                 </select>
             </label>
+            <label class="flex h-9 items-center gap-2 text-xs">
+                <input type="checkbox" bind:checked={live} disabled={problem} />
+                Live · 15s
+            </label>
             <Button variant="outline" onclick={() => refresh++}>
                 <RefreshCwIcon data-icon="inline-start" />Refresh
             </Button>
@@ -241,7 +334,20 @@
             <p role="status">Reading request history…</p>
         {:else}
             {@const r = report}
+            {#snippet checks()}
+                {#if r.answer_checks}
+                    {#key r}
+                        <AnswerChecks
+                            bind:this={panel}
+                            report={r.answer_checks}
+                            {limit}
+                            refresh={() => refresh++}
+                        />
+                    {/key}
+                {/if}
+            {/snippet}
             {#if r.requests === 0}
+                {@render checks()}
                 <div class="rounded-lg border p-5">
                     <p class="mb-3 font-medium break-all">
                         No requests yet for {r.endpoint}.
@@ -270,6 +376,48 @@
                         </div>
                     {/each}
                 </dl>
+                {#if r.corrections?.length}
+                    <div class="rounded-lg border bg-card">
+                        <div
+                            class="flex flex-wrap items-center gap-2 px-4 py-3"
+                        >
+                            <div class="mr-auto">
+                                <h3 class="font-medium">
+                                    Review corrections · {r.reviewed -
+                                        r.correct}
+                                </h3>
+                                <p class="text-xs text-muted-foreground">
+                                    Open the latest example of each mistake.
+                                </p>
+                            </div>
+                            {#each r.corrections as group (group.reason)}
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onclick={() =>
+                                        openTrace(studio, {
+                                            id: group.trace_id,
+                                        })}
+                                >
+                                    {differences[group.reason]} · {group.count}
+                                </Button>
+                            {/each}
+                        </div>
+                        {#if studio.workspace?.workspace_role !== "viewer"}
+                            {#key r.endpoint}
+                                <Practice
+                                    tasks={r.practice_tasks ?? {}}
+                                    open={(value) =>
+                                        (practice = {
+                                            epoch: studio.epoch,
+                                            value,
+                                        })}
+                                />
+                            {/key}
+                        {/if}
+                    </div>
+                {/if}
+                {@render checks()}
                 <div class="rounded-lg border bg-card p-4">
                     <h3 class="font-medium">Serving</h3>
                     <p class="mt-1">

@@ -38,7 +38,13 @@
 </script>
 
 {#snippet actions()}
-    <McpLauncher goal={view === "benchmarks" ? "performance" : "infer"} />
+    <McpLauncher
+        goal={view === "benchmarks"
+            ? "performance"
+            : view === "monitor"
+              ? "monitor"
+              : "infer"}
+    />
     <DropdownMenu.Root>
         <DropdownMenu.Trigger class={buttonVariants({ variant: "outline" })}>
             Manage
