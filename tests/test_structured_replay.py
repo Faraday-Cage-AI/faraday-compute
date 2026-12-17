@@ -304,8 +304,46 @@ def test_lambda_billed_failure_retries_and_scaling():
     budget = 0.3 * retry["revenue_usd"]
     k = retry["required_throughput_ratio"]
     assert fixed + k * usage == pytest.approx(k * budget)
+    assert retry["required_rps"] == pytest.approx(k * retry["rps"])
+    assert retry["cost_limit_usd"] == pytest.approx(budget)
+    assert retry["max_overhead_per_million_calls"] == pytest.approx(
+        (budget - usage) * 1e6 / (retry["calls"] + retry["throttles"])
+    )
     assert retry["cost_to_budget_ratio"] == pytest.approx((fixed + usage) / budget)
     assert run(billed_ms=180_000)["required_throughput_ratio"] is None
+
+
+def test_metered_overhead_counts_only_own_attempts_and_preserves_build_cost():
+    first = function_row("qwen3-8b", "1")
+    second = dict(function_row("qwen3-14b", "2"), seconds=3)
+    doc = Evidence.model_validate(dict(sample("demo"), functions=[first, second]))
+    row = estimate(doc, Prices(build_usd=0.001, session_s=100))["functions"][0]
+    available = row["cost_limit_usd"] - row["variable_usd"] - 0.001 * 3 / 100
+    assert row["max_overhead_per_million_calls"] == pytest.approx(available * 1e6 / 51)
+    expensive = estimate(doc, Prices(build_usd=1, session_s=100))["functions"][0]
+    assert expensive["max_overhead_per_million_calls"] is None
+    assert expensive["required_rps"] > expensive["rps"]
+    free = estimate(doc, Prices(other_hour=0))["functions"][0]
+    assert free["required_rps"] == 0
+    failed = dict(
+        first,
+        calls=0,
+        cold=0,
+        init_ms=0,
+        throttles=0,
+        billed_ms=0,
+        response_bytes=0,
+        handler_p95_ms=0,
+        failures=100,
+        correct=0,
+        correct_input=0,
+        correct_output=0,
+        tasks={"release": dict(requests=100, correct=0, unsafe=0)},
+    )
+    doc = Evidence.model_validate(dict(sample("demo"), functions=[failed]))
+    no_calls = estimate(doc, Prices())["functions"][0]
+    assert no_calls["max_overhead_per_million_calls"] is None
+    assert no_calls["required_rps"] is None
 
 
 def test_lambda_replay_mcp_matches_http(settings, tmp_path, monkeypatch):

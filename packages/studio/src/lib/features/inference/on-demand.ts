@@ -36,6 +36,9 @@ export type FunctionRow = Score & {
     margin: number | null;
     standalone_margin: number | null;
     max_other_hour: number;
+    cost_limit_usd: number;
+    required_rps: number | null;
+    max_overhead_per_million_calls: number | null;
     meets_cost_target: boolean;
     tasks: Record<string, Score>;
 };

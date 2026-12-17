@@ -73,26 +73,230 @@
 </script>
 
 {#if picked}
+    {@const maxCost = Math.max(picked.cost_usd, picked.cost_limit_usd)}
     <div
-        class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm"
+        class="flex flex-wrap items-center justify-between gap-2 px-5 pt-5 text-sm"
     >
-        <label class="flex items-center gap-2 text-xs">
-            Traffic
-            <select
-                class="rounded-md border border-input bg-background p-2"
-                value={which}
-                onchange={(e) => (windowId = e.currentTarget.value)}
-            >
-                {#each choices as choice (choice)}<option value={choice}>
-                        {label(choice)}
-                    </option>{/each}
-            </select>
-        </label>
-        <div class="text-xs text-muted-foreground">
-            AWS Lambda · 128 MB Arm · {fmt(picked.requests, 0)} synthetic requests
-            per model
+        <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <h3 class="font-semibold">{label(picked.model)}</h3>
+            <span class="text-xs text-muted-foreground">
+                {methods[picked.method]} · AWS Lambda · 128 MB Arm
+            </span>
         </div>
+        {#if choices.length > 1}
+            <label class="flex min-w-0 items-center gap-2 text-xs">
+                Traffic
+                <select
+                    class="min-w-0 rounded-md border border-input bg-background p-2"
+                    value={which}
+                    onchange={(e) => (windowId = e.currentTarget.value)}
+                >
+                    {#each choices as choice (choice)}<option value={choice}>
+                            {label(choice)}
+                        </option>{/each}
+                </select>
+            </label>
+        {:else}
+            <span class="text-xs text-muted-foreground">{label(which)}</span>
+        {/if}
     </div>
+    <dl
+        class="grid grid-cols-2 gap-5 px-5 py-5 text-xs tabular-nums md:grid-cols-4"
+    >
+        {#each [["Est. margin", percent(picked.margin), !picked.revenue_usd ? "No billable answers" : picked.meets_cost_target ? "Meets cost target" : "Below target margin"], ["Cost / 1k correct", show(picked, "usd_per_1000_correct"), "At " + fmt(picked.rps, 1) + " req/s"], ["Exact accuracy", percent(picked.accuracy), fmt(picked.correct, 0) + " of " + fmt(picked.requests, 0) + " correct"], ["p95 latency", show(picked, "p95_ms"), "Median " + show(picked, "p50_ms")]] as item (item[0])}
+            <div>
+                <dt class="text-muted-foreground">{item[0]}</dt>
+                <dd
+                    class="mt-1 text-lg font-semibold tracking-tight sm:text-xl lg:text-2xl"
+                >
+                    {item[1]}
+                </dd>
+                <dd class="mt-1 text-muted-foreground">{item[2]}</dd>
+            </div>
+        {/each}
+    </dl>
+    <div
+        class="mx-5 grid gap-x-10 gap-y-4 border-y py-4 text-xs md:grid-cols-2"
+    >
+        <div class="space-y-2 tabular-nums">
+            <div class="flex justify-between gap-2">
+                Serving cost<strong>{"$" + fmt(picked.cost_usd, 7)}</strong>
+            </div>
+            <div
+                class="flex h-2 overflow-hidden rounded-full bg-muted"
+                aria-hidden="true"
+            >
+                {#if maxCost > 0}
+                    <span
+                        class="bg-primary"
+                        style:width={(100 * picked.variable_usd) / maxCost +
+                            "%"}
+                    ></span>
+                    <span
+                        class="bg-primary/35"
+                        style:width={(100 * picked.overhead_usd) / maxCost +
+                            "%"}
+                    ></span>
+                    <span
+                        class="bg-muted-foreground"
+                        style:width={(100 * picked.build_usd) / maxCost + "%"}
+                    ></span>
+                {/if}
+            </div>
+            <div class="flex justify-between gap-2 pt-1">
+                Limit at 70% margin<strong>
+                    {"$" + fmt(picked.cost_limit_usd, 7)}
+                </strong>
+            </div>
+            <div
+                class="h-2 overflow-hidden rounded-full bg-muted"
+                aria-hidden="true"
+            >
+                <div
+                    class="h-full bg-foreground/75"
+                    style:width={maxCost > 0
+                        ? (100 * picked.cost_limit_usd) / maxCost + "%"
+                        : "0%"}
+                ></div>
+            </div>
+        </div>
+        <dl class="space-y-2 tabular-nums">
+            {#each [["AWS usage", picked.variable_usd, "bg-primary"], ["Allocated overhead", picked.overhead_usd, "bg-primary/35"], ["Model build", picked.build_usd, "bg-muted-foreground"], ["Revenue at half price", picked.revenue_usd, ""]] as item (item[0])}
+                {#if item[0] !== "Model build" || picked.build_usd > 0}
+                    <div class="flex justify-between gap-x-2">
+                        <dt
+                            class="flex items-center gap-2 text-muted-foreground"
+                        >
+                            <span
+                                aria-hidden="true"
+                                class={"size-2 rounded-full " + item[2]}
+                            ></span>{item[0]}
+                        </dt>
+                        <dd class="font-medium">
+                            {"$" + fmt(Number(item[1]), 7)}
+                        </dd>
+                    </div>
+                {/if}
+            {/each}
+        </dl>
+    </div>
+    <div class="space-y-3 px-5 py-4 text-xs">
+        {#if picked.revenue_usd}
+            <p class="leading-relaxed">
+                {#if picked.max_other_hour >= 0}
+                    Overhead limit <strong>
+                        {"$" + fmt(picked.max_other_hour, 4)}/h
+                    </strong>
+                    at this load.
+                {:else}
+                    AWS usage and build cost exceed the limit even with zero
+                    overhead.
+                {/if}
+                {#if !picked.meets_cost_target && picked.required_rps != null}
+                    Projected rate for 70% margin is
+                    <strong>
+                        {fmt(Math.ceil(picked.required_rps * 10) / 10)} req/s
+                    </strong>
+                    at the same batch size and request mix.
+                {/if}
+            </p>
+        {/if}
+        <details>
+            <summary class="cursor-pointer font-medium">
+                Overhead and billing
+            </summary>
+            <div class="mt-2 space-y-2 leading-relaxed">
+                <p>
+                    {#if peers.length}
+                        {label(picked.model)} shares {"$" + fmt(other, 4)}/h
+                        with {peers.map((x) => label(x.model)).join(", ")}. With
+                        all overhead assigned to this model, margin would be
+                        <strong>{percent(picked.standalone_margin)}</strong>.
+                    {:else}
+                        This model carries the full {"$" + fmt(other, 4)}/h
+                        overhead.
+                    {/if}
+                </p>
+                {#if picked.max_overhead_per_million_calls != null}
+                    <p>
+                        Replacing hourly overhead with usage fees allows up to
+                        <strong>
+                            {"$" +
+                                fmt(picked.max_overhead_per_million_calls, 4)} per
+                            million calls
+                        </strong>. This counts {fmt(
+                            picked.calls + picked.throttles,
+                            0,
+                        )} attempts including throttles.
+                    </p>
+                {/if}
+                <p class="text-muted-foreground">
+                    This CPU reader uses scores from the trained model. Client
+                    times include queueing and network delay. GPU times cover
+                    the worker. Prices use visible text and exclude training.
+                </p>
+            </div>
+        </details>
+        {#if predict && installed.includes(picked.archive)}
+            {#key picked.archive}
+                <TryHead
+                    model={picked.model}
+                    archive={picked.archive}
+                    {predict}
+                    {predictBatch}
+                />
+            {/key}
+        {/if}
+        <details>
+            <summary class="cursor-pointer font-medium">
+                AWS usage and accuracy
+            </summary>
+            <div class="mt-2 space-y-2 leading-relaxed">
+                <p>
+                    {fmt(picked.calls, 0)} calls · {picked.cold} cold starts · {picked.throttles}
+                    throttles · {picked.failures} failed requests · {fmt(
+                        picked.handler_p95_ms,
+                        2,
+                    )} ms handler p95
+                </p>
+                <p>
+                    Requests {"$" + fmt(picked.requests_usd, 8)} · Duration {"$" +
+                        fmt(picked.duration_usd, 8)} · Estimated transfer {"$" +
+                        fmt(picked.transfer_usd, 8)}. Offline build {fmt(
+                        picked.compile_s,
+                    )} s. {build === 0
+                        ? "Build cost excluded."
+                        : "Allocated build cost $" +
+                          fmt(picked.build_usd, 7) +
+                          "."}
+                </p>
+                {#if picked.method !== "direct"}<p>
+                        Direct scores got {fmt(picked.direct_correct, 0)} correct
+                        locally. {picked.method === "expanded"
+                            ? "Averaging shifted and rescaled inputs"
+                            : "Averaging equivalent inputs"} got {fmt(
+                            picked.correct,
+                            0,
+                        )} correct on AWS.
+                    </p>{/if}
+                <ul class="grid gap-1 sm:grid-cols-2">
+                    {#each Object.entries(picked.tasks) as [task, row] (task)}
+                        <li>
+                            {label(task)} · {row.correct}/{row.requests} correct ·
+                            {row.unsafe} false positives
+                        </li>
+                    {/each}
+                </ul>
+                {#if rows.length === 1}{@render metrics()}{/if}
+            </div>
+        </details>
+    </div>
+    {#if rows.length > 1}
+        {@render metrics()}
+    {/if}
+{/if}
+
+{#snippet metrics()}
     <div class="overflow-x-auto">
         <table class="w-full text-right text-xs whitespace-nowrap tabular-nums">
             <caption class="sr-only">
@@ -150,101 +354,4 @@
             </tbody>
         </table>
     </div>
-    <div class="space-y-3 border-t p-4 text-xs">
-        <div class="flex flex-wrap items-baseline gap-2">
-            <h3 class="text-sm font-semibold">{label(picked.model)}</h3>
-            <span>
-                {fmt(picked.correct, 0)} of {fmt(picked.requests, 0)} correct · {fmt(
-                    picked.rps,
-                    1,
-                )} req/s
-            </span>
-            <span class="text-muted-foreground">
-                · {picked.meets_cost_target
-                    ? "Meets cost target"
-                    : "Below target margin"}
-            </span>
-        </div>
-        <div class="grid grid-cols-2 gap-3 tabular-nums lg:grid-cols-4">
-            {#each [["AWS usage", "$" + fmt(picked.variable_usd, 7)], ["Allocated overhead", "$" + fmt(picked.overhead_usd, 6)], ["Serving cost", "$" + fmt(picked.cost_usd, 6)], ["Revenue at half price", "$" + fmt(picked.revenue_usd, 6)]] as item (item[0])}
-                <div>
-                    <div class="text-muted-foreground">{item[0]}</div>
-                    <div class="mt-1 text-base font-medium">{item[1]}</div>
-                </div>
-            {/each}
-        </div>
-        <p class="rounded-lg bg-muted/50 p-3 leading-relaxed">
-            {#if peers.length}
-                Sharing the assumed {"$" + fmt(other, 4)}/h with {peers
-                    .map((x) => label(x.model))
-                    .join(", ")} gives <strong>{percent(picked.margin)}</strong>
-                margin. With all overhead assigned to this model, margin would be
-                <strong>{percent(picked.standalone_margin)}</strong>.
-            {:else}
-                This model carries the full {"$" + fmt(other, 4)}/h overhead
-                assumption.
-            {/if}
-            {#if picked.max_other_hour >= 0}The 70% target allows up to {"$" +
-                    fmt(picked.max_other_hour, 4)}/h in total overhead at this
-                load.{:else}Even zero overhead misses the target.{/if}
-        </p>
-        <p class="leading-relaxed text-muted-foreground">
-            These fixed schemas use scores computed offline from the trained
-            model. No GPU runs per request. Client times include queueing and
-            network. The GPU table uses worker times. Prices use the original
-            visible text. Training is separate.
-        </p>
-        {#if predict && installed.includes(picked.archive)}
-            {#key picked.archive}
-                <TryHead
-                    model={picked.model}
-                    archive={picked.archive}
-                    {predict}
-                    {predictBatch}
-                />
-            {/key}
-        {/if}
-        <details>
-            <summary class="cursor-pointer font-medium">
-                AWS usage and accuracy
-            </summary>
-            <div class="mt-2 space-y-2 leading-relaxed">
-                <p>
-                    {fmt(picked.calls, 0)} calls · {picked.cold} cold starts · {picked.throttles}
-                    throttles · {picked.failures} failed requests · {fmt(
-                        picked.handler_p95_ms,
-                        2,
-                    )} ms handler p95
-                </p>
-                <p>
-                    Requests {"$" + fmt(picked.requests_usd, 8)} · Duration {"$" +
-                        fmt(picked.duration_usd, 8)} · Estimated transfer {"$" +
-                        fmt(picked.transfer_usd, 8)}. Offline build {fmt(
-                        picked.compile_s,
-                    )} s. {build === 0
-                        ? "Build cost excluded."
-                        : "Allocated build cost $" +
-                          fmt(picked.build_usd, 7) +
-                          "."}
-                </p>
-                {#if picked.method !== "direct"}<p>
-                        Direct scores got {fmt(picked.direct_correct, 0)} correct
-                        locally. {picked.method === "expanded"
-                            ? "Averaging shifted and rescaled inputs"
-                            : "Averaging equivalent inputs"} got {fmt(
-                            picked.correct,
-                            0,
-                        )} correct on AWS.
-                    </p>{/if}
-                <ul class="grid gap-1 sm:grid-cols-2">
-                    {#each Object.entries(picked.tasks) as [task, row] (task)}
-                        <li>
-                            {label(task)} · {row.correct}/{row.requests} correct ·
-                            {row.unsafe} false positives
-                        </li>
-                    {/each}
-                </ul>
-            </div>
-        </details>
-    </div>
-{/if}
+{/snippet}

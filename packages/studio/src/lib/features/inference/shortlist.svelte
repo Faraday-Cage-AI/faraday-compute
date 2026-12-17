@@ -406,7 +406,13 @@
                     {report.matching} of {report.configurations} runs ·
                 {/if}
                 {#if report.unpriced === report.configurations}
-                    No cost rate set
+                    <span
+                        class:sr-only={report.matching ===
+                            report.configurations &&
+                            !report.choices.some((row) => row.repeats > 1)}
+                    >
+                        No hourly rate for these runs
+                    </span>
                 {:else}
                     Warm cost excludes startup, idle time and training
                     {#if report.unpriced}
