@@ -24,7 +24,8 @@ STUDENT = (
 PASS = (
     "device compute bits mode width repeat load_s weight_bytes hourly_usd count correct "
     "classifier_layers document_layers compact_fields total_layers label_count "
-    "documents calibrated fit_s fit_examples fit_usd worst_task_accuracy false_ship truncated "
+    "documents wording calibrated fit_s fit_examples fit_usd worst_task_accuracy false_ship "
+    "truncated "
     "seconds p50_ms p95_ms processed_tokens generated_tokens "
     "decode_steps finished_steps reused_tokens padding_tokens warm_usd "
     "usd_per_1000 usd_per_1000_correct usd_per_million_tokens"
@@ -56,13 +57,15 @@ async def current(op, run_id=None):
 
 def metrics(row, keys):
     result = fields(row, keys)
-    if "documents" in result:
-        counts = result["documents"]
+    for key, allowed in (("documents", records.OPERATIONS), ("wording", ("new", "known"))):
+        if key not in result:
+            continue
+        counts = result[key]
         if type(counts) is not dict or not counts:
             raise Problem("Invalid document task counts.")
         for name, bucket in counts.items():
             if (
-                name not in records.OPERATIONS
+                name not in allowed
                 or type(bucket) is not dict
                 or set(bucket) != {"correct", "count"}
                 or any(type(n) is not int for n in bucket.values())
@@ -98,7 +101,7 @@ async def inference_study(op, args):
         if selected[0].get("reader"):
             result["reader"] = metrics(
                 selected[0]["reader"],
-                "sha256 seconds fit_s count correct worst_task_accuracy documents",
+                "sha256 seconds fit_s count correct worst_task_accuracy documents wording",
             )
         if selected[0].get("cpu_control"):
             result["cpu_control"] = fields(

@@ -195,7 +195,8 @@ def questions(folder, study):
 def labels(folder, study):
     rows = read_rows(folder / "answers.jsonl", study.answers_sha256)
     if study.operations_sha256:
-        return records.references(rows, questions(folder, study))
+        prompts = questions(folder, study)
+        return records.references(rows, prompts, records.training(folder, study, prompts))
     if any(
         set(r) != {"id", "expected"}
         or not isinstance(r["expected"], str)

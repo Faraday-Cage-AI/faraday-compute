@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
-from . import distill, record_cpu, records
+from . import distill, record_cpu
 from .study import Request, TaskLabels, calibration_data, labels, load_study, questions, summarize
 
 
@@ -270,10 +270,8 @@ def start(folder, tenant, req: Request):
         raise ValueError("Stale or unapproved request")
     study.checkpoint(req.model)
     expected = labels(folder, study)
-    if any(v.mode == "operands" for v in req.variants):
-        if not study.operations_sha256:
-            raise ValueError("No document operations installed")
-        records.training(folder, study, questions(folder, study))
+    if any(v.mode == "operands" for v in req.variants) and not study.operations_sha256:
+        raise ValueError("No document operations installed")
     if req.classifier_layers is not None and not study.single_token:
         raise ValueError("Classifier requires single-token labels")
     if study.single_token and not req.calibrate:

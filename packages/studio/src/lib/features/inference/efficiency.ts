@@ -37,9 +37,11 @@ export interface Reader {
     correct: number;
     sha256: string;
     documents: TaskBreakdown;
+    wording?: TaskBreakdown;
 }
 export interface Pass {
     documents?: TaskBreakdown;
+    wording?: TaskBreakdown;
     calibrated?: boolean;
     document_layers?: number;
     compact_fields?: boolean;

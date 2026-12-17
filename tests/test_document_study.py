@@ -117,6 +117,7 @@ def test_document_plans_require_valid_slots_and_exact_fields(study):
     summary = summarize(result, expected, 2)
     assert summary["correct"] == 1 and summary["worst_task_accuracy"] == 0
     assert summary["documents"]["shipment"] == dict(count=1, correct=1)
+    assert summary["wording"] == {"known": dict(count=4, correct=1)}
     assert summary["generated_tokens"] == 0 and summary["usd_per_million_tokens"] is None
     result["mode"] = "grouped"
     with pytest.raises(ValueError):
@@ -126,6 +127,27 @@ def test_document_plans_require_valid_slots_and_exact_fields(study):
     assert summarize(result, expected, 2)["correct"] == 1
     result["answers"][0]["stop"] = False
     assert summarize(result, expected, 2)["correct"] == 0
+
+
+def test_wording_uses_only_training_bodies_and_counts_errors():
+    fit = [
+        (records.Record.parse("secret intro\n---\nTR-40000 repaired 5 passed 2"), "repair", [0, 1])
+    ]
+    prompts = [
+        dict(id="r1", input="ignored term\n---\nRK-11000 REPAIRED 10, passed 7"),
+        dict(id="r2", input="RK-11001 secret 5 passed 4"),
+    ]
+    answers = [
+        dict(
+            id=r["id"],
+            task="repair",
+            expected=json.dumps(records.Record.parse(r["input"]).execute("repair", [0, 1])),
+        )
+        for r in prompts
+    ]
+    refs = records.references(answers[::-1], prompts, fit)
+    scores = records.breakdown([refs[0].answer, None], refs)
+    assert scores["wording"] == {"known": dict(count=1, correct=1), "new": dict(count=1, correct=0)}
 
 
 def test_fit_is_pinned_and_inputs_separate(study):
@@ -246,6 +268,8 @@ def test_mcp_document_readout_is_pinned_and_scoped(study, monkeypatch):
             assert data["run"]["compact_fields"] is data["items"][0]["compact_fields"] is True
             assert "prompts" not in str(data) and "AB-18493" not in str(data)
             assert data["items"][0]["correct"] == 0 and data["reader"]["correct"] == 4
+            assert data["items"][0]["wording"]["known"] == dict(count=4, correct=0)
+            assert data["reader"]["wording"]["known"] == dict(count=4, correct=4)
             params = dict(
                 run_id=job["run_id"],
                 sha256=data["reader"]["sha256"],
@@ -349,3 +373,7 @@ def test_mcp_document_counts_do_not_expose_nested_values():
     ]:
         with pytest.raises(Problem):
             metrics(dict(item, documents=counts), "count documents")
+        with pytest.raises(Problem):
+            metrics(dict(item, wording=counts), "count wording")
+    with pytest.raises(Problem):
+        metrics(dict(item, wording={"known": dict(correct, prompt="private")}), "count wording")

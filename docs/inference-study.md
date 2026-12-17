@@ -50,6 +50,14 @@ the reader uses. No state crosses batches. Numerical rounding can change predict
 Check exact answers along with latency. This timing applies to the field reader
 and excludes free-form generation.
 
+The **Known words** and **New words** columns split the same test records by
+training vocabulary. A single unseen word puts a record in the second column.
+The scorer compares case-insensitive alphabetic words across all training bodies,
+ignoring IDs, quantities and question text. The split flags shifts in terminology.
+It cannot detect every new meaning or layout. It never changes predictions.
+MCP exposes the counts as `wording.known` and `wording.new` when present.
+Earlier receipts without this breakdown still display the task scores.
+
 To try the example, reuse the operator's existing checkpoint manifest and
 create a new directory. Run this from the repository in the operator environment.
 
