@@ -267,6 +267,10 @@
                         >
                             <option value="compare">
                                 Compare three modes
+                            </option><option value="instructions">
+                                Compare repeated instructions
+                            </option><option value="grouped">
+                                Share repeated instructions
                             </option><option value="mixed">
                                 Compare mixed lengths
                             </option><option value="compact">

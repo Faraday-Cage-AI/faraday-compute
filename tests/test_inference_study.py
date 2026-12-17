@@ -288,7 +288,13 @@ def test_full_replay_import_needs_each_expected_pass_and_completion(study):
                 add(bits, 32, mode, i)
     verify("completed", complete=True)
     verify("partial")
-    del rows[-12:]
+    runs.save(settings, dict(**params, mixed_decode=True, grouped_prefill=True))
+    verify("partial", complete=True)
+    for bits in (16, 8, 4):
+        for i in (1, 2):
+            add(bits, 32, "grouped", i)
+    verify("completed", complete=True)
+    del rows[-18:]
     runs.save(settings, params)
     verify("partial", complete=False)
     rows.pop()
@@ -302,7 +308,7 @@ def test_finished_work_excludes_prefill_and_keeps_pricing():
     labels = ["ship", "hold"]
     dense = summarize(raw, labels, 1)
     assert (dense["decode_steps"], dense["finished_steps"]) == (6, 3)
-    for mode in ("compact", "adaptive"):
+    for mode in ("compact", "adaptive", "grouped"):
         active = summarize(dict(raw, mode=mode), labels, 1)
         assert (active["decode_steps"], active["finished_steps"]) == (3, 0)
         assert active["usd_per_million_tokens"] == dense["usd_per_million_tokens"]

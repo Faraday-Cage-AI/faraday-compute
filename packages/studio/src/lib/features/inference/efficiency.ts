@@ -4,6 +4,7 @@ export const modes = {
     prefix: "Shared prefix",
     compact: "Active rows",
     adaptive: "Length + active rows",
+    grouped: "Repeated instructions",
     off: "Cache off",
 };
 export type Mode = keyof typeof modes;
@@ -18,6 +19,8 @@ export const presets: Record<string, Mode[]> = {
     mixed: ["decode", "prefix", "compact", "adaptive"],
     compact: ["compact"],
     adaptive: ["adaptive"],
+    instructions: ["adaptive", "grouped"],
+    grouped: ["grouped"],
     decode: ["decode"],
     sorted: ["sorted"],
     prefix: ["prefix"],
