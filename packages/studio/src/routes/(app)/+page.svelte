@@ -267,6 +267,9 @@
                             >
                                 Training setup
                             </Button>
+                            {#if !runs.length && !studio.trainingDrafts.items.length}
+                                {@render viewTraining()}
+                            {/if}
                             <Button
                                 variant="outline"
                                 size="sm"

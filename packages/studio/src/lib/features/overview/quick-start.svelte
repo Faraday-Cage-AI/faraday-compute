@@ -44,6 +44,7 @@
             prepared ||
             drafts ||
             studio.managed.items.length ||
+            studio.trainingRecords?.items.length ||
             studio.endpoints.length
         ),
     );
@@ -80,7 +81,7 @@
                 {run.request?.name || run.id}
             </h2>
             <p class="max-w-full text-sm wrap-anywhere text-muted-foreground">
-                {run.request?.model}
+                Base model · {run.request?.model ?? "Unknown"}
                 {run.request?.instance_type
                     ? "· " + run.request.instance_type
                     : ""}
@@ -103,7 +104,7 @@
                             ? "Train with a saved dataset"
                             : "Your dataset is ready for review"
                         : drafts
-                          ? "Continue a draft"
+                          ? "Finish training setup"
                           : returning
                             ? "Start a new run"
                             : "Train your first model"}
