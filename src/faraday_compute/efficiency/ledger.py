@@ -90,6 +90,7 @@ class FunctionRun(Score):
     direct_correct: Count
     seconds: Positive
     compile_s: Positive
+    # Billable invocations include attempts that fail or are retried.
     calls: Count
     cold: Count
     throttles: Count
@@ -114,7 +115,6 @@ class FunctionRun(Score):
             or self.direct_correct > self.requests
             or self.correct + self.unsafe + self.failures > self.requests
             or self.cold > self.calls
-            or self.calls > self.requests - self.failures
             or self.calls * 32 < self.requests - self.failures
             or self.billed_ms < self.calls
             or self.init_ms > self.billed_ms
@@ -268,6 +268,14 @@ def function_cost(x: FunctionRun, prices: Prices, peers: list[FunctionRun]):
     ref = (inp * prices.reference_input + out * prices.reference_output) / 1e6
     sale = ref / 2
     limit = 0.30 * sale
+    # At k times this request rate, k * (limit - variable) must cover
+    # fixed cost. This projection assumes unchanged mix and batch density.
+    fixed = assigned + build
+    needed = None
+    if limit > variable:
+        needed = fixed / (limit - variable)
+    elif sale and limit == variable and not fixed:
+        needed = 0.0
     return {
         **x.model_dump(),
         "accuracy": x.correct / x.requests,
@@ -288,7 +296,8 @@ def function_cost(x: FunctionRun, prices: Prices, peers: list[FunctionRun]):
         "revenue_usd": sale,
         "margin": 1 - cost / sale if sale else None,
         "standalone_margin": 1 - (variable + overhead + build) / sale if sale else None,
-        "required_throughput_ratio": cost / limit if limit else None,
+        "cost_to_budget_ratio": cost / limit if limit else None,
+        "required_throughput_ratio": needed,
         "max_other_hour": (limit - variable - build) * 3600 / elapsed * len(peers),
         "meets_cost_target": bool(sale and cost <= limit),
     }

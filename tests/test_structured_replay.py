@@ -278,6 +278,27 @@ def test_compiled_costs_and_group_scope():
             Evidence.model_validate(dict(data, functions=[a, {**b, **invalid}]))
 
 
+def test_lambda_billed_failure_retries_and_scaling():
+    record = function_row("qwen3-8b", "9")
+    data = sample("demo")
+
+    def run(**opts):
+        evidence = Evidence.model_validate(dict(data, functions=[{**record, **opts}]))
+        return estimate(evidence, Prices())["functions"][0]
+
+    failed = run(calls=100, failures=1)
+    retry = run(calls=101, failures=0)
+    assert retry["requests_usd"] - failed["requests_usd"] == pytest.approx(0.20 / 1e6)
+    assert retry["revenue_usd"] == failed["revenue_usd"]
+    fixed = retry["overhead_usd"]
+    usage = retry["variable_usd"]
+    budget = 0.3 * retry["revenue_usd"]
+    k = retry["required_throughput_ratio"]
+    assert fixed + k * usage == pytest.approx(k * budget)
+    assert retry["cost_to_budget_ratio"] == pytest.approx((fixed + usage) / budget)
+    assert run(billed_ms=180_000)["required_throughput_ratio"] is None
+
+
 def test_lambda_replay_mcp_matches_http(settings, tmp_path, monkeypatch):
     doc = sample(settings.tenant)
     doc["functions"] = [function_row("qwen3-8b", "1"), function_row("qwen3-14b", "2")]
