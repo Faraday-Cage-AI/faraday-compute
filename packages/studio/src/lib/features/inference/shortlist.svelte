@@ -140,9 +140,9 @@
 >
     <div class="flex flex-wrap items-end justify-between gap-3">
         <div>
-            <h3 class="font-serif text-[1.8rem] leading-tight tracking-tight">
+            <h2 class="font-serif text-[1.8rem] leading-tight tracking-tight">
                 Compare completed runs
-            </h3>
+            </h2>
             <p class="mt-1 text-xs text-muted-foreground" role="status">
                 {#if updating && !error && !invalid}
                     Updating comparison…

@@ -142,7 +142,7 @@
 <div class="grid min-w-0 gap-5 @min-[58rem]:grid-cols-[minmax(0,1fr)_28rem]">
     <div class="min-w-0 pt-1" bind:clientWidth={width}>
         <div class="flex flex-wrap items-center justify-between gap-1 text-sm">
-            <h4 class="font-medium">Accuracy</h4>
+            <h3 class="font-medium">Accuracy</h3>
             <div role="group" aria-label="Horizontal axis" class="flex gap-1">
                 <Button
                     variant="ghost"
