@@ -95,6 +95,9 @@ def fit(training, epochs=12):
 
 def predict(prompt, w):
     r = Record.parse(prompt)
+    if w.get("format") == phrases.ROLE_FORMAT:
+        fields = phrases.groups(r, by_operation=True)
+        return decode_phrases(r, phrases.scores(fields, w["vocabulary"], w["associations"]))
     if w.get("format") == phrases.FORMAT:
         return decode_phrases(r, phrases.scores(phrases.groups(r), w["vocabulary"]))
     return execute(r, *scores(features(r), w))
@@ -149,11 +152,13 @@ class Prediction(Key):
     predictions: list[Answer | None] = Field(min_length=1, max_length=32)
 
 
-def control(job, examples, prompts, *, vocabulary=None, dictionary=None):
+def control(job, examples, prompts, *, vocabulary=None, dictionary=None, associations=None):
     start = perf_counter()
     weights = (
         fit(examples) if vocabulary is None else dict(format=phrases.FORMAT, vocabulary=vocabulary)
     )
+    if associations is not None:
+        weights.update(format=phrases.ROLE_FORMAT, associations=associations)
     if dictionary is not None:
         weights["dictionary"] = dictionary
     data = json.dumps(weights, sort_keys=True, separators=(",", ":")).encode()
@@ -173,6 +178,12 @@ def control(job, examples, prompts, *, vocabulary=None, dictionary=None):
 
 
 def _matches(weights, kernel):
+    if kernel == "roles" or weights.get("format") == phrases.ROLE_FORMAT:
+        return (
+            kernel == "roles"
+            and weights.get("format") == phrases.ROLE_FORMAT
+            and weights.get("dictionary", {}).get("glossary") is True
+        )
     compiled = weights.get("format") == phrases.FORMAT
     if compiled != (kernel in ("phrases", "dictionary", "glossary")):
         return False
@@ -207,10 +218,41 @@ def report(job, raw, expected, *, kernel=None):
     )
 
 
+def _validate_roles(weights):
+    def vector(row, size):
+        return (
+            isinstance(row, list)
+            and len(row) == size
+            and all(type(x) in (int, float) and math.isfinite(x) for x in row)
+        )
+
+    groups = weights.get("associations")
+    vocabulary = weights.get("vocabulary")
+    if (
+        not isinstance(vocabulary, dict)
+        or not vocabulary
+        or not all(vector(row, 32) for row in vocabulary.values())
+        or not isinstance(groups, dict)
+        or groups.keys() != set(OPERATIONS)
+        or any(
+            not isinstance(priors, dict)
+            or any(
+                key not in {"2", "3", "4", "5", "6", "7", "8", "9"} or not vector(row, 3)
+                for key, row in priors.items()
+            )
+            for priors in groups.values()
+        )
+    ):
+        raise ValueError("Invalid field role weights")
+
+
 def _decode(data):
     weights = json.loads(data)
+    by_operation = weights.get("format") == phrases.ROLE_FORMAT
+    if by_operation:
+        _validate_roles(weights)
     if "dictionary" in weights:
-        other = phrases.expand(weights["dictionary"])
+        other = phrases.expand(weights["dictionary"], by_operation=by_operation)
         if other.keys() & weights["vocabulary"].keys():
             raise ValueError("Dictionary shadows a training word")
         weights["vocabulary"].update(other)

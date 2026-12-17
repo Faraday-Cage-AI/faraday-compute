@@ -29,6 +29,16 @@ export const presets: Record<string, Mode[]> = {
     prefix: ["prefix"],
     off: ["off"],
 };
+export type FieldKernel =
+    "compact" | "attention" | "phrases" | "dictionary" | "glossary" | "roles";
+export function readerName(kernel: FieldKernel) {
+    return kernel === "roles"
+        ? "field roles"
+        : kernel === "glossary"
+          ? "approved words"
+          : kernel;
+}
+
 type TaskBreakdown = Record<string, { correct: number; count: number }>;
 export interface Reader {
     seconds: number;
@@ -44,8 +54,7 @@ export interface Pass {
     wording?: TaskBreakdown;
     calibrated?: boolean;
     document_layers?: number;
-    field_kernel?:
-        "compact" | "attention" | "phrases" | "dictionary" | "glossary";
+    field_kernel?: FieldKernel;
     classifier_layers?: number;
     total_layers?: number;
     label_count?: number;
@@ -104,8 +113,7 @@ export interface Run {
         false_ship: number;
     };
     document_layers?: number;
-    field_kernel?:
-        "compact" | "attention" | "phrases" | "dictionary" | "glossary";
+    field_kernel?: FieldKernel;
     classifier_layers?: number | "all";
     distill?: boolean;
     students?: Student[];

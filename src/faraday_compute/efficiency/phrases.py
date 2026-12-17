@@ -17,12 +17,13 @@ from . import field_kernel
 from .records import OPERATIONS
 
 FORMAT = "word-pooling-v1"
+ROLE_FORMAT = "operation-roles-v1"
 # Bound the two dense normal equations independently of input vocabulary.
 MAX_TERMS = 1024
 MAX_DICTIONARY = 24000
 
 
-def groups(record):
+def groups(record, *, by_operation=False):
     text = record.template.removesuffix("\nEnd of record.").lower()
     title = re.findall("[a-z]+", text.partition("\n")[0])
     body = []
@@ -31,10 +32,11 @@ def groups(record):
         tokens = re.findall("[a-z]+|0", clause)
         words = [w for w in tokens if w != "0"]
         body.extend(words)
+        count = tokens.count("0") if by_operation else None
         for i, token in enumerate(tokens):
             if token == "0":
                 near = [w for w in tokens[max(0, i - 2) : i + 3] if w != "0"]
-                fields.append((words, near))
+                fields.append((words, near, count) if by_operation else (words, near))
     if len(fields) != len(record.numbers):
         raise ValueError("Expected one field per quantity")
     return (body, title), fields
@@ -122,6 +124,7 @@ class Reader:
     center: object
     weights: object
     vocabulary: dict
+    associations: dict | None = None
 
 
 def _project(words, vectors, weights):
@@ -133,18 +136,55 @@ def _project(words, vectors, weights):
     return dict(zip(words, scores.tolist(), strict=True))
 
 
-def fit(engine, tok, examples, backend):
+def _roles(fields, tasks, counts, roles, targets, index, vectors):
+    """Share evidence across tasks but preserve the meaning of each field.
+
+    Average the two exchangeable operands in a product or sum. Project the
+    blended heads just once so decoding only has to read one block per word.
+    A multi-quantity phrase gets a learned, task-specific adjustment. No
+    numeric values, reference answers or test vocabulary enter the fit.
+    """
+    import numpy as np
+
+    tasks = np.asarray(tasks)
+    counts = np.asarray(counts)
+    symmetric = np.isin(tasks, [OPERATIONS.index("shipment"), OPERATIONS.index("parts")])
+    targets[symmetric & np.isin(roles, [1, 2]), 1:] = 0.5
+    shared = _fit(fields, targets, index, vectors, 0.65)
+    heads = []
+    associations = {}
+    for k, operation in enumerate(OPERATIONS):
+        selected = np.flatnonzero(tasks == k)
+        if not len(selected):
+            raise ValueError("Include examples of each operation")
+        head = _fit([fields[i] for i in selected], targets[selected], index, vectors, 0.65)
+        heads.append((head + shared) * 0.5)
+        associations[operation] = {
+            str(n): targets[selected[counts[selected] == n]].mean(axis=0).tolist()
+            for n in set(counts[selected])
+            if n > 1
+        }
+    return np.hstack(heads), associations
+
+
+def fit(engine, tok, examples, backend, *, by_operation=False):
     import numpy as np
 
     documents, fields = [], []
     ops, roles = [], []
+    tasks, sizes = [], []
     counts = Counter()
     for record, operation, slots in examples:
-        doc, spans = groups(record)
+        doc, spans = groups(record, by_operation=by_operation)
         counts.update(doc[0])
         documents.append(doc)
         ops.append(OPERATIONS.index(operation))
-        fields.extend(spans)
+        if by_operation:
+            tasks.extend([ops[-1]] * len(spans))
+            sizes.extend(n for _, _, n in spans)
+            fields.extend((words, near) for words, near, _ in spans)
+        else:
+            fields.extend(spans)
         roles.extend(slots.index(i) if i in slots else 3 for i in range(len(spans)))
     terms = sorted(word for word, _ in counts.most_common(MAX_TERMS))
     if not terms:
@@ -158,9 +198,13 @@ def fit(engine, tok, examples, backend):
     # A quantity outside the annotated slots is evidence against each role.
     slot_targets = labels[roles]
     targets = slot_targets[:, :3] - 0.5 * slot_targets[:, 3:]
-    slots = _fit(fields, targets, index, vectors, 0.65)
+    associations = None
+    if by_operation:
+        slots, associations = _roles(fields, tasks, sizes, roles, targets, index, vectors)
+    else:
+        slots = _fit(fields, targets, index, vectors, 0.65)
     weights = np.hstack([doc, slots])
-    return Reader(center, weights, _project(terms, vectors, weights))
+    return Reader(center, weights, _project(terms, vectors, weights), associations)
 
 
 def _pool(pair, vocabulary, offset, size):
@@ -176,10 +220,20 @@ def _pool(pair, vocabulary, offset, size):
     return result
 
 
-def scores(grouped, vocabulary):
+def scores(grouped, vocabulary, associations=None):
     document, fields = grouped
     ops = _pool(document, vocabulary, 0, 4)
-    return ops, [_pool(pair, vocabulary, 8, 3) for pair in fields]
+    if associations is None:
+        return ops, [_pool(pair, vocabulary, 8, 3) for pair in fields]
+    task = ops.index(max(ops))
+    adjustments = associations[OPERATIONS[task]]
+    ranks = []
+    for words, near, count in fields:
+        row = _pool((words, near), vocabulary, 8 + 6 * task, 3)
+        if count > 1 and (prior := adjustments.get(str(count))) and any(row):
+            row = [x + y for x, y in zip(row, prior, strict=True)]
+        ranks.append(row)
+    return ops, ranks
 
 
 @dataclass
@@ -193,7 +247,7 @@ class PassMemo:
 
 def batch(engine, tok, records, reader, backend, *, memo: PassMemo):
     """Use the same trained projection for every word in the batch."""
-    grouped = [groups(record) for record in records]
+    grouped = [groups(record, by_operation=reader.associations is not None) for record in records]
     missing = {word for doc, _ in grouped for word in doc[0]} - reader.vocabulary.keys()
     terms = sorted(missing - memo.words.keys())
     memo.encoded += len(terms)
@@ -209,7 +263,7 @@ def batch(engine, tok, records, reader, backend, *, memo: PassMemo):
             if len(memo.words) >= MAX_TERMS:
                 break
             memo.words[word] = fresh[word]
-    return [scores(group, weights) for group in grouped], count, pad
+    return [scores(group, weights, reader.associations) for group in grouped], count, pad
 
 
 def _terms(tok, training):
@@ -253,15 +307,16 @@ def compile_dictionary(engine, tok, reader, backend, *, terms=None):
     return packed
 
 
-def expand(bank):
+def expand(bank, *, by_operation=False):
     """Decode the fixed table without NumPy or a tokenizer on the serving path."""
     words = bank["terms"].split(" ")
     if not 1 <= len(words) <= MAX_DICTIONARY or len(words) != len(set(words)):
         raise ValueError("Invalid dictionary size")
     raw = base64.b64decode(bank["scores"], validate=True)
-    if len(raw) != 28 * len(words):
+    layout = struct.Struct("<32e" if by_operation else "<14e")
+    if len(raw) != layout.size * len(words):
         raise ValueError("Invalid scores")
-    scores = dict(zip(words, struct.iter_unpack("<14e", raw), strict=True))
+    scores = dict(zip(words, layout.iter_unpack(raw), strict=True))
     if not all(
         w.isascii()
         and w.isalpha()

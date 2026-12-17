@@ -22,10 +22,11 @@ def load(base, adapter, bits, *, head=None):
     if net.model_type == "nemotron" and net.args.hidden_act != "relu2":
         raise ValueError("Expected a squared-ReLU Nemotron decoder")
     from .operands import EarlyReadout
+    from .records import GLOSSARY_KERNELS
 
     # Deep marker states can overflow FP16 before normalization, even on a single
     # ordinary word. Use the CUDA reader's exponent range through merge and fit.
-    deep = isinstance(head, EarlyReadout) and head.kernel == "glossary" and head.depth > 1
+    deep = isinstance(head, EarlyReadout) and head.kernel in GLOSSARY_KERNELS and head.depth > 1
     dtype = mx.bfloat16 if deep else mx.float16
     net.set_dtype(dtype)
     cfg = json.loads((adapter / "adapter_config.json").read_text())
