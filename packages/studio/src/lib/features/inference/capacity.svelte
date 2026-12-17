@@ -33,14 +33,25 @@
         cost_per_1000_correct: number | null;
         passes: boolean;
         models: Record<string, Slice>;
+        held_out?: Record<
+            string,
+            { bits: number; correct: number; count: number }
+        >;
     };
     type Result =
         { available: false } | { available: true; windows: Measurement[] };
     let {
         prices,
         load,
-    }: { prices: Replay["prices"]; load: (path: string) => Promise<Result> } =
-        $props();
+        classifiers = false,
+    }: {
+        classifiers?: boolean;
+        prices: Pick<
+            Replay["prices"],
+            "other_hour" | "reference_input" | "reference_output"
+        >;
+        load: (path: string) => Promise<Result>;
+    } = $props();
     let duty = $state(100),
         status = $state("loading"),
         rows = $state<Measurement[]>([]),
@@ -104,6 +115,7 @@
             reserve_hour: String(prices.other_hour),
             duty: String(duty / 100),
         });
+        if (classifiers) q.set("classifiers", "true");
         status = "loading";
         rows = [];
         load("/v1/operator/inference-study/capacity?" + q.toString())
@@ -129,13 +141,14 @@
 {:else if status === "loading" || selected}
     <details class="border-t p-4" data-capacity>
         <summary class="cursor-pointer text-sm font-semibold">
-            CPU capacity <span class="ml-2 font-normal text-muted-foreground">
+            {classifiers ? "Classifier costs" : "CPU capacity"}
+            <span class="ml-2 font-normal text-muted-foreground">
                 Local measurements · AWS cost estimate
             </span>
         </summary>
         <div class="mt-4 flex flex-wrap items-end gap-4 text-xs">
             <label>
-                Workload<select
+                {classifiers ? "Teacher" : "Workload"}<select
                     class="mt-1 block rounded-md border bg-background p-2"
                     value={current}
                     onchange={(e) => {
@@ -161,7 +174,9 @@
                 </select>
             </label>
             <p class="ml-auto pb-2 text-muted-foreground">
-                Goal · 70% margin · 100% correct · p95 ≤ 50 ms per model
+                Goal · 70% margin · 100% correct · p95 ≤ 50 ms per {classifiers
+                    ? "task"
+                    : "model"}
             </p>
         </div>
         {#if status === "loading"}<p class="mt-3 text-sm" role="status">
@@ -251,7 +266,15 @@
                                           ? "Errors"
                                           : row.worst_p95_ms > 50
                                             ? "Slow"
-                                            : "Cost"}
+                                            : row.held_out &&
+                                                Object.values(
+                                                    row.held_out,
+                                                ).some(
+                                                    (s) =>
+                                                        s.correct !== s.count,
+                                                )
+                                              ? "Held-out"
+                                              : "Cost"}
                                 </td>
                             </tr>
                         {/each}
@@ -277,7 +300,14 @@
             <div class="mt-3 grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
                 {#each Object.entries(x.models) as [name, m] (name)}
                     <div class="rounded-md border p-3">
-                        <strong>{label(name)}</strong>
+                        <strong>{classifiers ? name : label(name)}</strong>
+                        {#if x.held_out?.[name]}
+                            {@const score = x.held_out[name]}
+                            <p class="mt-1 text-muted-foreground">
+                                {score.bits}-bit teacher · {score.correct} / {score.count}
+                                held out
+                            </p>
+                        {/if}
                         <p class="mt-1 text-muted-foreground">
                             {fmt(m.correct, 0)} / {fmt(m.requests, 0)} · p95 {fmt(
                                 m.p95_ms,
@@ -287,9 +317,16 @@
                 {/each}
             </div>
             <p class="mt-3 text-xs leading-5 text-muted-foreground">
-                Compiled decisions from synthetic tasks. One local Arm container
-                handled the traffic. The estimate pays for two replicas in
-                Virginia, a load balancer, four IPv4 addresses, transfer,
+                {#if classifiers}
+                    Synthetic tasks served by CPU classifiers. Teacher names
+                    show which model labeled the data. Reference rates are
+                    {fmt(prices.reference_input, 2)} USD in and
+                    {fmt(prices.reference_output, 2)} USD out per million tokens.
+                {:else}
+                    Compiled decisions from synthetic tasks.
+                {/if}
+                One local Arm container handled the traffic. The estimate pays for
+                two replicas in Virginia, a load balancer, four IPv4 addresses, transfer,
                 $0.01/hour for operations and ${fmt(prices.other_hour, 3)}/hour
                 in extra overhead. Only correct replies earn half the reference
                 rates on compact JSON tokens. Training, build and cold start are

@@ -81,3 +81,40 @@ submission. The client checks the run, digest, precision, synthetic scope,
 CPU execution, zero provider calls and response length before returning
 any label. Independent runs stay in separate queues even if their files
 are byte-identical. A successful call is a prediction, never a business action.
+
+## Compare CPU classifiers under traffic
+
+To inspect classifier traffic in **Inference → Benchmarks → Classifier
+costs**, install a separate private report. On MCP call
+`compare_serving_capacity` with `classifiers=true`. HTTP clients can use
+`GET /v1/operator/inference-study/capacity?classifiers=true`. The operator
+reads these measurements without starting any jobs or enabling model routing.
+
+Set `FARADAY_STUDENT_CAPACITY_REPORT` to the path of a report and
+`FARADAY_STUDENT_CAPACITY_SHA256` to the SHA-256 of its exact bytes. Prepare
+a private, read-only directory. For every run in the report, keep the original
+`study.json`, `summary.json` and `student-<bits>.json` under its run UUID next
+to the report. Keep study manifests private because they contain local paths.
+The operator checks the workspace, run state, model, precision and hashes on
+every read. The API returns aggregates only.
+
+Use `faraday_compute.efficiency.student_capacity.Report` to validate the
+report before installation. Set `kind` to `local-linux-arm64-students-v1` and
+`tenant` to the operator workspace. Key `teachers` by model name and then task.
+Each task has a `run_id`, `summary` SHA-256, `bits` and classifier `sha256`.
+Populate `windows` with measured `capacity.Window` values. Use the teacher
+name for `traffic` and key `models` by task, with the student SHA-256 as each
+`archive`. A teacher must have results for every task. Compare the same
+installed study per task and the same arrival schedule and request counts
+at each target rate. Record burst traffic, any deliberate quiet periods,
+all failures, transport overhead and time to drain. Keep the original raw
+receipts for separate audit. A pinned report identifies the operator's
+measurements but does not prove their contents independently.
+
+The AWS cost projection uses two paid replicas and excludes training, builds
+and startup. Studio shows the cost at $0.10 per million input tokens, $0.50
+per million output tokens and $0.25 of extra hourly overhead. Change the
+paid-hour traffic share in Studio or set the rates through the API. A pass
+requires perfect held-out and traffic scores, the per-task latency target
+and 70% margin at half the reference price. Check how sensitive this is to
+idle time, external network costs and actual traffic before quoting a price.

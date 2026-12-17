@@ -58,7 +58,7 @@ async def inference_study(op, args):
     result = fields(
         info,
         "available study count max_tokens models backend can_run can_calibrate "
-        "category_calibration learn_cutoffs can_distill",
+        "category_calibration learn_cutoffs can_distill student_capacity",
     )
     if args.run_id is None:
         result["offers"] = [fields(x, OFFER) for x in info["offers"]]
