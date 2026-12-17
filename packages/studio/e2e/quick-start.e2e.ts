@@ -23,6 +23,9 @@ test("stock examples enter the real review without saving or starting compute", 
     await expect(flow.getByText(/5–8 of 60/)).toBeVisible();
     await flow.getByRole("button", { name: "Close", exact: true }).click();
     await expect(flow).toBeHidden();
+    await expect(
+        page.getByRole("button", { name: "Try 60 examples" }),
+    ).toBeFocused();
     expect(writes).toEqual(["/v1/data/synthetic-examples"]);
 });
 
@@ -64,4 +67,60 @@ test("MCP handoff follows the page and contains no credential", async ({
             () => document.documentElement.scrollWidth <= window.innerWidth,
         ),
     ).toBe(true);
+});
+
+test("dropping a file on Overview enters local review without saving anything", async ({
+    page,
+}) => {
+    await page.goto(url("/"));
+    await connect(page);
+    const writes: string[] = [];
+    page.on("request", (r) => {
+        if (r.method() === "POST") writes.push(new URL(r.url()).pathname);
+    });
+    const surface = page.getByRole("region", { name: "Next step" });
+    const dataTransfer = await page.evaluateHandle(() => {
+        const data = new DataTransfer();
+        data.items.add(
+            new File(
+                ["ID,Question,Answer\n1,Where?,Here\n2,Who?,Me"],
+                "review.csv",
+                { type: "text/csv" },
+            ),
+        );
+        return data;
+    });
+    await surface.dispatchEvent("dragover", { dataTransfer });
+    await expect(page.getByText("Drop a file to review")).toBeVisible();
+    await surface.dispatchEvent("drop", { dataTransfer });
+    const flow = page.getByRole("region", { name: "Upload and train" });
+    await expect(
+        flow.getByRole("heading", { name: "Check your examples" }),
+    ).toBeVisible();
+    await expect(flow.getByText("review.csv")).toBeVisible();
+    await flow.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(surface).toBeVisible();
+    expect(writes).toEqual([]);
+});
+
+test("open a scoped MCP task directly from keyboard search", async ({
+    page,
+}) => {
+    await page.goto(url("/models"));
+    await connect(page);
+    await page.keyboard.press("Control+k");
+    const palette = page.getByRole("dialog", { name: "Search workspace" });
+    await palette.getByRole("combobox").fill("mcp train");
+    await expect(
+        palette.getByRole("option", { name: /Preview training/ }),
+    ).toBeVisible();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Faraday MCP" });
+    await expect(dialog.getByRole("combobox")).toHaveValue("train");
+    await expect(dialog.getByText("faraday-train")).toBeVisible();
+    await dialog.getByText("Full prompt").click();
+    await expect(dialog.getByText(/"expected_workspace":"home"/)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(page).toHaveURL(url("/models"));
 });

@@ -9,7 +9,7 @@ from pydantic import Field
 
 from ..learning_models import Digest, Name
 from ..models import StrictModel
-from .study import Variant
+from .study import ClassifierLayers, Variant
 
 
 class Criteria(StrictModel):
@@ -24,6 +24,11 @@ class Result(Variant):
     source: Literal["local", "aws"]
     path: Literal["Generation", "Field extraction", "Classifier", "Calibrated"]
     device: str = Field(min_length=1, max_length=128)
+    calibrated: bool = False
+    classifier_layers: ClassifierLayers | None = None
+    document_layers: int | None = Field(default=None, ge=1, le=128)
+    field_kernel: Literal["compact", "attention", "phrases", "dictionary", "glossary"] | None = None
+    total_layers: int | None = Field(default=None, ge=1, le=512)
     repeats: int = Field(gt=0)
     correct: int = Field(ge=0)
     attempts: int = Field(gt=0)
@@ -79,6 +84,11 @@ def summarize(run, rows, count):
         bits=first["bits"],
         mode=first["mode"],
         width=first["width"],
+        calibrated=first.get("calibrated", False),
+        classifier_layers=first.get("classifier_layers"),
+        document_layers=first.get("document_layers"),
+        field_kernel=first.get("field_kernel"),
+        total_layers=first.get("total_layers"),
         repeats=len(rows),
         attempts=attempts,
         correct=correct,

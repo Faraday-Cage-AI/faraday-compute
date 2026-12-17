@@ -9,10 +9,14 @@
     import TerminalIcon from "@lucide/svelte/icons/terminal";
     import { handoff, tasks, type Goal, type Format } from "./mcp.ts";
 
-    let { goal = "auto", setup = false }: { goal?: Goal; setup?: boolean } =
-        $props();
+    let {
+        goal = "auto",
+        setup = false,
+        palette = false,
+    }: { goal?: Goal; setup?: boolean; palette?: boolean } = $props();
     const studio = useStudio();
-    let open = $state(false);
+    let epoch = $state<number>();
+    let reveal = $state(false);
     let selected = $state<Goal>("auto");
     let mode = $state("prompt");
     let format = $state<Format>("json");
@@ -29,13 +33,16 @@
     const text = $derived(
         config ? (mode === "prompt" ? config.prompt : config[format]) : "",
     );
+    export function show(task: Goal) {
+        selected = task;
+        mode = setup ? "setup" : "prompt";
+        copied = failed = "";
+        reveal = false;
+        epoch = studio.epoch;
+    }
     function toggle(value: boolean) {
-        if (value) {
-            selected = goal;
-            mode = setup ? "setup" : "prompt";
-            copied = failed = "";
-        }
-        open = value;
+        if (value) show(goal);
+        else epoch = undefined;
     }
     async function copy() {
         const value = text;
@@ -46,23 +53,28 @@
             copied = value;
         } catch {
             failed = value;
+            if (text === value) reveal = true;
         }
     }
 </script>
 
 {#key studio.epoch}
-    <Dialog.Root bind:open={() => open, toggle}>
-        <Dialog.Trigger class={buttonVariants({ variant: "outline" })}>
-            <TerminalIcon data-icon="inline-start" />{setup
-                ? "Set up MCP"
-                : "Use MCP"}
-        </Dialog.Trigger>
+    <Dialog.Root
+        bind:open={() => epoch !== undefined && epoch === studio.epoch, toggle}
+    >
+        {#if !palette}
+            <Dialog.Trigger class={buttonVariants({ variant: "outline" })}>
+                <TerminalIcon data-icon="inline-start" />{setup
+                    ? "Set up MCP"
+                    : "Use MCP"}
+            </Dialog.Trigger>
+        {/if}
         <Dialog.Content
             class="max-h-[90dvh] min-w-0 grid-cols-[minmax(0,1fr)] gap-4 overflow-y-auto sm:max-w-xl"
         >
             <Dialog.Header>
                 <Dialog.Title>Faraday MCP</Dialog.Title>
-                <Dialog.Description class="break-words">
+                <Dialog.Description class="wrap-anywhere">
                     Workspace · {studio.workspace?.workspace_name ??
                         studio.workspace?.tenant}
                     <span class="ml-1 font-mono text-xs">
@@ -82,7 +94,7 @@
                     </Tabs.List>
                     <Tabs.Content value="prompt" class="grid min-w-0 gap-3">
                         <label class="grid gap-1.5 font-medium">
-                            What do you want to do?
+                            Task
                             <select
                                 class="h-9 w-full min-w-0 rounded-md border border-input bg-background px-2 font-normal"
                                 bind:value={selected}
@@ -92,25 +104,56 @@
                                 {/each}
                             </select>
                         </label>
-                        <p class="text-muted-foreground">
-                            Paste this into a client connected to Faraday.
-                        </p>
                         <div
-                            class="rounded-lg border bg-muted p-3 text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap select-text"
+                            class="grid gap-3 rounded-xl border bg-muted/60 p-4"
                         >
-                            {config.prompt}
+                            <p class="text-base leading-relaxed">
+                                {tasks[selected][1]}
+                            </p>
+                            <p
+                                class="flex items-center gap-1 text-sm text-muted-foreground"
+                            >
+                                <CheckIcon class="size-4 text-success" />
+                                Read only. No model requests or charges.
+                            </p>
                         </div>
+                        <p class="text-sm text-muted-foreground">
+                            Paste the prompt in your connected client. If it
+                            supports MCP prompts, choose
+                            <code class="text-foreground">
+                                faraday-{selected}
+                            </code> there instead.
+                        </p>
+                        <details bind:open={reveal}>
+                            <summary class="cursor-pointer font-medium">
+                                Full prompt
+                            </summary>
+                            <div
+                                class="mt-2 rounded-lg border p-3 leading-relaxed wrap-anywhere whitespace-pre-wrap select-text"
+                            >
+                                {config.prompt}
+                            </div>
+                        </details>
                     </Tabs.Content>
                     <Tabs.Content value="setup" class="grid min-w-0 gap-3">
-                        <p>
-                            Use a trusted client with <code>faraday-mcp</code> on
-                            its PATH. Replace the file path with your private operator
-                            token file. Never paste the token.
-                        </p>
-                        <p class="text-xs text-muted-foreground">
-                            The token has operator access across workspaces.
-                            This connection selects {studio.workspaceId}. Paid
-                            starts require a separate spending limit.
+                        <ol class="list-decimal space-y-1 pl-5 text-sm">
+                            <li>
+                                Install <code>faraday-mcp</code> on the client's PATH.
+                            </li>
+                            <li>
+                                Copy the configuration into a trusted client.
+                            </li>
+                            <li>
+                                Replace the token file path and restart the
+                                client.
+                            </li>
+                        </ol>
+                        <p
+                            class="text-xs leading-relaxed text-muted-foreground"
+                        >
+                            Never paste a token. It has operator access across
+                            workspaces. Paid starts require a separate spending
+                            limit.
                         </p>
                         <label
                             class="flex flex-wrap items-center gap-2 font-medium"
@@ -132,9 +175,8 @@
                             code={config[format]}
                         />
                         <p class="text-xs text-muted-foreground">
-                            Restart the client, then ask it to call <code>
-                                next_step
-                            </code> to check the connection.
+                            Ask the client to call <code> next_step </code> to check
+                            the connection.
                         </p>
                     </Tabs.Content>
                 </Tabs.Root>

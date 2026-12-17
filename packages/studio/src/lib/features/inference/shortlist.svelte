@@ -13,12 +13,37 @@
         mode: Mode;
         bits: number;
         width: number;
+        calibrated: boolean;
+        field_kernel: string | null;
+        document_layers: number | null;
+        classifier_layers: number | "all" | null;
+        total_layers: number | null;
         repeats: number;
         correct: number;
         attempts: number;
         accuracy_pct: number;
         p95_ms: number;
         warm_usd_per_1000_correct: number | null;
+    }
+    function detail(row: Row) {
+        const depth = row.document_layers ?? row.classifier_layers;
+        return [
+            row.source === "aws" ? "AWS" : "Local",
+            row.device,
+            row.bits === 16 ? "BF16" : row.bits + "-bit",
+            "batch " + row.width,
+            modes[row.mode] !== row.path && modes[row.mode],
+            row.field_kernel,
+            depth &&
+                String(depth) +
+                    (row.total_layers && depth !== "all"
+                        ? "/" + row.total_layers
+                        : "") +
+                    " layers",
+            row.calibrated && row.path !== "Calibrated" && "calibrated",
+        ]
+            .filter(Boolean)
+            .join(" · ");
     }
     interface Report {
         study: string;
@@ -196,10 +221,7 @@
                                 <span
                                     class="text-xs wrap-anywhere text-muted-foreground"
                                 >
-                                    {row.source === "aws" ? "AWS" : "Local"} · {row.device}
-                                    · {row.bits}-bit · batch {row.width} · {modes[
-                                        row.mode
-                                    ]}
+                                    {detail(row)}
                                 </span>
                             </span>
                             <span
@@ -276,9 +298,18 @@
             </p>
         {/if}
         <p class="text-xs leading-relaxed text-muted-foreground" role="status">
-            {report.matching} of {report.configurations} configurations match. Worst
-            p95 across repeats. Warm costs exclude startup, idle time and fitting.{#if report.unpriced}
-                {report.unpriced} without a cost per correct answer.{/if}
+            {report.matching} of {report.configurations} configurations match.
+            {#if report.unpriced === report.configurations}
+                Cost per correct answer is unavailable for this study.
+            {:else}
+                Warm costs exclude startup, idle time and fitting.
+                {#if report.unpriced}
+                    {report.unpriced} without a cost per correct answer.
+                {/if}
+            {/if}
+            {#if report.choices.some((row) => row.repeats > 1)}
+                Latency shows the worst p95 across repeats.
+            {/if}
         </p>
     {:else}
         <p role="status" class="text-sm text-muted-foreground">

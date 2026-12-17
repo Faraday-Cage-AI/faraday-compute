@@ -6,7 +6,7 @@
     import { resolve } from "$app/paths";
     import { Button } from "#lib/components/ui/button/index.js";
     import { useStudio } from "#lib/state/context.ts";
-    import { artifactsOf } from "#lib/features/data/logic.ts";
+    import { managedModelOptions } from "#lib/features/training/run-request.ts";
     import {
         openNewLearningDraft,
         openManagedRun,
@@ -16,7 +16,10 @@
         managedMethodLabel,
     } from "#lib/features/training/managed.ts";
     import ManagedStatusBadge from "#lib/features/training/managed-status-badge.svelte";
-    import { openManagedRunForm } from "#lib/features/training/run-form.ts";
+    import {
+        openManagedRunForm,
+        runFormDatasets,
+    } from "#lib/features/training/run-form.ts";
     import ActionButton from "#lib/components/studio/action-button.svelte";
 
     let { upload }: { upload: () => void } = $props();
@@ -26,10 +29,16 @@
             ? undefined
             : studio.managed.items.find(managedActive),
     );
-    const prepared = $derived(artifactsOf(studio.workspace, "datasets").length);
     const drafts = $derived(studio.trainingDrafts.items.length);
     const catalog = $derived(studio.managed.catalog);
-    const available = $derived(catalog?.available && !studio.managed.error);
+    const prepared = $derived(
+        catalog ? runFormDatasets(studio, catalog).length : 0,
+    );
+    const available = $derived(
+        catalog?.available &&
+            !studio.managed.error &&
+            managedModelOptions(catalog).length > 0,
+    );
     const viewer = $derived(studio.workspace?.workspace_role === "viewer");
     const pending = $derived(studio.managed.pending);
     const returning = $derived(
@@ -117,7 +126,7 @@
                             : "You can prepare a draft now. Connect compute before starting a managed run."
                         : drafts
                           ? "Open a draft in Training or start with a new file."
-                          : "Upload a CSV, JSON or JSONL file to review your examples and set aside test cases."}
+                          : "Drop a CSV, TSV, JSON or JSONL file here. Review your examples before saving."}
                 </p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
@@ -132,6 +141,7 @@
                 {/if}
                 <Button
                     variant={prepared || drafts ? "outline" : "default"}
+                    data-quick="upload"
                     onclick={upload}
                 >
                     <UploadIcon data-icon="inline-start" /> Upload and train

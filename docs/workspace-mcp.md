@@ -69,6 +69,20 @@ Call [`find_open_models`](open-models.md) with a family like `Inkling` or an exa
 Use `training_catalog` and `list_endpoints` to inspect compute and inference separately.
 New workspaces start without managed compute or registered endpoints.
 
+## Pick a task in your client
+
+Open the prompts menu in a client that supports MCP prompts. Choose
+`faraday-auto` to resume work or `faraday-sample` to try synthetic stock
+decisions. The other tasks are `faraday-train`, `faraday-runs`, `faraday-infer`,
+`faraday-compare` and `faraday-performance`. All seven open without arguments
+or network requests to the operator. Submitting one asks the client to follow
+the read-only steps for the configured workspace.
+
+In Studio, press **⌘K** or **Ctrl K**, type **MCP** and select a task.
+**Copy prompt** includes the workspace and tenant checks. Paste it in
+a trusted client connected to the same instance. Use **Connect a client**
+for JSON or Codex TOML setup.
+
 ## Get one suggested next step
 
 Ask your client to **call `next_step` and show the plan**. On a multi-target

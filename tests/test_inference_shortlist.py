@@ -43,7 +43,19 @@ def test_rank_by_cost_with_constraints_matches_stdio(study):
     exact = install(study, [entry()])
     cheaper = install(study, [entry(correct=1, p95_ms=8, warm_usd=0.001)])
     extractor = install(
-        study, [entry(mode="operands", correct=1, p95_ms=2, warm_usd=None, hourly_usd=None)]
+        study,
+        [
+            entry(
+                mode="operands",
+                correct=1,
+                p95_ms=2,
+                warm_usd=None,
+                hourly_usd=None,
+                field_kernel="glossary",
+                document_layers=10,
+                total_layers=36,
+            )
+        ],
     )
     install(study, [entry(p95_ms=0.1)], state="partial")
     install(study, [entry()], expected=3)
@@ -55,6 +67,8 @@ def test_rank_by_cost_with_constraints_matches_stdio(study):
             assert plan["calls"][0]["tool"] == "compare_inference_runs"
             report = await tool(client, "compare_inference_runs")
             assert [row["run_id"] for row in report["choices"]] == [exact, extractor]
+            assert report["choices"][1]["field_kernel"] == "glossary"
+            assert report["choices"][1]["document_layers"] == 10
             assert report["unpriced"] == 1
             assert report["configurations"] == 3
             assert "private" not in str(report) and "canary" not in str(report)
