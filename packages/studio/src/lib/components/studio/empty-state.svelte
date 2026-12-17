@@ -23,7 +23,11 @@
         {#if Icon}
             <Empty.Media variant="icon"><Icon /></Empty.Media>
         {/if}
-        <Empty.Title role="heading" aria-level={3} class="text-base">
+        <Empty.Title
+            role="heading"
+            aria-level={3}
+            class="font-serif text-xl font-normal"
+        >
             {title}
         </Empty.Title>
         {#if description}

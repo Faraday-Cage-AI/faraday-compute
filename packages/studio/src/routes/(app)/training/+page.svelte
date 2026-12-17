@@ -100,7 +100,10 @@
 
 {#snippet actions()}
     <McpLauncher goal={managed.items.length ? "runs" : "train"} />
-    <Button variant="outline" onclick={() => (uploading = true)}>
+    <Button
+        variant={createRun ? "outline" : "default"}
+        onclick={() => (uploading = true)}
+    >
         Upload and train
     </Button>
     {#if createRun}
@@ -112,7 +115,7 @@
             New run
         </ActionButton>
     {:else}
-        <Button onclick={() => openNewLearningDraft(studio)}>
+        <Button variant="outline" onclick={() => openNewLearningDraft(studio)}>
             <PlusIcon data-icon="inline-start" />
             New draft
         </Button>
@@ -135,7 +138,9 @@
             </Alert.Action>
         </Alert.Root>
     {:else if availability.kind === "setup"}
-        <div class="flex flex-wrap items-center gap-3 rounded-lg border p-3">
+        <div
+            class="flex flex-wrap items-center gap-2 rounded-lg bg-muted px-3 py-2"
+        >
             <Badge variant="secondary">{availability.status}</Badge>
             <Button
                 variant="outline"
@@ -144,16 +149,18 @@
             >
                 Set up compute
             </Button>
-            <Collapsible.Root class="w-full">
+            <Collapsible.Root
+                class="flex-1 basis-auto data-[state=open]:basis-full"
+            >
                 <Collapsible.Trigger
                     class={cn(
                         buttonVariants({ variant: "ghost", size: "sm" }),
-                        "group/setup -ml-2.5",
+                        "group/setup",
                     )}
                 >
                     <ChevronRightIcon
                         data-icon="inline-start"
-                        class="transition-transform group-data-[state=open]/setup:rotate-90"
+                        class="transition-transform group-data-[state=open]/setup:rotate-90 motion-reduce:transition-none"
                     />
                     Details
                 </Collapsible.Trigger>
@@ -207,7 +214,7 @@
 <div class={uploading ? "hidden" : "flex flex-col gap-4"}>
     <PageHeading
         title="Training"
-        description="Train a model on prepared data, check its evaluation and serve it."
+        description="Track runs, review results and pick up drafts."
         {actions}
     />
     <Tabs.Root

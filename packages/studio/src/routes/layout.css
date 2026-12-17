@@ -69,29 +69,29 @@
     }
 }
 
-/* Faraday brand tokens carried over from the original Studio stylesheet. Light mode only. */
+/* Keep paper surfaces neutral. Blue marks selection, links and focus. */
 :root {
-    --radius: 9px;
+    --radius: 8px;
     --background: #ffffff;
-    --foreground: #202938;
+    --foreground: #232422;
     --card: #ffffff;
-    --card-foreground: #202938;
+    --card-foreground: #232422;
     --popover: #ffffff;
-    --popover-foreground: #202938;
-    --primary: #315dd1;
+    --popover-foreground: #232422;
+    --primary: #304cb0;
     --primary-foreground: #ffffff;
-    --primary-hover: #254cb5;
-    --secondary: #f3f4f7;
-    --secondary-foreground: #474e5c;
-    --muted: #f7f8fb;
-    --muted-foreground: #667085;
-    --accent: #edf2fd;
-    --accent-foreground: #315dd1;
+    --primary-hover: #223e94;
+    --secondary: #f1f0ed;
+    --secondary-foreground: #4c4b47;
+    --muted: #f8f8f6;
+    --muted-foreground: #696964;
+    --accent: #edf1fc;
+    --accent-foreground: #304cb0;
     --destructive: #b33443;
     --destructive-soft: #fff4f4;
-    --border: #e6e8ee;
-    --input: #dde0e8;
-    --ring: #315dd1;
+    --border: #e6e5e0;
+    --input: #dad9d4;
+    --ring: #304cb0;
     /* Status colours are darkened from the original badges to meet WCAG AA on their tints. */
     --success: #2f7a56;
     --success-soft: #f0faf5;
@@ -99,23 +99,24 @@
     --warning-soft: #fff9ee;
     --info: #6a5bb5;
     --info-soft: #f4f2ff;
-    --chart-1: #315dd1;
+    --chart-1: #304cb0;
     --chart-2: #2f7a56;
     --chart-3: #86651f;
     --chart-4: #6a5bb5;
     --chart-5: #b33443;
-    --sidebar: #fcfcfd;
-    --sidebar-foreground: #485368;
-    --sidebar-primary: #315dd1;
+    --sidebar: #f8f8f6;
+    --sidebar-foreground: #434440;
+    --sidebar-primary: #304cb0;
     --sidebar-primary-foreground: #ffffff;
-    --sidebar-accent: #edf2fd;
-    --sidebar-accent-foreground: #315dd1;
-    --sidebar-border: #e6e8ee;
-    --sidebar-ring: #315dd1;
+    --sidebar-accent: #eaeae6;
+    --sidebar-accent-foreground: #20211f;
+    --sidebar-border: #e6e5e0;
+    --sidebar-ring: #304cb0;
     color-scheme: light;
 }
 
 @theme inline {
+    --font-serif: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
     --font-sans:
         Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -183,7 +184,7 @@
     }
     /* Sidebar widths, set here because the CSP blocks the registry's inline styles. */
     [data-slot="sidebar-wrapper"] {
-        --sidebar-width: 16rem;
+        --sidebar-width: 15.5rem;
         --sidebar-width-icon: 3rem;
     }
     [data-slot="sidebar"][data-mobile="true"] {
