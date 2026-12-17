@@ -1,10 +1,15 @@
 <script lang="ts">
+    import CodeBlock from "#lib/components/studio/code-block.svelte";
+    import ActionButton from "#lib/components/studio/action-button.svelte";
+    import { copyText } from "#lib/features/developer/clipboard.ts";
+    import { studentPython } from "./student-client.ts";
     import { Button } from "#lib/components/ui/button/index.js";
     import { useStudio } from "#lib/state/context.ts";
     import type { Student } from "./efficiency.ts";
     let { run, student }: { run: string; student: Student } = $props();
     const studio = useStudio();
     let values = $state<Record<string, string>>({});
+    let snippet = $state("");
     let answer = $state(""),
         problem = $state(""),
         pending = $state(false);
@@ -36,6 +41,9 @@
                 sha256: string;
                 bits: number;
                 predictions: string[];
+                execution: string;
+                provider_requests: number;
+                evidence_kind: string;
             }>("/v1/operator/inference-study/predict-student", {
                 run_id: run,
                 bits: student.bits,
@@ -48,10 +56,15 @@
                 res.run_id !== run ||
                 res.sha256 !== student.sha256 ||
                 res.bits !== student.bits ||
-                res.predictions.length !== 1
+                res.execution !== "operator_cpu" ||
+                res.provider_requests !== 0 ||
+                res.evidence_kind !== "synthetic" ||
+                res.predictions.length !== 1 ||
+                !/^[a-z]{1,32}$/.test(res.predictions[0])
             )
                 throw new Error();
             answer = res.predictions[0];
+            snippet = studentPython(run, student, row);
         } catch {
             if (epoch === studio.epoch)
                 problem =
@@ -131,8 +144,31 @@
             {pending ? "Checking…" : "Try a synthetic case"}
         </Button>
     </form>
-    {#if answer}<p role="status">
-            CPU prediction <strong>{answer}</strong>
-        </p>{/if}
+    {#if answer}
+        <div class="rounded-md border p-3">
+            <p role="status">CPU prediction <strong>{answer}</strong></p>
+            <details class="mt-2 min-w-0">
+                <summary class="cursor-pointer font-medium text-primary">
+                    Use this classifier in Python
+                </summary>
+                <div class="mt-3 space-y-3">
+                    <p class="text-muted-foreground">
+                        This example includes the synthetic case above. Keep one
+                        queue open per operator and model. It groups up to 32
+                        cases over 20 ms.
+                    </p>
+                    <ActionButton
+                        variant="outline"
+                        requiresConnection={false}
+                        action={() =>
+                            copyText(studio, snippet, "Python example copied.")}
+                    >
+                        Copy Python
+                    </ActionButton>
+                    <CodeBlock code={snippet} />
+                </div>
+            </details>
+        </div>
+    {/if}
     {#if problem}<p role="alert" class="text-destructive">{problem}</p>{/if}
 </section>

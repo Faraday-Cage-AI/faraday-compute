@@ -1,11 +1,14 @@
 """Coalesce live structured decisions for one operator and one pinned archive."""
 
 import asyncio
-from typing import TYPE_CHECKING
+from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING, Literal
+from uuid import UUID
 
 from pydantic import TypeAdapter
 
 from ..learning_models import Digest
+from . import distill
 from .codec import LABELS
 from .try_head import BatchPrediction, Trial
 
@@ -17,22 +20,13 @@ class BatchError(RuntimeError):
     """No valid decision was received. The client never retries automatically."""
 
 
-class DecisionBatcher:
-    """Pass a dedicated, pre-authenticated httpx client and an archive from /heads.
-
-    Each instance belongs to one event loop, principal, workspace and model.
-    The caller retains ownership of the HTTP client. Use as an async context manager.
-    """
-
-    def __init__(
-        self, client: "AsyncClient", archive: str, *, wait_ms: int = 20, max_pending: int = 256
-    ):
+class _Batcher(ABC):
+    def __init__(self, client: "AsyncClient", wait_ms: int, max_pending: int):
         if type(wait_ms) is not int or not 0 <= wait_ms <= 50:
             raise ValueError("Collection delay must be 0 to 50 ms")
         if type(max_pending) is not int or not 1 <= max_pending <= 1024:
             raise ValueError("Pending limit must be 1 to 1024 decisions")
         self._client = client
-        self._archive = TypeAdapter(Digest).validate_python(archive)
         self._wait = wait_ms / 1000
         self._limit = max_pending
         self._pending = 0
@@ -41,6 +35,17 @@ class DecisionBatcher:
         self._jobs: set[asyncio.Task] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
+
+    _url: str
+
+    @abstractmethod
+    def _row(self, example: dict) -> dict: ...
+
+    @abstractmethod
+    def _payload(self, rows: list[dict]) -> dict: ...
+
+    @abstractmethod
+    def _answers(self, rows: list[dict], raw: dict) -> list: ...
 
     async def __aenter__(self):
         if self._loop is not None:
@@ -61,9 +66,9 @@ class DecisionBatcher:
             raise RuntimeError("Call predict inside the batcher's async context")
         if self._pending >= self._limit:
             raise asyncio.QueueFull
-        trial = Trial(archive=self._archive, example=example)
+        row = self._row(example)
         future = loop.create_future()
-        self._queue.append((trial.example.model_dump(mode="json"), future))
+        self._queue.append((row, future))
         self._pending += 1
         if not self._wait or len(self._queue) >= min(32, self._limit):
             self._flush()
@@ -86,27 +91,22 @@ class DecisionBatcher:
         try:
             if not live:
                 return
+            rows = [r for r, _ in live]
             async with asyncio.timeout(15):
                 response = await self._client.post(
-                    "/v1/operator/inference-study/predict-batch",
-                    json={"archive": self._archive, "examples": [r for r, _ in live]},
+                    self._url,
+                    json=self._payload(rows),
                     follow_redirects=False,
                 )
             raw = response.raise_for_status().json()
             if (
-                raw.get("archive") != self._archive
-                or raw.get("execution") != "operator_cpu"
-                or raw.get("provider_requests") != 0
+                raw.get("execution") != "operator_cpu"
+                or type(raw.get("provider_requests")) is not int
+                or raw["provider_requests"] != 0
             ):
                 raise BatchError
-            result = BatchPrediction.model_validate(raw)
-            answers = result.model_dump(mode="json")["predictions"]
-            if len(answers) != len(live) or any(
-                (not isinstance(answer, list))
-                if row["task"] == "lookup"
-                else answer not in LABELS[row["task"]]
-                for (row, _), answer in zip(live, answers, strict=True)
-            ):
+            answers = self._answers(rows, raw)
+            if len(answers) != len(rows):
                 raise BatchError
             for (_, future), answer in zip(live, answers, strict=True):
                 if not future.done():
@@ -122,3 +122,79 @@ class DecisionBatcher:
                     future.set_exception(BatchError("Could not verify this batch"))
         finally:
             self._pending -= len(batch)
+
+
+class DecisionBatcher(_Batcher):
+    """Pass a dedicated, pre-authenticated httpx client and an archive from /heads.
+
+    Each instance belongs to one event loop, principal, workspace and model.
+    The caller retains ownership of the HTTP client. Use as an async context manager.
+    """
+
+    _url = "/v1/operator/inference-study/predict-batch"
+
+    def __init__(
+        self, client: "AsyncClient", archive: str, *, wait_ms: int = 20, max_pending: int = 256
+    ):
+        super().__init__(client, wait_ms, max_pending)
+        self._archive = TypeAdapter(Digest).validate_python(archive)
+
+    def _row(self, example):
+        return Trial(archive=self._archive, example=example).example.model_dump(mode="json")
+
+    def _payload(self, rows):
+        return {"archive": self._archive, "examples": rows}
+
+    def _answers(self, rows, raw):
+        if raw.get("archive") != self._archive:
+            raise BatchError
+        result = BatchPrediction.model_validate(raw)
+        answers = result.model_dump(mode="json")["predictions"]
+        if any(
+            (not isinstance(answer, list))
+            if row["task"] == "lookup"
+            else answer not in LABELS[row["task"]]
+            for row, answer in zip(rows, answers, strict=True)
+        ):
+            raise BatchError
+        return answers
+
+
+_ROW = TypeAdapter(distill.Row)
+
+
+class StudentBatcher(_Batcher):
+    """One completed synthetic student per dedicated, authenticated operator client.
+
+    Copy the run ID, teacher precision and SHA-256 from the same Studio result.
+    Each decision costs one queue slot, even after a request has been dispatched.
+    """
+
+    _url = "/v1/operator/inference-study/predict-student"
+
+    def __init__(
+        self,
+        client: "AsyncClient",
+        *,
+        run_id: UUID | str,
+        bits: Literal[4, 8, 16],
+        sha256: str,
+        evidence_kind: Literal["synthetic"],
+        wait_ms: int = 20,
+        max_pending: int = 256,
+    ):
+        super().__init__(client, wait_ms, max_pending)
+        self._pin = distill.Student(
+            run_id=run_id, bits=bits, sha256=sha256, evidence_kind=evidence_kind
+        ).model_dump(mode="json")
+
+    def _row(self, example):
+        return _ROW.validate_python(example)
+
+    def _payload(self, rows):
+        return {**self._pin, "rows": rows}
+
+    def _answers(self, rows, raw):
+        if any(raw.get(k) != v for k, v in self._pin.items()):
+            raise BatchError
+        return distill.Prediction.model_validate(raw).predictions

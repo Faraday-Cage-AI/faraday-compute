@@ -220,7 +220,9 @@ Declare all columns in every split. Use one to four integer fields and up to fou
 text categories, with at most 16 columns after one-hot encoding. Include each
 category value in the transfer examples. The GPU labels the entire transfer set
 once per precision. A missing, truncated or unknown label fails the run. Each
-class needs at least three responses. The CPU tree fits those predictions only.
+class needs at least three responses. The CPU tree fits those predictions only. The trainer also tests splitting
+on a category first. It keeps such a tree only when it has fewer leaves or
+the same number of leaves at less depth, with no additional training errors.
 The operator grades the three paths against the same independent answers.
 Compare accuracy and mistakes before considering any savings.
 
@@ -238,6 +240,9 @@ The local run API requires `calibrate: true` and `distill: true`. Read the
   "rows": [{"Stock": 120, "Reserved": 33, "Order": 89, "QA": "A"}]
 }
 ```
+
+After checking a case in Studio, open **Use this classifier in Python** for
+a [batching example](decision-client.md) pinned to the same run.
 
 Predictions preserve input order for 1 to 32 synthetic records. Unknown categories
 or fields fail the entire request. The operator checks the current study and model
