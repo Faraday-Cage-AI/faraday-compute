@@ -5,6 +5,7 @@ from typing import Annotated
 
 from pydantic import Field, model_validator
 
+from ..efficiency import try_head
 from ..efficiency.ledger import Evidence, Prices, estimate
 from ..inference_budget import USD
 from ..learning_models import Contract
@@ -96,3 +97,25 @@ async def compare_serving_replay(op, args: Prices):
     if observed.tenant != op.tenant:
         raise Problem("This report belongs to another operator.")
     return estimate(observed, args)
+
+
+async def list_compiled_models(op, args):
+    """List installed finite classifiers in the home operator by package SHA-256."""
+    if op.workspace != "home":
+        raise Problem("Use the home operator for its compiled checkpoints.")
+    items = await op.request("operator/inference-study/heads")
+    return {"models": [try_head.Head.model_validate(x).model_dump() for x in items]}
+
+
+async def predict_compiled_model(op, args: try_head.Trial):
+    """Try one synthetic example with an installed structured classifier.
+    Supply archive from list_compiled_models. CPU only. No paid calls, storage or business actions.
+    """
+    if op.workspace != "home":
+        raise Problem("Use the home operator for its compiled checkpoints.")
+    result = try_head.Prediction.model_validate(
+        await op.request("operator/inference-study/predict", args.model_dump(mode="json"))
+    )
+    if result.archive != args.archive:
+        raise Problem("The operator returned an unexpected checkpoint.")
+    return result.model_dump(mode="json")
