@@ -43,6 +43,7 @@ class TraceService:
                     at TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL,
                     detail TEXT NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS trace_event_lookup ON trace_events(trace_id, action);
                 CREATE TABLE IF NOT EXISTS trace_exports (
                     id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL,
                     digest TEXT NOT NULL, trace_ids TEXT NOT NULL

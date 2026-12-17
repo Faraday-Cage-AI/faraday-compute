@@ -458,6 +458,14 @@ model requests. A successful replay verifies the task package, not model quality
   and route checks. For other endpoints, `configuration_only` means the operator
   checked credentials, limits and budget locally. Confirm connectivity with one
   approved request before relying on the endpoint.
+- `monitor_inference` reads one registered endpoint's last 1–256 admissions
+  and flags missed latency targets, failures, truncations and corrections.
+  Try `{"model":"orders-v1","limit":100,"target_ms":500}` on the chosen compute
+  target. Review the coverage and open flagged request or trace IDs in Studio.
+  The operator returns aggregate grades and identifiers without the original
+  content. Preview the `approved_trace_ids` via `preview_trace_environment`
+  using the same target and a new name. Approval and retention remain separate.
+  See [Monitor](inference.md#monitor-an-endpoint) for the scoring rules.
 - Call `quote_inference` with a registered `model`, approved non-sensitive
   `prompts` and `max_tokens`. Review the destination, capture policy, request IDs,
   budget and total hold. Default delivery accepts a single prompt or a packed

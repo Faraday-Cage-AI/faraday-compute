@@ -6,6 +6,7 @@
     import { buttonVariants } from "#lib/components/ui/button/index.js";
     import * as DropdownMenu from "#lib/components/ui/dropdown-menu/index.js";
     import * as Tabs from "#lib/components/ui/tabs/index.js";
+    import Monitor from "#lib/features/inference/monitor.svelte";
     import Efficiency from "#lib/features/inference/efficiency.svelte";
     import OpenModels from "#lib/features/inference/catalog/open-models.svelte";
     import Catalog from "#lib/features/inference/catalog/catalog.svelte";
@@ -29,7 +30,9 @@
               ? "browse"
               : studio.inference.view === "benchmarks"
                 ? "benchmarks"
-                : "models",
+                : studio.inference.view === "monitor"
+                  ? "monitor"
+                  : "models",
     );
 </script>
 
@@ -76,6 +79,7 @@
             <Tabs.Trigger value="models">Models</Tabs.Trigger>
             <Tabs.Trigger value="browse">Browse</Tabs.Trigger>
             <Tabs.Trigger value="playground">Playground</Tabs.Trigger>
+            <Tabs.Trigger value="monitor">Monitor</Tabs.Trigger>
             <Tabs.Trigger value="benchmarks">Benchmarks</Tabs.Trigger>
         </Tabs.List>
         <Tabs.Content value="models">
@@ -86,6 +90,9 @@
         </Tabs.Content>
         <Tabs.Content value="playground">
             {#if view === "playground"}<Playground />{/if}
+        </Tabs.Content>
+        <Tabs.Content value="monitor">
+            {#if view === "monitor"}<Monitor />{/if}
         </Tabs.Content>
         <Tabs.Content value="benchmarks">
             {#if view === "benchmarks"}<Efficiency />{/if}

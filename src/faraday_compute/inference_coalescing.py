@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -48,6 +49,21 @@ class WarmBatches:
         self.collecting = {}
         self.widths = {}
         self.sizing = asyncio.Lock()
+        self.arrivals = OrderedDict()
+
+    def window_ms(self, key, now: float) -> int:
+        """Limit sparse traffic to 2 ms. Give close arrivals up to 24 ms to fill.
+
+        Keys are the existing application, principal, immutable endpoint and request
+        constraints. Only initial arrivals count, never internal admission retries.
+        """
+        while self.arrivals and now - next(iter(self.arrivals.values())) > 0.024:
+            self.arrivals.popitem(last=False)
+        previous = self.arrivals.pop(key, None)
+        self.arrivals[key] = now
+        if len(self.arrivals) > 128:
+            self.arrivals.popitem(last=False)
+        return 2 if previous is None else 24
 
     @staticmethod
     def key(request, body, window, options):

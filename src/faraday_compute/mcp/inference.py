@@ -8,6 +8,7 @@ from pydantic import Field, TypeAdapter
 
 from ..evaluator import prompt_order
 from ..inference_capacity import MAX_BATCH_SIZE
+from ..inference_monitor import Monitor
 from ..learning_models import Contract, Digest, Name
 from ..reviewed_uploads import CONTACT, CONTROL, MARKER
 from ..source_data import encode, sha
@@ -37,6 +38,30 @@ class Receipt(Contract):
 
 class Endpoint(Contract):
     model: Name
+
+
+class MonitorQuery(Endpoint):
+    limit: int = Field(default=100, strict=True, ge=1, le=256)
+    target_ms: int = Field(default=1000, strict=True, ge=1, le=600000)
+
+
+async def monitor_inference(op, args):
+    """Inspect one endpoint's batches, p95, token estimates and human-reviewed quality.
+    No model calls or trace text. Use only approved_trace_ids for preview_trace_environment.
+    Later failures are reported signals, never labels or permission to retrain.
+    """
+    result = Monitor.model_validate(
+        await op.request(
+            f"inference/endpoints/{args.model}/monitor?limit={args.limit}&target_ms={args.target_ms}"
+        )
+    )
+    if (
+        result.endpoint != args.model
+        or result.target_ms != args.target_ms
+        or result.requests > args.limit
+    ):
+        raise Problem("Unexpected endpoint metrics.")
+    return result.model_dump(mode="json")
 
 
 def allowance(budget):

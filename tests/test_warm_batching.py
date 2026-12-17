@@ -37,7 +37,7 @@ def application(service, model, concurrency=4):
     return str(grant.request_id)
 
 
-def offer(queue, service, batch, item, credential, *, history=(), **options):
+def offer(queue, service, batch, item, credential, *, history=(), window=12, **options):
     request = SimpleNamespace(
         state=SimpleNamespace(
             principal={"method": "inference_credential", "credential_id": credential}
@@ -55,7 +55,7 @@ def offer(queue, service, batch, item, credential, *, history=(), **options):
         body,
         str(item.id),
         2,
-        window=12,
+        window=window,
         application=credential,
         parent=TraceContext.new(),
         expected_alias_digest=None,
@@ -63,13 +63,16 @@ def offer(queue, service, batch, item, credential, *, history=(), **options):
     )
 
 
-def test_concurrent_chat_has_one_dispatch_and_independent_receipts(packed_model):
+@pytest.mark.parametrize("window", [12, "auto"])
+def test_concurrent_chat_has_one_dispatch_and_independent_receipts(packed_model, window):
     service, batch, calls = packed_model
     app = application(service, batch.model)
     queue = InferenceQueue(threading.Event())
 
     async def execute():
-        return await asyncio.gather(*(offer(queue, service, batch, i, app) for i in batch.items))
+        return await asyncio.gather(
+            *(offer(queue, service, batch, i, app, window=window) for i in batch.items)
+        )
 
     results = asyncio.run(execute())
     assert len(calls) == 1 and len(calls[0]) == 4

@@ -70,6 +70,7 @@ async def capabilities(op, args):
                 "compare_serving_replay",
                 "compare_serving_capacity",
                 "endpoint_readiness",
+                "monitor_inference",
             ],
             "prepare": [
                 "preview_synthetic",
@@ -155,6 +156,7 @@ READS = {
         economics.compare_serving_capacity,
     ),
     "endpoint_readiness": (inference.Endpoint, inference.endpoint_readiness),
+    "monitor_inference": (inference.MonitorQuery, inference.monitor_inference),
     "capabilities": (Contract, capabilities),
     "find_open_models": (OpenModelSearch, find_open_models),
     "list_models": (serving.Inventory, serving.list_models),
