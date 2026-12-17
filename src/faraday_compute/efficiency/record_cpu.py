@@ -170,9 +170,17 @@ def control(job, examples, prompts, *, vocabulary=None, dictionary=None):
 
 
 def _matches(weights, kernel):
-    return (weights.get("format") == phrases.FORMAT) == (kernel in ("phrases", "dictionary")) and (
-        "dictionary" in weights
-    ) == (kernel == "dictionary")
+    compiled = weights.get("format") == phrases.FORMAT
+    if compiled != (kernel in ("phrases", "dictionary", "glossary")):
+        return False
+    if "dictionary" not in weights:
+        return kernel not in ("dictionary", "glossary")
+    bank = weights["dictionary"]
+    return (
+        kernel in ("dictionary", "glossary")
+        and isinstance(bank, dict)
+        and bank.get("glossary", False) is (kernel == "glossary")
+    )
 
 
 def report(job, raw, expected, *, kernel=None):

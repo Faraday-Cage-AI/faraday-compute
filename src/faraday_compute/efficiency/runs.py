@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
-from . import distill, record_cpu
+from . import distill, record_cpu, records
 from .study import Request, TaskLabels, calibration_data, labels, load_study, questions, summarize
 
 
@@ -275,6 +275,8 @@ def start(folder, tenant, req: Request):
     if not req.approved or req.study != stamp:
         raise ValueError("Stale or unapproved request")
     study.checkpoint(req.model)
+    if req.field_kernel == "glossary":
+        records.glossary(folder, study)
     expected = labels(folder, study)
     if any(v.mode == "operands" for v in req.variants) and not study.operations_sha256:
         raise ValueError("No document operations installed")
@@ -359,5 +361,6 @@ def overview(folder, tenant, run_id: UUID | None = None):
         "single_token": study.single_token,
         "can_classify": study.single_token,
         "can_extract": bool(study.operations_sha256),
+        **({"can_use_glossary": True} if study.glossary_sha256 else {}),
         "runs": runs,
     }

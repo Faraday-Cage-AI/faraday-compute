@@ -87,7 +87,8 @@ async def inference_study(op, args):
     result = fields(
         info,
         "available study count max_tokens models backend can_run can_calibrate "
-        "category_calibration learn_cutoffs single_token can_classify can_extract task_count "
+        "category_calibration learn_cutoffs single_token can_classify can_extract "
+        "can_use_glossary task_count "
         "can_distill student_capacity",
     )
     if args.run_id is None:
@@ -267,8 +268,8 @@ class Documents(Contract):
     bits: Literal[4, 8, 16]
     width: Literal[1, 4, 8, 16]
     compare_generation: StrictBool
-    document_layers: Literal[1, 3, 6, 15] | None = None
-    field_kernel: Literal["compact", "attention", "phrases", "dictionary"] | None = None
+    document_layers: Literal[1, 3, 6, 10, 15] | None = None
+    field_kernel: Literal["compact", "attention", "phrases", "dictionary", "glossary"] | None = None
     repeats: int = Field(default=1, ge=1, le=5, strict=True)
 
 
@@ -279,7 +280,8 @@ async def document_plan(op, args):
         or info.get("available") is not True
         or info.get("can_extract") is not True
         or (args.document_layers is not None and args.compare_generation)
-        or (args.field_kernel and args.document_layers != 1)
+        or not records.supported_depth(args.field_kernel, args.document_layers)
+        or (args.field_kernel == "glossary" and info.get("can_use_glossary") is not True)
         or args.model not in info["models"]
     ):
         raise Problem("Choose an installed document study and checkpoint.")
@@ -293,7 +295,8 @@ async def quote_local_documents(op, args):
     projections or "attention" stops before the feed-forward network and fits new
     classifiers. "phrases" compiles training words for CPU use and uses attention
     for new words on GPU. "dictionary" adds up to 24,000 tokenizer words to the
-    CPU reader at setup. Both CPU variants ignore missing words.
+    CPU reader at setup. When can_use_glossary is true, "glossary" uses approved
+    field names at 1 or 10 layers. CPU variants ignore missing words.
     An unpriced device gives zero hold and unknown
     operating cost. Show the model, settings and maximum hold before requesting approval.
     """

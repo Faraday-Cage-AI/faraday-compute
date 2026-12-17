@@ -11,7 +11,7 @@ from itertools import permutations
 from time import perf_counter
 
 from . import field_kernel, phrases, record_cpu
-from .records import OPERATIONS, Record
+from .records import OPERATIONS, Record, supported_depth
 
 # The states after a quantity also encode short right-hand descriptions.
 _OFFSETS = (0, 2, 5)
@@ -29,10 +29,10 @@ class EarlyReadout:
     kernel: str | None = None
 
     def trim(self, net):
-        if self.kernel not in (None, "compact", "attention", "phrases", "dictionary"):
+        if self.kernel not in (None, "compact", "attention", "phrases", "dictionary", "glossary"):
             raise ValueError("Unknown field kernel")
-        if self.kernel and self.depth != 1:
-            raise ValueError("Optimized field kernels require one layer")
+        if not supported_depth(self.kernel, self.depth):
+            raise ValueError("Use one layer for field kernels or one or ten for a glossary")
         total = len(net.model.layers)
         if not 1 <= self.depth < total:
             raise ValueError("Expected an intermediate layer")
@@ -206,7 +206,11 @@ def predict(model, records, states):
 def train(engine, tok, examples, backend):
     import numpy as np
 
-    if getattr(getattr(engine, "head", None), "kernel", None) in ("phrases", "dictionary"):
+    if getattr(getattr(engine, "head", None), "kernel", None) in (
+        "phrases",
+        "dictionary",
+        "glossary",
+    ):
         return phrases.fit(engine, tok, examples, backend)
     records = [x[0] for x in examples]
     blocks = [batch[0] for batch in _blocks(engine, tok, records, backend, 16)]

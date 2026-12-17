@@ -69,6 +69,7 @@ def run(folder, tenant, request, bits, record):
     if documents and (not study.operations_sha256 or request.calibrate):
         raise ValueError("Expected a separate operations study")
     annotations = records.training(folder, study, held) if documents else None
+    glossary = records.glossary(folder, study) if request.field_kernel == "glossary" else None
     inspect_model(c.base, c.base_sha256)
     if (
         digest(c.adapter / "adapter_config.json") != c.config_sha256
@@ -130,12 +131,14 @@ def run(folder, tenant, request, bits, record):
         fitted_doc = dict(fit_s=perf_counter() - start, fit_examples=len(annotations))
         if bits == first.bits:
             opts = dict(vocabulary=reader.vocabulary) if isinstance(reader, phrases.Reader) else {}
-            if request.field_kernel == "dictionary":
+            if request.field_kernel in ("dictionary", "glossary"):
                 start = perf_counter()
-                opts["dictionary"] = phrases.compile_dictionary(engine, tok, reader, study.backend)
+                opts["dictionary"] = phrases.compile_dictionary(
+                    engine, tok, reader, study.backend, terms=glossary
+                )
                 compile_s = perf_counter() - start
             extra["reader"] = record_cpu.control(Path.cwd(), annotations, prompts, **opts)
-            if request.field_kernel == "dictionary":
+            if request.field_kernel in ("dictionary", "glossary"):
                 extra["reader"]["fit_s"] += compile_s
     for repeat in range(request.repeats):
         for v in variants if repeat % 2 == 0 else variants[::-1]:

@@ -98,6 +98,21 @@ python examples/document_study.py "$FARADAY_INFERENCE_STUDY" /private/document-s
 export FARADAY_INFERENCE_STUDY=/private/document-study
 ```
 
+To test an approved set of field names, add `--glossary /private/fields.txt`
+to the preparation command. Choose these names from the synthetic schema
+before generating test records. Use ASCII words separated by spaces,
+line breaks, underscores or hyphens. Keep the file under 32 KiB with at most
+2,048 distinct words of up to 20 letters. Single letters are ignored.
+The operator pins the file in the study. Include words beyond the training
+vocabulary. Leave out values, customer data and answers.
+
+In Studio, choose **Layer 1 · approved words** or **10 layers · approved words**.
+The latter uses the first ten decoder layers to encode each word during setup.
+The CPU uses fixed scores for training and approved words. The GPU can also
+encode unfamiliar words while reading a record. Both perform the same
+four calculations. Compare their accuracy and setup times separately.
+The new wording column tracks terms outside training, including approved words.
+
 Use your operator's tenant in place of `demo`. Restart the local operator
 with the new directory. This creates 128 annotations and 48 test records.
 The script copies the model pins, hourly rate and backend settings. It
@@ -142,7 +157,7 @@ Only complete, correctly typed answers count. Invalid selections and negative
 balances fail. Extraction produces no generated tokens, so use cost per correct
 record. Warm costs exclude fitting, startup, idle time and networking.
 
-Except in phrases mode, the CPU reader is an averaged perceptron trained
+Outside the phrase, dictionary and glossary modes, the CPU reader is an averaged perceptron trained
 separately on the same annotations. **Try a synthetic record** runs it locally. To send up to 32
 records in order, use the authenticated operator endpoint
 `POST /v1/operator/inference-study/predict-documents` or the
