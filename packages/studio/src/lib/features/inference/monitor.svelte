@@ -45,7 +45,9 @@
         flagged: number;
         next_review: string | null;
         duplicate_reviews: number;
-        approved_trace_ids: string[];
+        approved_trace_ids: Partial<
+            Record<"exact_match" | "json_match", string[]>
+        >;
         attention: {
             request_id: string;
             trace_id: string | null;
@@ -148,12 +150,13 @@
         return () => controller.abort();
     });
 
-    async function preview(current: Report) {
+    async function preview(current: Report, ids: string[], metric: string) {
         const epoch = studio.epoch;
         const view = studio.viewGeneration;
-        const ids = current.approved_trace_ids;
         const selection = {
-            name: current.endpoint.slice(0, 54) + "-review",
+            name:
+                current.endpoint.slice(0, 49) +
+                (metric === "json_match" ? "-json-review" : "-review"),
             trace_ids: ids,
         };
         const plan = await studio.post<TraceEnvironmentPlan>(
@@ -310,11 +313,17 @@
                                     Review next answer
                                 </Button>
                             {/if}
-                            {#if r.approved_trace_ids.length && studio.workspace?.workspace_role !== "viewer"}
-                                <ActionButton action={() => preview(r)}>
-                                    Preview training and evals · {r
-                                        .approved_trace_ids.length}
-                                </ActionButton>
+                            {#if studio.workspace?.workspace_role !== "viewer"}
+                                {#each Object.entries(r.approved_trace_ids) as [metric, ids] (metric)}
+                                    <ActionButton
+                                        action={() => preview(r, ids, metric)}
+                                    >
+                                        Preview training and evals · {ids.length}
+                                        {metric === "json_match"
+                                            ? "JSON"
+                                            : "exact"}
+                                    </ActionButton>
+                                {/each}
                             {/if}
                         </div>
                     </div>

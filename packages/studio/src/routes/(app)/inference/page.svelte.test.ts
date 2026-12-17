@@ -696,7 +696,10 @@ it("shows reviewed quality separately from delivery and previews only eligible e
                             elapsed_ms: 112,
                         },
                     ],
-                    approved_trace_ids: [trace],
+                    approved_trace_ids: {
+                        exact_match: [trace],
+                        json_match: ["abafced4-293f-424b-91d1-2274dc03a91c"],
+                    },
                 });
             }
             if (path === "/v1/traces/environment-plan")
@@ -720,7 +723,7 @@ it("shows reviewed quality separately from delivery and previews only eligible e
     await expect.element(page.getByText(/2 over target/)).toBeVisible();
     expect(writes(h)).toHaveLength(0);
     await page
-        .getByRole("button", { name: /Preview training and evals/ })
+        .getByRole("button", { name: /Preview training and evals .*exact/ })
         .click();
     await vi.waitFor(() =>
         expect(h.studio.traceEnvironmentPreview?.plan.selection).toEqual({

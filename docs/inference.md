@@ -514,7 +514,7 @@ trace retention and leaves routing unchanged.
   signal. Replaced outcomes no longer count. Later evidence invalidates an
   earlier grade for this report. Revocation and expiry remove links and grades
   on refresh. The newest 12 flagged receipts appear with slow-only cases last.
-- Open a linked trace to check the evidence. Preview up to 100 approved examples
+- Open a linked trace to check the evidence. Preview up to 100 approved examples per grading method
   with training and evaluation rights. Repeated inputs are left out of the
   selection. Review independent train, dev and test groups before creating
   any separate retained copy. The monitor never approves, trains or deploys.

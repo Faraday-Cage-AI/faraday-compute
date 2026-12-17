@@ -5,13 +5,14 @@ import math
 import re
 from decimal import Decimal
 from hashlib import sha256
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import Field
 
 from .evaluator import score_answer
 from .learning_models import Contract, Digest, Name
+from .source_data import normalize
 from .store import Conflict, now
 
 Reason = Literal[
@@ -59,7 +60,10 @@ class Monitor(Contract):
     attention: list[Attention] = Field(max_length=12)
     next_review: UUID | None
     duplicate_reviews: int
-    approved_trace_ids: list[UUID] = Field(max_length=100)
+    approved_trace_ids: dict[
+        Literal["exact_match", "json_match"],
+        Annotated[list[UUID], Field(min_length=1, max_length=100)],
+    ]
 
 
 def _review(db, traces, cfg, request_id, at):
@@ -129,12 +133,12 @@ def _review(db, traces, cfg, request_id, at):
         and answer is not None
         and (body.get("content") or {}).get("input") is not None
     )
-    key = None
+    candidate = None
     if score is not None and "training" in rights:
         # Match the exporter's duplicate check. Keep no input or reusable hash in the report.
-        normalized = " ".join(body["content"]["input"].split()).casefold()
-        key = sha256(normalized.encode()).digest()
-    return record["id"], signals, score, key, pending
+        key = sha256(normalize(body["content"]["input"]).encode()).digest()
+        candidate = key, review["metric"]
+    return record["id"], signals, score, candidate, pending
 
 
 def _percentile(times, q):
@@ -218,7 +222,7 @@ def inspect_endpoint(service, traces, name, limit, target_ms):
                 review = None
             if review:
                 coverage += 1
-                trace_id, signals, score, key, reviewable = review
+                trace_id, signals, score, candidate, reviewable = review
                 if status == "completed" and reviewable and next_review is None:
                     next_review = trace_id
                 flags.extend(signals)
@@ -226,8 +230,9 @@ def inspect_endpoint(service, traces, name, limit, target_ms):
                 if status == "completed" and score is not None:
                     reviewed += 1
                     correct += int(score)
-                    if key is not None:
-                        candidates.setdefault(key, []).append(trace_id)
+                    if candidate is not None:
+                        key, metric = candidate
+                        candidates.setdefault(key, []).append((trace_id, metric))
             if flags:
                 issues.append(
                     Attention(
@@ -235,7 +240,13 @@ def inspect_endpoint(service, traces, name, limit, target_ms):
                     )
                 )
         # Never choose between conflicting labels, nor split one input across partitions.
-        approved = [ids[0] for ids in candidates.values() if len(ids) == 1]
+        approved = {}
+        for entries in candidates.values():
+            if len(entries) == 1:
+                trace_id, metric = entries[0]
+                bucket = approved.setdefault(metric, [])
+                if len(bucket) < 100:
+                    bucket.append(trace_id)
         times.sort()
         # Never divide partial spend by a cherry-picked subset of outcomes.
         cost = (
@@ -270,5 +281,5 @@ def inspect_endpoint(service, traces, name, limit, target_ms):
             attention=issues[:12],
             next_review=next_review,
             duplicate_reviews=sum(len(ids) for ids in candidates.values() if len(ids) > 1),
-            approved_trace_ids=approved[:100],
+            approved_trace_ids=approved,
         )

@@ -72,7 +72,7 @@ def test_reviews_cost_and_expiry(live, settings):
     assert m["reviewed"] == m["completed"] == m["trace_coverage"] == 2
     assert m["correct"] == 1 and m["attention"][0]["reasons"] == ["correction"]
     assert m["token_usd_per_1000_correct"] == pytest.approx(0.04)
-    assert set(m["approved_trace_ids"]) == {r["id"] for r in records}
+    assert set(m["approved_trace_ids"]["exact_match"]) == {r["id"] for r in records}
     assert m["p50_ms"] <= m["p95_ms"] and not m["adaptive_supported"]
     assert result(api, limit=1)["requests"] == 1
     traces.revoke(
@@ -180,12 +180,12 @@ def test_monitor_through_stdio(settings, wire):
             state = await tool(client, "monitor_inference", model="test-model", target_ms=600000)
             assert state["requests"] == state["completed"] == 32 and state["target_ms"] == 600000
             assert state["correct"] == 21 and state["reviewed"] == 32 and state["flagged"] == 11
-            assert len(state["approved_trace_ids"]) == 32
+            assert len(state["approved_trace_ids"]["exact_match"]) == 32
             plan = await tool(
                 client,
                 "preview_trace_environment",
                 name="parts-review",
-                trace_ids=state["approved_trace_ids"],
+                trace_ids=state["approved_trace_ids"]["exact_match"],
             )
             assert plan["model_requests"] == 0 and plan["task_count"] == 32
             assert "canary" not in json.dumps(plan)
@@ -228,3 +228,31 @@ def test_only_consented_uses(settings, wire, rights, graded):
         state = result(client)
     assert state["reviewed"] == state["correct"] == graded
     assert not state["approved_trace_ids"]
+
+
+def test_each_answer_metric_can_be_previewed_separately(live, settings):
+    service, api, _ = live
+    traces = TraceService(settings)
+    for n in range(2):
+        service.complete(request(messages=[{"role": "user", "content": f"private-case-{n}"}]))
+    assert service.traces.client.flush()
+    first, second = traces.list()["items"]
+    approve(traces, first, "private-answer-canary")
+    traces.review(
+        second["id"],
+        TraceReview(
+            digest=second["digest"],
+            decision="approve",
+            metric="json_match",
+            expected='{"count":3}',
+            group="order-two",
+            review_ref="expert-canary",
+        ),
+    )
+    m = result(api)
+    assert m["approved_trace_ids"] == {"exact_match": [first["id"]], "json_match": [second["id"]]}
+    for ids in m["approved_trace_ids"].values():
+        preview = api.post(
+            "/v1/traces/environment-plan", json={"name": "orders-review", "trace_ids": ids}
+        )
+        assert preview.status_code == 200 and preview.json()["task_count"] == 1

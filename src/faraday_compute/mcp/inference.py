@@ -47,7 +47,8 @@ class MonitorQuery(Endpoint):
 
 async def monitor_inference(op, args):
     """Inspect one endpoint's batches, p95, token estimates and human-reviewed quality.
-    No model calls or trace text. Use only approved_trace_ids for preview_trace_environment.
+    No model calls or trace text. Pass one group of approved_trace_ids
+    per preview_trace_environment call.
     Later failures are reported signals, never labels or permission to retrain.
     """
     result = Monitor.model_validate(
