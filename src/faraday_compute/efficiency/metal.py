@@ -125,8 +125,14 @@ class Metal:
         history = ids
         layers = [Layer(0, left) for _ in decoder.layers]
         if prefix:
-            shared = [Layer(0, mx.array([0])) for _ in decoder.layers]
-            decoder(mx.array([rows[block.indices[0]][:prefix]]), cache=shared)
+            initial = mx.array(block.initial(rows))
+            zero = mx.zeros((initial.shape[0],), dtype=mx.int32)
+            shared = [Layer(0, zero) for _ in decoder.layers]
+            decoder(initial, cache=shared)
+            if block.sources:
+                index = mx.array(block.sources)
+                for layer in shared:
+                    layer.kv = tuple(mx.take(x, index, axis=0) for x in layer.kv)
             layers = [Layer(prefix, left, prefix, layer.kv) for layer in shared]
         streams = Streams(block, eos)
         for step in range(maximum):

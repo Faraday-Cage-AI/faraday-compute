@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 import {
     aggregate,
+    presets,
+    modes,
     display,
     order,
     type Run,
@@ -117,4 +119,20 @@ it("separates paired results and does not sum the shared fit on repeats", () => 
     expect(rows[1].repeats).toBe(2);
     expect(rows[1].fit).toBe(3);
     expect(display(rows[1], "fitCost")).toBe("$0.00400");
+});
+
+it("compares repeated instructions at the same width without combining the passes", () => {
+    expect(presets.instructions).toEqual(["adaptive", "grouped"]);
+    expect(modes.grouped).toBe("Repeated instructions");
+    const rows = aggregate([
+        {
+            ...run,
+            rows: [
+                { ...pass, mode: "adaptive", reused_tokens: 0 },
+                { ...pass, mode: "grouped", reused_tokens: 40 },
+            ],
+        },
+    ]);
+    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.reuse).sort((a, b) => a - b)).toEqual([0, 50]);
 });

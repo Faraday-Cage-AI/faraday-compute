@@ -19,9 +19,12 @@ class Cuda:
             gaps = torch.tensor(block.padding, device=device)[:, None]
             prefix = block.prefix
             if prefix:
-                initial = torch.tensor([rows[block.indices[0]][:prefix]], device=device)
+                initial = torch.tensor(block.initial(rows), device=device)
                 past = model.model(input_ids=initial, use_cache=True, return_dict=True).cache
-                past.batch_repeat_interleave(batch)
+                if block.sources:
+                    past.batch_select_indices(torch.tensor(block.sources, device=device))
+                else:
+                    past.batch_repeat_interleave(batch)
             cols = torch.arange(ids.shape[1] + prefix, device=device)
             mask = ((cols < prefix) | (cols >= gaps + prefix)).long()
             streams = Streams(block, eos)

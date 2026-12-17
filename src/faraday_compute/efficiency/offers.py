@@ -11,6 +11,7 @@ from pydantic import Field, StrictBool
 
 from ..learning_models import Digest, Name
 from ..models import StrictModel
+from .plan import extra_modes
 from .study import digest, labels, load_study
 
 
@@ -43,6 +44,7 @@ def review(folder, tenant, job):
     check = study.checkpoint(launch.model)
     config = target / "settings.json"
     settings = json.loads(config.read_bytes())
+    extra_modes(settings)
     hashes = settings["digests"]
     q = launch.request
     resource = q["ResourceConfig"]
@@ -51,7 +53,6 @@ def review(folder, tenant, job):
     if (
         launch.study != stamp
         or launch.settings != digest(config)
-        or type(settings.get("mixed_decode", False)) is not bool
         or settings["base_sha256"] != check.base_sha256
         or settings["max_tokens"] != study.max_tokens
         or hashes["prompts.jsonl"] != study.prompts_sha256

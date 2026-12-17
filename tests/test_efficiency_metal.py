@@ -5,7 +5,8 @@ import pytest
 from faraday_compute.efficiency.plan import batches
 
 
-def test_metal_compaction_keeps_the_correct_cache_after_successive_stops():
+@pytest.mark.parametrize("grouped", [False, True])
+def test_metal_compaction_keeps_the_correct_cache_after_successive_stops(grouped):
     mx = pytest.importorskip("mlx.core")
     qwen = pytest.importorskip("mlx_lm.models.qwen3")
     from faraday_compute.efficiency.metal import Metal
@@ -30,7 +31,11 @@ def test_metal_compaction_keeps_the_correct_cache_after_successive_stops():
     model.eval()
     runner = Metal(model)
     rows = [[3] * 18 + [i] * (1 + i % 6) for i in range(1, 17)]
-    (block,) = batches(rows, 16, "adaptive")
+    if grouped:
+        for j in range(1, len(rows), 2):
+            rows[j][:18] = [12] * 18
+    (block,) = batches(rows, 16, "grouped" if grouped else "adaptive")
+    assert bool(block.sources) == grouped
     assert block.prefix == 18 and max(block.padding) == 5
     (single,) = batches([rows[0]], 1, "decode")
     control = [runner.decode([row], single, 0, -1, 8, True)[0] for row in rows]

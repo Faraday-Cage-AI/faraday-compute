@@ -93,7 +93,7 @@ class Study(StrictModel):
 
 class Variant(StrictModel):
     bits: Literal[4, 8, 16]
-    mode: Literal["off", "decode", "sorted", "prefix", "compact", "adaptive"]
+    mode: Literal["off", "decode", "sorted", "prefix", "compact", "adaptive", "grouped"]
     width: Literal[1, 4, 8, 16, 32, 64, 128]
 
 
@@ -248,7 +248,7 @@ def summarize(result, expected, hourly_usd, *, token_labels=None):
     # The first token comes from prefill. Count subsequent decoder row steps,
     # including the last step that generates EOS. This is work, not wall time.
     possible = sum(nrows * (tokens - 1) for nrows, tokens in zip(counts, longest, strict=True))
-    actual = generated - n if result["mode"] in ("compact", "adaptive") else possible
+    actual = generated - n if result["mode"] in ("compact", "adaptive", "grouped") else possible
     return {
         "mode": result["mode"],
         "decode_steps": actual,

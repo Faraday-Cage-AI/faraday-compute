@@ -25,10 +25,29 @@ a legacy run without counters. The MCP tool `inference_study` exposes
 `finished_steps` and `decode_steps` for each pass. Compare measured
 throughput, correctness and cost. Moving cache rows can outweigh savings.
 
-To add these two modes to a new SageMaker sweep, set `"mixed_decode": true`
+To add compact and adaptive to a new SageMaker sweep, set `"mixed_decode": true`
 in the staged `settings.json` before hashing and approving the job. This adds
 12 passes (width 32, three precisions, two repetitions). The existing
 time limit and spending controls still apply. Older sweeps stay unchanged.
+
+### Repeated instructions
+
+For a mix of tasks in one request, select **Compare repeated instructions**.
+This runs `adaptive` and `grouped` on identical prompts. With `grouped`,
+the worker finds repeated leading token sequences at least 16 tokens long.
+It prefills the distinct sequences in one pass, expands their KV rows by
+index and processes every suffix separately. It keeps at least one input
+token per row, even for identical prompts. A batch uses this path only when
+at most half the rows have distinct prefixes and the layout avoids more
+prefill work than the common prefix alone. Cache entries live for one
+batch. Neither mode shares data across calls or constrains generated tokens.
+Inspect both outputs and latency when changing precision or batch layout.
+
+For a new SageMaker job, stage `"grouped_prefill": true` before approval.
+It requests adaptive and grouped at width 32 for three precisions and two
+repetitions. With `mixed_decode` already enabled it adds only the six grouped
+passes. Use a worker containing the matching version of efficiency/plan.py.
+A receipt missing any requested pass remains partial.
 
 Test 8- and 4-bit weights separately. Faster throughput is useful only at an
 acceptable accuracy and latency. The live service keeps its own admission limits
@@ -111,7 +130,7 @@ support that lookup and approval of a prepared AWS job.
 `POST` at the same path takes a new UUID as `id`, that digest as `study`,
 `model`, `approved: true`, `repeats` from 1 to 5 and up to 12 unique variants,
 each with `bits` (16, 8 or 4), `width` (1, 4, 8, 16, 32, 64 or 128) and
-`mode` (decode, sorted, prefix, compact, adaptive or off). A 202 acknowledges dispatch. Poll
+`mode` (decode, sorted, prefix, compact, adaptive, grouped or off). A 202 acknowledges dispatch. Poll
 the GET for completion. A second submission while busy or with a used ID
 returns 409. A child runs for up to 30 minutes per precision. The operator
 keeps private per-case receipts and worker errors under `runs/`. Apply the

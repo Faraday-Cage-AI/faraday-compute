@@ -36,6 +36,7 @@ def main():
     import torch
     from efficiency.cuda import Cuda
     from efficiency.measure import measure
+    from efficiency.plan import extra_modes
     from efficiency.precision import quantize_decoder
     from peft import PeftModel
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -62,9 +63,7 @@ def main():
     if warm in prompts or not torch.cuda.is_bf16_supported():
         raise ValueError("Review warm-up and GPU support")
     tok = AutoTokenizer.from_pretrained(base, local_files_only=True, trust_remote_code=False)
-    mixed = settings.get("mixed_decode", False)
-    if type(mixed) is not bool:
-        raise ValueError("Expected a boolean mixed_decode setting")
+    extra = extra_modes(settings)
     stamp = sha(data / "settings.json")
     meta = dict(
         settings=stamp,
@@ -113,8 +112,7 @@ def main():
             raise ValueError("Invalid output limit")
         measure(engine, tok, [warm], 1, "decode", maximum)
         profiles = [(16, "decode"), (32, "decode"), (32, "sorted"), (16, "prefix"), (32, "prefix")]
-        if mixed:
-            profiles.extend([(32, "compact"), (32, "adaptive")])
+        profiles.extend((32, mode) for mode in extra)
         if bits == 16:
             profiles.insert(0, (16, "off"))
             # Wider batches for offline throughput. Keep the live admission cap unchanged.

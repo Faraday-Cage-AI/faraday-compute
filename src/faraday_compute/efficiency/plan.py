@@ -1,7 +1,7 @@
 """Partition one explicit inference request. No state survives between requests."""
 
 from dataclasses import dataclass
-from itertools import groupby
+from itertools import groupby, pairwise
 from os.path import commonprefix
 
 
@@ -11,10 +11,47 @@ class Block:
     prefix: int
     padding: tuple[int, ...]
     compact: bool = False
+    # Only set for multiple distinct prefixes within this block. Each row
+    # indexes one entry in the shared prefill, in first-seen order.
+    sources: tuple[int, ...] = ()
 
     @property
     def reused_tokens(self):
-        return (len(self.indices) - 1) * self.prefix
+        return (len(self.indices) - (len(set(self.sources)) or 1)) * self.prefix
+
+    def initial(self, rows):
+        """Select one copy of each exact prefix. Never reuse a suffix or a response."""
+        if not self.sources:
+            return [rows[self.indices[0]][: self.prefix]]
+        initial = []
+        for i, source in zip(self.indices, self.sources, strict=True):
+            if source == len(initial):
+                initial.append(rows[i][: self.prefix])
+        return initial
+
+
+def _grouped(rows, ids, prefix):
+    """Choose a shared prefix length for a single rectangular prefill.
+
+    Distinct prefixes can diverge only at the boundary of two adjacent
+    lexicographically sorted rows. Check those lengths, including the cap
+    that leaves a genuine suffix on the shortest row.
+    """
+    limit = min(len(rows[i]) for i in ids) - 1
+    ordered = sorted(rows[i][:limit] for i in ids)
+    lengths = {len(commonprefix((a, b))) for a, b in pairwise(ordered)}
+    best = (len(ids) - 1) * prefix
+    sources = ()
+    for length in sorted(lengths):
+        if length < 16 or length <= prefix:
+            continue
+        seen = {}
+        mapping = tuple(seen.setdefault(tuple(rows[i][:length]), len(seen)) for i in ids)
+        saved = (len(ids) - len(seen)) * length
+        # Avoid a second model pass for mostly unique instructions.
+        if saved > best and len(seen) * 2 <= len(ids):
+            prefix, best, sources = length, saved, mapping
+    return prefix, sources
 
 
 def batches(rows, width, mode, limit=8192, *, output=0):
@@ -29,7 +66,7 @@ def batches(rows, width, mode, limit=8192, *, output=0):
         or output < 0
         or not 1 <= width <= 128
         or not rows
-        or mode not in ("off", "decode", "sorted", "prefix", "compact", "adaptive")
+        or mode not in ("off", "decode", "sorted", "prefix", "compact", "adaptive", "grouped")
     ):
         raise ValueError("Invalid batch settings")
     if any(not x or len(x) + output > limit for x in rows):
@@ -38,7 +75,7 @@ def batches(rows, width, mode, limit=8192, *, output=0):
     if mode in ("sorted", "prefix"):
         indices = sorted(range(len(rows)), key=lambda i: (rows[i][:16], len(rows[i]), rows[i]))
         groups = [list(indices) for _, indices in groupby(indices, key=lambda i: rows[i][:16])]
-    if mode == "adaptive":
+    if mode in ("adaptive", "grouped"):
         # Keep similar lengths together even when the initial tokens differ.
         groups = [sorted(range(len(rows)), key=lambda i: (len(rows[i]), rows[i]))]
     for group in groups:
@@ -48,7 +85,7 @@ def batches(rows, width, mode, limit=8192, *, output=0):
             longest = len(rows[group[start]])
             while stop < min(start + width, len(group)):
                 span = max(longest, len(rows[group[stop]]))
-                if mode == "adaptive" and 2 * span > 3 * len(rows[group[start]]):
+                if mode in ("adaptive", "grouped") and 2 * span > 3 * len(rows[group[start]]):
                     break
                 if (stop + 1 - start) * (span + output) > limit:
                     break
@@ -56,16 +93,20 @@ def batches(rows, width, mode, limit=8192, *, output=0):
                 stop += 1
             ids = tuple(group[start:stop])
             prefix = 0
-            if mode in ("prefix", "adaptive") and len(ids) > 1:
+            if mode in ("prefix", "adaptive", "grouped") and len(ids) > 1:
                 # Token equality, including the rendered system instructions, is essential.
                 prefix = len(commonprefix([rows[i][:-1] for i in ids]))
-                if mode == "adaptive" and prefix < 16:
+                if mode in ("adaptive", "grouped") and prefix < 16:
                     prefix = 0
+            sources = ()
+            if mode == "grouped" and len(ids) > 1:
+                prefix, sources = _grouped(rows, ids, prefix)
             yield Block(
                 ids,
                 prefix,
                 tuple(longest - len(rows[i]) for i in ids),
-                mode in ("compact", "adaptive"),
+                mode in ("compact", "adaptive", "grouped"),
+                sources,
             )
             start = stop
 
@@ -102,3 +143,17 @@ class Streams:
             return None
         self.active = [self.active[i] for i in keep]
         return keep
+
+
+def extra_modes(settings):
+    """Profile only the options explicitly requested in the signed settings."""
+    mixed = settings.get("mixed_decode", False)
+    grouped = settings.get("grouped_prefill", False)
+    if type(mixed) is not bool or type(grouped) is not bool:
+        raise ValueError("Expected boolean decode settings")
+    modes = ["compact"] if mixed else []
+    if mixed or grouped:
+        modes.append("adaptive")
+    if grouped:
+        modes.append("grouped")
+    return modes

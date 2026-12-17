@@ -65,7 +65,7 @@ def test_groupwise_packing_and_scales():
     assert torch.allclose(values.float() * scales, x, atol=0.01)
 
 
-@pytest.mark.parametrize("mode", ["decode", "prefix", "off", "compact", "adaptive"])
+@pytest.mark.parametrize("mode", ["decode", "prefix", "off", "compact", "adaptive", "grouped"])
 def test_decoder_agrees_with_model(offline_model_kernels, mode):
     torch = pytest.importorskip("torch")
     from transformers import Qwen3Config, Qwen3ForCausalLM
@@ -90,15 +90,19 @@ def test_decoder_agrees_with_model(offline_model_kernels, mode):
             )
         ).eval()
     rows = [[14] * 20 + [i] * i for i in [4, 1, 5, 3]]
+    if mode == "grouped":
+        rows[1][:20] = rows[3][:20] = [77] * 20
     decoded = {}
     for b in batches(rows, 4, mode):
+        if mode == "grouped":
+            assert b.sources and len(b.initial(rows)) == 2
         seqs = Cuda(net).decode(rows, b, 0, -1, 4, mode != "off")
         decoded.update(zip(b.indices, seqs, strict=True))
     for i, row in enumerate(rows):
         expected = net.generate(input_ids=torch.tensor([row]), do_sample=False, max_new_tokens=4)
         assert decoded[i] == expected[0, -4:].tolist()
 
-    if mode in ("compact", "adaptive"):
+    if mode in ("compact", "adaptive", "grouped"):
         # Force early EOS on a subset and compare to the original untrimmed
         # token streams. This exercises a real Transformers cache on CPU too.
         eos = decoded[1][0]

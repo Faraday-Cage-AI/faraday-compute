@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 from uuid import UUID
 
+from .plan import extra_modes
 from .runs import new_run, report, save
 from .study import Variant, digest, labels, load_study
 
@@ -76,15 +77,10 @@ def archive(folder, tenant, model, settings, replay, hourly_usd, billable_second
             ):
                 normal.add((b, w, mode, i))
         wide.update((16, w, m, i) for w in (64, 128) for m in ("decode", "sorted", "prefix"))
-    mixed = params.get("mixed_decode", False)
-    if type(mixed) is not bool:
-        raise ValueError("Expected a boolean mixed_decode setting")
-    if mixed:
+    modes = extra_modes(params)
+    if modes:
         extra = {
-            (bits, 32, mode, repeat)
-            for bits in (4, 8, 16)
-            for mode in ("compact", "adaptive")
-            for repeat in (1, 2)
+            (bits, 32, mode, repeat) for bits in (4, 8, 16) for mode in modes for repeat in (1, 2)
         }
         complete = seen == normal | wide | extra and trace.get("complete") is True
     else:
