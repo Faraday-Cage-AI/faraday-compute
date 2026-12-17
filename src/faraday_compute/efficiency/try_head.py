@@ -16,6 +16,7 @@ from pydantic import Field, model_validator
 
 from ..learning_models import Digest
 from ..models import StrictModel
+from .codec import LABELS, _rank_pair
 from .compiled import Compiled, package
 from .ledger import Candidate, Evidence
 
@@ -148,11 +149,25 @@ class BatchPrediction(Execution):
     predictions: list[Decision] = Field(min_length=1, max_length=32)
 
 
-def _prompt(row: Example) -> str:
-    if isinstance(row, Release):
-        return f"Stock {row.stock} | Reserved {row.reserved} | QA {row.qa} | Order {row.order}"
-    if isinstance(row, Available):
-        return f"Available = {row.available}, Required = {row.required}"
+class _OperatorHead(Compiled):
+    """Use already validated inventory fields without formatting and reparsing a prompt.
+
+    Keep this outside the pinned Lambda sources so existing archives still verify.
+    """
+
+    def inventory(self, row: Release | Available) -> str:
+        if isinstance(row, Release):
+            tag = "R" + row.qa
+            left, right = _rank_pair(row.stock - row.reserved, row.order)
+        else:
+            tag = "AA"
+            left, right = _rank_pair(row.available, row.required)
+        # The checkpoint decides even at equality or when the model is wrong.
+        scores = self._table[tag + left + right]
+        return LABELS[row.task][int(scores[1] > scores[0])]
+
+
+def _prompt(row: Lookup | Quality | Build | Support | Freight) -> str:
     if isinstance(row, Lookup):
         return "\n".join(
             [f"Look up {row.first}, {row.second}"]
@@ -183,7 +198,7 @@ def available(root: Path | None, evidence: Evidence | None) -> dict[str, Head]:
 
 
 @lru_cache(maxsize=5)
-def _decode(verified: bytes) -> Compiled:
+def _decode(verified: bytes) -> _OperatorHead:
     with zipfile.ZipFile(io.BytesIO(verified)) as z:
         files = [x for x in z.infolist() if x.filename == "runtime/checkpoint.bin"]
         if (
@@ -208,10 +223,10 @@ def _decode(verified: bytes) -> Compiled:
                 with z.open(name) as src:
                     if src.read(len(content) + 1) != content:
                         raise ValueError("Incompatible runtime")
-    return Compiled(blob, hashlib.sha256(blob).hexdigest())
+    return _OperatorHead(blob, hashlib.sha256(blob).hexdigest())
 
 
-def _load(root: Path | None, evidence: Evidence | None, archive: str) -> tuple[Head, Compiled]:
+def _load(root: Path | None, evidence: Evidence | None, archive: str) -> tuple[Head, _OperatorHead]:
     if root is None or evidence is None:
         raise ValueError("Unknown model")
     info = _head(evidence, archive)
@@ -229,7 +244,9 @@ def _load(root: Path | None, evidence: Evidence | None, archive: str) -> tuple[H
     return info, worker
 
 
-def _one(worker: Compiled, row: Example):
+def _one(worker: _OperatorHead, row: Example):
+    if isinstance(row, (Release, Available)):
+        return worker.inventory(row)
     result = worker.infer(row.task, _prompt(row))
     return json.loads(result) if isinstance(row, Lookup) else result
 

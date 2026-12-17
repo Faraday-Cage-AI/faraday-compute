@@ -1,0 +1,214 @@
+"""Small, read-only entry point to the existing workspace tools."""
+
+from typing import Literal
+
+from pydantic import Field
+
+from ..learning_models import Contract
+from ..managed_store import TERMINAL
+from ..models import Slug
+from . import benchmarks, data, training
+from .operator import Page, Problem
+
+
+class Guide(Contract):
+    goal: Literal["auto", "sample", "train", "runs", "infer", "compare", "performance"] = Field(
+        default="auto",
+        description="Auto resumes active work first. Sample needs no data or compute.",
+    )
+    expected_tenant: Slug | None = Field(
+        default=None, description="Optional tenant check for Studio handoffs."
+    )
+    expected_workspace: str | None = Field(
+        default=None,
+        pattern=r"^(home|ws-[0-9a-f]{16})$",
+        description="Optional Studio workspace ID. Fails on mismatch, never switches workspace.",
+    )
+
+
+def sample():
+    return (
+        "Preview 60 synthetic stock decisions",
+        "Ship when available stock covers the request. Review the labels before saving.",
+        "data",
+        [
+            (
+                "preview_synthetic",
+                {"task": "compare", "left": "Available", "right": "Requested", "count": 60},
+            )
+        ],
+    )
+
+
+async def predict(op):
+    page = await benchmarks.list_endpoints(op, Page(limit=50))
+    enabled = [row for row in page["items"] if row["enabled"] is True]
+    if page["next_offset"] is not None or len(enabled) != 1:
+        return (
+            "Choose an endpoint" if enabled or page["next_offset"] else "Add an endpoint in Studio",
+            "Check the model, destination and budget before sending a prompt.",
+            "inference",
+            [("list_endpoints", {})],
+        )
+    model = enabled[0]["name"]
+    return (
+        "Check the enabled endpoint",
+        "Check readiness first. The quote uses a synthetic prompt and sends no model request.",
+        "inference",
+        [
+            ("endpoint_readiness", {"model": model}),
+            (
+                "quote_inference",
+                {
+                    "model": model,
+                    "max_tokens": 16,
+                    "prompts": ["Available 12, requested 15. Reply ship if enough, else hold."],
+                },
+            ),
+        ],
+    )
+
+
+async def prepare(op, goal):
+    page = await data.workspace(op, Page(limit=50))
+    datasets = [row for row in page["items"] if row.get("kind") == "datasets"]
+    environments = [row for row in page["items"] if "eligibility" in row]
+    # A partial inventory must never silently choose a dataset or environment.
+    if page["operator_truncated"] or page["next_offset"] is not None or page["integrity_errors"]:
+        return (
+            "Review the workspace inventory",
+            "The list is incomplete. Check each page and any errors before choosing data.",
+            "data",
+            [("workspace", {})],
+        )
+    if environments and (goal == "compare" or (not datasets and goal == "auto")):
+        if len(environments) != 1:
+            return (
+                "Choose an evaluation environment",
+                "Use the same development tasks for all models.",
+                "environments",
+                [("workspace", {})],
+            )
+        env = environments[0]
+        calls = [("environment_status", {"environment_id": env["id"]})]
+        if env["eligibility"].get("usable") is not True:
+            return (
+                "Check the environment source",
+                "Review its eligibility before running a comparison.",
+                "environments",
+                calls,
+            )
+        return (
+            "Compare on held-out tasks",
+            "Choose up to four endpoints, then use plan_benchmark on the dev split to check cost.",
+            "evals",
+            [*calls, ("list_endpoints", {})],
+        )
+    if not datasets:
+        if goal == "train" and environments:
+            return (
+                "Choose a workflow",
+                "Check the environment and supported training methods.",
+                "environments",
+                [("workspace", {}), ("training_catalog", {})],
+            )
+        return sample()
+    if len(datasets) > 1:
+        return (
+            "Choose a dataset",
+            "Pick a dataset ID, then call check_dataset to inspect the development split.",
+            "data",
+            [("workspace", {})],
+        )
+    dataset = datasets[0]["id"]
+    check = ("check_dataset", {"dataset_id": dataset})
+    if goal == "compare":
+        return (
+            "Check the development split",
+            "Review the grader before approving a retained evaluation copy.",
+            "data",
+            [check],
+        )
+    catalog = await training.training_catalog(op, None)
+    if catalog["available"] is not True:
+        return (
+            "Check your dataset",
+            "Managed training is unavailable. You can still check the evaluation split.",
+            "data",
+            [check, ("training_catalog", {})],
+        )
+    return (
+        "Check data and preview LoRA training",
+        "Review the split first. Check placement, serving and both holds in the quote.",
+        "training",
+        [
+            check,
+            (
+                "quote_training",
+                {"dataset": dataset, "method": "auto", "name": "first-run"},
+            ),
+        ],
+    )
+
+
+async def plan(op, goal):
+    if goal == "sample":
+        return sample()
+    if goal == "infer":
+        return await predict(op)
+    if goal == "performance":
+        if op.workspace == "home":
+            return (
+                "Inspect inference benchmarks",
+                "Review recorded accuracy, latency and serving costs by model.",
+                "inference",
+                [("inference_study", {"limit": 5})],
+            )
+        return (
+            "Inspect workspace comparisons",
+            "Open a report with benchmark_status to check results.",
+            "evals",
+            [("list_runs", {"kind": "benchmark"})],
+        )
+    if goal in {"auto", "runs"}:
+        history = await benchmarks.list_runs(op, benchmarks.History(kind="training", limit=50))
+        active = [row for row in history["items"] if row["phase"] not in TERMINAL]
+        if len(active) == 1 and history["next_offset"] is None:
+            return (
+                "Follow the active run",
+                "Check progress and evaluation before starting another run.",
+                "training",
+                [("training_status", {"run_id": active[0]["id"]})],
+            )
+        if active or history["next_offset"] is not None or (history["items"] and goal == "runs"):
+            return (
+                "Review training runs",
+                "Choose a run ID to inspect with training_status.",
+                "training",
+                [("list_runs", {"kind": "training"})],
+            )
+    return await prepare(op, goal)
+
+
+async def next_step(op, args):
+    """Start here. Get the next safe tool calls for this workspace, in order.
+    No writes, reservations or model requests. Use goal to change tasks.
+    """
+    if args.expected_workspace is not None and args.expected_workspace != op.workspace:
+        raise Problem("Workspace mismatch. Check FARADAY_WORKSPACE and reconnect.")
+    if args.expected_tenant is not None and args.expected_tenant != op.tenant:
+        raise Problem("Tenant mismatch. Check the Studio instance and compute target.")
+    title, detail, page, calls = await plan(op, args.goal)
+    return {
+        "title": title,
+        "detail": detail,
+        "studio_path": f"/studio/{page}",
+        "calls": [
+            {"tool": name, "arguments": {**inputs, "compute_target": op.target}}
+            for name, inputs in calls
+        ],
+        "per_action_hold_usd": str(op.max_hold) if op.max_hold is not None else None,
+        "starts_enabled": op.max_hold is not None,
+        "reserved": False,
+        "model_requests": 0,
+    }
