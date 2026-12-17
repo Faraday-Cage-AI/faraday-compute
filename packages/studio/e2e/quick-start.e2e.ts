@@ -10,7 +10,9 @@ test("stock examples enter the real review without saving or starting compute", 
     page.on("request", (r) => {
         if (r.method() === "POST") writes.push(new URL(r.url()).pathname);
     });
-    await page.getByRole("button", { name: "Try 60 examples" }).click();
+    await page
+        .getByRole("button", { name: "Stock decisions · 60 examples" })
+        .click();
     const flow = page.getByRole("region", { name: "Upload and train" });
     await expect(
         flow.getByRole("heading", { name: "Check your examples" }),
@@ -24,7 +26,7 @@ test("stock examples enter the real review without saving or starting compute", 
     await flow.getByRole("button", { name: "Close", exact: true }).click();
     await expect(flow).toBeHidden();
     await expect(
-        page.getByRole("button", { name: "Try 60 examples" }),
+        page.getByRole("button", { name: "Stock decisions · 60 examples" }),
     ).toBeFocused();
     expect(writes).toEqual(["/v1/data/synthetic-examples"]);
 });

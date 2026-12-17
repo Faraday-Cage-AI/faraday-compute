@@ -1,23 +1,36 @@
-<!-- A coil drawn from offset ellipses. Decorative only, never a run metric. -->
+<!-- A winding of the Faraday coil. The curves share a waist and open at the ends. -->
 <svg
-    class="pointer-events-none h-auto w-full text-primary"
-    viewBox="0 0 264 164"
     aria-hidden="true"
+    viewBox="0 0 398 184"
     fill="none"
-    stroke="currentColor"
-    stroke-width=".75"
+    class="block w-full overflow-visible"
+    stroke-width=".85"
 >
-    {#each Array.from({ length: 39 }, (_, n) => n) as i (i)}
-        {@const t = i / 38}
-        {@const x = 61 + t * 142}
-        {@const y = 82 + 16 * Math.cos(Math.PI * t)}
+    {#each Array.from({ length: 53 }, (_, i) => i) as i (i)}
+        {@const t = i / 52}
+        {@const u = Math.sin(t * Math.PI)}
+        {@const x = 68 + t * 265}
+        {@const y = 93 + 27 * Math.sin(2 * Math.PI * t - 0.25)}
         <ellipse
             cx={x}
             cy={y}
-            rx={28 + 23 * Math.sin(t * Math.PI)}
-            ry={61 - 9 * Math.cos(t * 2 * Math.PI)}
-            transform={`rotate(${29 - t * 66} ${x} ${y})`}
-            stroke-opacity={0.2 + 0.63 * Math.sin(Math.PI * t)}
+            rx={22 + 19 * u}
+            ry={51 + 28 * Math.cos(2 * Math.PI * t) ** 2}
+            transform={`rotate(${48 - t * 94} ${x} ${y})`}
+            stroke="#264cce"
+            stroke-opacity={0.24 + 0.53 * u}
+            style:--offset={`${(i - 26) * 0.22}px`}
         />
     {/each}
 </svg>
+
+<style>
+    @media (prefers-reduced-motion: no-preference) {
+        ellipse {
+            transition: translate 650ms cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        svg:hover ellipse {
+            translate: 0 var(--offset);
+        }
+    }
+</style>

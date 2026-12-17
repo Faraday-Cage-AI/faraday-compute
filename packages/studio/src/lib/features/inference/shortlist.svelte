@@ -14,9 +14,11 @@
     import RunChart from "./run-chart.svelte";
     import ChartIcon from "@lucide/svelte/icons/chart-scatter";
     import ListIcon from "@lucide/svelte/icons/list";
+    import Sliders from "@lucide/svelte/icons/sliders-horizontal";
     import { useStudio } from "#lib/state/context.ts";
     const studio = useStudio();
     let chart = $state(true);
+    let filtering = $state(false);
     interface Report {
         study: string;
         cases: number;
@@ -38,6 +40,9 @@
     let rank = $state<Ranking>("accuracy");
     let minimum = $state<number>();
     let maximum = $state<number>();
+    const appliedCount = $derived(
+        Number(minimum !== undefined) + Number(maximum !== undefined),
+    );
     let snapshot = $state.raw<
         (Report & { scope: string; version: string; filters: Limits }) | null
     >(null);
@@ -136,33 +141,48 @@
 
 <section
     aria-label="Compare completed runs"
-    class="@container flex min-w-0 flex-col gap-4 rounded-xl border bg-card p-4 sm:p-5"
+    class="@container flex min-w-0 flex-col gap-5 border-b pt-4 pb-6"
 >
     <div class="flex flex-wrap items-end justify-between gap-3">
         <div>
-            <h2 class="font-serif text-[1.8rem] leading-tight tracking-tight">
-                Compare completed runs
+            <h2
+                class="text-[1.85rem] leading-tight font-semibold tracking-[-.04em]"
+            >
+                Compare runs
             </h2>
             <p class="mt-1 text-xs text-muted-foreground" role="status">
                 {#if updating && !error && !invalid}
                     Updating comparison…
                 {:else}
-                    Best match per model and method · {study.count.toLocaleString()}
-                    cases
+                    {study.count.toLocaleString()} cases · Best run per model and
+                    method
                 {/if}
             </p>
         </div>
-        <div
-            class="grid w-full grid-cols-2 gap-2 text-xs font-medium sm:w-auto sm:grid-cols-[auto_8rem_8rem]"
-        >
-            <label class="col-span-2 grid gap-1 sm:col-span-1">
-                Rank by
+        <div class="flex flex-wrap items-center gap-2">
+            <label>
+                <span class="sr-only">Rank by</span>
                 <select class={field} bind:value={rank}>
                     <option value="accuracy">Highest accuracy</option>
                     <option value="latency">Lowest p95</option>
                     <option value="cost">Lowest cost</option>
                 </select>
             </label>
+            <Button
+                variant="outline"
+                aria-expanded={filtering || invalid}
+                aria-controls="comparison-limits"
+                onclick={() => (filtering = !filtering)}
+            >
+                <Sliders data-icon="inline-start" />Filters{#if appliedCount}
+                    ({appliedCount}){/if}
+            </Button>
+        </div>
+    </div>
+    <div id="comparison-limits" hidden={!filtering && !invalid}>
+        <div
+            class="flex flex-wrap items-end justify-end gap-2 text-xs font-medium [&_label]:max-w-36"
+        >
             <label class="grid gap-1">
                 Min accuracy %
                 <input
@@ -186,6 +206,14 @@
                     bind:value={maximum}
                 />
             </label>
+            <Button
+                size="sm"
+                variant="ghost"
+                disabled={!appliedCount}
+                onclick={() => (minimum = maximum = undefined)}
+            >
+                Clear
+            </Button>
         </div>
     </div>
     {#if invalid}
@@ -366,17 +394,17 @@
                 class="text-xs leading-relaxed text-muted-foreground"
                 role="status"
             >
-                {report.matching} of {report.configurations} configurations match.
+                {report.matching} of {report.configurations} configurations
                 {#if report.unpriced === report.configurations}
-                    Cost per correct answer is unavailable for this study.
+                    · Costs unavailable
                 {:else}
-                    Warm costs exclude startup, idle time and fitting.
+                    · Warm cost excludes startup, idle time and training
                     {#if report.unpriced}
-                        {report.unpriced} without a cost per correct answer.
+                        · {report.unpriced} unpriced
                     {/if}
                 {/if}
                 {#if report.choices.some((row) => row.repeats > 1)}
-                    Latency shows the worst p95 across repeats.
+                    · Worst p95 across repeats
                 {/if}
             </p>
         </div>

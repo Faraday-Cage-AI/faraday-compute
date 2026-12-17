@@ -65,7 +65,7 @@
             />
         {/if}
         <h1
-            class="truncate font-serif text-[1.55rem] leading-tight tracking-tight"
+            class="truncate text-[1.18rem] leading-tight font-semibold tracking-[-.03em]"
         >
             {title}
         </h1>

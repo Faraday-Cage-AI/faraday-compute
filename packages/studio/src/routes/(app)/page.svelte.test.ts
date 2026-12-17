@@ -45,6 +45,13 @@ async function show({ connected = true, setup }: Options = {}) {
     const context = studioContext(h.studio);
     render(Overview, { context });
     render(FormHost, { context });
+    const details = page.getByRole("button", { name: /Workspace details/ });
+    if (h.studio.managed.error) {
+        await expect.element(details).toHaveAttribute("aria-expanded", "true");
+    } else {
+        await expect.element(details).toHaveAttribute("aria-expanded", "false");
+        await details.click();
+    }
     await expect
         .element(page.getByRole("group", { name: "Overview actions" }))
         .toBeVisible();
@@ -256,7 +263,7 @@ it("an empty workspace shows zeros and offers a first model", async () => {
         .element(page.getByRole("heading", { name: "Recorded cloud training" }))
         .not.toBeInTheDocument();
     await expect
-        .element(page.getByRole("heading", { name: "Train your first model" }))
+        .element(page.getByRole("heading", { name: "Train a model" }))
         .toBeVisible();
     await page.getByRole("button", { name: "New draft" }).click();
     await expect

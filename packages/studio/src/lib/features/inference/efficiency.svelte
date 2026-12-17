@@ -40,6 +40,7 @@
         sending = $state(false),
         reading = $state(false);
     let picker = $state<HTMLSelectElement>();
+    let configure = $state(false);
     async function showResult(id: string) {
         chosen = id;
         await tick();
@@ -51,6 +52,7 @@
         ascending = $state(true);
     let generation = 0;
     const runs = $derived(study?.runs ?? []);
+    const hasResults = $derived(runs.some((run) => run.state === "completed"));
     let confirmJob = $state("");
     const offers = $derived(study?.offers ?? []);
     const waiting = $derived(
@@ -106,6 +108,7 @@
             if (next.available && !next.models.includes(model))
                 model = next.models[0];
             if (study?.study !== next.study) {
+                configure = false;
                 if (next.can_extract) {
                     preset = "documents";
                     width = 8;
@@ -234,7 +237,7 @@
 </script>
 
 <div class="flex flex-col gap-4">
-    {#if studio.connected && study?.available && runs.some((run) => run.state === "completed")}
+    {#if studio.connected && study?.available && hasResults}
         {#key studio.epoch}
             <Shortlist
                 {study}
@@ -270,14 +273,27 @@
                         tokens max · Study {study.study.slice(0, 8)}
                     </p>{/if}
             </div>
-            {#if studio.connected}<Button
-                    variant="outline"
-                    size="sm"
-                    disabled={reading || sending}
-                    onclick={() => void refresh()}
-                >
-                    Refresh
-                </Button>{/if}
+            <div class="flex flex-wrap items-center gap-2">
+                {#if studio.connected && study?.available && study.can_run && hasResults && !busy}
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        aria-expanded={configure}
+                        aria-controls="local-settings"
+                        onclick={() => (configure = !configure)}
+                    >
+                        {configure ? "Hide settings" : "New benchmark"}
+                    </Button>
+                {/if}
+                {#if studio.connected}<Button
+                        variant="outline"
+                        size="sm"
+                        disabled={reading || sending}
+                        onclick={() => void refresh()}
+                    >
+                        Refresh
+                    </Button>{/if}
+            </div>
         </div>
     {/if}
     {#if problem}<p class="text-sm text-destructive" role="alert">
@@ -291,7 +307,11 @@
         </div>
     {:else if study?.available}
         {#if study.can_run}
-            <div class="rounded-lg border bg-card p-4">
+            <div
+                id="local-settings"
+                hidden={hasResults && !configure && !busy}
+                class="rounded-lg border bg-card p-4"
+            >
                 <div
                     class="grid grid-cols-2 gap-3 text-sm font-medium md:grid-cols-3 xl:grid-cols-5"
                 >

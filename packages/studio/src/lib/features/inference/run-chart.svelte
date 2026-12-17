@@ -395,28 +395,35 @@
                         />
                     </label>
                     {#if balance}
-                        <p aria-live="polite">
-                            Charge about <strong>
-                                {costLabel(balance.price)}
-                            </strong>
-                            per 1,000 correct answers. To charge half the reference
-                            price, the reference needs to cost at least
-                            <strong>{costLabel(balance.reference)}</strong> for the
-                            same work.
-                        </p>
+                        <dl aria-live="polite" class="grid gap-1 tabular-nums">
+                            <div class="flex flex-wrap justify-between gap-1">
+                                <dt>Price per 1,000 correct</dt>
+                                <dd class="font-semibold">
+                                    {costLabel(balance.price)}
+                                </dd>
+                            </div>
+                            <div class="flex flex-wrap justify-between gap-1">
+                                <dt>Reference price for 50% off</dt>
+                                <dd class="font-semibold">
+                                    ≥ {costLabel(balance.reference)}
+                                </dd>
+                            </div>
+                        </dl>
                     {:else}
                         <p role="alert">Enter a nonnegative cost.</p>
                     {/if}
                     <p class="text-muted-foreground">
-                        Estimate includes warm inference and the costs you add.
-                        Include startup, idle time and overhead for a fuller
-                        estimate.
+                        Estimate includes warm compute plus the costs you enter.
                     </p>
                 </div>
             </details>
         {/if}
         <div class="mt-auto flex flex-wrap items-center gap-2">
-            <Button size="sm" onclick={() => select(selected.run_id)}>
+            <Button
+                size="sm"
+                class="rounded-full bg-foreground px-4 text-background hover:bg-foreground/85"
+                onclick={() => select(selected.run_id)}
+            >
                 View run <ArrowDown />
             </Button>
             {#if prompt}

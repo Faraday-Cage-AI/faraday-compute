@@ -24,15 +24,15 @@
     aria-label={`${action} · ${stat.label} ${stat.value} ${stat.note}`}
     class={[
         "group relative flex min-w-0 items-center gap-3 transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring",
-        compact ? "px-2 py-3" : "flex-col rounded-xl pt-3 pb-5",
+        compact ? "px-2 py-3" : "flex-col rounded-xl pt-3 pb-4",
     ]}
 >
     <span class="folder" class:small={compact} aria-hidden="true">
         <svg viewBox="0 0 96 72" fill="none">
             <path
                 d="M2 11C2 6.6 5.6 3 10 3H34Q37 3 39 5L44 10Q46 12 49 12H86Q94 12 94 20V61Q94 69 86 69H10Q2 69 2 61Z"
-                fill="#dbd9d2"
-                stroke="#cccac3"
+                fill="#8ba7e6"
+                stroke="#718fcb"
             />
         </svg>
         <span class="sheet" class:filled={Number(stat.value) > 0}></span>
@@ -45,7 +45,12 @@
         ]}
     >
         {stat.label}
-        <span class="text-xs font-normal text-muted-foreground tabular-nums">
+        <span
+            class={[
+                "text-xs font-normal text-muted-foreground tabular-nums",
+                !compact && stat.value === "0" && "sr-only",
+            ]}
+        >
             {stat.value}
         </span>
     </span>
@@ -68,9 +73,9 @@
     .folder {
         position: relative;
         flex-shrink: 0;
-        width: clamp(5.3rem, 7vw, 7.35rem);
+        width: clamp(5.35rem, 7.3vw, 7.75rem);
         aspect-ratio: 4/3;
-        filter: drop-shadow(0 3px 2px #302a1a0b);
+        filter: drop-shadow(0 3px 2px #344b7d10);
         perspective: 250px;
     }
     .cover,
@@ -85,18 +90,24 @@
         inset: 26% 0 3%;
         display: grid;
         place-items: center;
-        color: #8b877c;
-        border: 1px solid #cfcbc1;
-        background: linear-gradient(#f3f1ec, #eae7e0);
+        color: #4469a6;
+        border: 1px solid #91afe1;
+        background: linear-gradient(
+            170deg,
+            #e1ecff 0%,
+            #c7ddff 35%,
+            #b0cdfc 100%
+        );
         box-shadow:
             inset 0 1px 0 white,
-            inset 0 -1px 1px #c3b9a433;
+            inset 0 -1px 2px #6a91ca35,
+            0 2px 3px #527eb922;
         transform-origin: bottom;
     }
     .sheet {
         inset: 20% 5% 10%;
         background: white;
-        border: 1px solid #d8d5cc;
+        border: 1px solid #b2c6ea;
         border-radius: 4px;
     }
     .filled {
