@@ -561,6 +561,7 @@ class ManagedController:
                     exclude={
                         "evaluation_batch_size",
                         "inference_batch_size",
+                        "continuous_batching",
                         "reuse_batch_prefix",
                         "reuse_mixed_prefixes",
                         "serving_attention",

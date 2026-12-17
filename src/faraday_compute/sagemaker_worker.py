@@ -162,7 +162,10 @@ def main():
         server.should_exit = True
 
     threading.Thread(target=expire, daemon=True).start()
-    server.run()
+    try:
+        server.run()
+    finally:
+        runtime.close()
 
 
 if __name__ == "__main__":
