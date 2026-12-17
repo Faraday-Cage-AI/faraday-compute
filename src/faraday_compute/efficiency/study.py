@@ -111,6 +111,9 @@ class Variant(StrictModel):
     width: Literal[1, 4, 8, 16, 32, 64, 128]
 
 
+ClassifierLayers = Literal["all"] | Annotated[int, Field(strict=True, ge=1, le=128)]
+
+
 class Request(StrictModel):
     id: UUID
     study: Digest
@@ -120,9 +123,12 @@ class Request(StrictModel):
     approved: StrictBool
     calibrate: StrictBool = False
     distill: StrictBool = False
+    classifier_layers: ClassifierLayers | None = None
 
     @model_validator(mode="after")
     def distinct(self):
+        if self.classifier_layers is not None and (not self.calibrate or self.distill):
+            raise ValueError("Use paired calibration without transfer for a classifier")
         if self.distill and not self.calibrate:
             raise ValueError("Distillation needs a calibrated teacher")
         if len({(v.bits, v.mode, v.width) for v in self.variants}) != len(self.variants):

@@ -28,6 +28,9 @@ export const presets: Record<string, Mode[]> = {
 };
 export interface Pass {
     calibrated?: boolean;
+    classifier_layers?: number;
+    total_layers?: number;
+    label_count?: number;
     fit_s?: number;
     fit_examples?: number;
     fit_usd?: number | null;
@@ -72,6 +75,7 @@ export interface Student {
     cpu_s: number;
 }
 export interface Run {
+    classifier_layers?: number | "all";
     distill?: boolean;
     students?: Student[];
     id: string;
@@ -99,6 +103,7 @@ export interface Study {
     available: boolean;
     can_run: boolean;
     can_calibrate?: boolean;
+    can_classify?: boolean;
     category_calibration?: boolean;
     learn_cutoffs?: boolean;
     single_token?: boolean;
@@ -129,6 +134,9 @@ export function aggregate(runs: Run[]) {
                 row.width,
                 row.hourly_usd,
                 row.calibrated ?? false,
+                row.classifier_layers,
+                row.total_layers,
+                row.label_count,
             ]);
             const group = groups.get(key) ?? [];
             group.push(row);
@@ -152,6 +160,13 @@ export function aggregate(runs: Run[]) {
         return {
             key,
             model: first.model,
+            decoder: first.classifier_layers
+                ? "2 labels · " +
+                  first.classifier_layers +
+                  "/" +
+                  first.total_layers +
+                  " layers"
+                : "Full vocabulary",
             adjustment: first.calibrated ? "Calibrated" : "Original",
             fit: first.fit_s ?? null,
             fitCost: first.fit_usd ?? null,
@@ -190,6 +205,7 @@ export function aggregate(runs: Run[]) {
 export type Score = ReturnType<typeof aggregate>[number];
 export const columns = [
     ["model", "Model"],
+    ["decoder", "Output"],
     ["adjustment", "Scoring"],
     ["device", "GPU"],
     ["bits", "Bits"],

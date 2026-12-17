@@ -252,9 +252,7 @@ def _correction(parameters):
     return adjust
 
 
-def train(engine, tok, spec, rows):
-    import numpy as np
-
+def label_ids(tok, spec):
     tokens = [tok.encode(s, add_special_tokens=False) for s in spec.labels]
     if any(len(x) != 1 for x in tokens) or tokens[0] == tokens[1]:
         raise ValueError("Need two distinct single-token labels")
@@ -263,6 +261,15 @@ def train(engine, tok, spec, rows):
     ids = tuple(t[0] for t in tokens)
     if any(i in tok.all_special_ids for i in ids):
         raise ValueError("Special labels are not permitted")
+    return ids
+
+
+def train(engine, tok, spec, rows):
+    import numpy as np
+
+    ids = label_ids(tok, spec)
+    if head := getattr(engine, "head", None):
+        ids = tuple(head.ids.index(i) for i in ids)
     prompts = [r["input"] for r in rows]
     x = np.array([features(p, spec.fields) for p in prompts], dtype=np.int64)
     y = np.array([spec.labels.index(r["expected"]) for r in rows])

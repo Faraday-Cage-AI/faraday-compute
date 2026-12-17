@@ -9,11 +9,12 @@ from time import perf_counter
 
 from ..model_snapshot import inspect_model
 from . import distill
+from .classifier import Head, Restrict
 from .measure import measure
 from .study import Request, calibration_data, digest, load_study, questions
 
 
-def cuda(base, adapter, bits):
+def cuda(base, adapter, bits, *, head=None):
     import torch
     from peft import PeftModel
     from transformers import AutoModelForCausalLM
@@ -35,11 +36,14 @@ def cuda(base, adapter, bits):
     if net.config.model_type != "qwen3":
         raise ValueError("Expected Qwen3")
     net = PeftModel.from_pretrained(net, adapter, local_files_only=True, is_trainable=False)
-    net = net.merge_and_unload().to("cuda").eval()
+    net = net.merge_and_unload()
+    info = head.torch(net) if head else {}
+    net = net.to("cuda").eval()
     if bits != 16:
         quantize_decoder(net, bits)
     torch.cuda.synchronize()
-    return Cuda(net), dict(
+    return Cuda(net, head), dict(
+        **info,
         device=torch.cuda.get_device_name(),
         framework="torch " + torch.__version__,
         compute="bfloat16",
@@ -73,9 +77,11 @@ def run(folder, tenant, request, bits, record):
         load = cuda
     start = perf_counter()
     tok = AutoTokenizer.from_pretrained(c.base, local_files_only=True, trust_remote_code=False)
-    engine, meta = load(c.base, c.adapter, bits)
+    head = Head.build(request, study, tok)
+    engine, meta = load(c.base, c.adapter, bits, **({"head": head} if head else {}))
     meta.update(load_s=perf_counter() - start, bits=bits)
-    measure(engine, tok, ["Return the word ready."], 1, "decode", study.max_tokens)
+    if not head:
+        measure(engine, tok, ["Return the word ready."], 1, "decode", study.max_tokens)
     arms = [(None, {})]
     if rows is not None:
         from .numeric import train
@@ -98,6 +104,12 @@ def run(folder, tenant, request, bits, record):
         arms.append(
             (fitted, dict(calibrated=True, fit_s=perf_counter() - start, fit_examples=len(rows)))
         )
+        if head:
+            arms = [
+                (Restrict(fitted, adjustment is not None), meta_fit)
+                for adjustment, meta_fit in arms
+            ]
+            initial = Restrict(initial, True)
         # Trigger first-use correction kernels on a fit example outside the timed passes.
         measure(engine, tok, warm, 1, "decode", study.max_tokens, calibration=initial)
     for repeat in range(request.repeats):

@@ -496,6 +496,29 @@ cost per thousand correct answers. Missing prices are unknown. The AWS job
 amount includes the entire sweep, including setup time. A completed AWS job
 can have a partial result. Check the run state and failed precisions.
 
+For a two-label comparison on a GPU already attached to the home operator,
+check `can_classify` and `can_run`. Preview one model using
+`quote_local_classifier` with its installed name and a single variant.
+
+```json
+{
+  "model": "qwen3-8b",
+  "variant": {"bits": 4, "width": 32, "mode": "grouped"},
+  "classifier_layers": 1,
+  "repeats": 2
+}
+```
+
+Show the exact output restriction, depth, target and cost before approval.
+The hold uses 30 minutes at the configured device rate, rounded up to the next
+microdollar. With no rate, the hold is zero and cost is unknown. This preview
+does not allocate an instance. Pass the preview's `run_id`, `approval_digest`,
+`approved: true` and approved `max_hold_usd` to `start_local_classifier`. Both
+host and caller caps apply. Read `inference_study` with the same `run_id`
+until terminal. Compare the weakest task in each pass. For full-depth
+classification set `classifier_layers` to `"all"`. Use Studio for the
+unrestricted output baseline.
+
 To queue a new AWS sweep, choose one ready job, keep the compute target fixed
 and call `quote_inference_study` with its `job`. The operator must already have
 reserved the budget, staged the exact job and started its worker. The client

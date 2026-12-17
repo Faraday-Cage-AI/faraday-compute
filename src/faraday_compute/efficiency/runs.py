@@ -79,6 +79,11 @@ def report(model, entry, expected, price, *, token_labels=None):
         "device": entry["device"],
         "compute": entry["compute"],
         "bits": entry["bits"],
+        **(
+            {key: entry[key] for key in ("classifier_layers", "total_layers", "label_count")}
+            if "classifier_layers" in entry
+            else {}
+        ),
         "repeat": entry["repeat"],
         "load_s": entry["load_s"],
         "weight_bytes": entry["weight_bytes"],
@@ -95,6 +100,23 @@ def report(model, entry, expected, price, *, token_labels=None):
         ),
         **summarize(entry["result"], expected, price, token_labels=token_labels),
     }
+
+
+def check_head(req, entry):
+    depth = req.classifier_layers
+    actual, total, labels = (
+        entry.get(k) for k in ("classifier_layers", "total_layers", "label_count")
+    )
+    if depth is None:
+        if any(k in entry for k in ("classifier_layers", "total_layers", "label_count")):
+            raise ValueError("Unexpected classifier")
+    elif (
+        any(type(n) is not int for n in (actual, total, labels))
+        or not 1 <= actual <= total
+        or not 2 <= labels <= 16
+        or actual != (total if depth == "all" else depth)
+    ):
+        raise ValueError("Classifier does not match the request")
 
 
 def execute(folder, job, req, study, expected, info, lock):
@@ -133,6 +155,7 @@ def execute(folder, job, req, study, expected, info, lock):
                     )
                     if key not in requested or key in seen or key[0] != bits:
                         raise ValueError("Unexpected receipt")
+                    check_head(req, entry)
                     seen.add(key)
                     info["rows"].append(
                         report(
@@ -194,6 +217,8 @@ def start(folder, tenant, req: Request):
         raise ValueError("Stale or unapproved request")
     study.checkpoint(req.model)
     expected = labels(folder, study)
+    if req.classifier_layers is not None and not study.single_token:
+        raise ValueError("Classifier requires single-token labels")
     if study.single_token and not req.calibrate:
         raise ValueError("Use a paired single-token study")
     if req.calibrate:
@@ -209,6 +234,8 @@ def start(folder, tenant, req: Request):
         job, info = new_run(folder, req.id, stamp, "local")
         if req.distill:
             info["distill"] = True
+        if req.classifier_layers is not None:
+            info["classifier_layers"] = req.classifier_layers
         info["model"] = req.model
         info["expected"] = len(req.variants) * req.repeats * (2 if req.calibrate else 1)
         (job / "request.json").write_text(req.model_dump_json())
@@ -265,5 +292,6 @@ def overview(folder, tenant, run_id: UUID | None = None):
         "category_calibration": any(s.category for s in study.specs),
         "learn_cutoffs": any(s.learn_cutoffs for s in study.specs),
         "single_token": study.single_token,
+        "can_classify": study.single_token,
         "runs": runs,
     }

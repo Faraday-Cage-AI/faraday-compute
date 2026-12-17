@@ -242,3 +242,52 @@ def test_numeric_fit_uses_real_qwen_states_and_leaves_other_tokens_available(off
     ]
     with pytest.raises(ValueError, match="both sides"):
         train(engine, tok, tagged, sparse)
+
+
+@pytest.mark.parametrize("tied", [True, False])
+@pytest.mark.parametrize("depth", [1, "all"])
+def test_projection_agrees_with_reference(offline_model_kernels, tied, depth):
+    torch = pytest.importorskip("torch")
+    from types import SimpleNamespace
+
+    from transformers import Qwen3Config, Qwen3ForCausalLM
+
+    from faraday_compute.efficiency.classifier import Head, Restrict
+    from faraday_compute.efficiency.cuda import Cuda
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(81)
+        net = Qwen3ForCausalLM(
+            Qwen3Config(
+                vocab_size=128,
+                hidden_size=32,
+                head_dim=8,
+                num_hidden_layers=2,
+                num_attention_heads=4,
+                num_key_value_heads=2,
+                intermediate_size=64,
+                pad_token_id=0,
+                tie_word_embeddings=tied,
+                attn_implementation="sdpa",
+                use_cache=True,
+            )
+        ).eval()
+    rows = [[14 if i % 2 else 32] * 20 + [x] * x for i, x in enumerate([5, 2, 4, 7])]
+    head = Head(depth, (17, 37, 57))
+    base = net.get_output_embeddings().weight.detach().clone()
+    info = head.torch(net)
+    assert info["total_layers"] == 2
+    assert len(net.model.layers) == (1 if depth == 1 else 2)
+    assert net.model.embed_tokens.weight.shape[0] == 128
+    fit = SimpleNamespace(tokens=(0, 2))
+    bound = Restrict(fit, False).bind(rows)
+    runner = Cuda(net, head)
+    (block,) = batches(rows, 4, "grouped", output=1)
+    with pytest.raises(ValueError, match="classifier"):
+        runner.decode(rows, block, 0, -1, 2, True, prefill=bound)
+    got = runner.decode(rows, block, 0, -1, 1, True, prefill=bound)
+    with torch.inference_mode():
+        for i, seq in zip(block.indices, got, strict=True):
+            state = net.model(torch.tensor([rows[i]])).last_hidden_state[0, -1]
+            best = (base[[17, 57]] @ state).argmax().item()
+            assert seq == [[17], [57]][best]
