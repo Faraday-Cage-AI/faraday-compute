@@ -302,7 +302,8 @@ class InferenceService:
                 "INSERT INTO inference_requests VALUES (?, ?, 'pending', ?)",
                 [(rid, endpoint.name, json.dumps({**body, "id": rid})) for rid in ids],
             )
-            if batch and admission_check:
+            # Verification and accounting can outlast a caller's deadline.
+            if admission_check:
                 admission_check()
 
     def _settle(

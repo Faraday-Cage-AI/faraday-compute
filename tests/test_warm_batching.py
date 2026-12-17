@@ -187,6 +187,29 @@ def test_group_cannot_spend_a_previous_endpoints_share(packed_model):
     assert service.endpoint(batch.model)["requests_used"] == 0
 
 
+def test_single_request_rechecks_shutdown_after_managed_guard(packed_model, monkeypatch):
+    service, batch, _ = packed_model
+    app = application(service, batch.model)
+    draining = threading.Event()
+    check = InferenceQueue(draining).admission_check({}, float("inf"))
+    guard = service.managed_guard
+
+    def begin_shutdown(*args, **kwargs):
+        guard(*args, **kwargs)
+        draining.set()
+
+    monkeypatch.setattr(service, "managed_guard", begin_shutdown)
+    worker = Mock(side_effect=AssertionError("Worker called while draining"))
+    monkeypatch.setattr(AwsCompleter, "__call__", worker)
+    with pytest.raises(HTTPException) as error:
+        service.complete(batch.requests()[0], application=app, admission_check=check)
+    assert draining.is_set() and error.value.status_code == 503
+    worker.assert_not_called()
+    assert not service.requests()
+    assert service.credentials.get(app)["used"] == 0
+    assert service.endpoint(batch.model)["budget"]["held_usd"] == "0.000000"
+
+
 def test_final_deadline_check_rolls_back_entire_admission(packed_model):
     service, batch, calls = packed_model
     app = application(service, batch.model)
