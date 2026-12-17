@@ -21,6 +21,8 @@ def archive(folder, tenant, model, settings, replay, hourly_usd, billable_second
     ):
         raise ValueError("Check the job price and duration")
     study, stamp = load_study(folder, tenant)
+    if study.numeric and study.numeric.single_token:
+        raise ValueError("Single-token scoring requires a paired local study")
     selected = study.checkpoint(model)
     expected = labels(folder, study)
     params = json.loads(settings.read_bytes())

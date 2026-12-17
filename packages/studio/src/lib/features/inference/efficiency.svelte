@@ -82,7 +82,7 @@
             if (next.available && !next.models.includes(model))
                 model = next.models[0];
             if (study?.study !== next.study) {
-                calibrate = false;
+                calibrate = next.single_token === true;
                 distill = false;
                 chosen = "";
             }
@@ -314,7 +314,7 @@
                             onchange={() => {
                                 distill = false;
                             }}
-                            disabled={!!busy || sending}
+                            disabled={!!busy || sending || study.single_token}
                         />
                         <span>
                             <span class="font-medium">
@@ -331,7 +331,12 @@
                                 {:else}
                                     Fit on separate examples.
                                 {/if}
-                                Compare both models on the same test cases.
+                                {#if study.single_token}
+                                    Both passes return one token. Only exact
+                                    labels count.
+                                {:else}
+                                    Compare both models on the same test cases.
+                                {/if}
                             </span>
                         </span>
                     </label>
@@ -508,7 +513,10 @@
                                             class="px-3 py-3 font-medium hover:text-foreground"
                                             onclick={() => change(key)}
                                         >
-                                            {title}{sort === key
+                                            {study.single_token &&
+                                            key === "truncated"
+                                                ? "Invalid"
+                                                : title}{sort === key
                                                 ? ascending
                                                     ? " ↑"
                                                     : " ↓"

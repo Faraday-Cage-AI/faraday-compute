@@ -65,7 +65,7 @@ def work(folder, tenant, job, bits, fd):
         )
 
 
-def report(model, entry, expected, price):
+def report(model, entry, expected, price, *, token_labels=None):
     if entry.get("calibrated") and (
         entry["calibrated"] is not True
         or not math.isfinite(entry["fit_s"])
@@ -93,12 +93,15 @@ def report(model, entry, expected, price):
             if entry.get("calibrated")
             else {}
         ),
-        **summarize(entry["result"], expected, price),
+        **summarize(entry["result"], expected, price, token_labels=token_labels),
     }
 
 
 def execute(folder, job, req, study, expected, info, lock):
     try:
+        token_labels = (
+            study.numeric.labels if study.numeric and study.numeric.single_token else None
+        )
         seen = set()
         errors = []
         requested = {
@@ -127,7 +130,11 @@ def execute(folder, job, req, study, expected, info, lock):
                     if key not in requested or key in seen or key[0] != bits:
                         raise ValueError("Unexpected receipt")
                     seen.add(key)
-                    info["rows"].append(report(req.model, entry, expected, study.hourly_usd))
+                    info["rows"].append(
+                        report(
+                            req.model, entry, expected, study.hourly_usd, token_labels=token_labels
+                        )
+                    )
             if req.distill and bits not in errors:
                 data = json.loads((job / f"transfer-{bits}.json").read_bytes())
                 if data["bits"] != bits:
@@ -183,6 +190,8 @@ def start(folder, tenant, req: Request):
         raise ValueError("Stale or unapproved request")
     study.checkpoint(req.model)
     expected = labels(folder, study)
+    if study.numeric and study.numeric.single_token and not req.calibrate:
+        raise ValueError("Use a paired single-token study")
     if req.calibrate:
         fit_rows = calibration_data(folder, study)
         if req.distill:
@@ -250,5 +259,6 @@ def overview(folder, tenant, run_id: UUID | None = None):
         "can_calibrate": study.numeric is not None,
         "category_calibration": bool(study.numeric and study.numeric.category),
         "learn_cutoffs": bool(study.numeric and study.numeric.learn_cutoffs),
+        "single_token": bool(study.numeric and study.numeric.single_token),
         "runs": runs,
     }

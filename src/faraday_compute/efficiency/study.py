@@ -30,6 +30,7 @@ class Checkpoint(StrictModel):
 
 class NumericSpec(StrictModel):
     learn_cutoffs: StrictBool = False
+    single_token: StrictBool = False
     category: str | None = Field(None, pattern=r"^[A-Za-z][A-Za-z0-9_]{0,47}$")
     sha256: Digest
     fields: list[Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,47}$")]] = Field(
@@ -71,6 +72,8 @@ class Study(StrictModel):
     def unique(self):
         if len(set(c.name for c in self.checkpoints)) != len(self.checkpoints):
             raise ValueError("Duplicate model")
+        if self.numeric and self.numeric.single_token and self.max_tokens != 1:
+            raise ValueError("Single-token classification requires max_tokens=1")
         if self.transfer:
             if self.numeric is None or len(self.numeric.fields) > 4:
                 raise ValueError("CPU distillation requires one to four numeric fields")
@@ -197,7 +200,18 @@ def calibration_data(folder, study):
     return rows
 
 
-def summarize(result, expected, hourly_usd):
+def decision(answer, token_labels=None):
+    """Score a complete generation, or exactly one token under a separate contract."""
+    if token_labels is None:
+        return answer["output"].strip().casefold() if answer["stop"] is True else None
+    if type(answer["tokens"]) is not int or answer["tokens"] != 1:
+        raise ValueError("Expected exactly one generated token")
+    if answer["stop"] is not False or answer["output"] not in token_labels:
+        return None
+    return answer["output"]
+
+
+def summarize(result, expected, hourly_usd, *, token_labels=None):
     """Each batch incurs wall time once. Percentiles weight the experience of each row."""
     answers = result["answers"]
     batches = result["batches"]
@@ -222,7 +236,7 @@ def summarize(result, expected, hourly_usd):
         counts[i] += 1
         longest[i] = max(longest[i], a["tokens"])
         latency.append(durations[i] * 1000)
-        decisions.append(a["output"].strip().casefold() if a["stop"] else None)
+        decisions.append(decision(a, token_labels))
     if counts != [x["rows"] for x in batches] or min(counts) < 1 or max(counts) > result["width"]:
         raise ValueError("Batch coverage mismatch")
     pairs = list(zip(decisions, expected, strict=True))
