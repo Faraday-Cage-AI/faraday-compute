@@ -2,7 +2,8 @@
 
 import json
 import runpy
-from collections import Counter
+from collections import Counter, defaultdict
+from itertools import permutations
 from pathlib import Path
 
 import pytest
@@ -90,3 +91,35 @@ def test_reject_tampered_grading_and_unusable_exclusions(prepared):
         pilot["generate"](17, range(10000))
     with pytest.raises(ValueError, match="nonnegative"):
         pilot["generate"](17, [-1])
+
+
+def test_byte_for_byte_replay(prepared, tmp_path):
+    other = tmp_path / "replay"
+    pilot["prepare"](other, 98, [1200, 3411, 4211, 6932])
+    for file in prepared.rglob("*"):
+        if file.is_file():
+            assert file.read_bytes() == (other / file.relative_to(prepared)).read_bytes()
+
+
+def test_pairs_have_opposite_labels_and_exactly_one_change():
+    def one_change(left, right):
+        x = left.splitlines()[1].split(" | ")
+        y = right.splitlines()[1].split(" | ")
+        if [v.split()[0] for v in x] != [v.split()[0] for v in y]:
+            return False
+        return sum(a != b for a, b in zip(x, y, strict=True)) == 1
+
+    for split, rows in pilot["generate"](135).items():
+        groups = defaultdict(lambda: {"ship": [], "hold": []})
+        for r in rows:
+            _, (_, _, quantity) = pilot["parse"](r["input"])
+            groups[quantity][r["expected"]].append(r["input"])
+        for labels in groups.values():
+            ships = labels["ship"]
+            holds = labels["hold"]
+            assert len(ships) == len(holds) == (1 if split == "raw" else 2)
+            # The worker file is shuffled. Require one disjoint matching to cover all rows.
+            assert any(
+                all(one_change(a, b) for a, b in zip(ships, pairing, strict=True))
+                for pairing in permutations(holds)
+            )
