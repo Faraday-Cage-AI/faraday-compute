@@ -44,7 +44,15 @@ class NumericSpec(StrictModel):
         return self
 
 
+class Transfer(StrictModel):
+    sha256: Digest
+    categories: list[Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,47}$")]] = Field(
+        default_factory=list, max_length=4
+    )
+
+
 class Study(StrictModel):
+    transfer: Transfer | None = None
     numeric: NumericSpec | None = None
     tenant: Name
     evidence_kind: Literal["synthetic"]
@@ -59,6 +67,12 @@ class Study(StrictModel):
     def unique(self):
         if len(set(c.name for c in self.checkpoints)) != len(self.checkpoints):
             raise ValueError("Duplicate model")
+        if self.transfer:
+            if self.numeric is None or len(self.numeric.fields) > 4:
+                raise ValueError("CPU distillation requires one to four numeric fields")
+            columns = self.numeric.fields + self.transfer.categories
+            if len(columns) != len(set(columns)):
+                raise ValueError("Expected distinct columns")
         return self
 
     def checkpoint(self, name):
@@ -82,9 +96,12 @@ class Request(StrictModel):
     repeats: int = Field(strict=True, ge=1, le=5)
     approved: StrictBool
     calibrate: StrictBool = False
+    distill: StrictBool = False
 
     @model_validator(mode="after")
     def distinct(self):
+        if self.distill and not self.calibrate:
+            raise ValueError("Distillation needs a calibrated teacher")
         if len({(v.bits, v.mode, v.width) for v in self.variants}) != len(self.variants):
             raise ValueError("Duplicate variant")
         return self

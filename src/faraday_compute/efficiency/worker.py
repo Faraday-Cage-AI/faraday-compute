@@ -8,6 +8,7 @@ from pathlib import Path
 from time import perf_counter
 
 from ..model_snapshot import inspect_model
+from . import distill
 from .measure import measure
 from .study import Request, calibration_data, digest, load_study, questions
 
@@ -58,6 +59,7 @@ def run(folder, tenant, request, bits, record):
         raise ValueError("Precision was not requested")
     prompts = [r["input"] for r in questions(folder, study)]
     rows = calibration_data(folder, study) if request.calibrate else None
+    transfer = distill.dataset(folder, study, rows) if request.distill else None
     inspect_model(c.base, c.base_sha256)
     if (
         digest(c.adapter / "adapter_config.json") != c.config_sha256
@@ -91,6 +93,13 @@ def run(folder, tenant, request, bits, record):
                     engine, tok, prompts, v.width, v.mode, study.max_tokens, calibration=adjustment
                 )
                 record(dict(**meta, **fit, repeat=repeat + 1, result=result))
+
+    if transfer is not None:
+        output = measure(
+            engine, tok, transfer, 32, "adaptive", study.max_tokens, calibration=fitted
+        )
+        receipt = distill.save(Path.cwd(), bits, study, transfer, output, prompts)
+        Path(f"transfer-{bits}.json").write_text(json.dumps(receipt, allow_nan=False))
 
 
 def main():

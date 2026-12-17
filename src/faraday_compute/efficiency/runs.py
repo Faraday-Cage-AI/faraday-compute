@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
+from . import distill
 from .study import Request, calibration_data, labels, load_study, summarize
 
 
@@ -126,6 +127,13 @@ def execute(folder, job, req, study, expected, info, lock):
                         raise ValueError("Unexpected receipt")
                     seen.add(key)
                     info["rows"].append(report(req.model, entry, expected, study.hourly_usd))
+            if req.distill and bits not in errors:
+                data = json.loads((job / f"transfer-{bits}.json").read_bytes())
+                if data["bits"] != bits:
+                    raise ValueError("Wrong student precision")
+                info.setdefault("students", []).append(
+                    distill.report(data, expected, study.hourly_usd)
+                )
             info["failed_bits"] = errors
             save(job / "summary.json", info)
         if errors or seen != requested:
@@ -162,7 +170,9 @@ def start(folder, tenant, req: Request):
     study.checkpoint(req.model)
     expected = labels(folder, study)
     if req.calibrate:
-        calibration_data(folder, study)
+        fit_rows = calibration_data(folder, study)
+        if req.distill:
+            distill.dataset(folder, study, fit_rows)
         if not set(expected).issubset(study.numeric.labels):
             raise ValueError("Study labels do not match calibration")
     # Ownership of this open file is transferred to the worker thread.
@@ -173,6 +183,8 @@ def start(folder, tenant, req: Request):
         except BlockingIOError as exc:
             raise Busy from exc
         job, info = new_run(folder, req.id, stamp, "local")
+        if req.distill:
+            info["distill"] = True
         info["model"] = req.model
         info["expected"] = len(req.variants) * req.repeats * (2 if req.calibrate else 1)
         (job / "request.json").write_text(req.model_dump_json())
@@ -223,6 +235,7 @@ def overview(folder, tenant, run_id: UUID | None = None):
         "hourly_usd": study.hourly_usd,
         "models": [m.name for m in study.checkpoints],
         "max_tokens": study.max_tokens,
+        "can_distill": study.transfer is not None,
         "can_calibrate": study.numeric is not None,
         "runs": runs,
     }
