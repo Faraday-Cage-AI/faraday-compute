@@ -1,4 +1,5 @@
 <script lang="ts">
+    import Capacity from "./capacity.svelte";
     import TryHead from "./try-head.svelte";
     import OnDemand from "./on-demand.svelte";
     import { untrack } from "svelte";
@@ -333,6 +334,7 @@
                 </form>
             </details>
         </div>
+        <Capacity prices={report.prices} load={(path) => studio.api(path)} />
         {#if showFunctions && report.functions}
             <OnDemand
                 records={report.functions}

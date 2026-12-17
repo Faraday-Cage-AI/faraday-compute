@@ -520,3 +520,5 @@ It recalculates the same economics as Studio without starting a job. To compare
 a different rate, pass reference_input and reference_output in USD per million
 visible tokens. GPU and overhead assumptions use USD per hour. Review overloads,
 latency and false positives alongside the margin.
+
+Use `compare_serving_capacity` for [structured CPU capacity and projected AWS costs](serving-traffic.md#size-the-operator-with-measured-traffic). It reads the home operator and starts no resources.

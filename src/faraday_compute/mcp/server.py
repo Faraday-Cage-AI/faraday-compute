@@ -58,7 +58,12 @@ async def capabilities(op, args):
                 "predict_compiled_model",
                 "predict_compiled_batch",
             ],
-            "capacity": ["estimate_serving_cost", "compare_serving_replay", "endpoint_readiness"],
+            "capacity": [
+                "estimate_serving_cost",
+                "compare_serving_replay",
+                "compare_serving_capacity",
+                "endpoint_readiness",
+            ],
             "prepare": [
                 "preview_synthetic",
                 "preview_paste",
@@ -134,6 +139,7 @@ READS = {
     "predict_compiled_batch": (economics.try_head.BatchTrial, economics.predict_compiled_batch),
     "estimate_serving_cost": (economics.Scenario, economics.estimate_serving_cost),
     "compare_serving_replay": (economics.Prices, economics.compare_serving_replay),
+    "compare_serving_capacity": (economics.capacity.Scenario, economics.compare_serving_capacity),
     "endpoint_readiness": (inference.Endpoint, inference.endpoint_readiness),
     "capabilities": (Contract, capabilities),
     "find_open_models": (OpenModelSearch, find_open_models),
