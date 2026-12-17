@@ -6,6 +6,7 @@
         correct: number;
         p95_ms: number;
         failures: number;
+        unsafe?: number;
     };
     type Measurement = {
         receipt: string;
@@ -23,6 +24,16 @@
         p99_ms: number;
         ready_s: number;
         cpu_s: number;
+        throttled?: number;
+        failures?: number;
+        unsafe?: number;
+        pressure?: {
+            training_vcpu: number;
+            max_in_flight: number;
+            max_pending: number;
+            peak_pending: number;
+            rejected: number;
+        };
         compute_hour: number;
         network_hour: number;
         cost_hour: number;
@@ -94,6 +105,13 @@
                 return (av - bv) * (up ? 1 : -1);
             }),
     );
+    const pressure = $derived(windows.some((w) => w.pressure));
+    const failures = (w: Measurement) =>
+        w.failures ??
+        Object.values(w.models).reduce((n, t) => n + t.failures, 0);
+    const unsafe = (w: Measurement) =>
+        w.unsafe ??
+        Object.values(w.models).reduce((n, t) => n + (t.unsafe ?? 0), 0);
     const selected = $derived(
         windows.find((x) => x.receipt === selection) ??
             windows.find((x) => x.passes && x.implementation === "direct") ??
@@ -205,6 +223,11 @@
                     <thead class="sticky top-0 bg-muted">
                         <tr>
                             <th class="px-3 py-2">Run</th>
+                            {#if pressure}
+                                <th class="px-3 text-right">Training vCPU</th>
+                                <th class="px-3 text-right">In flight limit</th>
+                                <th class="px-3 text-right">Rejected</th>
+                            {/if}
                             {#each metrics as key (key)}<th
                                     class="text-right"
                                     aria-sort={sort === key
@@ -254,6 +277,27 @@
                                         )}
                                     </button>
                                 </td>
+                                {#if pressure}
+                                    <td class="px-3 text-right">
+                                        {row.pressure
+                                            ? fmt(row.pressure.training_vcpu, 2)
+                                            : "—"}
+                                    </td>
+                                    <td class="px-3 text-right">
+                                        {row.pressure
+                                            ? fmt(row.pressure.max_in_flight, 0)
+                                            : "—"}
+                                    </td>
+                                    <td
+                                        class="px-3 text-right"
+                                        class:text-destructive={!!row.pressure
+                                            ?.rejected}
+                                    >
+                                        {row.pressure
+                                            ? fmt(row.pressure.rejected, 0)
+                                            : "—"}
+                                    </td>
+                                {/if}
                                 {#each metrics as key (key)}<td
                                         class="px-3 text-right"
                                     >
@@ -262,19 +306,24 @@
                                 <td class="px-3 text-right">
                                     {row.passes
                                         ? "Pass"
-                                        : row.correct !== row.requests
-                                          ? "Errors"
-                                          : row.worst_p95_ms > 50
-                                            ? "Slow"
-                                            : row.held_out &&
-                                                Object.values(
-                                                    row.held_out,
-                                                ).some(
-                                                    (s) =>
-                                                        s.correct !== s.count,
-                                                )
-                                              ? "Held-out"
-                                              : "Cost"}
+                                        : failures(row)
+                                          ? "Failed"
+                                          : unsafe(row)
+                                            ? "Unsafe"
+                                            : row.correct !== row.requests
+                                              ? "Errors"
+                                              : row.worst_p95_ms > 50
+                                                ? "Slow"
+                                                : row.held_out &&
+                                                    Object.values(
+                                                        row.held_out,
+                                                    ).some(
+                                                        (s) =>
+                                                            s.correct !==
+                                                            s.count,
+                                                    )
+                                                  ? "Held-out"
+                                                  : "Cost"}
                                 </td>
                             </tr>
                         {/each}
@@ -297,6 +346,32 @@
                     )} ms
                 </span>
             </div>
+            {#if x.pressure || x.correct !== x.requests}
+                <div
+                    class="mt-3 flex flex-wrap gap-x-5 gap-y-1 rounded-md border px-3 py-2 text-xs"
+                    aria-label="Delivery details"
+                >
+                    <strong>{fmt(failures(x), 0)} failed</strong>
+                    <span>
+                        {fmt(x.requests - x.correct - failures(x), 0)} wrong answers
+                        · {fmt(unsafe(x), 0)} unsafe
+                    </span>
+                    {#if x.pressure}
+                        <span>
+                            {fmt(x.pressure.rejected, 0)} rejected before dispatch
+                        </span>
+                        <span>
+                            Peak queue {fmt(x.pressure.peak_pending, 0)} / {fmt(
+                                x.pressure.max_pending,
+                                0,
+                            )}
+                        </span>
+                        {#if x.throttled !== undefined}<span>
+                                {fmt(x.throttled, 0)} CPU throttles
+                            </span>{/if}
+                    {/if}
+                </div>
+            {/if}
             <div class="mt-3 grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
                 {#each Object.entries(x.models) as [name, m] (name)}
                     <div class="rounded-md border p-3">
@@ -313,10 +388,23 @@
                                 m.p95_ms,
                             )} ms
                         </p>
+                        {#if m.failures || m.unsafe}
+                            <p class="mt-1">
+                                {fmt(m.failures, 0)} failed · {fmt(
+                                    m.unsafe ?? 0,
+                                    0,
+                                )} unsafe
+                            </p>
+                        {/if}
                     </div>
                 {/each}
             </div>
             <p class="mt-3 text-xs leading-5 text-muted-foreground">
+                {#if x.pressure}
+                    Training vCPU is the requested load inside the shared CPU
+                    limit. Each queue limits simultaneous HTTP requests.
+                    Rejections count as failures.
+                {/if}
                 {#if classifiers}
                     Synthetic tasks served by CPU classifiers. Teacher names
                     show which model labeled the data. Reference rates are

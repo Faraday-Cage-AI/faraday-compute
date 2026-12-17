@@ -130,3 +130,27 @@ paid-hour traffic share in Studio or set the rates through the API. A pass
 requires perfect held-out and traffic scores, the per-task latency target
 and 70% margin at half the reference price. Check how sensitive this is to
 idle time, external network costs and actual traffic before quoting a price.
+
+### Compare traffic while training
+
+An optional `pressure` object on each measurement records what else was
+running inside the measured CPU quota. For example, a training job targeting
+0.34 of a CPU can share a 1 vCPU allocation with four separate queues.
+
+```json
+{"training_vcpu":0.34,"max_pending":256,"max_in_flight":1,"peak_pending":256,"rejected":17}
+```
+
+- `max_pending` and `max_in_flight` are limits per queue. Count a decision
+  until its POST finishes. Record the highest pending count for any queue.
+- Count each full-queue rejection in the affected task's `requests` and
+  `failures` and in the window's `pressure.rejected`. No POST was sent.
+- Record a wrong reply separately from a failed request. `unsafe` counts
+  wrong replies that would permit a prohibited action.
+- Keep the same schedule, task counts, offered training CPU, queue limits
+  and number of repetitions across teachers. Omit `pressure` when unmeasured.
+
+Studio and the `compare_serving_capacity` MCP tool show the same measurements.
+A single failed or wrong decision disqualifies a window regardless of margin.
+The resource estimate charges for the whole shared CPU allocation. A separate
+training instance, GPU time and cold start need separate accounting.

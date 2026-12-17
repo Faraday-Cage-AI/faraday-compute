@@ -79,3 +79,47 @@ it("keeps workspaces without an installed report clear", async () => {
         .element(page.getByText(/CPU capacity/))
         .not.toBeInTheDocument();
 });
+
+it("distinguishes full queues from incorrect and unsafe decisions", async () => {
+    const row = {
+        ...sample("quiet", false),
+        correct: 1000,
+        failures: 20,
+        unsafe: 2,
+        throttled: 13,
+        pressure: {
+            training_vcpu: 0.34,
+            max_pending: 256,
+            max_in_flight: 1,
+            peak_pending: 256,
+            rejected: 17,
+        },
+        models: {
+            quote: {
+                requests: 1024,
+                correct: 1000,
+                p95_ms: 70,
+                failures: 20,
+                unsafe: 2,
+            },
+        },
+    };
+    render(Capacity, {
+        prices,
+        classifiers: true,
+        load: async () => ({ available: true as const, windows: [row] }),
+    });
+    await page.getByText(/Classifier costs/).click();
+    await expect
+        .element(page.getByText("17 rejected before dispatch"))
+        .toBeVisible();
+    await expect
+        .element(page.getByText("4 wrong answers · 2 unsafe"))
+        .toBeVisible();
+    await expect.element(page.getByText("20 failed · 2 unsafe")).toBeVisible();
+    await expect.element(page.getByText("Peak queue 256 / 256")).toBeVisible();
+    await expect.element(page.getByText("13 CPU throttles")).toBeVisible();
+    await expect
+        .element(page.getByText("Failed", { exact: true }))
+        .toBeVisible();
+});
