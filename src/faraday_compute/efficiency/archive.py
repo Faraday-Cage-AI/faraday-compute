@@ -51,6 +51,7 @@ def archive(folder, tenant, model, settings, replay, hourly_usd, billable_second
                 "calibrated",
                 "fit_s",
                 "fit_examples",
+                "document_layers",
                 "classifier_layers",
                 "total_layers",
                 "label_count",
@@ -59,6 +60,8 @@ def archive(folder, tenant, model, settings, replay, hourly_usd, billable_second
             raise ValueError("SageMaker sweeps do not fit local calibration data")
         raw = entry["result"]
         profile = Variant(bits=entry["bits"], mode=raw["mode"], width=raw["width"])
+        if profile.mode == "operands":
+            raise ValueError("SageMaker sweeps do not fit local operations")
         key = profile.bits, profile.width, profile.mode, entry["repeat"]
         if key in seen or not 1 <= entry["repeat"] <= 5:
             raise ValueError("Invalid repetition")

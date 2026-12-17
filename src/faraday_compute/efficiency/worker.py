@@ -8,7 +8,7 @@ from pathlib import Path
 from time import perf_counter
 
 from ..model_snapshot import inspect_model
-from . import distill
+from . import distill, operands, record_cpu, records
 from .classifier import Head, Restrict, cpu_control
 from .measure import measure
 from .study import Request, calibration_data, digest, load_study, questions
@@ -65,6 +65,10 @@ def run(folder, tenant, request, bits, record):
     prompts = [r["input"] for r in held]
     rows = calibration_data(folder, study) if request.calibrate else None
     transfer = distill.dataset(folder, study, rows) if request.distill else None
+    documents = any(v.mode == "operands" for v in variants)
+    if documents and (not study.operations_sha256 or request.calibrate):
+        raise ValueError("Expected a separate operations study")
+    annotations = records.training(folder, study, held) if documents else None
     inspect_model(c.base, c.base_sha256)
     if (
         digest(c.adapter / "adapter_config.json") != c.config_sha256
@@ -77,7 +81,11 @@ def run(folder, tenant, request, bits, record):
         load = cuda
     start = perf_counter()
     tok = AutoTokenizer.from_pretrained(c.base, local_files_only=True, trust_remote_code=False)
-    head = Head.build(request, study, tok)
+    head = (
+        operands.EarlyReadout(request.document_layers)
+        if request.document_layers is not None
+        else Head.build(request, study, tok)
+    )
     engine, meta = load(c.base, c.adapter, bits, **({"head": head} if head else {}))
     meta.update(load_s=perf_counter() - start, bits=bits)
     if not head:
@@ -115,8 +123,20 @@ def run(folder, tenant, request, bits, record):
                 extra["cpu_control"] = cpu_control(fitted, rows, held)
         # Trigger first-use correction kernels on a fit example outside the timed passes.
         measure(engine, tok, warm, 1, "decode", study.max_tokens, calibration=initial)
+    if annotations:
+        first = next(v for v in request.variants if v.mode == "operands")
+        if bits == first.bits:
+            extra["reader"] = record_cpu.control(Path.cwd(), annotations, prompts)
+        start = perf_counter()
+        reader = operands.train(engine, tok, annotations, study.backend)
+        fitted_doc = dict(fit_s=perf_counter() - start, fit_examples=len(annotations))
     for repeat in range(request.repeats):
         for v in variants if repeat % 2 == 0 else variants[::-1]:
+            if v.mode == "operands":
+                result = operands.measure(engine, tok, prompts, v.width, reader, study.backend)
+                record(dict(**meta, **fitted_doc, **extra, repeat=repeat + 1, result=result))
+                extra.clear()
+                continue
             for adjustment, fit in arms if repeat % 2 == 0 else arms[::-1]:
                 result = measure(
                     engine, tok, prompts, v.width, v.mode, study.max_tokens, calibration=adjustment

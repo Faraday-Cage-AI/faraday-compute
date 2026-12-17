@@ -1,0 +1,210 @@
+"""Train a CPU span selector from supervised text, independently of GPU checkpoints."""
+
+import hashlib
+import itertools
+import json
+import math
+import random
+import re
+from functools import lru_cache
+from pathlib import Path
+from time import perf_counter
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import Field, StrictInt
+
+from ..learning_models import Digest
+from ..models import StrictModel
+from . import records
+from .records import OPERATIONS, Record
+
+
+def features(r):
+    """Use words for the operation and surrounding positions for operand roles."""
+    toks = re.findall(r"[a-z]+|0|[@+]", r.template.lower())
+    words = ["^"] * 4 + toks + ["$"] * 4
+    op = ["t" + w for w in toks if w != "0"]
+    ctx = []
+    for i, w in enumerate(words):
+        if w != "0":
+            continue
+        parts = [str(j) + words[i + j] for j in range(-4, 5) if j]
+        parts.extend(str(j) + ":" + words[i + j] + " " + words[i + j + 1] for j in range(-3, 3))
+        parts.extend(["l:" + words[i - 1], "r:" + words[i + 1]])
+        ctx.append(parts)
+    return [op, *ctx]
+
+
+def scores(rows, w):
+    a = b = c = d = 0
+    for token in rows[0]:
+        if v := w.get(token):
+            a += v[0]
+            b += v[1]
+            c += v[2]
+            d += v[3]
+    total = (a, b, c, d)
+    op = total.index(max(total))
+    scores = []
+    for row in rows[1:]:
+        a = b = c = 0
+        for token in row:
+            if v := w.get(token):
+                a += v[0]
+                b += v[1]
+                c += v[2]
+        scores.append((a, b, c))
+    return op, scores
+
+
+def fit(training, epochs=12):
+    """Averaged perceptron. Weight updates by remaining steps to sum all iterates."""
+    w = {}
+    total = {}
+    rng = random.Random(785169)
+    rows = [(features(r), OPERATIONS.index(op), slots) for r, op, slots in training]
+    steps = epochs * len(rows)
+
+    def adjust(f, j, y):
+        for key in f:
+            if key not in w:
+                w[key] = [0] * 4
+                total[key] = [0] * 4
+            w[key][j] += y
+            total[key][j] += steps * y
+
+    for _ in range(epochs):
+        rng.shuffle(rows)
+        for terms, k, target in rows:
+            op, rank = scores(terms, w)
+            if k != op:
+                adjust(terms[0], op, -1)
+                adjust(terms[0], k, 1)
+            for j, hit in enumerate(target):
+                winner = max(range(len(rank)), key=lambda n: rank[n][j])
+                if hit != winner:
+                    adjust(terms[winner + 1], j, -1)
+                    adjust(terms[hit + 1], j, 1)
+            steps -= 1
+    return total
+
+
+def predict(prompt, w):
+    r = Record.parse(prompt)
+    op, rank = scores(features(r), w)
+    # Each role only needs its first three candidates, since at most two can be occupied.
+    size = 2 if op == 0 else 3
+    top = [
+        sorted(range(len(rank)), key=lambda n: rank[n][j], reverse=True)[:size] for j in range(size)
+    ]
+    best = None
+    winner = None
+    for slots in itertools.product(*top):
+        if len(set(slots)) != size:
+            continue
+        v = sum(rank[i][j] for j, i in enumerate(slots))
+        if best is None or v > best:
+            best = v
+            winner = slots
+    return r.execute(OPERATIONS[op], winner) if winner else None
+
+
+class Key(StrictModel):
+    run_id: UUID
+    sha256: Digest
+    evidence_kind: Literal["synthetic"]
+
+
+class Trial(Key):
+    prompts: list[Annotated[str, Field(min_length=1, max_length=8192)]] = Field(
+        min_length=1, max_length=32
+    )
+
+
+class Answer(StrictModel):
+    id: str = Field(pattern=r"^[A-Z]{2,5}-[0-9]{5,6}$")
+    units: Annotated[StrictInt, Field(ge=0, le=999999999)]
+    yes_no: Literal["yes", "no"]
+
+
+class Prediction(Key):
+    execution: Literal["operator_cpu"]
+    provider_requests: Literal[0]
+    predictions: list[Answer | None] = Field(min_length=1, max_length=32)
+
+
+def control(job, examples, prompts):
+    start = perf_counter()
+    weights = fit(examples)
+    fit_s = perf_counter() - start
+    data = json.dumps(weights, sort_keys=True, separators=(",", ":")).encode()
+    if len(data) > 2 * 1024 * 1024:
+        raise ValueError("CPU model exceeds size limit")
+    (job / "reader.json").write_bytes(data)
+    start = perf_counter()
+    predictions = [predict(p, weights) for p in prompts]
+    return dict(
+        sha256=hashlib.sha256(data).hexdigest(),
+        fit_s=fit_s,
+        seconds=perf_counter() - start,
+        predictions=predictions,
+    )
+
+
+def report(job, raw, expected):
+    predictions = raw["predictions"]
+    if (
+        len(predictions) != len(expected)
+        or any(not math.isfinite(raw[k]) or raw[k] <= 0 for k in ("fit_s", "seconds"))
+        or hashlib.sha256((job / "reader.json").read_bytes()).hexdigest() != raw["sha256"]
+    ):
+        raise ValueError("Incomplete CPU document pass")
+    valid = [Answer.model_validate(x).model_dump() if x is not None else None for x in predictions]
+    return dict(
+        count=len(valid),
+        correct=sum(x == y.answer for x, y in zip(valid, expected, strict=True)),
+        sha256=raw["sha256"],
+        seconds=raw["seconds"],
+        fit_s=raw["fit_s"],
+        **records.breakdown(valid, expected),
+    )
+
+
+@lru_cache(maxsize=2)
+def _weights(data):
+    return json.loads(data)
+
+
+def serve(folder: Path | None, tenant: str, trial: Trial):
+    from .study import load_study
+
+    if folder is None:
+        raise ValueError("Missing study")
+    study, pin = load_study(folder, tenant)
+    job = folder / "runs" / str(trial.run_id)
+    status = json.loads((job / "summary.json").read_bytes())
+    if (
+        not study.operations_sha256
+        or status["study"] != pin
+        or status["source"] != "local"
+        or status["id"] != str(trial.run_id)
+        or status["state"] != "completed"
+        or status["reader"]["sha256"] != trial.sha256
+    ):
+        raise ValueError("Choose a completed document study")
+    path = job / "reader.json"
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 2 * 1024 * 1024:
+        raise ValueError("Invalid CPU weights")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != trial.sha256:
+        raise ValueError("CPU weights changed")
+    weights = _weights(data)
+    return Prediction(
+        run_id=trial.run_id,
+        sha256=trial.sha256,
+        evidence_kind="synthetic",
+        execution="operator_cpu",
+        provider_requests=0,
+        predictions=[predict(p, weights) for p in trial.prompts],
+    )
