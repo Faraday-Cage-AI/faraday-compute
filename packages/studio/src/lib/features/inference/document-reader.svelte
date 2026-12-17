@@ -43,14 +43,15 @@
     type Answer = { id: string; units: number; yes_no: "yes" | "no" };
     let prompt = $state(examples.Shipment),
         busy = $state(false),
-        answer = $state<Answer | null>(null),
+        answers = $state<(Answer | null)[]>([]),
         problem = $state("");
     function reset(value: string) {
         prompt = value;
-        answer = null;
+        answers = [];
         problem = "";
     }
-    async function predict() {
+    async function predict(all = false) {
+        const prompts = all ? Object.values(examples) : [prompt];
         busy = true;
         reset(prompt);
         const epoch = studio.epoch;
@@ -65,7 +66,7 @@
                 run_id: run,
                 sha256: reader.sha256,
                 evidence_kind: "synthetic",
-                prompts: [prompt],
+                prompts,
             });
             if (epoch !== studio.epoch) return;
             if (
@@ -73,11 +74,20 @@
                 res.sha256 !== reader.sha256 ||
                 res.execution !== "operator_cpu" ||
                 res.provider_requests !== 0 ||
-                res.predictions.length !== 1
+                res.predictions.length !== prompts.length ||
+                res.predictions.some(
+                    (v, i) =>
+                        v !== null &&
+                        v.id !==
+                            prompts[i]
+                                .split("\n---\n")
+                                .at(-1)
+                                ?.match(/\b[A-Z]{2,5}-[0-9]{5,6}\b/)?.[0],
+                )
             )
                 throw new Error();
-            answer = res.predictions[0];
-            if (!answer)
+            answers = res.predictions;
+            if (answers.length === 1 && !answers[0])
                 problem = "The reader could not calculate a valid result.";
         } catch {
             if (epoch === studio.epoch)
@@ -241,13 +251,31 @@
             >
                 {busy ? "Reading…" : "Run on CPU"}
             </Button>
-            <div aria-live="polite">
-                {#if answer}<span class="tabular-nums">
-                        {answer.id} · {answer.units} units · {answer.yes_no}
-                    </span>
-                {:else if problem}<span class="text-destructive">
-                        {problem}
-                    </span>{/if}
+            <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onclick={() => void predict(true)}
+            >
+                Run all four
+            </Button>
+            <div aria-live="polite" class="basis-full">
+                {#if problem}<span class="text-destructive">{problem}</span>
+                {:else if answers.length > 0}
+                    <ul class="space-y-1 tabular-nums">
+                        {#each answers as answer, i (i)}
+                            <li>
+                                {#if answers.length > 1}<span
+                                        class="inline-block w-24 text-muted-foreground"
+                                    >
+                                        {Object.keys(examples)[i]}
+                                    </span>{/if}{#if answer}<span>
+                                        {answer.id} · {answer.units} units · {answer.yes_no}
+                                    </span>{:else}No valid result{/if}
+                            </li>
+                        {/each}
+                    </ul>
+                {/if}
             </div>
         </div>
     </details>
