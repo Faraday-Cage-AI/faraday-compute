@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections import Counter
 from pathlib import Path
 from typing import Literal
 from uuid import UUID
@@ -41,12 +42,18 @@ class Report(StrictModel):
         tasks = set(next(iter(self.teachers.values())))
         if any(set(group) != tasks for group in self.teachers.values()):
             raise ValueError("Compare the same tasks for each teacher")
-        profiles = {name: set() for name in self.teachers}
+        profiles = {name: Counter() for name in self.teachers}
         for window in self.windows:
-            profiles[window.traffic].add(
-                (window.target_rps, window.vcpu, window.wait_ms, window.implementation)
+            load = window.pressure
+            profile = (
+                window.target_rps,
+                window.vcpu,
+                window.wait_ms,
+                window.implementation,
+                (load.max_in_flight, load.max_pending, load.training_vcpu) if load else None,
             )
-        if len({frozenset(group) for group in profiles.values()}) != 1:
+            profiles[window.traffic][profile] += 1
+        if len({frozenset(group.items()) for group in profiles.values()}) != 1:
             raise ValueError("Match target rates, CPU sizes and batching settings across teachers")
         for window in self.windows:
             pins = self.teachers[window.traffic]

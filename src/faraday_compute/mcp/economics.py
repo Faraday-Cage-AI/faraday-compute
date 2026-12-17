@@ -139,6 +139,8 @@ async def predict_compiled_batch(op, args: try_head.BatchTrial):
 async def compare_serving_capacity(op, args: student_capacity.Query):
     """Estimate AWS Arm costs for local structured replays. No cloud resources are created.
     Set classifiers=true for measured student traffic by teacher and task.
+    Check failures and unsafe counts separately. Where measured, pressure includes
+    the training CPU target, queue limits, peak pending rows and pre-dispatch rejections.
     Rates in USD per million compact tokens. Revenue counts correct replies at half list.
     Duty is the share of a paid hour carrying the tested burst pattern. Reserve is added
     to compute, load balancer, IPv4, transfer and a $0.01/hour operating allowance.

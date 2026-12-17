@@ -78,7 +78,7 @@ def test_queue_is_bounded_and_drains_every_batch_on_close(cap):
             assert all(c.done() for c in calls)
             assert peak == cap
             assert [n for batch in seen for n in batch] == [i for i in range(101) if i != 48]
-            assert len(seen) == cap + (101 - cap + 31) // 32
+            assert len(seen) == cap + (100 - cap + 31) // 32
             for i, c in enumerate(calls):
                 if i == 48:
                     assert c.cancelled()
@@ -198,10 +198,45 @@ def test_caller_deadline_includes_waiting_for_a_slot(monkeypatch):
                 try:
                     with pytest.raises(BatchError):
                         await q.predict({"n": 3})
+                    assert not q._queue and q._pending == 1
                     with pytest.raises(BatchError):
                         await first
                 finally:
                     release.set()
         assert len(calls) == 1
+
+    asyncio.run(asyncio.wait_for(exercise(), timeout=3))
+
+
+def test_cancel_waiting_row_immediately_frees_slot():
+    async def exercise():
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def handle(req):
+            calls.append([r["n"] for r in json.loads(req.content)["rows"]])
+            entered.set()
+            await release.wait()
+            return answer(req)
+
+        async with connect(handle) as client:
+            async with StudentBatcher(client, **PIN, wait_ms=0, max_pending=2) as q:
+                first = asyncio.create_task(q.predict({"n": 1}))
+                await entered.wait()
+                try:
+                    waiting = asyncio.create_task(q.predict({"n": 2}))
+                    await asyncio.sleep(0)
+                    assert q._pending == 2
+                    waiting.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await waiting
+                    assert q._pending == 1 and not q._queue
+                    replacement = asyncio.create_task(q.predict({"n": 3}))
+                    await asyncio.sleep(0)
+                    assert q._pending == 2
+                finally:
+                    release.set()
+                assert await asyncio.gather(first, replacement) == ["yes", "yes"]
+        assert calls == [[1], [3]] and q._pending == 0
 
     asyncio.run(asyncio.wait_for(exercise(), timeout=3))

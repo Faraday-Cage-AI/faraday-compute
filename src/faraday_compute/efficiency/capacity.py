@@ -23,6 +23,25 @@ class Slice(Score):
         return self
 
 
+class Pressure(StrictModel):
+    """Limits per queue and the CPU demand offered by a concurrent fit job."""
+
+    training_vcpu: Value
+    max_pending: int = Field(strict=True, ge=1, le=1024)
+    max_in_flight: int = Field(strict=True, ge=1, le=1024)
+    peak_pending: Count
+    rejected: Count
+    withdrawn: Count = 0
+
+    @model_validator(mode="after")
+    def consistent(self):
+        if self.peak_pending > self.max_pending or (
+            self.rejected and self.peak_pending != self.max_pending
+        ):
+            raise ValueError("Check queue occupancy and pre-dispatch rejections")
+        return self
+
+
 class Window(StrictModel):
     receipt: Digest
     traffic: Name
@@ -44,19 +63,32 @@ class Window(StrictModel):
     received_bytes: Count
     correct_input: Count
     correct_output: Count
+    pressure: Pressure | None = None
     models: dict[Name, Slice] = Field(min_length=1, max_length=16)
 
     @model_validator(mode="after")
     def consistent(self):
         requests = sum(s.requests for s in self.models.values())
         correct = sum(s.correct for s in self.models.values())
+        dispatched = requests
+        if self.pressure:
+            if self.pressure.training_vcpu > self.vcpu or (
+                self.pressure.rejected + self.pressure.withdrawn
+            ) > sum(s.failures for s in self.models.values()):
+                raise ValueError("Check concurrent load and failed requests")
+            # Rejected rows never occupy a slot. A cancelled or expired row
+            # can occupy one until it is withdrawn from the waiting queue.
+            admitted = requests - self.pressure.rejected
+            dispatched = admitted - self.pressure.withdrawn
+            if self.pressure.peak_pending > admitted or self.pressure.peak_pending == 0:
+                raise ValueError("Impossible peak pending count")
         if (
             self.vcpu not in (0.25, 0.5, 1, 2, 4)
             or self.peak_mib > self.vcpu * 2048
             or self.cpu_s > self.vcpu * (self.seconds + 1)
             or self.seconds + 0.001 < requests / self.target_rps
             or self.wait_ms > 1000
-            or not self.calls <= requests <= 32 * self.calls
+            or not self.calls <= dispatched <= 32 * self.calls
             or self.sent_bytes < self.calls
             or self.received_bytes < self.calls
             or not self.p50_ms <= self.p95_ms <= self.p99_ms <= self.seconds * 1000
@@ -139,7 +171,9 @@ def price(w: Window, s: Scenario):
     limit = 0.30 * revenue
     worst = max(w.p95_ms, *(m.p95_ms for m in w.models.values()))
     return {
-        **w.model_dump(),
+        **w.model_dump(exclude_none=True),
+        "failures": sum(m.failures for m in w.models.values()),
+        "unsafe": sum(m.unsafe for m in w.models.values()),
         "requests": requests,
         "correct": correct,
         "effective_rps": requests * repeats / 3600,

@@ -105,6 +105,16 @@ class _Batcher(ABC):
                 return await future
         except TimeoutError:
             raise BatchError("Could not verify this batch") from None
+        finally:
+            if future.cancelled():
+                # Rows already handed to a POST keep their slots until it ends.
+                for i, (_, waiting) in enumerate(self._queue):
+                    if waiting is future:
+                        del self._queue[i]
+                        self._pending -= 1
+                        if not self._queue:
+                            self._flush()  # Clear readiness and the collection timer.
+                        break
 
     def _flush(self):
         if self._timer is not None:
