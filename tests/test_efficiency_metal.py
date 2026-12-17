@@ -104,7 +104,7 @@ def tiny_decoder(name):
 
 
 @pytest.mark.parametrize("name", ["qwen3", "nemotron"])
-def test_compact_fields_preserve_positions_and_repeated_offsets(name):
+def test_field_kernel_preserve_positions_and_repeated_offsets(name):
     mx = pytest.importorskip("mlx.core")
     from faraday_compute.efficiency.field_kernel import metal
 
@@ -114,6 +114,11 @@ def test_compact_fields_preserve_positions_and_repeated_offsets(name):
     actual = metal(net, rows, i, j)
     expected = net.model(mx.array(rows))[mx.array(i), mx.array(j)]
     assert mx.allclose(actual, expected, rtol=1e-4, atol=2e-5).item()
+    block = net.model.layers[0]
+    x = net.model.embed_tokens(mx.array(rows))
+    residual = x + block.self_attn(block.input_layernorm(x), mask="causal")
+    early = metal(net, rows, i, j, attention_only=True)
+    assert mx.allclose(early, residual[mx.array(i), mx.array(j)], rtol=1e-4, atol=2e-5).item()
 
 
 @pytest.mark.parametrize("name", ["qwen3", "nemotron"])

@@ -41,8 +41,8 @@ to establish accuracy. An early exit can miss meaning in unfamiliar wording.
 
 Choose **Layer 1 · compact** to compare with **Stop at layer 1** on the same
 checkpoint, precision, records and batch size. In MCP, set `document_layers=1`,
-`compact_fields=true` and `compare_generation=false` on `quote_local_documents`.
-The API also accepts `compact_fields` on a one-layer, extraction-only study.
+`field_kernel="compact"` and `compare_generation=false` on `quote_local_documents`.
+The API also accepts `field_kernel` on a one-layer, extraction-only study.
 The default is off. Both modes use the entire record body. Compact mode projects
 each distinct token once per batch before restoring positions for causal attention.
 It finishes the output projection and feed-forward network only at the positions
@@ -57,6 +57,13 @@ ignoring IDs, quantities and question text. The split flags shifts in terminolog
 It cannot detect every new meaning or layout. It never changes predictions.
 MCP exposes the counts as `wording.known` and `wording.new` when present.
 Earlier receipts without this breakdown still display the task scores.
+
+Use **Layer 1 · attention only** or `field_kernel="attention"` to stop at
+the residual after self-attention. This skips the first feed-forward network
+and fits both classifiers again. Compare this method separately on unfamiliar
+words and verify the error count before selecting it for latency-sensitive work.
+Both optimized paths preserve causal attention over the record body. Neither
+path enables text generation or chooses a fallback.
 
 To try the example, reuse the operator's existing checkpoint manifest and
 create a new directory. Run this from the repository in the operator environment.

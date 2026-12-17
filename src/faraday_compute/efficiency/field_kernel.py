@@ -4,7 +4,8 @@ Before the first attention, embeddings and Q/K/V projections depend only on
 the token ID. Restore every position before RoPE and causal attention. After
 the last attention, the output projection and MLP are pointwise, so we can
 evaluate just the states consumed by the field and operation classifiers.
-There is no cross-request cache.
+The attention-only alternative trains new readouts on the residual before
+the MLP. There is no cross-request cache.
 """
 
 
@@ -18,7 +19,7 @@ def indices(tokens, rows, cols):
     return unique, mapping.reshape(ids.shape), i, j, restore
 
 
-def metal(net, tokens, rows, cols):
+def metal(net, tokens, rows, cols, *, attention_only=False):
     import mlx.core as mx
 
     dec = net.model
@@ -45,10 +46,12 @@ def metal(net, tokens, rows, cols):
     )
     selected = context.transpose(0, 2, 1, 3)[i, j].reshape(len(i), -1)
     h = inputs[mapping[i, j]] + att.o_proj(selected)
+    if attention_only:
+        return h[restore]
     return dec.norm(h + block.mlp(block.post_attention_layernorm(h)))[restore]
 
 
-def cuda(net, tokens, rows, cols):
+def cuda(net, tokens, rows, cols, *, attention_only=False):
     import torch
     from torch.nn.functional import scaled_dot_product_attention
     from transformers.models.qwen3.modeling_qwen3 import apply_rotary_pos_emb
@@ -74,4 +77,6 @@ def cuda(net, tokens, rows, cols):
     )
     selected = context.transpose(1, 2)[i, j].reshape(len(i), -1)
     h = inputs[mapping[i, j]] + att.o_proj(selected)
+    if attention_only:
+        return h[restore]
     return dec.norm(h + block.mlp(block.post_attention_layernorm(h)))[restore]

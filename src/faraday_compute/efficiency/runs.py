@@ -90,7 +90,7 @@ def report(model, entry, expected, price, *, token_labels=None):
             if "document_layers" in entry
             else {}
         ),
-        **({"compact_fields": True} if entry.get("compact_fields") else {}),
+        **({"field_kernel": entry["field_kernel"]} if entry.get("field_kernel") else {}),
         "repeat": entry["repeat"],
         "load_s": entry["load_s"],
         "weight_bytes": entry["weight_bytes"],
@@ -110,7 +110,7 @@ def report(model, entry, expected, price, *, token_labels=None):
 
 
 def check_head(req, entry):
-    if entry.get("compact_fields", False) is not req.compact_fields:
+    if entry.get("field_kernel") != req.field_kernel:
         raise ValueError("Document kernel mismatch")
     if req.document_layers is not None:
         actual, total = entry.get("document_layers"), entry.get("total_layers")
@@ -291,8 +291,8 @@ def start(folder, tenant, req: Request):
             info["distill"] = True
         if req.document_layers is not None:
             info["document_layers"] = req.document_layers
-            if req.compact_fields:
-                info["compact_fields"] = True
+            if req.field_kernel:
+                info["field_kernel"] = req.field_kernel
         if req.classifier_layers is not None:
             info["classifier_layers"] = req.classifier_layers
         info["model"] = req.model

@@ -163,10 +163,16 @@ def test_fit_is_pinned_and_inputs_separate(study):
     )
     for depth in (None, 3, 6, 15):
         with pytest.raises(ValueError, match="one layer"):
-            Request(**fields, document_layers=depth, compact_fields=True)
-    compact = Request(**fields, document_layers=1, compact_fields=True)
-    entry = dict(document_layers=1, total_layers=36, compact_fields=True)
+            Request(**fields, document_layers=depth, field_kernel="compact")
+    compact = Request(**fields, document_layers=1, field_kernel="compact")
+    entry = dict(document_layers=1, total_layers=36, field_kernel="compact")
     runs.check_head(compact, entry)
+    attention = Request(**fields, document_layers=1, field_kernel="attention")
+    with pytest.raises(ValueError, match="kernel"):
+        runs.check_head(attention, entry)
+    runs.check_head(attention, dict(entry, field_kernel="attention"))
+    with pytest.raises(ValueError):
+        Request(**fields, document_layers=1, field_kernel=True)
     with pytest.raises(ValueError, match="kernel"):
         runs.check_head(compact, dict(document_layers=1, total_layers=36))
     with pytest.raises(ValueError, match="kernel"):
@@ -221,7 +227,7 @@ def test_mcp_document_readout_is_pinned_and_scoped(study, monkeypatch):
         held = questions(folder, cfg)
         fit = records.training(folder, cfg, held)
         entry = receipt()
-        entry.update(document_layers=1, total_layers=36, compact_fields=True)
+        entry.update(document_layers=1, total_layers=36, field_kernel="compact")
         entry.update(
             reader=record_cpu.control(job, fit, DOCS), fit_s=0.4, fit_examples=len(fit), bits=bits
         )
@@ -249,12 +255,12 @@ def test_mcp_document_readout_is_pinned_and_scoped(study, monkeypatch):
             preview = await tool(client, "quote_local_documents", **args, document_layers=3)
             assert preview["parameters"]["document_layers"] == 3
             await refused(
-                client, "quote_local_documents", **args, compact_fields=True, document_layers=3
+                client, "quote_local_documents", **args, field_kernel="compact", document_layers=3
             )
             q = await tool(
-                client, "quote_local_documents", **args, document_layers=1, compact_fields=True
+                client, "quote_local_documents", **args, document_layers=1, field_kernel="compact"
             )
-            assert q["parameters"]["compact_fields"] is True
+            assert q["parameters"]["field_kernel"] == "compact"
             assert q["total_hold_usd"] == "0.000000" and q["passes"] == 1
             await refused(client, "start_local_documents", **approval(q, approved=False))
             job = await tool(client, "start_local_documents", **approval(q))
@@ -265,7 +271,7 @@ def test_mcp_document_readout_is_pinned_and_scoped(study, monkeypatch):
                     break
                 await asyncio.sleep(0.02)
             assert data["run"]["state"] == "completed"
-            assert data["run"]["compact_fields"] is data["items"][0]["compact_fields"] is True
+            assert data["run"]["field_kernel"] == data["items"][0]["field_kernel"] == "compact"
             assert "prompts" not in str(data) and "AB-18493" not in str(data)
             assert data["items"][0]["correct"] == 0 and data["reader"]["correct"] == 4
             assert data["items"][0]["wording"]["known"] == dict(count=4, correct=0)
@@ -346,12 +352,28 @@ def test_torch_decoder_reads_real_positions_despite_padding(offline_model_kernel
     assert trimmed[1:] == (real, padding)
     assert trimmed[0].shape == both.shape
     assert not torch.equal(torch.from_numpy(both), torch.from_numpy(trimmed[0]))
-    engine.head = operands.EarlyReadout(1, compact_fields=True)
+    engine.head = operands.EarlyReadout(1, "compact")
     compact = operands.extract(engine, tok, rows, "cuda")
     assert compact[1:] == trimmed[1:]
     torch.testing.assert_close(
         torch.from_numpy(compact[0]), torch.from_numpy(trimmed[0]), rtol=1e-4, atol=1e-5
     )
+    engine.head = operands.EarlyReadout(1, "attention")
+    block = model.model.layers[0]
+    states = []
+    hook = block.post_attention_layernorm.register_forward_pre_hook(
+        lambda _m, args: states.append(args[0].clone())
+    )
+    try:
+        engine.head = None
+        operands.extract(engine, tok, rows, "cuda")
+    finally:
+        hook.remove()
+    engine.head = operands.EarlyReadout(1, "attention")
+    _, positions, _ = operands.render(tok, rows)
+    target = torch.cat([states[0][i, offsets] for i, offsets in enumerate(positions)])
+    attention = operands.extract(engine, tok, rows, "cuda")
+    torch.testing.assert_close(torch.from_numpy(attention[0]), target, atol=1e-5, rtol=1e-4)
     model.model.layers[0].self_attn.sliding_window = 4
     with pytest.raises(ValueError, match="full attention"):
         operands.extract(engine, tok, rows, "cuda")

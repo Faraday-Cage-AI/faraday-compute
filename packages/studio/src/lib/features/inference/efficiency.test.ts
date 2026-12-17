@@ -217,7 +217,13 @@ it("separates full and shortened readers for the same model", () => {
                     ...original,
                     document_layers: 1,
                     total_layers: 36,
-                    compact_fields: true,
+                    field_kernel: "compact",
+                },
+                {
+                    ...original,
+                    document_layers: 1,
+                    total_layers: 36,
+                    field_kernel: "attention",
                 },
             ],
         },
@@ -227,5 +233,6 @@ it("separates full and shortened readers for the same model", () => {
         "Fields · 3/36 layers",
         "Fields · 1/36 layers",
         "Fields · 1/36 layers · compact",
+        "Fields · 1/36 layers · attention",
     ]);
 });

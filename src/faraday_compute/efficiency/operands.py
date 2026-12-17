@@ -26,18 +26,20 @@ class EarlyReadout:
     """
 
     depth: int
-    compact_fields: bool = False
+    kernel: str | None = None
 
     def trim(self, net):
-        if self.compact_fields and self.depth != 1:
-            raise ValueError("Compact fields require one layer")
+        if self.kernel not in (None, "compact", "attention"):
+            raise ValueError("Unknown field kernel")
+        if self.kernel and self.depth != 1:
+            raise ValueError("Optimized field kernels require one layer")
         total = len(net.model.layers)
         if not 1 <= self.depth < total:
             raise ValueError("Expected an intermediate layer")
         net.model.layers = net.model.layers[: self.depth]
         info = dict(document_layers=self.depth, total_layers=total)
-        if self.compact_fields:
-            info["compact_fields"] = True
+        if self.kernel:
+            info["field_kernel"] = self.kernel
         return info
 
     def metal(self, net):
@@ -89,12 +91,14 @@ def extract(engine, tok, records, backend):
     ii = [i for i, p in enumerate(positions) for _ in p]
     jj = [j for p in positions for j in p]
     model = engine.model
-    compact = isinstance(engine.head, EarlyReadout) and engine.head.compact_fields
+    kernel = engine.head.kernel if isinstance(engine.head, EarlyReadout) else None
     if backend == "metal":
         import mlx.core as mx
 
-        if compact:
-            selected = field_kernel.metal(model, tokens, ii, jj)
+        if kernel:
+            selected = field_kernel.metal(
+                model, tokens, ii, jj, attention_only=kernel == "attention"
+            )
         else:
             states = model.model(mx.array(tokens))
             selected = states[mx.array(ii), mx.array(jj)]
@@ -103,8 +107,10 @@ def extract(engine, tok, records, backend):
         import torch
 
         with torch.inference_mode():
-            if compact:
-                selected = field_kernel.cuda(model, tokens, ii, jj)
+            if kernel:
+                selected = field_kernel.cuda(
+                    model, tokens, ii, jj, attention_only=kernel == "attention"
+                )
             else:
                 states = model.model(
                     input_ids=torch.tensor(tokens, device=model.device), use_cache=False
