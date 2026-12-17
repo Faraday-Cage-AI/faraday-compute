@@ -55,6 +55,9 @@ Studio checks the saved dataset automatically before quoting training, including
 after you approve training variants. Retry a failed check on the same dataset.
 For an existing dataset, open **Data → Datasets**, select it and click **Check evals**.
 
+If Studio offers **Train and compare**, [try a small CPU model](cpu-trials.md)
+on the development split before committing to managed training.
+
 Use the operator API to run the same check. Send an empty POST with your usual
 authorization header to `/v1/data/datasets/{dataset_id}/eval-check`.
 

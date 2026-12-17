@@ -14,6 +14,7 @@ const splits = ["train", "dev", "test"] as const;
 type Counts = Record<(typeof splits)[number], number>;
 
 export interface EvalCheck {
+    cpu_trial?: "records" | "labels";
     environment_id?: string;
     plan?: ComparisonPlan;
     dataset_id: string;

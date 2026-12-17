@@ -274,7 +274,15 @@
             close={closePractice}
         />
     {:else if !name}
-        <p>Add an endpoint to see request history.</p>
+        {#if studio.workspace?.eval_suites && studio.workspace.workspace_role !== "viewer" && !studio.managed.error && !studio.managed.catalog?.project}
+            <Practice
+                sample
+                tasks={{}}
+                open={(value) => (practice = { epoch: studio.epoch, value })}
+            />
+        {:else}
+            <p>Add an endpoint to see request history.</p>
+        {/if}
         <AnswerChecks {limit} refresh={() => refresh++} />
     {:else}
         <div class="flex flex-wrap items-end gap-3">

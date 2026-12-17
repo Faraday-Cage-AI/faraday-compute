@@ -11,15 +11,17 @@
 
     let {
         tasks,
+        sample = false,
         open,
     }: {
         tasks: Partial<Record<PracticeTask, number>>;
+        sample?: boolean;
         open: (item: PracticeSet | "custom") => void;
     } = $props();
     const studio = useStudio();
     const options = $derived(
         (Object.keys(practiceTasks) as PracticeTask[])
-            .filter((k) => (tasks[k] ?? 0) > 0)
+            .filter((k) => sample || (tasks[k] ?? 0) > 0)
             .sort((a, b) => (tasks[b] ?? 0) - (tasks[a] ?? 0)),
     );
     let selected = $state<PracticeTask | "custom" | "">("");
@@ -65,13 +67,21 @@
     }
 </script>
 
-<div class="flex flex-wrap items-center gap-3 border-t px-4 py-3">
+<div
+    class={sample
+        ? "flex flex-wrap items-center gap-3 rounded-lg border bg-card p-4"
+        : "flex flex-wrap items-center gap-3 border-t px-4 py-3"}
+>
     <div class="mr-auto min-w-0 grow basis-52">
-        <h3 class="font-medium">Practice similar tasks</h3>
+        <h3 class="font-medium">
+            {sample ? "Try a training run" : "Practice similar tasks"}
+        </h3>
         <p class="text-xs text-muted-foreground">
             {choice === "custom"
                 ? "Set a rule for new synthetic examples."
-                : "Suggested from reviewed mistakes. Only the task type carries over."}
+                : sample
+                  ? "Review synthetic examples, train on the workspace CPU and check the results."
+                  : "Suggested from reviewed mistakes. Only the task type carries over."}
         </p>
     </div>
     {#if options.length}
@@ -87,11 +97,12 @@
         >
             {#each options as key (key)}
                 <option value={key}>
-                    {practiceTasks[key]} · {tasks[key]}
-                    {tasks[key] === 1 ? "error" : "errors"}
+                    {practiceTasks[key]}{#if !sample}
+                        · {tasks[key]}
+                        {tasks[key] === 1 ? "error" : "errors"}{/if}
                 </option>
             {/each}
-            <option value="custom">Other numeric task</option>
+            {#if !sample}<option value="custom">Other numeric task</option>{/if}
         </select>
     {/if}
     <Button size="sm" onclick={preview} disabled={loading}>

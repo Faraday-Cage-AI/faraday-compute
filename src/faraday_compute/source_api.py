@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse
 from pydantic import Field, StrictBool, field_validator
 from starlette.concurrency import run_in_threadpool
 
+from . import cpu_trial
 from .api_examples import SOURCE_EXAMPLES
 from .api_schema import json_request
 from .config import Settings
@@ -102,6 +103,15 @@ def data_router(
         except (ValueError, TypeError, RecursionError):
             raise HTTPException(422, "Check the approved fields, rows and group hashes") from None
 
+    def trial_gate(request):
+        def allowed(dataset):
+            state = request.app.state
+            return cpu_trial.permitted(
+                dataset, settings, state.managed_runs.profile, state.synthetic_only
+            )
+
+        return allowed
+
     @router.post("/synthetic-examples")
     def generate_examples(body: SyntheticExamples):
         """Preview an exact number of synthetic examples. No uploads, writes or model calls."""
@@ -143,7 +153,9 @@ def data_router(
             if body.evidence_kind != "synthetic" and request.app.state.synthetic_only:
                 raise Conflict("Company uploads are disabled for this installation")
             snapshot, dataset = await run_in_threadpool(build_reviewed, body, settings, store)
-        assessment = await run_in_threadpool(checks.run, dataset["id"], retain=True)
+        assessment = await run_in_threadpool(
+            checks.run, dataset["id"], retain=True, can_train=trial_gate(request)
+        )
         return {
             "snapshot": describe(snapshot),
             "dataset": describe(dataset),
@@ -183,15 +195,25 @@ def data_router(
         return await run_in_threadpool(checks.run, await approved_rows(request))
 
     @router.post("/datasets/{identifier}/eval-check")
-    def eval_check(identifier: str):
+    def eval_check(identifier: str, request: Request):
         """Check dev graders without test scoring, model calls or a retained copy."""
-        return checks.run(identifier)
+        return checks.run(identifier, can_train=trial_gate(request))
+
+    @router.post("/datasets/{identifier}/cpu-trial")
+    def train_trial(identifier: str, body: cpu_trial.TrialRequest, request: Request):
+        """Fit temporary CPU models on training rows. Compare only on the pinned dev split."""
+        return checks.run(identifier, trial=body, can_train=trial_gate(request))
 
     @router.post("/datasets/{identifier}/benchmark-plan")
     def dataset_benchmark(identifier: str, body: DatasetBenchmark, request: Request):
         """Verify the grader, retain this exact environment and quote a dev run. No calls."""
         comparison_keys(request)
-        result = checks.run(identifier, retain=True, expected_dev_sha256=body.expected_dev_sha256)
+        result = checks.run(
+            identifier,
+            retain=True,
+            expected_dev_sha256=body.expected_dev_sha256,
+            can_train=trial_gate(request),
+        )
         if body.benchmark is None:
             return result
         plan = environments.plan(result["environment_id"], body.benchmark)

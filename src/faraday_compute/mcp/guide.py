@@ -139,7 +139,8 @@ async def prepare(op, goal):
     if catalog["available"] is not True or not catalog.get("project"):
         return (
             "Check your dataset",
-            "Managed training is unavailable. You can still check the evaluation split.",
+            "Managed training is unavailable. Check the split, then review any cpu_trial "
+            "offer before approving train_cpu_trial.",
             "data",
             [check, ("training_catalog", {})],
         )
