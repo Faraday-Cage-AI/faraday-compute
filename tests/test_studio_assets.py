@@ -13,7 +13,7 @@ from faraday_compute import api as api_module
 from faraday_compute import cli as cli_module
 from faraday_compute.api import create_app
 from faraday_compute.cli import app
-from faraday_compute.studio_assets import IMMUTABLE, NOT_BUILT, StudioFiles
+from faraday_compute.studio_assets import IMMUTABLE, NOT_BUILT, StudioFiles, StudioHeaders
 
 SCRIPT = '\n\t{\n\t\t__sveltekit_x = { base: "/studio" };\n\t\tkit.start(app, element);\n\t}\n'
 PAGE = (
@@ -54,14 +54,7 @@ def studio_client(directory: Path) -> TestClient:
     studio = StudioFiles(directory)
     api = FastAPI()
 
-    @api.middleware("http")
-    async def headers(request, call_next):
-        response = await call_next(request)
-        if request.url.path.startswith("/studio"):
-            path = request.url.path.removeprefix("/studio")
-            response.headers.update(studio.headers(path, response.status_code))
-        return response
-
+    api.add_middleware(StudioHeaders, studio=studio)
     api.mount("/studio", studio)
     return TestClient(api, follow_redirects=False)
 
@@ -215,3 +208,46 @@ def test_serve_warns_when_studio_is_not_built_and_still_starts(tmp_path, monkeyp
     result = CliRunner().invoke(app, [command])
     assert result.exit_code == 0, result.output
     assert NOT_BUILT not in result.output and len(calls) == 1
+
+
+def test_headers_preserve_stream_chunks_cookie_headers_and_rejections(settings, tmp_path):
+    import asyncio
+
+    from starlette.datastructures import Headers
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def app(scope, receive, send):
+        assert scope["type"] == "http"
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [
+                    (b"content-type", b"text/event-stream; charset=utf-8"),
+                    (b"cache-control", b"public"),
+                    (b"set-cookie", b"a=1"),
+                    (b"set-cookie", b"b=1"),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": b"a", "more_body": True})
+        assert len(sent) == 2
+        await send({"type": "http.response.body", "body": b"b"})
+
+    handler = StudioHeaders(app, StudioFiles(tmp_path))
+    asyncio.run(handler({"type": "http", "path": "/v1/chat/completions"}, None, send))
+    headers = Headers(scope=sent[0])
+    assert headers.getlist("cache-control") == ["no-store, no-transform"]
+    assert headers.getlist("set-cookie") == ["a=1", "b=1"]
+    assert [x["body"] for x in sent[1:]] == [b"a", b"b"]
+
+    with TestClient(create_app(settings)) as client:
+        for route in ("predict", "predict-batch", "predict-student"):
+            response = client.post("/v1/operator/inference-study/" + route, content=b" " * 65_537)
+            assert response.status_code == 413
+            assert response.headers["x-content-type-options"] == "nosniff"
+            assert response.headers["cache-control"] == "no-store"
