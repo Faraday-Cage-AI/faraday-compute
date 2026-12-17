@@ -47,6 +47,15 @@ def test_nemotron_lora_merge_and_guard(tmp_path, monkeypatch):
             key + "B.weight": mx.ones((64, 2)) * 0.1,
         },
     )
+    # Two rank components, each 0.05 * 0.1, scaled by alpha / rank.
+    merged, _ = load(base, adapter, 16)
+    original = model.model.layers[1].self_attn
+    actual_layer = merged.model.model.layers[1].self_attn
+    expected = original.q_proj.weight.astype(mx.float16).astype(mx.float32) + 0.02
+    assert mx.allclose(actual_layer.q_proj.weight, expected, atol=0.0001).item()
+    assert mx.array_equal(
+        actual_layer.k_proj.weight, original.k_proj.weight.astype(mx.float16)
+    ).item()
     runner, meta = load(base, adapter, 4)
     assert meta["weight_bytes"] > 0
     rows = [[4] * 18 + [1, 3], [4] * 18 + [7]]
@@ -55,6 +64,11 @@ def test_nemotron_lora_merge_and_guard(tmp_path, monkeypatch):
     for i, stream in zip(block.indices, actual, strict=True):
         (single,) = batches([rows[i]], 1, "decode")
         assert stream == runner.decode([rows[i]], single, 0, -1, 4, True)[0]
+
+    head = runner.model.lm_head
+    head.weight = mx.full(head.weight.shape, float("nan"), dtype=head.weight.dtype)
+    with pytest.raises(ValueError, match="Non-finite"):
+        runner.decode(rows, block, 0, -1, 4, True)
 
     with monkeypatch.context() as patch:
         patch.setattr(mx, "device_info", lambda: {"max_recommended_working_set_size": 10})
