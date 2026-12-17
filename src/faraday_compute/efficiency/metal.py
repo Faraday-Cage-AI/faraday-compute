@@ -1,4 +1,4 @@
-"""Optional local Apple GPU runner for merged Qwen3 LoRA inference."""
+"""Optional local Apple GPU runner for merged Qwen3 and Nemotron LoRA inference."""
 
 from .plan import Streams, padded
 
@@ -16,8 +16,11 @@ def load(base, adapter, bits):
         raise RuntimeError("The Metal experiment requires a GPU")
     mx.set_cache_limit(768 * 1024 * 1024)
     net, _ = load_model(base, lazy=True, strict=True, trust_remote_code=False)
-    if net.model_type != "qwen3" or bits not in (4, 8, 16):
+    if net.model_type not in ("qwen3", "nemotron") or bits not in (4, 8, 16):
         raise ValueError("Unsupported model or precision")
+    # The MLX Nemotron block uses squared ReLU regardless of the config.
+    if net.model_type == "nemotron" and net.args.hidden_act != "relu2":
+        raise ValueError("Expected a squared-ReLU Nemotron decoder")
     net.set_dtype(mx.float16)
     cfg = json.loads((adapter / "adapter_config.json").read_text())
     params = mx.load(str(adapter / "adapter_model.safetensors"))
@@ -58,12 +61,19 @@ def load(base, adapter, bits):
         )
     net.eval()
     weights = [v for _, v in tree_flatten(net.parameters())]
-    mx.eval(weights)
+    size = sum(x.nbytes for x in weights)
+    budget = mx.device_info().get("max_recommended_working_set_size")
+    if budget and size > budget:
+        raise ValueError("Weights exceed the recommended Metal working set")
+    # Lazy loads retain unquantized shards until evaluation. Materialize one
+    # tensor at a time to keep large merges within the device memory budget.
+    for weight in weights:
+        mx.eval(weight)
     mx.synchronize()
     return Metal(net), dict(
         device=mx.device_info()["device_name"],
         framework="mlx-lm " + mlx_lm.__version__,
-        weight_bytes=sum(x.nbytes for x in weights),
+        weight_bytes=size,
         compute="float16",
     )
 
@@ -126,6 +136,8 @@ class Metal:
                 if net.args.tie_word_embeddings
                 else net.lm_head(hidden)
             )
+            if net.model_type == "nemotron" and not mx.isfinite(logits).all().item():
+                raise ValueError("Non-finite Nemotron logits")
             tokens = mx.argmax(logits, axis=-1)
             keep = streams.advance(tokens.tolist())
             if keep == [] or step + 1 == maximum:

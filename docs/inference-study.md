@@ -1,6 +1,6 @@
 # Inference benchmarks in Studio
 
-Open **Inference → Benchmarks** on the home operator. Pick one merged Qwen3
+Open **Inference → Benchmarks** on the home operator. Pick one merged
 LoRA checkpoint, weight precision, KV mode, maximum batch and repeat count.
 **Run locally** uses the GPU attached to that operator. It creates no cloud
 resources. Compare all runs or choose one run and click a column to sort.
@@ -45,6 +45,14 @@ for each workspace. Install the ordinary Faraday operator and its training
 runtime in the same Python environment. CUDA requires BF16 support, a compatible
 PyTorch build and an already allocated GPU. Apple GPUs also require MLX and
 mlx-lm. GPU availability is checked on the worker. This feature is off by default.
+
+Both backends support Qwen3. The Apple GPU worker also accepts conventional
+LoRA adapters for squared-ReLU Nemotron checkpoints such as Luciole 23B.
+Start with 4-bit on a 32 GiB Mac. The worker checks weight size against
+Metal’s recommended working set before materializing them. Leave additional
+room for attention state, activations and other apps. Reject a faster
+precision if the measured accuracy drops. The SageMaker sweep still
+requires Qwen3.
 
 1. Export **synthetic** prompts as `prompts.jsonl` with exactly `id` and
    `input` strings. Put `id` and `expected` strings in `answers.jsonl`.
