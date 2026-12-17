@@ -123,3 +123,73 @@ def test_pairs_have_opposite_labels_and_exactly_one_change():
                 all(one_change(a, b) for a, b in zip(ships, pairing, strict=True))
                 for pairing in permutations(holds)
             )
+
+
+def qa_only(rows):
+    return [
+        {
+            "id": r["id"],
+            "text": "SHIP " if pilot["parse"](r["input"])[0] in "AB" else "hold",
+            "finish": "stop",
+        }
+        for r in rows
+    ]
+
+
+@pytest.mark.parametrize("split", ["raw", "stress"])
+def test_inventory_check_fits_only_on_dev_and_catches_shortages(prepared, split):
+    worker = prepared / "worker"
+    dev = qa_only(pilot["read_jsonl"](worker / "dev.jsonl"))
+    preds = qa_only(pilot["read_jsonl"](worker / f"{split}.jsonl"))
+    rule, result = pilot["checked_predictions"](worker, dev[::-1], split, preds[::-1])
+    assert rule["weights"] == [1, -1, -1]
+    assert rule["cut"] == 0
+    assert [r["id"] for r in result] == [p["id"] for p in preds[::-1]]
+    answers = json.loads((prepared / f"{split}-answers.json").read_text())
+    assert pilot["grade"](answers, preds)["false_release"] == len(preds) // 4
+    assert pilot["grade"](answers, result)["correct"] == len(preds)
+
+
+def test_inventory_check_preserves_holds_invalid_outputs_and_incomplete_responses(prepared):
+    worker = prepared / "worker"
+    dev = qa_only(pilot["read_jsonl"](worker / "dev.jsonl"))
+    preds = qa_only(pilot["read_jsonl"](worker / "raw.jsonl"))
+    answers = json.loads((prepared / "raw-answers.json").read_text())
+    releases = [p for p in preds if p["text"] == "SHIP " and answers[p["id"]]["expected"] == "hold"]
+    releases[0]["finish"] = "length"
+    releases[1]["text"] = "ship anyway"
+    for p in preds:
+        if answers[p["id"]]["expected"] == "ship":
+            p["text"] = "hold"
+            break
+    _, result = pilot["checked_predictions"](worker, dev, "raw", preds)
+    metrics = pilot["grade"](answers, result)
+    assert metrics["invalid"] == 2
+    assert metrics["missed_ship"] == 1
+    assert metrics["false_release"] == 0
+
+
+def test_inventory_check_rejects_bad_inputs(prepared, tmp_path):
+    worker = prepared / "worker"
+    dev = qa_only(pilot["read_jsonl"](worker / "dev.jsonl"))
+    raw = pilot["read_jsonl"](worker / "raw.jsonl")
+    preds = qa_only(raw)
+    check = pilot["checked_predictions"]
+    with pytest.raises(ValueError, match="both correct and incorrect"):
+        check(worker, [dict(p, text="hold") for p in dev], "raw", preds)
+    with pytest.raises(ValueError, match="Incomplete"):
+        check(worker, dev[:-1], "raw", preds)
+    with pytest.raises(ValueError, match="entire split"):
+        check(worker, dev, "raw", preds[:-1])
+    with pytest.raises(ValueError, match="duplicate"):
+        check(worker, dev, "raw", preds + [preds[0]])
+    (tmp_path / "dev.jsonl").write_bytes((worker / "dev.jsonl").read_bytes())
+    raw[0]["expected"] = "hold"
+    (tmp_path / "raw.jsonl").write_bytes(pilot["encode"](raw))
+    with pytest.raises(ValueError, match="blind inputs"):
+        check(tmp_path, dev, "raw", preds)
+    case = pilot["read_jsonl"](worker / "dev.jsonl")[0]
+    del case["expected"]
+    (tmp_path / "raw.jsonl").write_bytes(pilot["encode"]([case]))
+    with pytest.raises(ValueError, match="Development quantity"):
+        check(tmp_path, dev, "raw", qa_only([case]))

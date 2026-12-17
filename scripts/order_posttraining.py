@@ -9,7 +9,10 @@ import hashlib
 import json
 import random
 import re
+import sys
 from collections import Counter, defaultdict
+from itertools import product
+from operator import mul
 from pathlib import Path
 
 INSTRUCTION = (
@@ -186,6 +189,75 @@ def grade(answers, predictions):
     }
 
 
+def read_jsonl(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def indexed(rows):
+    by_id = {x["id"]: x for x in rows}
+    if not rows or len(rows) != len(by_id):
+        raise ValueError("Missing rows or duplicate IDs")
+    return by_id
+
+
+def proposes_release(prediction):
+    return prediction.get("finish") == "stop" and prediction["text"].strip().casefold() == "ship"
+
+
+def fit_check(dev, predictions):
+    """Fit on complete development predictions. Only proposed releases can change."""
+    grade(dev, predictions)
+    pairs = [
+        (parse(dev[p["id"]]["input"])[1], dev[p["id"]]["expected"] == "ship")
+        for p in predictions
+        if proposes_release(p)
+    ]
+    if len({ok for _, ok in pairs}) != 2:
+        raise ValueError("Development releases need both correct and incorrect examples")
+    best = None
+    for weights in product((-1, 0, 1), repeat=3):
+        # Sweep cutoffs from high to low, admitting one tied group at a time.
+        values = [(sum(map(mul, x, weights)), y) for x, y in pairs]
+        positive = Counter(v for v, y in values if y)
+        negative = Counter(v for v, y in values if not y)
+        missed = positive.total()
+        unsafe = 0
+        for cut in sorted(positive.keys() | negative.keys(), reverse=True):
+            missed -= positive[cut]
+            unsafe += negative[cut]
+            loss = (missed + unsafe, unsafe, sum(map(abs, weights)))
+            if best is None or loss < best:
+                best = loss
+                rule = dict(
+                    weights=list(weights), cut=cut, n=len(pairs), missed=missed, unsafe=unsafe
+                )
+    return rule
+
+
+def checked_predictions(worker, dev_predictions, split, predictions):
+    """Read only development labels and blind test inputs. Preserve failures and holds."""
+    if split not in ("raw", "stress"):
+        raise ValueError("Expected a blind test split")
+    dev = indexed(read_jsonl(worker / "dev.jsonl"))
+    rule = fit_check(dev, dev_predictions)
+    excluded = {parse(row["input"])[1][-1] for row in dev.values()}
+    blind = indexed(read_jsonl(worker / f"{split}.jsonl"))
+    if indexed(predictions).keys() != blind.keys():
+        raise ValueError("Test predictions must cover the entire split")
+    results = []
+    for p in predictions:
+        row = blind[p["id"]]
+        if "expected" in row or p["id"] != sha(row["input"].encode())[:24]:
+            raise ValueError("Expected blind inputs with matching hashes")
+        _, fields = parse(row["input"])
+        if fields[-1] in excluded:
+            raise ValueError("Development quantity in test data")
+        if proposes_release(p) and sum(map(mul, fields, rule["weights"])) < rule["cut"]:
+            p = dict(p, text="hold")
+        results.append(p)
+    return rule, results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -200,17 +272,37 @@ def main():
     score.add_argument(
         "predictions", type=Path, help="JSONL with id, text and finish for each order"
     )
+    check = sub.add_parser(
+        "check",
+        help="Fit an optional one-way inventory check. Skip when scoring LoRA alone.",
+        description="Write checked predictions to stdout and the fitted cutoff to stderr. "
+        "Use the same checkpoint for development and test predictions. "
+        "Pass each JSONL to score separately to compare before and after.",
+    )
+    check.add_argument("worker", type=Path, help="Worker directory created by prepare")
+    check.add_argument("dev_predictions", type=Path, help="JSONL of id, text and finish on dev")
+    check.add_argument("split", choices=["raw", "stress"])
+    check.add_argument(
+        "predictions", type=Path, help="JSONL of id, text and finish on the chosen split"
+    )
     args = parser.parse_args()
     if args.action == "prepare":
         prepare(
             args.output, args.seed, json.loads(args.exclude.read_text()) if args.exclude else ()
         )
+    elif args.action == "check":
+        rule, rows = checked_predictions(
+            args.worker, read_jsonl(args.dev_predictions), args.split, read_jsonl(args.predictions)
+        )
+        print(json.dumps(rule), file=sys.stderr)
+        for row in rows:
+            print(json.dumps(row))
     else:
         print(
             json.dumps(
                 grade(
                     json.loads(args.answers.read_text()),
-                    [json.loads(line) for line in args.predictions.read_text().splitlines()],
+                    read_jsonl(args.predictions),
                 ),
                 indent=2,
             )
