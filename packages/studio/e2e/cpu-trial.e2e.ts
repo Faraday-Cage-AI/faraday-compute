@@ -20,7 +20,7 @@ test("a new workspace can train, inspect errors, and try either side of the stoc
         if (request.method() === "POST")
             calls.push(new URL(request.url()).pathname);
     });
-    await page.getByRole("button", { name: /^Try 60 examples/ }).click();
+    await button("Stock decisions · 60 examples").click();
     const flow = page.getByRole("region", { name: "Upload and train" });
     await flow.getByRole("checkbox", { name: /I reviewed/ }).check();
     await button("Save and build evals").click();
