@@ -142,3 +142,22 @@ def test_operator_mcp_scope_and_change_detection(settings, tmp_path, monkeypatch
         path.write_text("private")
         failure = http.get(route, headers=auth)
         assert failure.status_code == 409 and "private" not in failure.text
+
+
+@pytest.mark.parametrize("reserve", [0, 0.25, 1.5])
+@pytest.mark.parametrize("sent,received", [(400, 400), (230_000, 160_000), (3_000_000, 4_000_000)])
+def test_margin_minutes_match_whole_paid_hour_scenarios(reserve, sent, received):
+    x = Window(**(window() | dict(sent_bytes=sent, received_bytes=received)))
+
+    def quote(share):
+        return price(x, Scenario(duty=share, reserve_hour=reserve))
+
+    needed = quote(0.25)["margin_minutes"]
+    assert needed == quote(1.0)["margin_minutes"]
+    assert needed == next((m for m in range(1, 61) if quote(m / 60)["passes"]), None)
+    x.models["qwen3-8b"].p95_ms = 60
+    assert quote(1.0)["margin_minutes"] == needed
+    assert not quote(1.0)["passes"]
+    x.correct_input = x.correct_output = 0
+    x.models["qwen3-8b"].correct = 0
+    assert quote(1.0)["margin_minutes"] is None

@@ -41,6 +41,7 @@
         revenue_hour: number;
         max_reserve_hour: number;
         margin: number | null;
+        margin_minutes?: number | null;
         cost_per_million_tokens: number | null;
         cost_per_1000_correct: number | null;
         passes: boolean;
@@ -82,6 +83,7 @@
         p99_ms: "p99",
         cost_per_1000_correct: "$ / 1k correct",
         margin: "Margin",
+        margin_minutes: "Min for 70%",
     };
     type Metric = keyof typeof columns;
     const metrics = Object.keys(columns) as Metric[];
@@ -99,8 +101,8 @@
         rows
             .filter((x) => x.traffic === current)
             .sort((a, b) => {
-                const av = a[sort],
-                    bv = b[sort];
+                const av = a[sort] ?? null,
+                    bv = b[sort] ?? null;
                 if (av === null || bv === null)
                     return Number(av === null) - Number(bv === null);
                 return (av - bv) * (up ? 1 : -1);
@@ -120,7 +122,9 @@
     );
     function value(row: Measurement, m: Metric) {
         const n = row[m];
-        if (n === null) return "—";
+        if (m === "margin_minutes" && n === null) return "Out of reach";
+        if (n == null) return "—";
+        if (m === "margin_minutes") return fmt(n, 0) + " min";
         if (m === "margin") return fmt(100 * n) + "%";
         if (m === "cost_per_1000_correct") return "$" + fmt(n, 6);
         if (m === "wait_ms" || m.endsWith("_ms")) return fmt(n) + " ms";
@@ -347,6 +351,18 @@
                     )} ms
                 </span>
             </div>
+            {#if x.margin_minutes !== undefined}
+                <p class="mt-2 text-xs text-muted-foreground">
+                    {x.margin_minutes === null
+                        ? "Serving margin stays below 70% even at 60 active minutes per hour."
+                        : "70% serving margin needs " +
+                          x.margin_minutes +
+                          (x.margin_minutes === 1
+                              ? " active minute"
+                              : " active minutes") +
+                          " per paid hour at this rate."}
+                </p>
+            {/if}
             {#if x.pressure || x.correct !== x.requests}
                 <div
                     class="mt-3 flex flex-wrap gap-x-5 gap-y-1 rounded-md border px-3 py-2 text-xs"
