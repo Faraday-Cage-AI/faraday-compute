@@ -197,9 +197,8 @@
                                     class="text-xs wrap-anywhere text-muted-foreground"
                                 >
                                     {row.source === "aws" ? "AWS" : "Local"} · {row.device}
-                                    · {row.bits}-bit · batch {row.width} · {modes[
-                                        row.mode
-                                    ]}
+                                    · {row.bits}-bit · batch {row.width}{#if modes[row.mode] !== row.path}
+                                        · {modes[row.mode]}{/if}
                                 </span>
                             </span>
                             <span
@@ -276,9 +275,18 @@
             </p>
         {/if}
         <p class="text-xs leading-relaxed text-muted-foreground" role="status">
-            {report.matching} of {report.configurations} configurations match. Worst
-            p95 across repeats. Warm costs exclude startup, idle time and fitting.{#if report.unpriced}
-                {report.unpriced} without a cost per correct answer.{/if}
+            {report.matching} of {report.configurations} configurations match.
+            {#if report.unpriced === report.configurations}
+                Cost per correct answer is unavailable for this study.
+            {:else}
+                Warm costs exclude startup, idle time and fitting.
+                {#if report.unpriced}
+                    {report.unpriced} without a cost per correct answer.
+                {/if}
+            {/if}
+            {#if report.choices.some((row) => row.repeats > 1)}
+                Latency shows the worst p95 across repeats.
+            {/if}
         </p>
     {:else}
         <p role="status" class="text-sm text-muted-foreground">
