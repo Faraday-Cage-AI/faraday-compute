@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 
-from . import capacity, distill, try_head
+from . import capacity, distill, student_capacity, try_head
 from .ledger import Evidence, Prices, estimate, installed
 from .offers import Approval, approve, offers
 from .runs import Busy, overview, start
@@ -37,6 +37,10 @@ def study_router(tenant):
     report_path = Path(load).resolve() if load else None
     report_sha = os.environ.get("FARADAY_CAPACITY_SHA256", "")
 
+    student_file = os.environ.get("FARADAY_STUDENT_CAPACITY_REPORT")
+    student_path = Path(student_file) if student_file else None
+    student_digest = os.environ.get("FARADAY_STUDENT_CAPACITY_SHA256", "")
+
     @router.get("/capacity")
     def compare_capacity(
         reference_input: float = 0.10,
@@ -44,17 +48,23 @@ def study_router(tenant):
         reserve_hour: float = 0.25,
         p95_ms: float = 50,
         duty: float = 1,
+        classifiers: bool = False,
     ):
-        scenario = capacity.Scenario(
-            reference_input=reference_input,
-            reference_output=reference_output,
-            reserve_hour=reserve_hour,
-            p95_ms=p95_ms,
-            duty=duty,
-        )
         try:
+            scenario = capacity.Scenario(
+                reference_input=reference_input,
+                reference_output=reference_output,
+                reserve_hour=reserve_hour,
+                p95_ms=p95_ms,
+                duty=duty,
+            )
+        except ValueError:
+            raise HTTPException(422, "Check the capacity assumptions.") from None
+        try:
+            if classifiers:
+                return student_capacity.estimate(student_path, student_digest, tenant, scenario)
             report = capacity.installed(report_path, report_sha, replay_evidence())
-        except (ValueError, OSError, RecursionError):
+        except (ValueError, OSError, RecursionError, KeyError, TypeError):
             raise HTTPException(409, "Check the capacity report and replay digests.") from None
         return capacity.estimate(report, scenario)
 
@@ -120,6 +130,7 @@ def study_router(tenant):
         try:
             return {
                 **overview(folder, tenant, run_id),
+                **({"student_capacity": True} if student_path else {}),
                 "offers": offers(folder, tenant) if run_id is None else [],
                 "can_run": getattr(request.state, "workspace_role", "admin") == "admin",
             }

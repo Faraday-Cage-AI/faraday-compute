@@ -1,4 +1,5 @@
 <script lang="ts">
+    import Capacity from "./capacity.svelte";
     import StudentCard from "./efficiency-student.svelte";
     import Replay from "./replay.svelte";
     import { untrack } from "svelte";
@@ -180,6 +181,21 @@
 
 <div class="flex flex-col gap-4">
     {#if studio.connected}<Replay onavailable={(ok) => (hasReplay = ok)} />{/if}
+    {#if studio.connected && study?.student_capacity}
+        {#key studio.epoch}
+            <div class="rounded-lg border bg-card">
+                <Capacity
+                    classifiers
+                    prices={{
+                        reference_input: 0.1,
+                        reference_output: 0.5,
+                        other_hour: 0.25,
+                    }}
+                    load={(url) => studio.api(url)}
+                />
+            </div>
+        {/key}
+    {/if}
     {#if !hasReplay || study?.available}
         <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
