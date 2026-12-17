@@ -1,4 +1,5 @@
 <script lang="ts">
+    import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
     import KeyRoundIcon from "@lucide/svelte/icons/key-round";
     import { resolve } from "$app/paths";
     import ActionButton from "#lib/components/studio/action-button.svelte";
@@ -22,6 +23,7 @@
 </script>
 
 {#snippet actions()}
+    <McpLauncher setup />
     <Button variant="outline" href={resolve("/(app)/inference")}>
         Try inference
     </Button>

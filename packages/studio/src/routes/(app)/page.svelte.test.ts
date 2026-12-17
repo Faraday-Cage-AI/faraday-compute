@@ -246,13 +246,17 @@ it("an empty workspace shows zeros and offers a first model", async () => {
     expect(statusValue("Inference")).toBe("0 enabled");
     expect(statusValue("Pending reviews")).toBe("0");
     await expect
-        .element(page.getByRole("heading", { name: "Training", exact: true }))
+        .element(
+            page
+                .getByRole("region", { name: "Next step" })
+                .getByRole("button", { name: "Upload and train" }),
+        )
         .toBeVisible();
     await expect
         .element(page.getByRole("heading", { name: "Recorded cloud training" }))
         .not.toBeInTheDocument();
     await expect
-        .element(page.getByRole("heading", { name: "Start your first model" }))
+        .element(page.getByRole("heading", { name: "Train your first model" }))
         .toBeVisible();
     await page.getByRole("button", { name: "New draft" }).click();
     await expect

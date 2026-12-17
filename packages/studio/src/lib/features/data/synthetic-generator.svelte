@@ -2,6 +2,7 @@
     import MoreExamples from "./more-examples.svelte";
     import {
         generationPath as api,
+        stockRecipe,
         requestExamples,
         type Recipe,
         type Rule,
@@ -50,17 +51,12 @@
     let model = $state("");
     const endpoint = $derived(endpoints.find((e) => e.config.name === model));
     let brief = $state("");
-    let rule = $state<Rule>({
-        task: "compare",
-        left: "Available",
-        right: "Requested",
-        yes: "ship",
-        no: "hold",
-    });
-    let count = $state(60);
-    let seed = $state(42);
-    let edge = $state(25);
-    let pairs = $state(false);
+    const { task, left, right, yes, no } = stockRecipe;
+    let rule = $state<Rule>({ task, left, right, yes, no });
+    let count = $state(stockRecipe.count);
+    let seed = $state(stockRecipe.seed);
+    let edge = $state(stockRecipe.edge_percent);
+    let pairs = $state(stockRecipe.pairs);
     let open = $state(untrack(() => startOpen));
     let pending = $state(false);
     let problem = $state("");

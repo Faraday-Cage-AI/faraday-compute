@@ -1,4 +1,5 @@
 <script lang="ts">
+    import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
     import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
     import PlusIcon from "@lucide/svelte/icons/plus";
     import ActionButton from "#lib/components/studio/action-button.svelte";
@@ -63,6 +64,7 @@
 </script>
 
 {#snippet actions()}
+    <McpLauncher goal="compare" />
     <Button variant="outline" onclick={() => (uploading = true)}>
         Upload and train
     </Button>

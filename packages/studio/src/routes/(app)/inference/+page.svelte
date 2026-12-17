@@ -1,4 +1,5 @@
 <script lang="ts">
+    import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
     import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
     import PlusIcon from "@lucide/svelte/icons/plus";
     import ActionButton from "#lib/components/studio/action-button.svelte";
@@ -34,6 +35,7 @@
 </script>
 
 {#snippet actions()}
+    <McpLauncher goal={view === "benchmarks" ? "performance" : "infer"} />
     <DropdownMenu.Root>
         <DropdownMenu.Trigger class={buttonVariants({ variant: "outline" })}>
             Manage
