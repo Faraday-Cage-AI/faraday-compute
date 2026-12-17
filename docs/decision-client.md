@@ -42,3 +42,42 @@ Exiting the context flushes queued work. Cancellation after dispatch does
 not prevent the server from processing that example. A failed or mismatched
 response raises `BatchError` for all live callers in that batch.
 There are no automatic retries, redirects or alternate model calls.
+
+## Batch a trained CPU classifier
+
+In Studio, go to **Inference → Benchmarks**, select a completed run under
+**Results** and try a synthetic case. Open **Use this classifier in Python**
+to copy an example with the exact run ID, precision and SHA-256. Supply only
+synthetic fields. Set the operator URL and token in your environment.
+
+For concurrent callers use one `StudentBatcher` per operator, run, precision
+and digest. A study result from the MCP `inference_study` tool includes the
+run ID and a `students` list. For a two-column support example with a tier
+field, reuse the authenticated HTTPX client from the example above.
+
+```python
+import asyncio
+
+from faraday_compute.efficiency.batching import StudentBatcher
+
+
+async def predict_cases(operator, result, student):
+    async with StudentBatcher(
+        operator,
+        run_id=result["run"]["id"],
+        bits=student["bits"],
+        sha256=student["sha256"],
+        evidence_kind="synthetic",
+    ) as model:
+        return await asyncio.gather(
+            model.predict({"Elapsed": 129, "Paused": 114, "Tier": "urgent"}),
+            model.predict({"Elapsed": 129, "Paused": 114, "Tier": "standard"}),
+        )
+```
+
+The timer and pending limits are the same as for `DecisionBatcher`.
+One invalid category can fail a whole batch. Validate categories before
+submission. The client checks the run, digest, precision, synthetic scope,
+CPU execution, zero provider calls and response length before returning
+any label. Independent runs stay in separate queues even if their files
+are byte-identical. A successful call is a prediction, never a business action.

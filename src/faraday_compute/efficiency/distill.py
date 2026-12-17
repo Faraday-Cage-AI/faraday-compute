@@ -27,14 +27,18 @@ Value = (
 )
 
 
-class Trial(StrictModel):
+Row = Annotated[dict[FieldName, Value], Field(min_length=1, max_length=8)]
+
+
+class Student(StrictModel):
     run_id: UUID
     bits: Literal[4, 8, 16]
     sha256: Digest
     evidence_kind: Literal["synthetic"]
-    rows: list[Annotated[dict[FieldName, Value], Field(min_length=1, max_length=8)]] = Field(
-        min_length=1, max_length=32
-    )
+
+
+class Trial(Student):
+    rows: list[Row] = Field(min_length=1, max_length=32)
 
 
 class Prediction(StrictModel):
@@ -116,6 +120,40 @@ def record(prompt, fields):
     return row
 
 
+def _size(node):
+    if "prediction" in node:
+        n, ones = node["n"], node["positive"]
+        return min(n - ones, ones), 1, 0
+    a, b, c = _size(node["le"])
+    x, y, z = _size(node["gt"])
+    return a + x, b + y, 1 + max(c, z)
+
+
+def _fit_student(data, targets, categories):
+    """Try a category first when it can simplify the same teacher decisions.
+
+    A greedy numeric split can latch onto incidental magnitudes before it
+    considers a categorical interaction. Keep the original tree unless a
+    smaller one has at most as many training errors. Only transfer rows enter.
+    """
+    tree = fit(data, targets)
+    errors, leaves, depth = _size(tree)
+    for field in categories:
+        if leaves <= 2:
+            break
+        groups = [[i for i, row in enumerate(data) if row[field] == v] for v in (0, 1)]
+        if min(map(len, groups)) < 3:
+            continue
+        left, right = [
+            fit([data[i] for i in ids], [targets[i] for i in ids], depth=1) for ids in groups
+        ]
+        trial = {"feature": field, "cut": 0.5, "le": left, "gt": right}
+        loss, count, height = _size(trial)
+        if loss <= errors and (count, height) < (leaves, depth):
+            tree, errors, leaves, depth = trial, loss, count, height
+    return tree
+
+
 def distill(study, prompts, responses):
     """Accept a whole teacher pass or none. Never remove errors or use the evaluation answers."""
     if not 16 <= len(prompts) <= 512 or len(responses) != len(prompts):
@@ -138,7 +176,9 @@ def distill(study, prompts, responses):
     rows = [vector(model, x) for x in inputs]
     terms = features(list(range(width)), list(range(len(fields))))
     model["terms"] = terms
-    model["tree"] = fit([transform(row, terms) for row in rows], targets)
+    model["tree"] = _fit_student(
+        [transform(row, terms) for row in rows], targets, range(len(fields), width)
+    )
     return model
 
 
