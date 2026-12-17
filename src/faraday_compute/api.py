@@ -47,7 +47,7 @@ from .reviewed_uploads import ReviewedUpload
 from .service import Service
 from .source_api import EvalSuiteUpload, UploadSource, data_router
 from .store import Conflict
-from .studio_assets import STUDIO_DIRECTORY, StudioFiles
+from .studio_assets import STUDIO_DIRECTORY, StudioFiles, StudioHeaders
 from .trace_api import trace_router
 from .trace_credential_api import trace_credential_router
 from .trace_credentials import TraceCredentialError
@@ -183,21 +183,7 @@ def create_app(
 
     studio = StudioFiles(STUDIO_DIRECTORY)
 
-    @api.middleware("http")
-    async def studio_headers(request, call_next):
-        response = await call_next(request)
-        if request.url.path.startswith("/v1/"):
-            response.headers["Cache-Control"] = (
-                "no-store, no-transform"
-                if response.headers.get("Content-Type", "").startswith("text/event-stream")
-                else "no-store"
-            )
-        if request.url.path.startswith("/studio"):
-            path = request.url.path.removeprefix("/studio")
-            response.headers.update(studio.headers(path, response.status_code))
-            response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        return response
+    api.add_middleware(StudioHeaders, studio=studio)
 
     @api.exception_handler(Conflict)
     def conflict(_, exc):

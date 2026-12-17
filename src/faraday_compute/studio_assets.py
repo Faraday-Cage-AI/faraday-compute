@@ -6,11 +6,11 @@ import os
 from html.parser import HTMLParser
 from pathlib import Path
 
-from starlette.datastructures import URL
+from starlette.datastructures import URL, MutableHeaders
 from starlette.exceptions import HTTPException
 from starlette.responses import PlainTextResponse, RedirectResponse, Response
 from starlette.staticfiles import StaticFiles
-from starlette.types import Scope
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 STUDIO_DIRECTORY = Path(__file__).parent / "studio"
 NOT_BUILT = "Studio is not built. Run `make studio`."
@@ -103,3 +103,32 @@ class StudioFiles(StaticFiles):
                 if error.status_code != 404 or first == "_app" or os.path.splitext(path)[1]:
                     raise
         return Response(self.page, media_type="text/html")
+
+
+class StudioHeaders:
+    """Set headers at response start without a task and stream bridge per request."""
+
+    def __init__(self, app: ASGIApp, studio: StudioFiles):
+        self.app = app
+        self.studio = studio
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        path = scope["path"]
+
+        async def start(message: Message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                if path.startswith("/v1/"):
+                    events = headers.get("Content-Type", "").startswith("text/event-stream")
+                    headers["Cache-Control"] = "no-store, no-transform" if events else "no-store"
+                elif path.startswith("/studio"):
+                    headers.update(
+                        self.studio.headers(path.removeprefix("/studio"), message["status"])
+                    )
+                    headers["Referrer-Policy"] = "no-referrer"
+                headers["X-Content-Type-Options"] = "nosniff"
+            await send(message)
+
+        return await self.app(scope, receive, start)
