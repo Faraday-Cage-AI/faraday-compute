@@ -1,4 +1,7 @@
 <script lang="ts">
+    import { resolve } from "$app/paths";
+    import HomeIcon from "@lucide/svelte/icons/house";
+    import ChevronRight from "@lucide/svelte/icons/chevron-right";
     import Chevrons from "@lucide/svelte/icons/chevrons-up-down";
     import Building from "@lucide/svelte/icons/building-2";
     import MenuIcon from "@lucide/svelte/icons/menu";
@@ -32,7 +35,7 @@
 </script>
 
 <header
-    class="flex min-h-15 shrink-0 items-center gap-2 border-b bg-background px-4 md:px-6 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,40%)_minmax(0,1fr)]"
+    class="flex min-h-15 shrink-0 items-center gap-2 border-b border-border/75 bg-background px-4 md:px-7 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,37%)_minmax(0,1fr)] xl:px-10"
 >
     <div class="flex min-w-0 flex-1 items-center gap-2">
         {#if sidebar.isMobile}
@@ -48,15 +51,28 @@
             </Button>
         {/if}
 
+        {#if studio.workspace && pageForRoute(page.route.id)?.id !== "overview"}
+            <a
+                href={resolve("/(app)")}
+                aria-label="Back to overview"
+                title="Back to overview"
+                class="-ml-1 hidden size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 md:flex"
+            >
+                <HomeIcon class="size-4" />
+            </a>
+            <ChevronRight
+                class="hidden size-3.5 text-muted-foreground md:block"
+            />
+        {/if}
         <h1
-            class="truncate font-serif text-[1.6rem] leading-tight tracking-tight"
+            class="truncate font-serif text-[1.55rem] leading-tight tracking-tight"
         >
             {title}
         </h1>
     </div>
     <Button
         variant="ghost"
-        class="h-9 min-w-9 rounded-full text-muted-foreground sm:w-52 sm:justify-start sm:border-border sm:bg-muted/65 sm:px-3 lg:w-full"
+        class="h-9 min-w-9 rounded-full text-muted-foreground sm:w-52 sm:justify-start sm:border-border/85 sm:bg-muted/85 sm:px-3 sm:hover:border-input sm:hover:bg-background sm:hover:shadow-xs lg:w-full"
         aria-keyshortcuts="Meta+K Control+K"
         onclick={onsearch}
     >
@@ -78,8 +94,8 @@
                 onclick={() => (studio.workspaceMenu = true)}
             >
                 <Building class="size-4" />
-                <span class="max-w-44 truncate max-lg:sr-only">
-                    Workspaces
+                <span class="max-w-32 truncate max-lg:sr-only">
+                    {studio.workspace.workspace_name}
                 </span>
                 <Chevrons
                     class="size-3.5 text-muted-foreground max-lg:hidden"

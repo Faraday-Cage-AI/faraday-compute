@@ -124,3 +124,55 @@ test("open a scoped MCP task directly from keyboard search", async ({
     await expect(dialog).toBeHidden();
     await expect(page).toHaveURL(url("/models"));
 });
+
+test("folder layout survives navigation and sample previews stay local", async ({
+    page,
+}) => {
+    await page.goto(url("/"));
+    await connect(page);
+    const button = (name: string) => page.getByRole("button", { name });
+    const writes: string[] = [];
+    page.on("request", (r) => {
+        if (r.method() === "POST") writes.push(new URL(r.url()).pathname);
+    });
+    await button("List view").click();
+    await expect(button("List view")).toHaveAttribute("aria-pressed", "true");
+    const folder = page.getByRole("region", { name: "Workspace summary" });
+    await expect(folder.getByText("Saved comparison reports")).toBeVisible();
+    await folder.getByRole("link", { name: /^Evaluation reports/ }).click();
+    await expect(
+        page.getByRole("tablist", { name: "Evaluation views" }),
+    ).toBeVisible();
+    await expect
+        .poll(() =>
+            page.evaluate(
+                () => document.documentElement.scrollWidth <= window.innerWidth,
+            ),
+        )
+        .toBe(true);
+    if ((page.viewportSize()?.width ?? 0) >= 768)
+        await page.getByRole("link", { name: "Back to overview" }).click();
+    else await page.goBack();
+    await expect(button("List view")).toHaveAttribute("aria-pressed", "true");
+    await button("Folder view").click();
+    await expect(button("Folder view")).toHaveAttribute("aria-pressed", "true");
+    const review = page.getByRole("region", { name: "Upload and train" });
+    await button("Review messy orders").click();
+    await expect(review.getByText("60 ready")).toBeVisible();
+    await expect(review.getByText("5 excluded")).toBeVisible();
+    await expect(review.getByRole("checkbox").first()).not.toBeChecked();
+    await review.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(button("Review messy orders")).toBeFocused();
+    await button("Generate synthetic data").click();
+    await expect(
+        review
+            .getByRole("heading", {
+                name: "Generate synthetic data",
+                exact: true,
+            })
+            .first(),
+    ).toBeVisible();
+    await review.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(button("Generate synthetic data")).toBeFocused();
+    expect(writes).toEqual([]);
+});

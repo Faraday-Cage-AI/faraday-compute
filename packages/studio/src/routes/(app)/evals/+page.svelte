@@ -140,17 +140,21 @@
             <Tabs.List aria-label="Evaluation views">
                 <Tabs.Trigger value="workflows">
                     Workflow runs
-                    <Badge variant="secondary">
+                    <Badge variant="secondary" class="max-sm:sr-only">
                         {studio.environmentReports.length}
                     </Badge>
                 </Tabs.Trigger>
                 <Tabs.Trigger value="models">
                     Model comparisons
-                    <Badge variant="secondary">{studio.reports.length}</Badge>
+                    <Badge variant="secondary" class="max-sm:sr-only">
+                        {studio.reports.length}
+                    </Badge>
                 </Tabs.Trigger>
                 <Tabs.Trigger value="plans">
                     Job plans
-                    <Badge variant="secondary">{evaluationPlans.length}</Badge>
+                    <Badge variant="secondary" class="max-sm:sr-only">
+                        {evaluationPlans.length}
+                    </Badge>
                 </Tabs.Trigger>
             </Tabs.List>
             <div class="w-full sm:w-64">

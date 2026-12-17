@@ -13,11 +13,13 @@
         goal = "auto",
         setup = false,
         palette = false,
+        quiet = false,
         runId,
     }: {
         goal?: Goal;
         setup?: boolean;
         palette?: boolean;
+        quiet?: boolean;
         runId?: string;
     } = $props();
     const studio = useStudio();
@@ -70,7 +72,13 @@
         bind:open={() => epoch !== undefined && epoch === studio.epoch, toggle}
     >
         {#if !palette}
-            <Dialog.Trigger class={buttonVariants({ variant: "outline" })}>
+            <Dialog.Trigger
+                class={buttonVariants(
+                    quiet
+                        ? { variant: "ghost", size: "sm" }
+                        : { variant: "outline" },
+                )}
+            >
                 <TerminalIcon data-icon="inline-start" />{setup
                     ? "Set up MCP"
                     : "Use MCP"}

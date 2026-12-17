@@ -18,9 +18,9 @@
 </script>
 
 {#if description || actions}
-    <div class="flex flex-wrap items-start justify-between gap-3">
+    <div class="flex flex-wrap items-center justify-between gap-3">
         {#if description}
-            <p class="max-w-prose text-sm text-muted-foreground">
+            <p class="max-w-prose text-[1.02rem] text-muted-foreground">
                 {description}
             </p>
         {/if}
