@@ -148,3 +148,19 @@ def test_only_finished_run_keeps_its_result_and_ambiguous_history_requires_a_cho
         ]
     history["items"].append({"id": str(uuid4()), "phase": "stopped"})
     assert asyncio.run(guide.plan(None, "runs"))[-1] == [("list_runs", {"kind": "training"})]
+
+
+def test_saved_data_can_be_checked_without_managed_compute(settings):
+    store = SourceStore(settings.data_dir / settings.tenant / "sources")
+    data = run_data_demo(settings.data_dir / "demo", store, settings.tenant)
+
+    async def exercise():
+        async with stdio(api, settings) as client:
+            plan = await tool(client, "next_step", goal="train")
+            assert plan["calls"][0]["arguments"]["dataset_id"] == data["dataset"]["id"]
+            result = await follow(client, plan)
+            assert list(result) == ["check_dataset", "training_catalog"]
+            assert result["training_catalog"]["available"] is False
+
+    with operator(settings) as api:
+        asyncio.run(exercise())
