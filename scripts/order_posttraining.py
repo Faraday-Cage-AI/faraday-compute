@@ -214,7 +214,10 @@ def fit_check(dev, predictions):
     ]
     if len({ok for _, ok in pairs}) != 2:
         raise ValueError("Development releases need both correct and incorrect examples")
-    best = None
+    # The constant hold rule can win a tie when numeric fields cannot distinguish QA.
+    rejected = sum(ok for _, ok in pairs)
+    best = (rejected, 0, 0)
+    rule = dict(weights=[0, 0, 0], cut=1, n=len(pairs), missed=rejected, unsafe=0)
     for weights in product((-1, 0, 1), repeat=3):
         # Sweep cutoffs from high to low, admitting one tied group at a time.
         values = [(sum(map(mul, x, weights)), y) for x, y in pairs]
@@ -226,7 +229,7 @@ def fit_check(dev, predictions):
             missed -= positive[cut]
             unsafe += negative[cut]
             loss = (missed + unsafe, unsafe, sum(map(abs, weights)))
-            if best is None or loss < best:
+            if loss < best:
                 best = loss
                 rule = dict(
                     weights=list(weights), cut=cut, n=len(pairs), missed=missed, unsafe=unsafe

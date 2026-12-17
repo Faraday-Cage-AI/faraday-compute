@@ -193,3 +193,14 @@ def test_inventory_check_rejects_bad_inputs(prepared, tmp_path):
     (tmp_path / "raw.jsonl").write_bytes(pilot["encode"]([case]))
     with pytest.raises(ValueError, match="Development quantity"):
         check(tmp_path, dev, "raw", qa_only([case]))
+
+
+def test_inventory_check_prefers_holding_when_qa_is_the_only_difference():
+    dev = {}
+    for qa, expected in [("A", "ship"), ("D", "hold")]:
+        prompt = pilot["INSTRUCTION"] + f"\nStock 3000 | Order 2000 | Reserved 40 | QA {qa}"
+        key = pilot["sha"](prompt.encode())[:24]
+        dev[key] = {"input": prompt, "expected": expected}
+    predictions = [{"id": key, "text": "ship", "finish": "stop"} for key in dev]
+    rule = pilot["fit_check"](dev, predictions)
+    assert rule == {"weights": [0, 0, 0], "cut": 1, "n": 2, "unsafe": 0, "missed": 1}
