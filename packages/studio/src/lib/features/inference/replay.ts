@@ -91,6 +91,7 @@ export function label(value: string) {
         boundary: "QA boundaries",
         orders: "Pooled orders",
         varied: "Seven tasks",
+        mixed: "New holdout",
         rush: "Synchronized bursts",
     };
     if (Object.hasOwn(traffic, parts[0]))

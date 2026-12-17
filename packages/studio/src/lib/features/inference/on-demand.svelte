@@ -1,4 +1,5 @@
 <script lang="ts">
+    import TryHead from "./try-head.svelte";
     import { fmt, label } from "./replay.ts";
     import {
         percent,
@@ -13,7 +14,18 @@
         records,
         other,
         build,
-    }: { records: FunctionRow[]; other: number; build: number } = $props();
+        installed = [],
+        predict,
+    }: {
+        records: FunctionRow[];
+        other: number;
+        build: number;
+        installed?: string[];
+        predict?: (
+            archive: string,
+            example: Record<string, unknown>,
+        ) => Promise<string>;
+    } = $props();
     let windowId = $state(""),
         receipt = $state(""),
         metric = $state<Key>("margin"),
@@ -173,6 +185,15 @@
             network. The GPU table uses worker times. Prices use the original
             visible text. Training is separate.
         </p>
+        {#if predict && installed.includes(picked.archive)}
+            {#key picked.archive}
+                <TryHead
+                    model={picked.model}
+                    archive={picked.archive}
+                    {predict}
+                />
+            {/key}
+        {/if}
         <details>
             <summary class="cursor-pointer font-medium">
                 AWS usage and accuracy

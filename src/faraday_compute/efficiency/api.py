@@ -6,6 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 
+from . import try_head
 from .ledger import Evidence, Prices, estimate, installed
 from .offers import Approval, approve, offers
 from .runs import Busy, overview, start
@@ -26,6 +27,23 @@ def study_router(tenant):
             return installed(source, tenant)
         except (ValueError, OSError, RecursionError):
             raise HTTPException(409, "Check the installed replay.") from None
+
+    heads = os.environ.get("FARADAY_COMPILED_PACKAGES")
+    packages = Path(heads).resolve() if heads else None
+
+    @router.get("/heads")
+    def heads_installed() -> list[try_head.Head]:
+        try:
+            return list(try_head.available(packages, replay_evidence()).values())
+        except (OSError, ValueError):
+            raise HTTPException(409, "Check the installed model packages.") from None
+
+    @router.post("/predict")
+    def predict_example(trial: try_head.Trial) -> try_head.Prediction:
+        try:
+            return try_head.predict(packages, replay_evidence(), trial)
+        except (ValueError, OSError, RecursionError):
+            raise HTTPException(409, "Choose a verified installed checkpoint.") from None
 
     @router.get("/economics")
     def replay_costs(

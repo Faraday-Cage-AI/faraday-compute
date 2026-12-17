@@ -1,6 +1,8 @@
 import asyncio
 import hashlib
+import io
 import json
+import zipfile
 
 import pytest
 from test_workspace_mcp import operator, refused, stdio, tool
@@ -318,3 +320,127 @@ def test_lambda_replay_mcp_matches_http(settings, tmp_path, monkeypatch):
 
     with operator(settings) as api:
         asyncio.run(run())
+
+
+def test_local_package_is_tenant_scoped_pinned_and_read_only(settings, tmp_path, monkeypatch):
+    from faraday_compute.efficiency.compiled import compile_scores, domain, package
+
+    scores = dict.fromkeys(domain(), [1, 0, -1])
+    # Deliberately contrary scores. A hardcoded business rule must fail this test.
+    scores.update(AAIJ=[0, 4, 0], LBAA=[0, 0, 4], LBAB=[0, 4, 0])
+    raw = package(compile_scores(scores))
+    digest = hashlib.sha256(raw).hexdigest()
+    folder = tmp_path / "table"
+    folder.mkdir()
+    file = folder / (digest + ".zip")
+    file.write_bytes(raw)
+    report = tmp_path / "report.json"
+    monkeypatch.setenv("FARADAY_COMPILED_PACKAGES", str(folder))
+    monkeypatch.setenv("FARADAY_SERVING_REPLAY", str(report))
+    doc = sample(settings.tenant)
+    doc["functions"] = [dict(function_row("qwen3-8b", "b"), archive=digest)]
+    report.write_text(json.dumps(doc))
+    src = "/v1/operator/inference-study"
+    args = {"archive": digest, "example": {"task": "available", "available": 200, "required": 2}}
+    examples = [
+        ({"task": "release", "stock": 100, "reserved": 2, "order": 4, "qa": "A"}, "hold"),
+        (
+            {
+                "task": "quality",
+                "certificate": "B",
+                "measured_um": 14,
+                "nominal_um": 10,
+                "tolerance_um": 5,
+            },
+            "inspect",
+        ),
+        (
+            {
+                "task": "build",
+                "failures": 0,
+                "review": "approved",
+                "minimum_bp": 9200,
+                "coverage_bp": 9800,
+            },
+            "block",
+        ),
+        (
+            {"task": "support", "state": "open", "now_min": 231, "created_min": 100, "sla_min": 90},
+            "wait",
+        ),
+        (
+            {
+                "task": "freight",
+                "lane": "cleared",
+                "tare_kg": 3,
+                "limit_kg": 300,
+                "count": 8,
+                "kg_each": 23,
+            },
+            "split",
+        ),
+        (
+            {
+                "task": "lookup",
+                "first": "SKU-22000-0",
+                "second": "SKU-22000-1",
+                "stock": {"SKU-22000-0": 4, "SKU-22000-1": 61},
+            },
+            [{"sku": "SKU-22000-0", "units": 4}, {"sku": "SKU-22000-1", "units": 61}],
+        ),
+    ]
+
+    reversed_keys = dict(examples[-1][0], first="SKU-22000-1", second="SKU-22000-0")
+    examples.append((reversed_keys, list(reversed(examples[-1][1]))))
+    examples.append((dict(args["example"], available=1), "ship"))
+
+    async def invoke():
+        async with stdio(api, settings) as client:
+            listed = await tool(client, "list_compiled_models")
+            assert listed["models"][0]["archive"] == digest
+            result = await tool(client, "predict_compiled_model", **args)
+            assert result["prediction"] == "hold" and result["provider_requests"] == 0
+            assert result["archive"] == digest and result["execution"] == "operator_cpu"
+            await refused(client, "predict_compiled_model", **dict(args, archive="../escape"))
+
+    with operator(settings) as api:
+        assert api.get(src + "/heads").json()[0]["archive"] == digest
+        for rec, expected in examples:
+            r = api.post(src + "/predict", json=dict(args, example=rec))
+            assert r.json()["prediction"] == expected and r.json()["provider_requests"] == 0
+        for invalid in (
+            {
+                "task": "lookup",
+                "first": "SKU-22000-0",
+                "second": "SKU-22000-0",
+                "stock": {"SKU-22000-0": 4, "SKU-22000-1": 61},
+            },
+            dict(args["example"], available=True),
+            dict(args["example"], answer="ship"),
+            dict(args["example"], available=-1),
+            dict(args["example"], task="chat"),
+        ):
+            assert api.post(src + "/predict", json=dict(args, example=invalid)).status_code == 422
+        asyncio.run(invoke())
+        # A digest that agrees with the replay still cannot authorize a
+        # checkpoint built with a different numeric encoding.
+        other = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(raw)) as old, zipfile.ZipFile(other, "w") as new:
+            for name in old.namelist():
+                body = old.read(name)
+                if name == "runtime/codec.py":
+                    body = body.replace(b"SYMBOLS = ", b"RETIRED= ")
+                    assert body != old.read(name)
+                new.writestr(name, body)
+        sha = hashlib.sha256(other.getvalue()).hexdigest()
+        (folder / (sha + ".zip")).write_bytes(other.getvalue())
+        other_doc = dict(doc, functions=[dict(doc["functions"][0], archive=sha)])
+        report.write_text(json.dumps(other_doc))
+        assert api.post(src + "/predict", json=dict(args, archive=sha)).status_code == 409
+        report.write_text(json.dumps(doc))
+        file.write_bytes(b"bad")
+        assert api.post(src + "/predict", json=args).status_code == 409
+        file.write_bytes(raw)
+        report.write_text(json.dumps(dict(doc, tenant="other")))
+        assert api.get(src + "/heads").json() == []
+        assert api.post(src + "/predict", json=args).status_code == 409

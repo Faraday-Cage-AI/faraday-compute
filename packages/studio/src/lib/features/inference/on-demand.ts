@@ -7,6 +7,7 @@ export type FunctionRow = Score & {
     traffic: string;
     group: string;
     receipt: string;
+    archive: string;
     checkpoints: number;
     direct_correct: number;
     calls: number;
