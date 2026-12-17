@@ -6,8 +6,9 @@ import json
 import math
 import random
 import re
-from functools import lru_cache
+from collections import OrderedDict
 from pathlib import Path
+from threading import Lock
 from time import perf_counter
 from typing import Annotated, Literal
 from uuid import UUID
@@ -18,6 +19,8 @@ from ..learning_models import Digest
 from ..models import StrictModel
 from . import phrases, records
 from .records import OPERATIONS, Record
+
+_MAX_READER_BYTES = 2 * 1024 * 1024
 
 
 def features(r):
@@ -154,7 +157,7 @@ def control(job, examples, prompts, *, vocabulary=None, dictionary=None):
     if dictionary is not None:
         weights["dictionary"] = dictionary
     data = json.dumps(weights, sort_keys=True, separators=(",", ":")).encode()
-    if len(data) > 2 * 1024 * 1024:
+    if len(data) > _MAX_READER_BYTES:
         raise ValueError("CPU model exceeds size limit")
     weights = _weights(data)
     (job / "reader.json").write_bytes(data)
@@ -204,8 +207,7 @@ def report(job, raw, expected, *, kernel=None):
     )
 
 
-@lru_cache(maxsize=2)
-def _weights(data):
+def _decode(data):
     weights = json.loads(data)
     if "dictionary" in weights:
         other = phrases.expand(weights["dictionary"])
@@ -213,6 +215,35 @@ def _weights(data):
             raise ValueError("Dictionary shadows a training word")
         weights["vocabulary"].update(other)
     return weights
+
+
+class _ReaderCache:
+    """Share only identical validated model bytes. Never cache requests or responses."""
+
+    def __init__(self):
+        self.entries: OrderedDict[bytes, dict] = OrderedDict()
+        self.lock = Lock()
+
+    def __call__(self, data: bytes) -> dict:
+        if len(data) > _MAX_READER_BYTES:
+            raise ValueError("CPU model exceeds size limit")
+        with self.lock:
+            if data in self.entries:
+                self.entries.move_to_end(data)
+                return self.entries[data]
+        # Avoid blocking other readers while decoding a new dictionary.
+        value = _decode(data)
+        with self.lock:
+            self.entries[data] = value
+            self.entries.move_to_end(data)
+            # Retain up to eight compact readers within the old serialized limit
+            # of two full-size artifacts. Decoded Python objects also use memory.
+            while len(self.entries) > 8 or sum(map(len, self.entries)) > 2 * _MAX_READER_BYTES:
+                self.entries.popitem(last=False)
+        return value
+
+
+_weights = _ReaderCache()
 
 
 def serve(folder: Path | None, tenant: str, trial: Trial):
@@ -233,7 +264,7 @@ def serve(folder: Path | None, tenant: str, trial: Trial):
     ):
         raise ValueError("Choose a completed document study")
     path = job / "reader.json"
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > 2 * 1024 * 1024:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > _MAX_READER_BYTES:
         raise ValueError("Invalid CPU weights")
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != trial.sha256:

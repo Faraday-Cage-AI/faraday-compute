@@ -635,3 +635,59 @@ def test_mcp_glossary_never_exposes_field_names_and_requires_valid_pins(study, t
     for data in (b"", b"a I", b"label: rejected", b"id 333", b"quantity " * 4097, b"x" * 21):
         with pytest.raises(ValueError):
             records.glossary_terms(data)
+
+
+def test_small_readers_fit_together_and_refresh_recency(monkeypatch):
+    cache = record_cpu._ReaderCache()
+    decoded = []
+    original = record_cpu._decode
+
+    def count(data):
+        decoded.append(data)
+        return original(data)
+
+    monkeypatch.setattr(record_cpu, "_decode", count)
+    items = [json.dumps(dict(value=i)).encode() for i in range(9)]
+    for _ in range(4):
+        assert [cache(x)["value"] for x in items[:8]] == list(range(8))
+    assert decoded == items[:8]
+    cache(items[0])
+    cache(items[8])
+    assert items[0] in cache.entries and items[1] not in cache.entries
+    assert cache(items[1])["value"] == 1
+    assert decoded == items[:8] + [items[8], items[1]]
+
+
+def test_reader_budget_and_failed_decodes(monkeypatch):
+    monkeypatch.setattr(record_cpu, "_MAX_READER_BYTES", 64)
+    cache = record_cpu._ReaderCache()
+    a, b, c = (json.dumps(dict(i=i)).encode().ljust(64) for i in range(3))
+    cache(a)
+    cache(b)
+    with pytest.raises(ValueError):
+        cache(b"{")
+    with pytest.raises(ValueError, match="size limit"):
+        cache(b + b" ")
+    assert list(cache.entries) == [a, b]
+    cache(a)
+    cache(c)
+    assert list(cache.entries) == [a, c]
+
+
+def test_simultaneous_misses_cannot_evict_the_wrong_model(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    cache = record_cpu._ReaderCache()
+    original = record_cpu._decode
+    barrier = Barrier(4)
+
+    def together(data):
+        barrier.wait(timeout=5)
+        return original(data)
+
+    monkeypatch.setattr(record_cpu, "_decode", together)
+    rows = [b'{"a": 1}', b'{"a": 2}'] * 2
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert list(pool.map(cache, rows)) == [json.loads(r) for r in rows]
+    assert len(cache.entries) == 2
