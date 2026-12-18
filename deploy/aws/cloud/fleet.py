@@ -102,6 +102,7 @@ def preview(cfg, jobs, left, now, fingerprint):
         launch_enabled=False,
         synthetic_only=True,
         choice=None,
+        excluded=[],
         available_cents=max(0, left),
     )
     if not cfg or cfg["expires"] <= now:
@@ -112,6 +113,12 @@ def preview(cfg, jobs, left, now, fingerprint):
     if any(j["state"] not in FINISHED for j in jobs.values()) or len(jobs) >= ledger.MAX_JOBS:
         return dict(report, reason="Reconcile earlier jobs first"), None
     routes = rank(cfg)
+    admitted = {r["profile"] for r in routes}
+    report["excluded"] = [
+        dict(profile=opt["id"], reason="Outside the active route or benchmark limits")
+        for opt in cfg["study"]["options"]
+        if opt["id"] not in admitted
+    ]
     if not routes or (cfg["qualify_all"] and len(routes) != len(FLOORS)):
         return dict(report, reason="Refresh the matched GPU study"), None
     hold = sum(x["hold_cents"] for x in routes)
