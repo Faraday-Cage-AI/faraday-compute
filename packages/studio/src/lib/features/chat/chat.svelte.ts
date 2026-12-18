@@ -5,7 +5,7 @@ import {
 } from "#lib/api/member.ts";
 import { globalTimers, type Timers } from "#lib/polling/registry.ts";
 import { isCompanySession } from "#lib/session/types.ts";
-import { accessEnds, receiptLabel, usd } from "./format.ts";
+import { accessEnds, usd } from "./format.ts";
 import type { ChatGrant, ChatReceipt, ChatTurn } from "./types.ts";
 
 export interface ChatEnvironment {
@@ -35,20 +35,20 @@ export const chatMessages = {
     pageHidden: "Reopen Studio to continue.",
     blocked: "This model needs a larger allowance or a new grant.",
     waiting: "Waiting for a reply…",
+    unconfirmedAccess:
+        "Could not confirm access. Reopen Studio or ask your operator to check the request.",
+    unknownOutcome:
+        "No reply received. Check the request before sending again.",
+    statusUnavailable:
+        "Status unavailable. Ask your operator to check the request before retrying.",
     busy: "The model is busy or a limit was reached. Try again later.",
     tooLong: "Shorten your message and try again.",
 } as const;
 
-export const unconfirmedAccess = (id: string) =>
-    `Could not confirm access. Reopen Studio and check request ${id} with your operator.`;
-export const unknownOutcome = (id: string) =>
-    `No reply received. Check the request before sending again. ${id}`;
-export const requestState = (id: string, status: string) =>
-    `Request ${id} · ${status}. The reply cannot be replayed.`;
-export const statusUnavailable = (id: string) =>
-    `Status unavailable. Ask your operator to check ${id} before retrying.`;
+export const requestState = (status: string) =>
+    "Request " + status + ". The reply cannot be replayed.";
 
-// The largest delay setTimeout accepts; a longer one fires immediately.
+// Browsers execute a longer delay immediately.
 const maxTimerDelay = 2147483647;
 
 class AccessChanged extends Error {}
@@ -108,6 +108,8 @@ export class Chat {
     pending = $state(false);
     /** The request id of a send whose outcome is unknown. */
     unknown = $state<string | null>(null);
+    /** Support reference retained after checking a request, even once it is no longer pending. */
+    reference = $state<string | null>(null);
     checkingRequest = $state(false);
     status = $state("");
     turns = $state<ChatTurn[]>([]);
@@ -176,7 +178,8 @@ export class Chat {
     }
 
     /** Ends the chat for good, clearing prompts, replies and the grant. */
-    close(message: string): void {
+    close(message: string, reference: string | null = null): void {
+        this.reference = reference;
         this.#env.timers.clearTimeout(this.#expiry);
         this.#expiry = undefined;
         this.phase = "closed";
@@ -236,7 +239,7 @@ export class Chat {
         try {
             await this.#refresh();
         } catch {
-            if (!this.closed) this.close(unconfirmedAccess(id));
+            if (!this.closed) this.close(chatMessages.unconfirmedAccess, id);
         }
     }
 
@@ -247,6 +250,7 @@ export class Chat {
         const question = this.input;
         const model = this.model;
         this.pending = true;
+        this.reference = null;
         this.status = chatMessages.waiting;
         try {
             const result = await this.#env.client.post(
@@ -267,7 +271,7 @@ export class Chat {
                 question,
                 model,
                 reply,
-                receipt: receiptLabel(receipt),
+                receipt: { id: receipt.id, elapsed_ms: receipt.elapsed_ms },
             });
             this.input = "";
             this.status = "";
@@ -283,7 +287,8 @@ export class Chat {
                 this.status = chatMessages.tooLong;
             else {
                 this.unknown = id;
-                this.status = unknownOutcome(id);
+                this.reference = id;
+                this.status = chatMessages.unknownOutcome;
             }
         } finally {
             this.pending = false;
@@ -304,7 +309,7 @@ export class Chat {
             );
             if (this.closed || receipt.id !== id) return;
             const status = String(receipt.status);
-            this.status = requestState(id, status);
+            this.status = requestState(status);
             if (status === "completed" || status === "failed") {
                 this.unknown = null;
                 this.input = "";
@@ -315,7 +320,7 @@ export class Chat {
             const status = statusOf(error);
             if (status === 401 || status === 403)
                 this.close(chatMessages.accessChanged);
-            else this.status = statusUnavailable(id);
+            else this.status = chatMessages.statusUnavailable;
         } finally {
             this.checkingRequest = false;
         }

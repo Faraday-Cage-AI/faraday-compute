@@ -4,7 +4,7 @@ import { render } from "vitest-browser-svelte";
 import { resolve } from "$app/paths";
 import { memberChatPath } from "#lib/session/company.ts";
 import ChatView from "./chat-view.svelte";
-import { chatMessages, unknownOutcome } from "./chat.svelte.ts";
+import { chatMessages } from "./chat.svelte.ts";
 import {
     chatHarness,
     completion,
@@ -124,11 +124,16 @@ it("sends with Enter, adds a newline with Shift+Enter and shows the reply as tex
         .element(log.getByText("First line <script>second</script>"))
         .toBeVisible();
     await expect.element(log.getByText("<b>model</b>")).toBeVisible();
-    await expect.element(log.getByText("840 ms · request-1")).toBeVisible();
+    const receipt = log.getByText("840 ms · Receipt");
+    await expect.element(receipt).toBeVisible();
+    expect(log.element().querySelector("details")?.open).toBe(false);
     expect(document.querySelector("img[alt='reply-image']")).toBeNull();
     expect(document.querySelector("article b, article script")).toBeNull();
     await expect.element(message()).toHaveValue("");
     await expect.element(message()).toHaveFocus();
+
+    await receipt.click();
+    await expect.element(log.getByText("request-1")).toBeVisible();
 
     await page.getByRole("button", { name: "Clear" }).click();
     await expect.element(log.getByText("You")).not.toBeInTheDocument();
@@ -172,15 +177,13 @@ it("keeps an unknown outcome and checks it without sending again", async () => {
     await message().fill("Hello");
     await send().click();
     await expect
-        .element(page.getByText(unknownOutcome("request-1")))
+        .element(page.getByText(chatMessages.unknownOutcome))
         .toBeVisible();
     await expect.element(send()).toBeDisabled();
     await page.getByRole("button", { name: "Check request" }).click();
     await expect
         .element(
-            page.getByText(
-                "Request request-1 · completed. The reply cannot be replayed.",
-            ),
+            page.getByText("Request completed. The reply cannot be replayed."),
         )
         .toBeVisible();
     await expect

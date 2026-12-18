@@ -5,6 +5,7 @@
     a model call or charge.
 -->
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import KeyValues from "#lib/components/studio/key-values.svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import * as Table from "#lib/components/ui/table/index.js";
@@ -17,6 +18,7 @@
     let { report }: { report: ComparisonReport } = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const entries = $derived(report.request_evidence ?? []);
     const latest = $derived(entries.slice(-10).reverse());
     const costs = $derived(report.request_costs);
@@ -69,7 +71,9 @@
                         <Table.Row>
                             <Table.Cell data-wide>
                                 <span class="block">
-                                    {entry.endpoint || "Not recorded"}
+                                    {entry.endpoint
+                                        ? modelLabel(entry.endpoint)
+                                        : "Not recorded"}
                                 </span>
                                 <small class="text-xs text-muted-foreground">
                                     {entry.step

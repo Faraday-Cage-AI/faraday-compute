@@ -83,6 +83,9 @@ test("import, build and download data", async ({ page }) => {
         .click();
 
     const build = page.getByRole("dialog", { name: "Build dataset" });
+    await expect(build).toBeVisible();
+    await expect(snapshot).toBeHidden();
+    await expect(page.locator('[role="dialog"]:visible')).toHaveCount(1);
     await expect(
         build.getByRole("checkbox", { name: new RegExp(`^${source} · `) }),
     ).toBeChecked();
@@ -141,6 +144,47 @@ test("import, build and download data", async ({ page }) => {
             .getByRole("tabpanel")
             .getByRole("button", { name: `Open ${name}` }),
     ).toBeVisible();
+});
+
+test("stock preview keeps one set of headers and the complete model input", async ({
+    page,
+}, info) => {
+    await openConnected(page, "/data");
+    await page
+        .getByRole("button", { name: "Upload and train", exact: true })
+        .click();
+    const flow = page.getByRole("region", { name: "Upload and train" });
+    const button = (name: string) =>
+        flow.getByRole("button", { name, exact: true });
+    await button("Try stock decisions").click();
+    const table = flow.getByRole("table");
+    for (const name of ["Item", "Available", "Requested"]) {
+        await expect(
+            table.getByRole("columnheader", { name, exact: true }),
+        ).toHaveCount(1);
+        if (info.project.name === "desktop") {
+            await expect(
+                table.locator("tbody").getByText(name, { exact: true }).first(),
+            ).toBeHidden();
+        } else {
+            await expect(
+                table.locator("tbody").getByText(name, { exact: true }).first(),
+            ).toBeVisible();
+        }
+    }
+    await expect(flow).not.toContainText("0 unused columns");
+    await expect(table.getByText("Part 1", { exact: true })).toBeVisible();
+    await button("Show JSON").click();
+    await expect(table).toContainText('"Item":"Part 1"');
+    await button("Show fields").click();
+    await button("Next").click();
+    await expect(table.getByText("Part 5", { exact: true })).toBeVisible();
+    await button("Edit row 6").click();
+    await expect(
+        flow.getByRole("textbox", { name: "Item", exact: true }),
+    ).toHaveValue("Part 5");
+    await button("Cancel edit").click();
+    await expect(button("Edit row 6")).toBeEnabled();
 });
 
 test("repair a private table locally before requesting a quote", async ({

@@ -732,6 +732,7 @@ it("shows reviewed quality separately from delivery and previews only eligible e
     } finally {
         await page.viewport(1280, 900);
     }
+    await page.getByText("Adaptive batching headers").click();
     await expect
         .element(page.getByText(/X-Faraday-Batch-Window-Ms: auto/))
         .toBeVisible();
@@ -1038,4 +1039,34 @@ it("practices a saved numeric rule without copying traffic or saving training da
         edge_percent: 50,
         seed: expect.any(Number),
     });
+});
+
+it("shows the saved run name in Monitor while querying its exact endpoint", async () => {
+    const id = "00ab12cd" + "7".repeat(24),
+        name = "managed-" + id;
+    const h = await show({
+        data: { endpoints: [endpoint(name, { model: name })] },
+    });
+    h.studio.managed.items = [
+        {
+            id,
+            request: {
+                name: "Stock review",
+                model: "Qwen3-4B",
+                recipe: { method: "sft" },
+            },
+        },
+    ];
+    await page.getByRole("tab", { name: "Monitor" }).click();
+    const select = page.getByRole("combobox", {
+        name: "Endpoint",
+        exact: true,
+    });
+    await expect.element(select).toHaveTextContent("Stock review");
+    expect(select.element().textContent).not.toContain(name);
+    expect(
+        h.calls.some(({ path }) =>
+            path.startsWith("/v1/inference/endpoints/" + name + "/monitor?"),
+        ),
+    ).toBe(true);
 });

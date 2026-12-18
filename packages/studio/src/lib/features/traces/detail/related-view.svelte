@@ -11,7 +11,7 @@
     import * as Alert from "#lib/components/ui/alert/index.js";
     import { Badge } from "#lib/components/ui/badge/index.js";
     import { Button } from "#lib/components/ui/button/index.js";
-    import { short } from "#lib/format/index.ts";
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
@@ -28,6 +28,7 @@
     let { detail }: DetailViewProps = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const id = $derived(detail.params?.id ?? "");
 
     let data = $state<TraceRelated | null>(null);
@@ -36,6 +37,9 @@
     let mounted = true;
 
     const rows = $derived(data ? traceLinkRows(data) : []);
+    const stepNames = $derived(
+        new Map(rows.map(({ item }, i) => [item.span_id, "step " + (i + 1)])),
+    );
     const cycles = $derived(new Set(data?.cycle_spans ?? []));
     const warnings = $derived(data ? traceRelatedWarnings(data) : []);
     const sources = $derived(
@@ -118,9 +122,6 @@
                     {data.project} · {data.evidence_kind} · {sources} source references
                 </p>
             </div>
-            <code class="font-mono text-xs break-all">
-                {data.context.trace_id}
-            </code>
         </section>
         {#each warnings as warning (warning)}
             <Alert.Root role="status">
@@ -129,7 +130,7 @@
             </Alert.Root>
         {/each}
         <ol class="flex flex-col gap-2" aria-label="Related request steps">
-            {#each rows as row (row.item.span_id)}
+            {#each rows as row, index (row.item.span_id)}
                 {@const item = row.item}
                 {@const selected = item.id === anchor}
                 <li
@@ -170,18 +171,13 @@
                             <div
                                 class="flex flex-wrap gap-2 text-xs text-muted-foreground"
                             >
-                                <span>{traceRelation(row, cycles)}</span>
-                                <code title="Step ID" class="font-mono">
-                                    {item.span_id}
-                                </code>
-                                {#if item.code_revision}
-                                    <span>
-                                        Code {short(item.code_revision)}
-                                    </span>
-                                {/if}
-                                {#if item.model}
-                                    <span>{item.model}</span>
-                                {/if}
+                                <span>Step {index + 1}</span>
+                                <span>
+                                    {traceRelation(row, cycles, stepNames)}
+                                </span>
+                                {#if item.model}<span>
+                                        {modelLabel(item.model)}
+                                    </span>{/if}
                             </div>
                         </div>
                         <div class="flex flex-wrap items-center gap-1">
@@ -197,11 +193,28 @@
                 </li>
             {/each}
         </ol>
-        <p class="rounded-md bg-muted p-3 text-sm">
-            Parent links are reported by each service. Durations can overlap;
-            this view does not measure total request latency. Each capture keeps
-            its own permissions and review. Linking steps does not approve them
-            for training.
+        <details class="text-sm">
+            <summary class="cursor-pointer font-medium">
+                Request and step IDs
+            </summary>
+            <div
+                class="mt-2 grid gap-2 rounded-lg border p-3 text-xs break-all"
+            >
+                <div>Request · <code>{data.context.trace_id}</code></div>
+                {#each rows as { item }, index (item.span_id)}
+                    <div>
+                        Step {index + 1} · <code>{item.span_id}</code>
+                        {#if item.parent_span_id}
+                            · Parent <code>{item.parent_span_id}</code>{/if}
+                        {#if item.code_revision}
+                            · Code <code>{item.code_revision}</code>{/if}
+                    </div>
+                {/each}
+            </div>
+        </details>
+        <p class="text-xs text-muted-foreground">
+            Services report their own links. Times can overlap. Each step needs
+            separate training approval.
         </p>
         <div class="flex flex-wrap gap-2">
             <Button

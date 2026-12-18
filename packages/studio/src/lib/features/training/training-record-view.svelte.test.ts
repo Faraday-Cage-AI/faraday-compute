@@ -54,6 +54,11 @@ it("test_receipt_is_inspectable_without_a_serving_action_and_untrusted_text_is_e
         .element(detail.getByText(/invoice is not reconciled/))
         .toBeVisible();
     expect(detail.container.querySelector("img")).toBe(null);
+    const location = record.spec.artifact_ref;
+    if (!location) throw new Error("Missing fixture archive");
+    await expect.element(detail.getByText(location)).not.toBeVisible();
+    await detail.getByRole("button", { name: "Provenance" }).click();
+    await expect.element(detail.getByText(location)).toBeVisible();
     for (const container of [table.container, detail.container]) {
         expect(container.querySelector('a[href^="s3:"]')).toBe(null);
         expect(container.textContent).not.toMatch(

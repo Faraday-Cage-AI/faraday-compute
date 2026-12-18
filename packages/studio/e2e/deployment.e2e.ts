@@ -50,7 +50,10 @@ test("the deployment page lists a saved plan and opens its review", async ({
     await page.getByRole("button", { name: `Open ${name}` }).click();
     const detail = page.getByRole("dialog", { name });
     await expect(detail).toBeVisible();
+    if (seeded.id.length > 24)
+        await detail.getByRole("button", { name: "Show full plan ID" }).click();
     await expect(detail.getByText(seeded.id, { exact: true })).toBeVisible();
+    await detail.getByRole("button", { name: "Show full digest" }).click();
     await expect(
         detail.getByText(seeded.digest, { exact: true }),
     ).toBeVisible();

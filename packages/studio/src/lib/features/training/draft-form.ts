@@ -71,7 +71,7 @@ export function learningDraftFields(
             name: "name",
             label: "Draft name",
             placeholder: "stock-decisions",
-            hint: draftNameHint,
+            hint: "Up to 20 lowercase letters, digits and hyphens.",
             patternHint: draftNameHint,
             value: spec.name ?? "",
             required: true,
@@ -99,7 +99,7 @@ export function learningDraftFields(
                     label: preparedLabel(s),
                 })),
             ],
-            hint: "Only the training partition is used. Development and test examples stay separate.",
+            hint: "Development and test examples stay out of training.",
         },
         {
             name: "model_choice",
@@ -307,7 +307,7 @@ export function openNewLearningDraft(
         title: previous ? "Edit learning draft" : "New learning draft",
         description: previous?.plan_id
             ? "Save a new revision. The existing job plan and its approval stay unchanged."
-            : "Choose a method and data. Add a model and compute when ready.",
+            : "Choose a method. You can add data and compute later.",
         fields: learningDraftFields(spec, sources, models),
         state,
         update: learningDraftFieldUpdate(sources, models),

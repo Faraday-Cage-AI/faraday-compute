@@ -4,6 +4,7 @@
     setup; a teammate's chat access shows how they sign in. Neither shows a secret.
 -->
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { onMount, untrack } from "svelte";
     import TriangleAlertIcon from "@lucide/svelte/icons/triangle-exclamation-point";
     import KeyValues from "#lib/components/studio/key-values.svelte";
@@ -28,6 +29,7 @@
     let { detail }: DetailViewProps = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const epoch = studio.epoch;
     const id = untrack(() => detail.params?.id ?? "");
 
@@ -69,7 +71,7 @@
     });
 
     const models = (grant: InferenceGrant) =>
-        grant.models.map((model) => model.endpoint).join(", ");
+        grant.models.map((model) => modelLabel(model.endpoint)).join(", ");
 </script>
 
 {#if error}
@@ -98,11 +100,11 @@
                 ["Approval", grant.approval_ref],
             ]}
         />
-        <p class="text-sm break-all">
-            Use company sign-in at <code>
-                {exampleOrigin.current()}/studio/
-            </code>. No email was sent.
-        </p>
+        {#if grant.status === "active"}<p class="text-sm break-all">
+                Use company sign-in at <code>
+                    {exampleOrigin.current()}/studio/
+                </code>. No email was sent.
+            </p>{/if}
         <div class="flex flex-wrap gap-2">
             {#if revocable(grant)}
                 <Button
@@ -169,12 +171,15 @@
                 Back to applications
             </Button>
         </div>
-        <p class="text-xs text-muted-foreground">
-            Test a replacement before revoking the old credential. Revocation
-            stops new admissions; an already admitted request can finish and
-            retain its charge.
-        </p>
-        <ApplicationSetup record={grant} bind:access />
+        {#if revocable(grant)}
+            <p class="text-xs text-muted-foreground">
+                Verify the replacement before revoking access. In-flight
+                requests can still finish and incur charges.
+            </p>
+        {/if}
+        {#if grant.status === "active"}
+            <ApplicationSetup record={grant} bind:access />
+        {/if}
         <div class="flex flex-col gap-1">
             <RawDetails
                 value={grant.contracts ?? []}

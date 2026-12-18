@@ -165,7 +165,7 @@
             )}
             <section aria-label="Missed tasks" class="flex flex-col gap-2">
                 <h3 class="font-medium break-all">
-                    {missed.length} missed · {endpoint}
+                    {missed.length} missed · {modelLabel(endpoint)}
                 </h3>
                 <ul class="max-h-48 divide-y overflow-auto text-xs">
                     {#each missed as task, index (index)}

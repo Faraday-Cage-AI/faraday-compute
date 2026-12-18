@@ -648,6 +648,13 @@ it("test_batch_form_limits_and_receipts_are_bound_to_one_session", async () => {
     expect(first.id).not.toBe(second.id);
     await expect
         .element(results.getByText(second.id, { exact: true }))
+        .not.toBeInTheDocument();
+    await results
+        .getByRole("button", { name: "Show full receipt" })
+        .nth(1)
+        .click();
+    await expect
+        .element(results.getByText(second.id, { exact: true }))
         .toBeVisible();
     expect(writesOf(h.calls)).toHaveLength(1);
     expect(h.studio.form).toBeNull();
@@ -697,6 +704,7 @@ it("shows the receipt ids once when a batch cannot be confirmed, and sends nothi
         .toBeVisible();
     const bodies = batchBodies(h);
     expect(bodies).toHaveLength(1);
+    await receipts.getByText("Receipts to check (2)").click();
     for (const item of bodies[0].items)
         await expect
             .element(receipts.getByText(item.id, { exact: true }))
@@ -800,6 +808,7 @@ for (const [failSecond, mixed] of [
         ).toEqual(confirmed.map((i) => "Reply " + (i + 1)));
         expect(new Set(rows.map((v) => v.id)).size).toBe(rows.length);
         if (failSecond) {
+            await detail.getByText("Receipts to check (4)").click();
             if (mixed) {
                 await expect
                     .element(detail.getByText("Unsent prompts · 1, 5"))

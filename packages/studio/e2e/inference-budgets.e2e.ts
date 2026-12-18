@@ -57,6 +57,7 @@ test("Manage → Budgets creates a budget against the server and opens its revie
     await expect(
         review.getByText("No unreconciled requests on this page."),
     ).toBeVisible();
+    await review.getByText("Approval and billing scope").click();
     await expect(review.getByText(/Approval: E2E-REVIEW-1\./)).toBeVisible();
     await expect(
         review.getByRole("button", { name: "Pause budget" }),

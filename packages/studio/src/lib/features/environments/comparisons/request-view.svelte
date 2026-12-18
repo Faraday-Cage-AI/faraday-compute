@@ -5,6 +5,7 @@
     reached the inbox and its metadata. Reading it never retries or charges anything.
 -->
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { onMount, untrack } from "svelte";
     import KeyValues from "#lib/components/studio/key-values.svelte";
     import RawDetails from "#lib/components/studio/raw-details.svelte";
@@ -28,6 +29,7 @@
     let { detail }: DetailViewProps = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const runId = untrack(() => detail.params?.id ?? "");
     const requestId = untrack(() => detail.params?.request ?? "");
     const key = untrack(() => detail.key);
@@ -100,7 +102,10 @@
         {/if}
         <KeyValues
             entries={[
-                ["Endpoint", e.endpoint || "Not recorded"],
+                [
+                    "Endpoint",
+                    e.endpoint ? modelLabel(e.endpoint) : "Not recorded",
+                ],
                 ["Task", e.task_id || "Not recorded"],
                 ["Step", e.step ? String(e.step) : "Not recorded"],
                 [

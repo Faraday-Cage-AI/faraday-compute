@@ -82,8 +82,10 @@
             </p>
         </section>
     </div>
-    <section class="flex flex-col gap-2">
-        <h3 class="text-sm font-medium">Try two services locally</h3>
+    <details class="text-sm">
+        <summary class="cursor-pointer font-medium">
+            Try two services locally
+        </summary>
         <p class="text-sm">
             This example starts a temporary HTTP service on loopback and sends
             two metadata captures to your configured operator. It makes no ERP
@@ -104,7 +106,7 @@
                 credential for each policy.
             </li>
         </ol>
-    </section>
+    </details>
     <Collapsible.Root>
         <Collapsible.Trigger
             class={cn(
@@ -135,16 +137,12 @@
         </Button>
     </div>
     <p class="text-xs text-muted-foreground">
-        Browser company sign-in does not authenticate these clients.
-        Cloudflare-protected origins need a separately approved machine route.
-        Use the SDK's explicit service-access credential options when that route
-        is ready.
+        For Cloudflare Access, use an approved machine route and SDK service
+        credentials.
     </p>
     <p class="text-xs text-muted-foreground">
-        Nested work on one client links automatically within the same project
-        and evidence kind. Across services, forwarding is explicit. Only
-        traceparent is supported; baggage and tracestate are not forwarded.
-        Untrusted headers never grant data access or permission to capture
-        content.
+        Local links require the same project and evidence type. Across services,
+        forward only traceparent. Headers grant no data access or capture
+        rights.
     </p>
 </div>

@@ -32,11 +32,6 @@
 <section class="flex flex-col gap-3" aria-labelledby="trace-outcomes-heading">
     <div class="flex flex-wrap items-end justify-between gap-2">
         <div class="flex flex-col gap-1">
-            <span
-                class="text-xs font-medium tracking-wide text-muted-foreground uppercase"
-            >
-                After the response
-            </span>
             <h3 id="trace-outcomes-heading" class="text-sm font-medium">
                 Later outcomes
                 <span class="text-muted-foreground">
@@ -55,10 +50,6 @@
             </Button>
         {/if}
     </div>
-    <p class="text-sm text-muted-foreground">
-        Reported results from systems, people or models. Check the evidence
-        before deciding what to train on.
-    </p>
     {#if summary.changed}
         <Alert.Root role="status">
             <TriangleAlertIcon />
@@ -173,8 +164,10 @@
             This trace has reached its 16-outcome history limit.
         </p>
     {/if}
-    <p class="text-xs text-muted-foreground">
-        Outcomes share this trace’s expiry. Corrections keep earlier records.
-        Notes do not become training answers automatically.
-    </p>
+    {#if summary.available && summary.permitted}
+        <p class="text-xs text-muted-foreground">
+            Outcomes expire with the trace. Corrections preserve history. Notes
+            stay out of training.
+        </p>
+    {/if}
 </section>

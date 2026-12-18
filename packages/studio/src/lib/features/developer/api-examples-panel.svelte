@@ -155,9 +155,9 @@
                     />
                     <p class="text-xs text-muted-foreground">
                         {item.application
-                            ? "Match the application’s approved policy to this synthetic example. The token cannot browse records or import datasets."
-                            : "This operation needs operator access. An application capture token cannot import data."}
-                        Company sign-in in this browser does not sign in a script.
+                            ? "Match the app’s policy. Its token can’t browse or import data."
+                            : "Imports require operator access."}
+                        Scripts need their own token.
                     </p>
                     <div class="flex flex-col gap-1 rounded-md border p-3">
                         <strong class="text-sm font-medium">
@@ -208,9 +208,8 @@
                     </Collapsible.Root>
                     {#if item.application}
                         <p class="text-xs text-muted-foreground">
-                            IDs and observation time stay fixed in this tab for
-                            safe retries. Use new IDs for new evidence.
-                            Disconnecting or reloading starts a new example.
+                            Reuse this example for retries. Reload for a new ID
+                            and timestamp.
                         </p>
                     {/if}
                 </div>
@@ -250,7 +249,15 @@
                             </Button>
                         </div>
                     </div>
-                    <CodeBlock class="max-h-96" code={requestJson(item)} />
+                    <details class="rounded-lg border text-sm">
+                        <summary class="cursor-pointer px-3 py-2 font-medium">
+                            View request JSON
+                        </summary>
+                        <CodeBlock
+                            class="max-h-60 rounded-t-none"
+                            code={requestJson(item)}
+                        />
+                    </details>
                     <div
                         class="flex flex-wrap items-center justify-between gap-2"
                     >
@@ -284,11 +291,18 @@
                         </Toggle>
                     </div>
                     <p class="text-xs text-muted-foreground">
-                        Use an approved HTTPS machine route. For Cloudflare
-                        Access, enable these headers only with an approved
-                        Service Auth policy and service token.
+                        Use HTTPS. Cloudflare requires a Service Auth policy and
+                        token for these headers.
                     </p>
-                    <CodeBlock class="max-h-96" code={item.curl} />
+                    <details class="rounded-lg border text-sm">
+                        <summary class="cursor-pointer px-3 py-2 font-medium">
+                            View cURL command
+                        </summary>
+                        <CodeBlock
+                            class="max-h-60 rounded-t-none"
+                            code={item.curl}
+                        />
+                    </details>
                 </div>
             </div>
             <p class="text-xs text-muted-foreground">

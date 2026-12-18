@@ -154,7 +154,10 @@
                     Saving the approved run. You can close this panel and find
                     it in Recent comparisons.
                 </p>
-                <p class="font-mono text-xs">{p.runId}</p>
+                <details class="text-xs text-muted-foreground">
+                    <summary class="cursor-pointer">Run ID</summary>
+                    <code class="break-all select-all">{p.runId}</code>
+                </details>
             {:else if submission.kind === "rejected"}
                 <p class="text-muted-foreground">
                     This attempt did not submit a run. Refresh the preview after

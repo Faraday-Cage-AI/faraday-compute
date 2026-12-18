@@ -173,8 +173,24 @@ export function openEnvironmentCli(studio: Studio): void {
     });
 }
 
-export const environmentCliCommands =
-    "faraday env example\nfaraday env build environment.yaml traces.jsonl\nfaraday env benchmark ENV_ID --model baseline --model candidate\n# After reviewing destinations and allowance:\nfaraday env benchmark ENV_ID --model baseline --model candidate --run\nfaraday env report RUN_ID\n# Stop a Studio/background run on the same host:\nfaraday env stop RUN_ID";
+export const environmentCliCommands = [
+    {
+        title: "Create an environment",
+        code: "faraday env example\nfaraday env build environment.yaml traces.jsonl",
+    },
+    {
+        title: "Preview the budget",
+        code: "faraday env benchmark ENV_ID --model baseline --model candidate",
+    },
+    {
+        title: "Run after reviewing destinations and cost",
+        code: "faraday env benchmark ENV_ID --model baseline --model candidate --run",
+    },
+    {
+        title: "Check or stop a background run",
+        code: "faraday env report RUN_ID\nfaraday env stop RUN_ID",
+    },
+];
 
 /** Switches the Environments tab and clears the text filter. Unknown tabs are ignored. */
 export function selectEnvironmentTab(studio: Studio, tab: string): void {

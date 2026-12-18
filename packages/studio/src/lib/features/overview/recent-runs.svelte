@@ -10,7 +10,7 @@
     import ManagedStatusBadge from "#lib/features/training/managed-status-badge.svelte";
     import { openManagedRun } from "#lib/features/training/open.ts";
     import type { ManagedRun } from "#lib/features/training/types.ts";
-    import { date, short } from "#lib/format/index.ts";
+    import { date } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
 
     interface Props {
@@ -43,11 +43,8 @@
                             class="h-auto p-0 whitespace-normal"
                             onclick={() => openManagedRun(studio, run)}
                         >
-                            {run.request?.name ?? run.id}
+                            {run.request?.name || "Training run"}
                         </Button>
-                        <small class="font-mono text-xs text-muted-foreground">
-                            {short(run.id)}
-                        </small>
                     </div>
                 </Table.Cell>
                 <Table.Cell data-label="Status">

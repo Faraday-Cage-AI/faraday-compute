@@ -526,6 +526,12 @@ it("reviews generated inputs and replaces the original quote before launch", asy
         .element(button("Start training on AWS"))
         .not.toBeInTheDocument();
     await expect.element(button("Approve 0 for training")).toBeDisabled();
+    const wrapped = page.getByText(/"request":"Order 1 has an active hold."/);
+    await expect.element(button("Show full inputs")).toBeVisible();
+    await expect.element(wrapped).not.toBeInTheDocument();
+    await button("Show full inputs").click();
+    await expect.element(wrapped).toBeVisible();
+    await button("Show changes").click();
     await page.getByRole("checkbox", { name: "Use variant of row 2" }).click();
     await button("Approve 1 for training").click();
     await expect.element(page.getByText(/1 synthetic training/)).toBeVisible();

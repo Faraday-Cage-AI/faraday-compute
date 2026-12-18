@@ -1,4 +1,3 @@
-import { short } from "#lib/format/index.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import { errorMessage, readGuard } from "./trace.ts";
 import type { TraceLinkItem, TraceRelated } from "./types.ts";
@@ -70,11 +69,14 @@ export function traceRelatedWarnings(data: TraceRelated): string[] {
 export function traceRelation(
     row: TraceLinkRow,
     cycles: ReadonlySet<string>,
+    steps: ReadonlyMap<string, string>,
 ): string {
     if (cycles.has(row.item.span_id)) return "Cycle in parent links";
     if (row.detached) return "Connected to a cycle";
     return row.item.parent_span_id
-        ? `Child of ${short(row.item.parent_span_id)}`
+        ? steps.has(row.item.parent_span_id)
+            ? `Child of ${steps.get(row.item.parent_span_id)}`
+            : "Parent outside this view"
         : "Root step";
 }
 

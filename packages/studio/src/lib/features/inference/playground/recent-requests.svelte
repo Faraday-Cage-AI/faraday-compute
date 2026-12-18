@@ -4,13 +4,14 @@
     cost stay "Unknown". A row opens the request's record.
 -->
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import StatusBadge from "#lib/components/studio/status-badge.svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import * as Card from "#lib/components/ui/card/index.js";
     import * as Table from "#lib/components/ui/table/index.js";
-    import { short } from "#lib/format/index.ts";
+    import { short, timestamp } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { openInferenceRequest } from "../open.ts";
     import { refreshInference } from "../state.ts";
@@ -24,6 +25,7 @@
     let { endpoint }: { endpoint: InferenceEndpoint | undefined } = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const rows = $derived(recentInferenceRequests(studio, endpoint));
 </script>
 
@@ -55,22 +57,26 @@
                 </Table.Header>
                 <Table.Body>
                     {#each rows as r (r.id)}
+                        {@const title = modelLabel(r.endpoint)}
                         <Table.Row>
                             <Table.Cell data-wide>
                                 <div class="flex flex-col items-start">
                                     <Button
                                         variant="link"
                                         size="sm"
-                                        class="h-auto px-0 font-mono"
+                                        class="h-auto max-w-full px-0 text-left wrap-anywhere whitespace-normal"
+                                        aria-label={`Open request ${short(r.id)} · ${title}`}
                                         onclick={() =>
                                             openInferenceRequest(studio, r.id)}
                                     >
-                                        {short(r.id)}
+                                        {title}
                                     </Button>
                                     <small
                                         class="text-xs text-muted-foreground"
                                     >
-                                        {r.endpoint}
+                                        {typeof r.started_at === "string"
+                                            ? timestamp(r.started_at)
+                                            : short(r.id)}
                                     </small>
                                 </div>
                             </Table.Cell>

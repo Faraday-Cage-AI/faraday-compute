@@ -110,7 +110,7 @@ export function learningDraftModelHint(
     if (selected && !compatible)
         return "Saved choice isn’t registered for this method. Choose another model before a managed run.";
     if (choices.length === 2)
-        return "Models can be added later. Save without choosing one, or enter a model manually.";
+        return "Models can be added later or entered manually.";
     if (!models.catalog?.available)
         return "Compute is offline. You can still choose a model and save.";
     return "";

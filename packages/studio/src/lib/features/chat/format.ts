@@ -12,10 +12,7 @@ export function accessEnds(expiresAt: string): string {
 }
 
 export function receiptLabel(receipt: ChatReceipt): string {
-    return [
-        receipt.elapsed_ms == null ? "" : `${receipt.elapsed_ms} ms`,
-        receipt.id,
-    ]
-        .filter(Boolean)
-        .join(" · ");
+    return receipt.elapsed_ms == null
+        ? "Receipt"
+        : String(receipt.elapsed_ms) + " ms · Receipt";
 }

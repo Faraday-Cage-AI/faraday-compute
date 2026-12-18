@@ -1,5 +1,6 @@
 <script lang="ts">
-    import { onDestroy, untrack } from "svelte";
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
+    import { onDestroy } from "svelte";
     import ArrowLeftRight from "@lucide/svelte/icons/arrow-left-right";
     import { Button } from "#lib/components/ui/button/index.js";
     import * as NativeSelect from "#lib/components/ui/native-select/index.js";
@@ -10,8 +11,9 @@
     let { dataset, runs }: { dataset: string; runs: DatasetRun[] } = $props();
     const studio = useStudio();
     const epoch = studio.epoch;
-    // The parent keys this view by its immutable page of results.
-    const choices = untrack(() =>
+    // Keep the endpoint as the exact comparison key even when display names load later.
+    const modelLabel = $derived(modelLabels(studio));
+    const choices = $derived(
         runs.flatMap((run) =>
             !run.comparison_group || run.original_prompt_only
                 ? []
@@ -21,10 +23,13 @@
                           run: run.id,
                           endpoint: row.endpoint,
                           label: [
-                              row.model || row.endpoint,
-                              row.revision,
+                              modelLabel(row.model || row.endpoint),
+                              row.revision &&
+                              /^[a-f0-9]{32,64}$/i.test(row.revision)
+                                  ? short(row.revision)
+                                  : row.revision,
                               row.model && row.endpoint !== row.model
-                                  ? row.endpoint
+                                  ? modelLabel(row.endpoint)
                                   : "",
                               short(run.id),
                           ]

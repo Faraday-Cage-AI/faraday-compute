@@ -1,3 +1,4 @@
+import { modelLabels } from "../model-labels.ts";
 import { inferenceClientExamples } from "#lib/codegen/inference-client.js";
 import {
     slugField,
@@ -70,6 +71,7 @@ export function grantFields(
         member?: boolean;
         preferred?: InferenceEndpoint;
     } = {},
+    label = (name: string) => name,
 ): FieldSpec[] {
     const projects = [
         ...new Set(endpoints.map((e) => e.budget!.config.project)),
@@ -110,7 +112,7 @@ export function grantFields(
             type: "choices",
             options: endpoints.map((e) => ({
                 value: e.config.name,
-                label: `${e.config.name} · ${e.budget!.config.project}`,
+                label: `${label(e.config.name)} · ${e.budget!.config.project}`,
             })),
             value: selected,
             required: true,
@@ -202,7 +204,11 @@ export function newInferenceApplication(
         title: member ? "Add teammate" : "Connect an application",
         description:
             "Choose models and limits. Review the destinations and recording policy before creating access.",
-        fields: grantFields(endpoints, { previous, member, preferred }),
+        fields: grantFields(
+            endpoints,
+            { previous, member, preferred },
+            modelLabels(studio),
+        ),
         submitLabel: "Review access",
         onSubmit: (values) => {
             studio.selected = grantPreview(

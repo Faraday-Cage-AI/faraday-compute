@@ -3,6 +3,7 @@
     The model names, a page at a time, with ways to create one or find one by name.
 -->
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { onMount } from "svelte";
     import PlusIcon from "@lucide/svelte/icons/plus";
     import TriangleAlertIcon from "@lucide/svelte/icons/triangle-exclamation-point";
@@ -27,6 +28,7 @@
     let { detail }: DetailViewProps = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const epoch = studio.epoch;
 
     let page = $state<AliasPage | null>(null);
@@ -104,7 +106,7 @@
                                 {item.name}
                             </strong>
                             <p class="text-xs text-muted-foreground">
-                                {item.endpoint} · Version {item.revision}
+                                {modelLabel(item.endpoint)} · Version {item.revision}
                             </p>
                             <StatusBadge
                                 status={aliasStatus(item)}

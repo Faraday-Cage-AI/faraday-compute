@@ -38,5 +38,5 @@ export interface ChatTurn {
     model: string;
     reply: string;
     /** Elapsed time and receipt id. */
-    receipt: string;
+    receipt: Pick<ChatReceipt, "id" | "elapsed_ms">;
 }
