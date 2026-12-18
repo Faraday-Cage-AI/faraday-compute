@@ -73,6 +73,15 @@ review label gaps and show the exact quote before approval. `start_local_lora`
 uses the approved run ID, approval digest, affirmative approval and a zero dollar
 hold. It binds the source from the quote. Summaries omit examples and labels.
 
+For a standalone dataset, `quote_local_lora` optionally accepts the full
+[`label_names` array](local-lora.md#use-names-for-labels). The model trains on
+the supplied names and the operator maps guesses back to the original codes.
+The MCP client sees the pairs you submit. Use Studio for private mappings.
+Verify the pairs and quote together before approval. The quote includes only
+their digest, and omitting the array selects the original vocabulary.
+After a second successful run, `last_completed.previous` gives the previous
+adapter's score and the number of cases fixed or regressed on the same split.
+
 When status returns `can_predict` and `last_completed`, use `predict_local_lora`
 after approval with `dataset_id`, `run_id`, `adapter_sha256`, `confirm_workspace`,
 `approved: true` and a fresh sanitized `prompt`. Pass a string for one input or a

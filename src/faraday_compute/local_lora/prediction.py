@@ -115,9 +115,10 @@ def predict(trial, identifier, body):
     started = time.monotonic()
     with gpu_lease(trial.gpu_root) as lease:
         with trial.lock:
-            if not trial._ready() or trial.process or trial._history().result_id != identifier:
+            history = trial._history()
+            if not trial._ready() or trial.process or history.result_id != identifier:
                 raise Conflict("Refresh the dataset and choose the latest completed run.")
-            plan = trial._plan()
+            plan = trial._plan(history.result_names)
             report, _ = trial._verified(identifier, plan)
             if report["adapter_sha256"] != body.adapter_sha256:
                 raise Conflict("This adapter changed. Reopen the saved run.")
@@ -130,9 +131,12 @@ def predict(trial, identifier, body):
         answers = invoke(trial.python, trial.root / identifier.hex, lease, payload)
         with trial.lock:
             # Permissions and files must still match when returning the answer.
+            history = trial._history()
             if (
-                trial._history().result_id != identifier
-                or trial._verified(identifier, trial._plan())[0]["adapter_sha256"]
+                history.result_id != identifier
+                or trial._verified(identifier, trial._plan(history.result_names))[0][
+                    "adapter_sha256"
+                ]
                 != body.adapter_sha256
             ):
                 raise Conflict("Reopen the latest approved run before predicting.")
@@ -141,7 +145,7 @@ def predict(trial, identifier, body):
             if choice.index is not None and choice.index >= len(payload.labels):
                 raise ValueError("Unexpected prediction")
             return Label(
-                label=payload.labels[choice.index] if choice.index is not None else None,
+                label=plan.codes[choice.index] if choice.index is not None else None,
                 ms=choice.ms,
             )
 

@@ -1,3 +1,32 @@
+import { caseFold } from "unicode-case-folding";
+
+export type LabelName = { label: string; name: string };
+
+export function labelWarning(pairs?: LabelName[] | null) {
+    if (!pairs) return "";
+    const seen = new Set<string>();
+    for (const pair of pairs) {
+        const name = pair.name.trim();
+        if (!name) return "Enter a short name for each training label.";
+        if (new TextEncoder().encode(name).length > 32 || name.includes("<|"))
+            return "Use plain names up to 32 UTF-8 bytes.";
+        const key = caseFold(name.replace(/\s+/g, " "));
+        if (seen.has(key)) return "Use a different name for each label.";
+        seen.add(key);
+    }
+    return "";
+}
+
+export function sameLabels(a?: LabelName[] | null, b?: LabelName[] | null) {
+    if (!a || !b) return !a && !b;
+    return (
+        a.length === b.length &&
+        a.every(({ label, name }) =>
+            b.some((pair) => pair.label === label && pair.name === name),
+        )
+    );
+}
+
 type Score = {
     correct: number;
     false_releases: number;
@@ -11,6 +40,8 @@ type Order = {
     tuned: string | null;
     base_ms: number;
     tuned_ms: number;
+    previous?: string | null;
+    previous_ms?: number;
 };
 export type Comparison = {
     base: Score;
@@ -18,12 +49,22 @@ export type Comparison = {
     train_seconds: number;
     adapter_sha256: string;
     rows: Order[];
+    previous?: {
+        run_id: string;
+        adapter_sha256: string;
+        recipe_sha256: string;
+        named: boolean;
+        tuned: Score;
+        fixed: number;
+        regressions: number;
+    };
     labels?: string[];
     unseen?: number;
 };
 export type Trial = {
     ready: boolean;
     can_predict?: boolean;
+    label_names?: LabelName[];
     coverage?: { label: string; train: number; dev: number }[];
     recipe: {
         dataset_id?: string;
@@ -32,6 +73,7 @@ export type Trial = {
         split?: "dev";
         test_reserved?: number;
         label_count?: number;
+        label_names_sha256?: string;
         train: number;
         cases: number;
         steps: number;

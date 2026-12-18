@@ -6,10 +6,17 @@
     import { Progress } from "#lib/components/ui/progress/index.js";
     import { ApiError } from "#lib/api/errors.ts";
     import { useStudio } from "#lib/state/context.ts";
+    import LabelNames from "./local-label-names.svelte";
     import LabelCoverage from "./local-labels.svelte";
     import Prediction from "./local-prediction.svelte";
     import Results from "./local-lora-results.svelte";
-    import { trialProgress, type Trial } from "./local-lora.ts";
+    import {
+        trialProgress,
+        labelWarning,
+        sameLabels,
+        type LabelName,
+        type Trial,
+    } from "./local-lora.ts";
 
     const studio = useStudio();
     // The parent keys each instance to a single dataset.
@@ -27,6 +34,8 @@
     let downloading = $state(false);
     let issue = $state("");
     let expanded = $state(false);
+    let draft = $state<LabelName[] | null>();
+    const warning = $derived(labelWarning(draft));
     const attempt = $derived(trial?.attempt);
     const running = $derived(attempt?.status === "running");
     const notice = $derived(
@@ -58,7 +67,12 @@
         if (writing || !alive || !studio.connected) return;
         if (
             action === "start" &&
-            (!trial?.ready || running || issue || disabled || predicting)
+            (!trial?.ready ||
+                running ||
+                issue ||
+                disabled ||
+                predicting ||
+                warning)
         )
             return;
         if (action === "stop" && !running) return;
@@ -74,6 +88,38 @@
         timers.clearTimeout(timer);
         issue = "";
         try {
+            const names =
+                draft === undefined
+                    ? trial?.label_names
+                    : draft?.map((pair) => ({
+                          ...pair,
+                          name: pair.name.trim(),
+                      }));
+            let pin = trial?.recipe_sha256;
+            if (
+                action === "start" &&
+                trial &&
+                !sameLabels(trial.label_names, names)
+            ) {
+                const preview = await studio.post<Trial>(route + "/preview", {
+                    label_names: names ?? null,
+                });
+                if (!valid() || disabled || !studio.connected) return;
+                if (
+                    !preview.ready ||
+                    !preview.can_predict ||
+                    preview.recipe.dataset_id !== source ||
+                    preview.recipe.audit_sha256 !== trial.recipe.audit_sha256 ||
+                    preview.attempt?.run_id !== attempt?.run_id ||
+                    !!preview.recipe.label_names_sha256 !== !!names ||
+                    !sameLabels(preview.label_names, names)
+                ) {
+                    issue =
+                        "The label preview changed. Refresh before training.";
+                    return;
+                }
+                pin = preview.recipe_sha256;
+            }
             const next =
                 action === "read"
                     ? await studio.api<Trial>(route)
@@ -83,7 +129,8 @@
                             {},
                         )
                       : await studio.post<Trial>(route, {
-                            recipe_sha256: trial?.recipe_sha256,
+                            recipe_sha256: pin,
+                            ...(names ? { label_names: names } : {}),
                             previous_id: attempt?.run_id ?? null,
                             run_id: crypto.randomUUID(),
                             approved: true,
@@ -93,6 +140,7 @@
                 source &&
                 (next.recipe.dataset_id !== source ||
                     next.recipe.split !== "dev" ||
+                    !!next.recipe.label_names_sha256 !== !!next.label_names ||
                     (dev && next.recipe.audit_sha256 !== dev) ||
                     !next.recipe.test_reserved ||
                     !next.recipe.label_count ||
@@ -111,6 +159,8 @@
                 (running || action === "start")
             )
                 expanded = true;
+            if (action === "start" || next.attempt?.run_id !== attempt?.run_id)
+                draft = undefined;
             trial = next;
             if (next.attempt?.status === "running")
                 timer = timers.setTimeout(() => void update(), 1000);
@@ -211,7 +261,11 @@
                     size="sm"
                     class="h-10 rounded-full px-4"
                     variant={trial.result ? "outline" : "default"}
-                    disabled={writing || downloading || disabled || predicting}
+                    disabled={writing ||
+                        downloading ||
+                        disabled ||
+                        predicting ||
+                        !!warning}
                     onclick={() => update("start")}
                 >
                     {writing
@@ -253,7 +307,21 @@
 
     {#if trial}
         {#if dataset && trial.coverage}
-            <LabelCoverage coverage={trial.coverage} result={trial.result} />
+            {#if trial.can_predict && trial.ready && !running && studio.workspace?.workspace_role !== "viewer"}
+                {#key attempt?.run_id}
+                    <LabelNames
+                        {trial}
+                        bind:draft
+                        {warning}
+                        disabled={writing || disabled || predicting}
+                    />
+                {/key}
+            {/if}
+            <LabelCoverage
+                coverage={trial.coverage}
+                result={running ? null : trial.result}
+                label_names={trial.label_names}
+            />
         {/if}
         {#if dataset && trial.recipe.evidence_kind === "customer" && !running}
             <p class="text-xs text-muted-foreground">
@@ -314,6 +382,7 @@
                                     recipe: trial?.recipe,
                                     recipe_sha256: trial?.recipe_sha256,
                                     coverage: trial?.coverage,
+                                    label_names: trial?.label_names,
                                     ...result,
                                 },
                                 "qwen3-" + id + ".json",
@@ -336,7 +405,7 @@
                         1,
                     )}s.{:else}Last completed run.{/if}
                 {dataset
-                    ? "A successful run replaces this dataset’s report and adapter."
+                    ? "A successful run replaces this adapter. Studio keeps the previous scores for comparison."
                     : "Save both files before the next successful run replaces them."}
             </p>
             {#if dataset && trial.can_predict && !running && trial.ready && !issue}
@@ -345,13 +414,14 @@
                         {dataset}
                         run={id}
                         adapter={result.adapter_sha256}
+                        labelNames={trial.label_names}
                         disabled={disabled || writing}
                         bind:pending={predicting}
                     />
                 {/key}
             {/if}
             {#if expanded}
-                {#key id}<Results {result} />{/key}
+                {#key id}<Results {result} named={!!trial.label_names} />{/key}
             {/if}
         {/if}
     {/if}

@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from ..learning_models import Digest
 from ..store import Conflict
 from .prediction import Probe, predict
-from .runs import LocalRuns, StartLocal, adapter_file, call
+from .runs import LocalRuns, PreviewNames, StartDataset, adapter_file, call
 
 
 class DatasetLabs:
@@ -86,6 +86,7 @@ def operator_only(request: Request, response: Response):
 def receipt(record, summary_only):
     if summary_only:
         record.pop("sample")
+        record.pop("label_names", None)
         coverage = record.pop("coverage")
         record["labels_without_dev"] = sum(not row["dev"] for row in coverage)
         record["unseen_dev_rows"] = sum(row["dev"] for row in coverage if not row["train"])
@@ -106,8 +107,12 @@ def dataset_router(labs):
     def preview(dataset_id: Digest, summary_only: bool = False):
         return receipt(labs.run(dataset_id, "status"), summary_only)
 
+    @router.post("/preview")
+    def named_preview(dataset_id: Digest, body: PreviewNames, summary_only: bool = False):
+        return receipt(labs.run(dataset_id, "status", body), summary_only)
+
     @router.post("", status_code=202)
-    def start(dataset_id: Digest, body: StartLocal, summary_only: bool = False):
+    def start(dataset_id: Digest, body: StartDataset, summary_only: bool = False):
         return receipt(labs.run(dataset_id, "start", body), summary_only)
 
     @router.post("/{identifier}/stop")

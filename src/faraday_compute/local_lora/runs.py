@@ -44,6 +44,14 @@ class StartLocal(Contract):
     approved: StrictBool
 
 
+class PreviewNames(Contract):
+    label_names: reviewed.LabelNames | None
+
+
+class StartDataset(StartLocal):
+    label_names: reviewed.LabelNames | None = None
+
+
 class Attempt(Contract):
     run_id: UUID
     started_at: datetime
@@ -52,6 +60,10 @@ class Attempt(Contract):
 
 
 class History(Contract):
+    # Store names in original label order. Keep prompts and expected answers in the dataset.
+    running_names: reviewed.StoredNames | None = None
+    result_names: reviewed.StoredNames | None = None
+    previous: reviewed.PreviousTrial | None = None
     attempt: Attempt | None = None
     result_id: UUID | None = None
 
@@ -131,16 +143,25 @@ class LocalRuns:
         self.thread = None
         self.closed = False
 
-    def _plan(self):
+    def _plan(self, stored_names=None):
         if self.dataset is not None:
-            return reviewed.prepare(self.source, self.controller.runs.profile, self.dataset)
+            self._check_names(stored_names)
+            return reviewed.prepare(
+                self.source, self.controller.runs.profile, self.dataset
+            ).restore(stored_names)
         return None
+
+    def _check_names(self, names):
+        if names is not None and (self.dataset is None or self.controller.runs.profile is not None):
+            raise Conflict("Custom label names require a standalone local workspace.")
 
     def _history(self):
         try:
-            history = History.model_validate_json(read_file(self.record, 4096))
+            history = History.model_validate_json(read_file(self.record, 16384))
         except FileNotFoundError:
             return History()
+        self._check_names(history.result_names)
+        self._check_names(history.running_names)
         if history.attempt and history.attempt.status == "running" and self.process is None:
             # No PID-based adoption or automatic retry after an operator restart.
             history.attempt.status = "interrupted"
@@ -200,12 +221,19 @@ class LocalRuns:
             )
         )
 
-    def status(self):
+    def status(self, preview: PreviewNames | None = None):
         with self.lock:
-            plan = self._plan()
-            recipe = plan.batch.recipe() if plan else RECIPE
+            source = self._plan()
             history = self._history()
             current = history.attempt
+            saved = source.restore(history.result_names) if source else None
+            plan = saved
+            if preview is not None:
+                self._check_names(preview.label_names)
+                plan = source.with_names(preview.label_names)
+            elif source and current and current.status == "running":
+                plan = source.restore(history.running_names)
+            recipe = plan.batch.recipe() if plan else RECIPE
             progress = None
             if current and current.status == "running":
                 current.seconds = round(time.monotonic() - self.started, 1)
@@ -217,21 +245,30 @@ class LocalRuns:
                     progress = Progress(phase="loading", completed=0)
             result = None
             if history.result_id:
-                result, _ = self._verified(history.result_id, plan)
+                result, _ = self._verified(history.result_id, saved)
+                if saved and history.previous:
+                    history.previous.attach(saved, result)
             return {
                 "ready": self._ready(),
                 "recipe": recipe,
-                "sample": plan.batch.training[:2] if plan else examples()[-2:],
+                "sample": source.batch.training[:2] if source else examples()[-2:],
+                **(
+                    {"label_names": [p.model_dump() for p in plan.label_names]}
+                    if plan and plan.label_names
+                    else {}
+                ),
                 **(
                     {
-                        "coverage": plan.coverage(),
+                        "coverage": source.coverage(),
                         "can_predict": self.controller.runs.profile is None,
                     }
                     if plan
                     else {}
                 ),
                 "recipe_sha256": digest(encode(recipe)),
-                **history.model_dump(mode="json"),
+                **history.model_dump(
+                    mode="json", exclude={"running_names", "result_names", "previous"}
+                ),
                 "progress": progress.model_dump() if progress else None,
                 "result": result,
             }
@@ -240,7 +277,10 @@ class LocalRuns:
         with self.lock:
             history = self._history()
             last = history.attempt.run_id if history.attempt else None
-            plan = self._plan()
+            source = self._plan()
+            names = body.label_names if isinstance(body, StartDataset) else None
+            self._check_names(names)
+            plan = source.with_names(names) if source else None
             pin = digest(encode(plan.batch.recipe())) if plan else PIN
             if not body.approved or body.recipe_sha256 != pin:
                 raise Conflict("Review this local recipe before training.")
@@ -254,12 +294,15 @@ class LocalRuns:
             # Verify the previous export before launching so a corrupt receipt cannot
             # hide a successful dispatch behind an error response.
             if history.result_id:
-                self._verified(history.result_id, plan)
+                self._verified(
+                    history.result_id, source.restore(history.result_names) if source else None
+                )
             with gpu_lease(self.gpu_root) as lease:
                 self._discard_interrupted(history)
                 folder = self.root / body.run_id.hex
                 folder.mkdir(mode=0o700, parents=True)
                 self.started = time.monotonic()
+                history.running_names = plan.stored_names if plan else None
                 history.attempt = Attempt(
                     run_id=body.run_id, started_at=datetime.now(UTC), status="running"
                 )
@@ -284,6 +327,7 @@ class LocalRuns:
                         stop_worker(self.process)
                     self.process = self.thread = None
                     history.attempt.status = "failed"
+                    history.running_names = None
                     self._save(history)
                     shutil.rmtree(folder, ignore_errors=True)
                     raise Conflict(
@@ -295,15 +339,23 @@ class LocalRuns:
         attempt = history.attempt
         previous = history.result_id
         final = "failed"
+        reference = None
         try:
             code = process.wait(timeout=LIMIT_SECONDS)
             if code == 0:
-                self._verified(attempt.run_id, self._plan())
+                source = self._plan()
+                self._verified(
+                    attempt.run_id, source.restore(history.running_names) if source else None
+                )
+                if previous and source:
+                    prior = source.restore(history.result_names)
+                    result, _ = self._verified(previous, prior)
+                    reference = reviewed.PreviousTrial.capture(previous, prior, result)
                 final = "completed"
         except subprocess.TimeoutExpired:
             stop_worker(process)
             final = "timed_out"
-        except (ValueError, OSError):
+        except (ValueError, OSError, Conflict):
             pass
         finally:
             with self.lock:
@@ -312,7 +364,10 @@ class LocalRuns:
                     attempt.status = final
                     attempt.seconds = round(time.monotonic() - self.started, 1)
                     if final == "completed":
+                        history.previous = reference
                         history.result_id = attempt.run_id
+                        history.result_names = history.running_names
+                    history.running_names = None
                     self._save(history)
                     discard = previous if final == "completed" else attempt.run_id
                     if discard:
@@ -327,6 +382,7 @@ class LocalRuns:
             stop_worker(self.process)
             self.process = None
             current.status = "stopped"
+            history.running_names = None
             current.seconds = round(time.monotonic() - self.started, 1)
             self._save(history)
             shutil.rmtree(self.root / identifier.hex, ignore_errors=True)
@@ -342,9 +398,10 @@ class LocalRuns:
 
     def adapter(self, identifier):
         with self.lock:
-            if self._history().result_id != identifier:
+            history = self._history()
+            if history.result_id != identifier:
                 raise HTTPException(404, "No verified adapter for this run.")
-            return self._verified(identifier, self._plan())[1]
+            return self._verified(identifier, self._plan(history.result_names))[1]
 
 
 def call(fn, *args):
