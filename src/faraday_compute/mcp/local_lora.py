@@ -44,6 +44,10 @@ class Source(Contract):
 
 
 class Quote(Source):
+    order_balance: StrictBool = Field(
+        default=False,
+        description="Keep QA and order fields. Add Stock minus Reserved minus Order.",
+    )
     examples: TrainingExamples | None = Field(
         default=None,
         description="New training inputs and codes for this run. Exclude evaluation cases.",
@@ -69,6 +73,7 @@ def validate_recipe(record, dataset_id):
     if dataset_id:
         value = record["recipe"]
         recipe = Description(
+            order_balance=value.get("order_balance"),
             dataset_id=dataset_id,
             added_examples=value.get("added_examples"),
             dev_sha256=value["audit_sha256"],
@@ -100,6 +105,12 @@ def summary(record, dataset_id):
     }
     if dataset_id:
         status["can_predict"] = record["can_predict"] is True
+        if record.get("can_calculate_balance") is True:
+            status["can_calculate_balance"] = True
+            status["result_balance"] = record.get("result_balance") is True
+            status["earlier_balance"] = record.get("earlier_balance") is True
+        if recipe.get("order_balance"):
+            status["order_balance"] = recipe["order_balance"]
         if "added_examples" in recipe:
             status["added_examples"] = recipe["added_examples"]
         if "label_names_sha256" in recipe:
@@ -192,15 +203,25 @@ async def quote_local_lora(op, args):
     # Existing operators support plain trials via GET. A named trial needs
     # an explicit preview, including when reverting to the original vocabulary.
     details = {"examples": [v.model_dump() for v in extras]} if extras else {}
-    record = None if pairs or extras else await op.request(route(args.dataset_id))
+    if args.order_balance:
+        if not args.dataset_id:
+            raise Problem("Choose a saved order dataset to calculate balances.")
+        details["order_balance"] = True
+    record = None if pairs or details else await op.request(route(args.dataset_id))
     if record is None or (
         args.dataset_id
-        and (record["recipe"].get("label_names_sha256") or record["recipe"].get("added_examples"))
+        and (
+            record["recipe"].get("order_balance")
+            or record["recipe"].get("label_names_sha256")
+            or record["recipe"].get("added_examples")
+        )
     ):
         record = await op.request(
             route(args.dataset_id, "/preview"), {"label_names": pairs, **details}
         )
     status = summary(record, args.dataset_id)
+    if bool(status.get("order_balance")) != args.order_balance:
+        raise Problem("The order balance setting changed. Preview the run again.")
     if status.get("label_names_sha256") != (names_digest(names) if names else None):
         raise Problem("Label names changed. Check the mapping and preview it again.")
     info = status.get("added_examples")

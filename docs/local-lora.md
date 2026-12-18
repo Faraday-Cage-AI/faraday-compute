@@ -167,6 +167,44 @@ predictions. These routes are unavailable to viewers, child workspaces and manag
 cloud targets. GPU jobs within the installation share an exclusive lease. The
 training worker exits within 10 minutes and a prediction has a 60-second deadline.
 
+### Calculate order balance
+
+In standalone Private Studio, open a reviewed dataset with four fields per
+input. Select **Calculate order balance** before **Train and compare**. This
+keeps all four values and adds the signed quantity left after reservations
+and the order. QA stays independent. The adapter learns which label to use
+from your examples. No shipping rule runs during prediction.
+
+For example, `{"Stock":40,"Reserved":9,"Order":31,"QA":"B"}` and
+`QA B | Stock 40 | Order 31 | Reserved 9` produce this exact model input.
+
+```text
+Order 31 | Reserved 9 | Stock 40
+QA B | Balance +0
+```
+
+Use one JSON object or a pipe-separated row per example. Field names are
+case insensitive. Quantities are unsigned integers or strings of one to
+nine digits. QA is one uppercase A–Z letter. Extra fields, instructions or
+supplied balances are refused. Only the exact legacy order instruction in
+`local_lora.orders.HEADER` is also recognized. Reordering fields and padding
+quantities do not make a new order. Resolve equivalent rows before training.
+
+For the dataset API, check `can_calculate_balance`, then send
+`{"order_balance":true}` to `/preview`. Confirm `recipe.order_balance` is
+`"v1"` and use the same flag and that recipe hash when starting the trial.
+Omit the flag in both requests to train on original text. The dataset,
+split and review rows remain unchanged. The base model sees the same
+formatted inputs as its adapter. Each adapter keeps its own format during
+paired evaluation, selection and rollback. For a standalone exported
+adapter trained with this option, apply `local_lora.orders.format_order`
+to each raw input before inference.
+
+Reports count predictions of either `ship` or `release` on a `hold` example
+under **False releases**. Always check new orders before replacing a model.
+If a company already has an exact shipping policy, a direct policy check can
+serve as a simple baseline without a GPU.
+
 ### Improve a label with new examples
 
 On a standalone Mac, open a completed dataset and score an independent file.

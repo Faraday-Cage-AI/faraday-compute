@@ -8,13 +8,14 @@ from pydantic import Field, StrictBool
 from ..learning_models import Contract, Digest
 from ..source_data import encode
 from ..store import Conflict
-from .recipe import digest
+from .recipe import digest, metrics
 from .reviewed import MAX_DEV, AddedRows, Plan, PreviousTrial, StoredNames
 
 
 class Pair(Contract):
     # The most recent training run stays in the existing result slot. The earlier model
     # uses the run ID in history.previous, even after a switch or a failed training.
+    order_balance: StrictBool = False
     names: StoredNames | None
     extra: AddedRows | None
     active_id: UUID
@@ -45,7 +46,15 @@ class Saved:
     def signature(self):
         # These are verified, unannotated results. Bind all development decisions
         # to the adapter, dataset, label vocabulary and exact training recipe.
-        return digest(encode([str(self.identifier), self.plan.recipe(), self.result]))
+        # Old signatures counted only "release" as a release. Preserve their
+        # encoding for ship/hold adapters. Every individual decision stays bound.
+        result = self.result
+        if "ship" in result.get("labels", ()):
+            result = {
+                **result,
+                **{key: metrics(result["rows"], key, legacy=True) for key in ("base", "tuned")},
+            }
+        return digest(encode([str(self.identifier), self.plan.recipe(), result]))
 
     def reference(self):
         return PreviousTrial.capture(self.identifier, self.plan, self.result)
@@ -85,7 +94,13 @@ class Models:
 
     def review(self):
         # Revision prevents reuse of an approval after switching there and back.
-        pin = self.pair.model_dump(mode="json") if self.pair else self.latest.signature()
+        pin = (
+            self.pair.model_dump(
+                mode="json", exclude={"order_balance"} if not self.pair.order_balance else set()
+            )
+            if self.pair
+            else self.latest.signature()
+        )
         return Review(
             active_id=self.active.identifier,
             alternative_id=self.other.identifier if self.other else None,
@@ -103,6 +118,7 @@ class Models:
 
     def keep(self, candidate):
         return Pair(
+            order_balance=bool(self.active.plan.batch.order_balance),
             names=self.active.plan.stored_names,
             extra=self.active.plan.replay,
             active_id=self.active.identifier,

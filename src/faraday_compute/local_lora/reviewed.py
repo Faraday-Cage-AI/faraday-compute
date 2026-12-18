@@ -10,6 +10,7 @@ from pydantic import Field
 from ..learning_models import Contract, Digest
 from ..source_data import encode, normalize
 from ..store import Conflict
+from . import orders
 from .recipe import LIMIT_SECONDS, MAX_STEPS, RECIPE, digest, metrics
 
 MAX_TRAIN = MAX_STEPS // RECIPE["epochs"] * RECIPE["batch"]
@@ -64,6 +65,7 @@ class ExtraInfo(Contract):
 
 
 class Batch(Contract):
+    order_balance: Literal["v1"] | None = None
     added: int | None = Field(default=None, strict=True, ge=1, le=MAX_EXTRA)
     label_names_sha256: Digest | None = None
     dataset_id: Digest
@@ -86,8 +88,20 @@ class Batch(Contract):
         return AddedRows(
             training_sha256=digest(encode(self.training)),
             examples_sha256=digest(encode(tail)),
-            identities=[digest(normalize(prompt).encode()) for prompt, _ in tail],
+            identities=[orders.identity(prompt) for prompt, _ in tail],
             labels=[labels.index(label) for _, label in tail],
+        )
+
+    def for_model(self):
+        # Keep original prompts in recipes, reviews and error reports. Only the
+        # in-memory worker batch receives the explicitly approved representation.
+        if not self.order_balance:
+            return self
+        return self.model_copy(
+            update={
+                "training": [(orders.format_order(q), label) for q, label in self.training],
+                "prompts": [orders.format_order(q) for q in self.prompts],
+            }
         )
 
     def recipe(self, saved: AddedRows | None = None):
@@ -103,6 +117,7 @@ class Batch(Contract):
                 index_sha256=digest(encode([digest(encode(base)), extra.model_dump()])),
             )
         return Description(
+            order_balance=self.order_balance,
             added_examples=info,
             label_names_sha256=self.label_names_sha256,
             dataset_id=self.dataset_id,
@@ -120,6 +135,7 @@ class Batch(Contract):
 class Description(Contract):
     """Only this bounded data varies in a local recipe. No free text from an operator."""
 
+    order_balance: Literal["v1"] | None = None
     added_examples: ExtraInfo | None = None
 
     label_names_sha256: Digest | None = None
@@ -142,6 +158,7 @@ class Description(Contract):
         epochs = min(6, max(2, round(RECIPE["steps"] / batches)))
         return {
             **RECIPE,
+            **({"order_balance": self.order_balance} if self.order_balance else {}),
             **({"added_examples": self.added_examples.model_dump()} if self.added_examples else {}),
             **({"label_names_sha256": self.label_names_sha256} if self.label_names_sha256 else {}),
             "epochs": epochs,
@@ -185,6 +202,14 @@ class Plan:
 
     label_names: list[LabelName] | None = None
     replay: AddedRows | None = None
+    can_calculate_balance: bool = False
+
+    def with_balance(self, enabled):
+        if not enabled:
+            return self
+        if not self.can_calculate_balance:
+            raise Conflict("Use distinct orders with only Stock, Reserved, Order and QA.")
+        return replace(self, batch=self.batch.model_copy(update={"order_balance": "v1"}))
 
     def recipe(self):
         return self.batch.recipe(self.replay)
@@ -215,8 +240,10 @@ class Plan:
                 )
             if example.label not in codes:
                 raise Conflict(f"Use an original training label for example {i}.")
-            identity = digest(normalize(prompt).encode())
-            if identity in seen:
+            if self.batch.order_balance:
+                orders.format_order(prompt)
+            identity = orders.identity(prompt)
+            if identity in seen or digest(normalize(prompt).encode()) in seen:
                 raise Conflict(f"Training example {i} repeats another example or a saved input.")
             seen.add(identity)
             rows.append((prompt, example.label))
@@ -238,10 +265,12 @@ class Plan:
     def stored_names(self):
         return [p.name for p in self.label_names] if self.label_names else None
 
-    def restore(self, values: list[str] | None, extra: AddedRows | None = None):
-        plan = self
+    def restore(
+        self, values: list[str] | None, extra: AddedRows | None = None, order_balance=False
+    ):
+        plan = self.with_balance(order_balance)
         if values is not None:
-            plan = self.with_names(
+            plan = plan.with_names(
                 [
                     LabelName(label=code, name=name)
                     for code, name in zip(self.batch.labels, values, strict=True)
@@ -449,5 +478,10 @@ def prepare(service, profile, identifier):
     )
     # Only input hashes stay with the operator for the fresh-input check. No
     # test answer participates in admission, optimization, scoring or inference.
-    known_inputs = {digest(normalize(t["input"]).encode()) for t in train + dev + tasks("test")}
-    return Plan(batch, [t["expected"] for t in dev], known_inputs)
+    inputs = [t["input"] for t in train + dev + tasks("test")]
+    identities = {orders.identity(q) for q in inputs}
+    compatible = len(identities) == len(inputs) and all(
+        orders.parse(t["input"]) is not None for t in train + dev
+    )
+    known_inputs = identities | {digest(normalize(q).encode()) for q in inputs}
+    return Plan(batch, [t["expected"] for t in dev], known_inputs, can_calculate_balance=compatible)

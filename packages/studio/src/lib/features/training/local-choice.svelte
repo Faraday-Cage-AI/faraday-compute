@@ -54,6 +54,17 @@
                               : "New model"}
                     </span>
                 </div>
+                {#if trial.can_calculate_balance}
+                    <span class="text-xs text-muted-foreground">
+                        {(
+                            model.run === trial.result_id
+                                ? trial.result_balance
+                                : trial.earlier_balance
+                        )
+                            ? "With order balance"
+                            : "Original inputs"}
+                    </span>
+                {/if}
                 <p
                     class="text-xl font-semibold tracking-tight tabular-nums"
                     class:text-primary={index === 0}

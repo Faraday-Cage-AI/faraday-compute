@@ -237,7 +237,7 @@ def infer(model, tokenizer, batch):
             evaluate=True,
             adapter_sha256=batch.earlier.adapter_sha256,
             labels=batch.earlier.labels,
-            prompts=batch.prompts,
+            prompts=getattr(batch.earlier, "prompts", batch.prompts),
         )
 
     def compare(inputs):
@@ -251,11 +251,15 @@ def infer(model, tokenizer, batch):
     def pairs(base, tuned):
         return [Answers(base=x, tuned=y) for x, y in zip(base, tuned, strict=True)]
 
-    # Finish every base pass before attaching LoRA. Each vocabulary may constrain
-    # decoding differently. Only identical ordered choices can share the base pass.
+    # Finish every base pass before attaching LoRA. Share one only when both
+    # the vocabulary and the actual model inputs are identical.
     base = compare(batch)
     if prior:
-        prior_base = base if prior.labels == batch.labels else compare(prior)
+        prior_base = (
+            base
+            if prior.labels == batch.labels and prior.prompts == batch.prompts
+            else compare(prior)
+        )
     params = reload_adapter(model, data=data)
     latest = pairs(base, compare(batch))
     if not prior:
@@ -282,6 +286,8 @@ def run(batch, recipe, output=None):
         with os.fdopen(int(output), "w") as target:
             target.write(answers.model_dump_json())
         return
+    if batch:
+        batch = batch.for_model()
     seconds = fit(model, tokenizer, batch.training if batch else examples(), recipe)
     del model
     gc.collect()

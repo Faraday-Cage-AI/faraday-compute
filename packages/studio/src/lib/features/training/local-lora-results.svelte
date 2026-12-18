@@ -53,7 +53,8 @@
     const orders = $derived(
         !result.labels ||
             (result.labels.includes("hold") &&
-                result.labels.includes("release")),
+                (result.labels.includes("release") ||
+                    result.labels.includes("ship"))),
     );
     const labels = $derived(
         (Object.keys(groups) as Filter[]).filter(

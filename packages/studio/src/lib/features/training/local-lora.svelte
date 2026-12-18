@@ -73,6 +73,11 @@
     let issue = $state("");
     let expanded = $state(false);
     let draft = $state<LabelName[] | null>();
+    let balance = $state<boolean>();
+    const calculate = $derived(
+        !!trial?.can_calculate_balance &&
+            (balance ?? trial.recipe.order_balance === "v1"),
+    );
     const warning = $derived(labelWarning(draft));
     const attempt = $derived(trial?.attempt);
     const running = $derived(attempt?.status === "running");
@@ -153,6 +158,7 @@
                           name: pair.name.trim(),
                       }));
             let pin = trial?.recipe_sha256;
+            const order = calculate ? { order_balance: true } : {};
             const examples = rows.length
                 ? rows.map((r) => ({ ...r }))
                 : undefined;
@@ -160,6 +166,7 @@
                 action === "start" &&
                 trial &&
                 (examples ||
+                    calculate !== !!trial.recipe.order_balance ||
                     trial.recipe.added_examples ||
                     !sameLabels(trial.label_names, names))
             ) {
@@ -172,6 +179,7 @@
                     return;
                 const preview = await studio.post<Trial>(route + "/preview", {
                     label_names: names ?? null,
+                    ...order,
                     ...(examples ? { examples } : {}),
                 });
                 if (!valid() || disabled || !studio.connected || requiresReview)
@@ -180,6 +188,8 @@
                     preview.review?.sha256 !== review?.sha256 ||
                     !preview.ready ||
                     !preview.can_predict ||
+                    preview.recipe.order_balance !==
+                        (calculate ? "v1" : undefined) ||
                     preview.recipe.dataset_id !== source ||
                     preview.recipe.audit_sha256 !== trial.recipe.audit_sha256 ||
                     preview.attempt?.run_id !== attempt?.run_id ||
@@ -218,6 +228,7 @@
                           )
                         : await studio.post<Trial>(route, {
                               recipe_sha256: pin,
+                              ...order,
                               ...(review ? { compare_to: review.sha256 } : {}),
                               ...(review?.alternative_id
                                   ? { replace_id: review.alternative_id }
@@ -251,7 +262,10 @@
                 source &&
                 (next.recipe.dataset_id !== source ||
                     next.recipe.split !== "dev" ||
-                    (action === "start" && next.recipe_sha256 !== pin) ||
+                    (action === "start" &&
+                        (next.recipe_sha256 !== pin ||
+                            next.recipe.order_balance !==
+                                (calculate ? "v1" : undefined))) ||
                     !!next.recipe.label_names_sha256 !== !!next.label_names ||
                     (dev && next.recipe.audit_sha256 !== dev) ||
                     !next.recipe.test_reserved ||
@@ -276,6 +290,7 @@
                 next.attempt?.run_id !== attempt?.run_id
             ) {
                 draft = undefined;
+                balance = undefined;
                 rows = [];
                 reviewed = false;
                 editing = false;
@@ -368,6 +383,42 @@
                         models on {trial.recipe.cases} others.
                     {/if}
                 </p>
+                {#if trial.can_calculate_balance && trial.can_predict}
+                    {#if !running && trial.ready && studio.workspace?.workspace_role !== "viewer"}
+                        <label
+                            class="mt-1 flex cursor-pointer items-start gap-2 text-sm"
+                        >
+                            <input
+                                class="mt-1 accent-primary"
+                                type="checkbox"
+                                disabled={busy}
+                                checked={calculate}
+                                aria-label="Calculate order balance"
+                                onchange={(e) =>
+                                    (balance = e.currentTarget.checked)}
+                            />
+                            <span class="grid gap-0.5">
+                                <span class="font-medium">
+                                    Calculate order balance
+                                </span>
+                                <span class="text-xs text-muted-foreground">
+                                    Add Stock − Reserved − Order to each input.
+                                    The model still decides using QA and
+                                    quantities.
+                                </span>
+                            </span>
+                        </label>
+                    {/if}
+                    {#if running && trial.recipe.order_balance}
+                        <span class="text-xs text-muted-foreground">
+                            Training with order balance
+                        </span>
+                    {:else if trial.result && !choice && trial.result_balance}
+                        <span class="text-xs text-muted-foreground">
+                            The saved model uses order balance.
+                        </span>
+                    {/if}
+                {/if}
             {/if}
         </div>
         <div class="flex flex-wrap gap-2">

@@ -12,6 +12,7 @@ from ..learning_models import Contract, Digest
 from ..reviewed_uploads import CONTACT, CONTROL, MARKER, redact
 from ..source_data import encode, normalize
 from ..store import Conflict
+from . import orders
 from .recipe import digest
 from .reviewed import MAX_LABEL, MAX_PROMPT, Choice, valid_prompt
 from .runs import gpu_lease, start_worker, stop_worker
@@ -61,10 +62,14 @@ class EarlierInput(Contract):
     labels: tuple[str, ...] = Field(min_length=2, max_length=32)
 
 
+class DifferentInputs(EarlierInput):
+    prompts: list[Prompt] = Field(min_length=1, max_length=MAX_CASES)
+
+
 class PairedInput(InferenceInput):
     # This is an operator-created message. Clients cannot supply a path or vocabulary.
     evaluate: Literal[True]
-    earlier: EarlierInput
+    earlier: EarlierInput | DifferentInputs
 
 
 class Answers(Contract):
@@ -216,9 +221,17 @@ def predict(trial, identifier, body):
         raise Conflict(
             "Approve short inputs without contact details, credentials or special tokens."
         )
-    identities = {digest(normalize(text).encode()) for text in prompts}
-    if len(identities) != len(prompts):
+    raw = {digest(normalize(text).encode()) for text in prompts}
+    identities = {orders.identity(text) for text in prompts}
+    if len(identities) != len(prompts) or len(raw) != len(prompts):
         raise Conflict("Remove duplicate inputs before comparing.")
+    identities.update(raw)
+
+    def inputs(model):
+        if model.plan.batch.order_balance:
+            return [orders.format_order(q) for q in prompts]
+        return prompts
+
     started = time.monotonic()
     with gpu_lease(trial.gpu_root) as lease:
         with trial.lock:
@@ -248,7 +261,7 @@ def predict(trial, identifier, body):
             payload = InferenceInput(
                 evaluate=evaluation,
                 adapter_sha256=body.adapter_sha256,
-                prompts=prompts,
+                prompts=inputs(selected),
                 labels=plan.batch.labels,
             )
             if evaluation and body.compare_to is not None:
@@ -260,14 +273,15 @@ def predict(trial, identifier, body):
                     or set(earlier.plan.codes) != codes
                 ):
                     raise Conflict("Refresh the model pair and score the latest run.")
-                payload = PairedInput(
-                    **payload.model_dump(),
-                    earlier=EarlierInput(
-                        run_id=earlier.identifier,
-                        adapter_sha256=earlier.result["adapter_sha256"],
-                        labels=earlier.plan.batch.labels,
-                    ),
+                prior = EarlierInput(
+                    run_id=earlier.identifier,
+                    adapter_sha256=earlier.result["adapter_sha256"],
+                    labels=earlier.plan.batch.labels,
                 )
+                earlier_prompts = inputs(earlier)
+                if earlier_prompts != payload.prompts:
+                    prior = DifferentInputs(**prior.model_dump(), prompts=earlier_prompts)
+                payload = PairedInput(**payload.model_dump(), earlier=prior)
         answers = invoke(trial.python, trial.root / identifier.hex, lease, payload)
         with trial.lock:
             # Permissions and files must still match when returning the answer.

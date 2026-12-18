@@ -62,6 +62,9 @@ export type Comparison = {
     unseen?: number;
 };
 export type Trial = {
+    can_calculate_balance?: boolean;
+    result_balance?: boolean;
+    earlier_balance?: boolean;
     review?: {
         active_id: string;
         alternative_id: string | null;
@@ -73,6 +76,7 @@ export type Trial = {
     label_names?: LabelName[];
     coverage?: { label: string; train: number; dev: number }[];
     recipe: {
+        order_balance?: "v1";
         dataset_id?: string;
         evidence_kind?: "customer" | "synthetic";
         audit_sha256?: string;
@@ -141,7 +145,9 @@ export function breakdown(rows: Order[]) {
         Changed: rows.filter((x) => x.base !== x.tuned),
         Misses: rows.filter((x) => x.tuned !== x.expected),
         "False releases": rows.filter(
-            (x) => x.tuned === "release" && x.expected === "hold",
+            (x) =>
+                (x.tuned === "release" || x.tuned === "ship") &&
+                x.expected === "hold",
         ),
         Regressions: rows.filter(
             (x) => x.tuned !== x.expected && x.base === x.expected,

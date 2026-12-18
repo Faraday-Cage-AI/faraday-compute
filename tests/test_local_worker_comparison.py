@@ -67,7 +67,7 @@ def exercise(worker, tmp_path, monkeypatch):
         return weights[stream.read()]
 
     def evaluate(target, tokenizer, inputs):
-        assert target is model and inputs.prompts == ["One", "Two"]
+        assert target is model and inputs.prompts in (["One", "Two"], ["One+", "Two+"])
         state = tuple(t.value for t in current.values())
         events.append((state, inputs.labels))
         index = {(): int(inputs.labels[0] == "A"), (3, 4): 1, (1, 2): 0}[state]
@@ -79,7 +79,7 @@ def exercise(worker, tmp_path, monkeypatch):
     worker.tree_flatten = lambda values: values.items()
     worker.evaluate_batch = evaluate
 
-    def infer(labels):
+    def infer(labels, *, different=False):
         batch = prediction.PairedInput(
             evaluate=True,
             prompts=["One", "Two"],
@@ -91,6 +91,10 @@ def exercise(worker, tmp_path, monkeypatch):
                 labels=labels,
             ),
         )
+        if different:
+            batch.earlier = prediction.DifferentInputs(
+                **batch.earlier.model_dump(), prompts=["One+", "Two+"]
+            )
         return worker.infer(model, None, batch)
 
     return infer, events, weights, model
@@ -108,6 +112,20 @@ def test_compare_reuses_only_identical_bases_and_replaces_both_tensors(exercise,
     assert [v.base.index for v in pair.earlier] == ([1, 0] if labels == latest else [0, 1])
     assert [v.tuned.index for v in pair.predictions] == [1, 0]
     assert [v.tuned.index for v in pair.earlier] == [0, 1]
+
+
+def test_distinct_inputs_need_separate_base_answers_with_identical_labels(worker, exercise):
+    infer, _, _, _ = exercise
+    calls = []
+    original = worker.evaluate_batch
+
+    def evaluate(target, tokenizer, inputs):
+        calls.append(inputs.prompts)
+        return original(target, tokenizer, inputs)
+
+    worker.evaluate_batch = evaluate
+    infer(("A", "B"), different=True)
+    assert calls == [["One", "Two"], ["One+", "Two+"]] * 2
 
 
 @pytest.mark.parametrize("problem", ["missing", "shape", "dtype", "ignored"])
