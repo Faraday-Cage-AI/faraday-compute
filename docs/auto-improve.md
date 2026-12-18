@@ -199,6 +199,68 @@ curl -fsS -H "$auth" "$test_url" | jq
 comparison has the source. Any `previous_test` belongs to that earlier run.
 Repeat submissions of the exact approved test return its existing state.
 
+## Try the checkpoint
+
+After an improved local final test, **Try checkpoint** runs one batch of new
+inputs on the operator host. It loads the merged checkpoint once, answers in
+input order, then exits. No endpoint, traffic switch, cloud provisioning or
+external model request is involved. An existing paid host still costs money.
+
+1. Enter one new prompt or select **One per line** for up to eight. Use the
+   same kind of data as the training run. Use only approved inputs and leave
+   out contact details, credentials and control tokens.
+2. For a workflow, enter one task and use **Add recorded result** for each
+   expected step. Include the tool name, description, arguments and recorded
+   result. Keep text results as text. Select **Result is JSON** for structured
+   results. The model must request each recorded action with matching arguments
+   in order. The worker never calls a live system.
+3. Select **Review prediction**. Confirm the checkpoint, inputs and limits
+   before **Run prediction**. A review expires in five minutes. After a failure
+   or lost response, review again only if you want a new attempt.
+
+The worker uses the same tokenization, decoding and order handling as the
+test. It rejects known training, development, test and required inputs.
+The check uses normalized text and canonical order fields, and cannot detect
+all paraphrases. The answers are ungraded. The per-input time includes
+tokenization and any replay steps. The total includes model loading and
+verification. Token counts cover all generation steps, including replayed
+context and stop tokens.
+
+Studio and the operator do not journal these prompts or answers. A connected
+client can retain its own history. Use a trusted client and operator host.
+The feature is for local SFT, DPO, GRPO and recorded SFT or GRPO policies.
+Reward heads, AWS runs, previous tests for other checkpoints, failed tests and
+checkpoints without an improved verdict remain ineligible.
+
+### Make a prediction over HTTP
+
+Use the same authorized shell as the final test. For the synthetic
+`stock-sft` demo, set `id` to the improvement run that passed its final test.
+
+```bash
+predict="$url/$id/predict"
+batch='{"evidence_kind":"synthetic","examples":[{"prompt":"lot-999 low"},{"prompt":"lot-999 full"}]}'
+review=$(curl -fsS -H "$auth" --json "$batch" "$predict/preview")
+echo "$review" | jq
+```
+
+After checking that exact preview, send the original examples and approval
+to the same operator process with the same identity. For sensitive inputs
+use a private client without shell history.
+
+```bash
+payload=$(jq -ec --argjson batch "$batch" '$batch + {
+  approved:true, approved_prediction_id:.prediction_id, review_id:.plan.review_id
+}' <<<"$review")
+curl -fsS -H "$auth" --json "$payload" "$predict" | jq
+```
+
+Each prediction has a status. Only `answered` includes usable output.
+`incomplete` means generation stopped without finishing all required steps,
+`unrecorded_action` means a tool or arguments differed from the trace, and
+`invalid_output` means the answer could not be interpreted or was withheld.
+An invalid request or worker failure returns no partial batch.
+
 ## Register your model
 
 Set `FARADAY_IMPROVEMENT_PROFILES` to an operator-owned JSON file outside any writable
