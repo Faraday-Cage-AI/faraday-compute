@@ -34,6 +34,28 @@ def worker():
     return module
 
 
+def test_new_inputs_share_each_pass_and_preserve_completion_times(worker):
+    prompts = ["One", "Two"]
+    inputs = prediction.InferenceInput(adapter_sha256="c" * 64, prompts=prompts, labels=("A", "B"))
+    events = []
+
+    def generate(model, tokenizer, chats, **kwargs):
+        events.append([chat[0]["content"] for chat in chats])
+        assert kwargs["allowed_answers"] == [inputs.labels] * 2
+        labels = ("A", "B") if len(events) == 1 else ("B", "A")
+        return SimpleNamespace(
+            rows=[SimpleNamespace(finish="stop", text=label) for label in labels],
+            completion_seconds=(0.035, 0.012),
+        )
+
+    worker.generate_local = generate
+    worker.checked_adapter = lambda path, expected: b"verified"
+    worker.reload_adapter = lambda model, data: events.append(data)
+    pairs = worker.infer(object(), object(), inputs).predictions
+    assert events == [prompts, b"verified", prompts]
+    assert [(p.base.index, p.tuned.index, p.tuned.ms) for p in pairs] == [(0, 1, 35), (1, 0, 12)]
+
+
 def tensor(value):
     return SimpleNamespace(shape=(1,), dtype="f16", value=value)
 
@@ -77,7 +99,7 @@ def exercise(worker, tmp_path, monkeypatch):
     worker.mx.load.side_effect = read
     worker.mx.array_equal.side_effect = lambda a, b: SimpleNamespace(item=lambda: a == b)
     worker.tree_flatten = lambda values: values.items()
-    worker.evaluate_batch = evaluate
+    worker.predict_batch = evaluate
 
     def infer(labels, *, different=False):
         batch = prediction.PairedInput(
@@ -117,13 +139,13 @@ def test_compare_reuses_only_identical_bases_and_replaces_both_tensors(exercise,
 def test_distinct_inputs_need_separate_base_answers_with_identical_labels(worker, exercise):
     infer, _, _, _ = exercise
     calls = []
-    original = worker.evaluate_batch
+    original = worker.predict_batch
 
     def evaluate(target, tokenizer, inputs):
         calls.append(inputs.prompts)
         return original(target, tokenizer, inputs)
 
-    worker.evaluate_batch = evaluate
+    worker.predict_batch = evaluate
     infer(("A", "B"), different=True)
     assert calls == [["One", "Two"], ["One+", "Two+"]] * 2
 
