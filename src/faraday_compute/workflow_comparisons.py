@@ -6,6 +6,7 @@ from collections import defaultdict
 from decimal import Decimal
 
 from .environment_metrics import money
+from .environment_schedule import selected_tasks
 from .portable_runtime import content_digest
 from .workflow_cost_models import COST_FIELDS, WorkflowCostSpec
 from .workflow_costs import cost_basis
@@ -226,9 +227,10 @@ class WorkflowComparisons:
             try:
                 manifest = service.artifacts.load("environments", plan["environment_id"])
                 source = service.eligibility.inspect(manifest, db)
-                tasks = service.artifacts.tasks(plan["environment_id"], plan["spec"]["split"])[
-                    : plan["spec"]["max_cases"]
-                ]
+                tasks = selected_tasks(
+                    service.artifacts.tasks(plan["environment_id"], plan["spec"]["split"]),
+                    plan["spec"]["max_cases"],
+                )
                 if not source["usable"]:
                     return {**result, "state": "unavailable", "reason": "source_unavailable"}
                 if (

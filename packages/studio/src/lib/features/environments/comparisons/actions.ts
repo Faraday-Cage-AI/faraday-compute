@@ -3,6 +3,7 @@ import type { BenchmarkPlan, BenchmarkSpec } from "../types.ts";
 import {
     benchmarkRequest,
     comparisonFields,
+    coverageControls,
     needsJsonActions,
 } from "./benchmark-form.ts";
 import { environmentLoadTest } from "./messages.ts";
@@ -89,16 +90,23 @@ export function compareEnvironment(
         ...(fromDataset ? { protocol: "direct_answer" } : {}),
         ...previous,
     } as ComparisonSpec;
+    const coverage = coverageControls(
+        eligibleEnvironments(studio).find((e) => e.id === environmentId)
+            ?.counts,
+        spec,
+    );
     const epoch = studio.epoch;
     return studio.openForm({
         title: "Benchmark models",
         description:
             "Same tasks. Pass rate, latency and cost per successful task. No requests until you review the budget.",
         fields: comparisonFields(studio.endpoints, spec),
+        update: coverage.update,
         submitLabel: "Preview comparison",
         advancedLabel: "Tools, repeats and load test",
         advancedOpen: environmentLoadTest(spec),
         onChange: (name, values) => {
+            coverage.change(name, values);
             if (name !== "models") return;
             const names = (values.models as readonly string[] | null) ?? [];
             if (

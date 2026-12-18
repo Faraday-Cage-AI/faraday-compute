@@ -26,9 +26,9 @@ class WorkflowCostReference(Contract):
 
 class WorkflowEvaluationCriteria(Contract):
     min_pass_rate: Rate
-    min_independent_groups: Annotated[int, Field(ge=1, le=20, strict=True)]
+    min_independent_groups: Annotated[int, Field(ge=1, le=256, strict=True)]
     min_group_confidence: Rate = Decimal(0)
-    critical_tasks: Annotated[list[Digest], Field(max_length=20)] = []
+    critical_tasks: Annotated[list[Digest], Field(max_length=256)] = []
     tool_slices: Annotated[list[WorkflowToolCriterion], Field(max_length=12)] = []
     max_rollout_p95_ms: Annotated[float, Field(gt=0, le=1e9, allow_inf_nan=False)] | None = None
     max_cost_per_pass_usd: USD | None = None

@@ -20,7 +20,7 @@ export interface ComparisonSpec extends BenchmarkSpec {
     models?: string[];
     protocol?: string;
     split?: string;
-    max_cases?: number;
+    max_cases?: number | "all";
     max_requests?: number;
     repetitions?: number;
     concurrency?: number;

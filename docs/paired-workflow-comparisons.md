@@ -16,6 +16,21 @@ unknown. Recorded charges include warm-ups when present and exclude shared
 infrastructure. Prompt searches show the original prompt only. Opening the
 history makes no model calls.
 
+## Cover the whole split
+
+In **Compare models**, select up to four endpoints, then select **Use every
+task in this split**. Studio fills in the direct-answer request limit until
+you edit it. The review step shows the maximum number of requests and budget
+holds. Stay on development while iterating. Admitting even a partial held-out
+test consumes the one final comparison for that environment.
+
+The API and MCP take `max_cases: "all"`. The CLI takes `--full-split`.
+The operator runs at most 20 tasks per batch, with the same task IDs for each
+model, under a single approval. Each batch continues where the previous
+batch ended. The shared limit of 256 requests covers tools, trials and warm-ups.
+An oversized run stops at preview. Prompt search still takes a numeric limit
+of at most 20 development tasks. Interrupted runs stay incomplete.
+
 ## Paired comparisons
 
 Per Datta's Compute build requests and FC3 acceptance criteria, compare models on

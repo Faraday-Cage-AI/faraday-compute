@@ -596,6 +596,12 @@ additions persist in the new version. Use its ID with `check_dataset` and
 3. Use `list_endpoints` to select the exact names of the candidate and any
    configured frontier references. Call `plan_benchmark` with `environment_id`,
    `models` (one to four names), `max_cases`, `max_requests` and `protocol`.
+   Use `max_cases: "all"` to include every task in the selected split. A
+   37-order test with two direct-answer endpoints and one trial needs
+   `max_requests: 74`. Check `partition_size`, `unique_tasks_per_model`,
+   `maximum_model_requests` and `total_hold_usd` before approving. The
+   maximum is 256 requests across the run, including warm-ups, repeats and
+   tool steps. A full split that cannot fit is rejected before dispatch.
    Use `direct_answer` for datasets and `json_actions` for recorded tool tasks
    with [frontier endpoints](frontier-task-benchmarks.md). Only registered,
    workspace-funded endpoints are supported. There is no personal-key input.

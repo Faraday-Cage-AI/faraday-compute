@@ -258,3 +258,44 @@ it("opens each preview as its own review and keeps the worker it reported", () =
     expect(h.studio.environmentWorker).toBe(null);
     expect(posts(h)).toHaveLength(0);
 });
+
+it("previews all held-out tasks for every model and preserves an edited request limit", async () => {
+    const h = setup();
+    h.studio.environments.items = [
+        {
+            ...environment("orders", "ready"),
+            dataset_id: "approved",
+            counts: { dev: 35, test: 37 },
+        },
+    ];
+    compareEnvironment(h.studio, "orders");
+    const form = h.studio.form!;
+    const values: FormValues = {
+        models: ["ours", "claude"],
+        protocol: "direct_answer",
+        split: "test",
+        full_split: true,
+        max_requests: 24,
+    };
+    form.onChange?.("full_split", values);
+    expect(form.update?.(values).max_cases.hidden).toBe(true);
+    expect(form.update?.(values).full_split.hint).toContain("74 requests");
+    expect(values.max_requests).toBe(74);
+    const submit = { ...values };
+    values.max_requests = 10;
+    form.onChange?.("max_requests", values);
+    values.split = "dev";
+    form.onChange?.("split", values);
+    expect(values.max_requests).toBe(10);
+    await form.onSubmit(submit, null as never);
+    expect(posts(h)).toHaveLength(1);
+    expect(posts(h)[0].path).toBe("/v1/environments/orders/benchmark-plan");
+    const body = JSON.parse(String(posts(h)[0].options.body));
+    expect(body).toMatchObject({
+        models: ["ours", "claude"],
+        split: "test",
+        max_cases: "all",
+        max_requests: 74,
+    });
+    expect(body).not.toHaveProperty("full_split");
+});

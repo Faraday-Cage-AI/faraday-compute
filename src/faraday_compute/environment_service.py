@@ -16,7 +16,7 @@ from .environment_runtime import (
     act_tool,
     native_action,
 )
-from .environment_schedule import batches
+from .environment_schedule import batches, selected_tasks
 from .inference import InferenceService
 from .inference_models import ChatRequest
 from .provider_config import personal_destination
@@ -101,7 +101,7 @@ class EnvironmentService:
         engine = execution_contract(self.settings)
         if spec.protocol == "direct_answer" and manifest["tool_names"]:
             raise Conflict("Choose a tool protocol for environments with recorded calls")
-        tasks = self.artifacts.tasks(identifier, spec.split)[: spec.max_cases]
+        tasks = selected_tasks(self.artifacts.tasks(identifier, spec.split), spec.max_cases)
         schedule = batches(tasks, spec)
         if spec.prompt_search:
             schedule = prompt_search.schedule(
@@ -110,7 +110,16 @@ class EnvironmentService:
         per_model = sum(b["maximum_requests"] for b in schedule if b["model"] == spec.models[0])
         maximum = per_model * len(spec.models)
         if maximum > spec.max_requests:
-            raise ComparisonBlocked([issue("comparison_allowance")])
+            limit = issue("comparison_allowance")
+            limit["message"] = (
+                f"This comparison needs up to {maximum} requests for {len(tasks)} tasks "
+                f"per model. The selected limit is {spec.max_requests}."
+            )
+            if maximum > 256:
+                limit["next_step"] = (
+                    "Choose fewer tasks, models or repeats. The run limit is 256 requests."
+                )
+            raise ComparisonBlocked([limit])
         endpoints = []
         for name in spec.models:
             try:
@@ -209,6 +218,7 @@ class EnvironmentService:
                 for b in schedule
                 if b["model"] == spec.models[0] and b["phase"] != "candidate"
             ),
+            "partition_size": manifest["counts"][spec.split],
             "unique_tasks_per_model": len(tasks),
             "measured_cases_per_model": len(tasks) * spec.repetitions,
             "batches": schedule,
@@ -397,7 +407,7 @@ class EnvironmentService:
             )
         ):
             raise ComparisonBlocked([issue("choices_changed")])
-        tasks = self.artifacts.tasks(identifier, spec.split)[: spec.max_cases]
+        tasks = selected_tasks(self.artifacts.tasks(identifier, spec.split), spec.max_cases)
         manifest = self.artifacts.load("environments", identifier)
         report = prepared or self.new_report(plan, run_id)
         if prepared:

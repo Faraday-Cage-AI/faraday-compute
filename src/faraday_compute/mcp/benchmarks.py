@@ -75,6 +75,7 @@ async def list_endpoints(op, args):
 
 async def plan_benchmark(op, args):
     """Quote up to four endpoint names on the same tasks with no model calls.
+    Use max_cases="all" for a full split. Keep the total within max_requests (at most 256).
     Use direct_answer for datasets or json_actions for recorded tools with frontier endpoints.
     Review destinations, capture, partition, request limit and holds. Final tests are single use.
     """
@@ -94,7 +95,8 @@ async def plan_benchmark(op, args):
     result = {
         **fields(
             plan,
-            "environment_id evidence_kind spec unique_tasks_per_model cases_per_model "
+            "environment_id evidence_kind spec partition_size unique_tasks_per_model "
+            "cases_per_model "
             "measured_cases_per_model maximum_model_requests budgets capture_contracts "
             "model_requests_made blockers issues approval_digest test_used",
         ),

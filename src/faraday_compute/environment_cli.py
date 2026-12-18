@@ -128,6 +128,7 @@ def benchmark(
     split: str = "dev",
     protocol: str = "native_tools",
     max_cases: int = 3,
+    full_split: bool = False,
     max_requests: int = 24,
     repetitions: int = 1,
     concurrency: int = 1,
@@ -144,7 +145,7 @@ def benchmark(
             models=model,
             split=split,
             protocol=protocol,
-            max_cases=max_cases,
+            max_cases="all" if full_split else max_cases,
             max_requests=max_requests,
             repetitions=repetitions,
             concurrency=concurrency,
@@ -175,6 +176,7 @@ def report(identifier: str):
 def rules(
     identifier: str,
     max_cases: int = 20,
+    full_split: bool = False,
     template: Annotated[Path | None, typer.Option(exists=True, dir_okay=False)] = None,
     save: Annotated[Path | None, typer.Option(exists=True, dir_okay=False)] = None,
 ):
@@ -218,9 +220,9 @@ def rules(
                 }
             )
         else:
-            if not 1 <= max_cases <= 20:
-                raise ValueError("Select between 1 and 20 test tasks")
-            output(svc.evaluations.options(identifier, max_cases))
+            if not 1 <= max_cases <= 256:
+                raise ValueError("Select between 1 and 256 test tasks")
+            output(svc.evaluations.options(identifier, "all" if full_split else max_cases))
     finally:
         svc.inference.close()
 
