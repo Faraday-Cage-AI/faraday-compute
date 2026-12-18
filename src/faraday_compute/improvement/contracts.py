@@ -265,3 +265,17 @@ class Run(StrictModel):
         ):
             raise ValueError("Cannot recommend without passing every required case")
         return self
+
+
+class RunStatus(Run):
+    """A live response can flag stale progress without changing the durable run."""
+
+    status_issue: Literal["aws_access_required"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+
+    @model_validator(mode="after")
+    def live_status(self):
+        if self.status_issue and (not self.plan.aws or self.state != "running"):
+            raise ValueError("Only a pending AWS result can have a status issue")
+        return self

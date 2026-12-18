@@ -68,6 +68,7 @@
         phase: string;
         billable_seconds?: number | null;
         estimated_compute_usd?: string;
+        status_issue?: "aws_access_required";
         active_trial: number | null;
         recommended_trial: number | null;
         artifact_sha256: string | null;
@@ -133,7 +134,7 @@
         if (result.state !== "running") return;
         studio.polls.start(poll, {
             scope: "detail",
-            delay: 1200,
+            delay: result.status_issue ? 15000 : 1200,
             run: async (tick) => {
                 if (!current() || !tick.active) return null;
                 try {
@@ -143,6 +144,7 @@
                     if (!current() || !tick.active) return null;
                     run = next;
                     problem = "";
+                    if (next.status_issue) return 15000;
                     return next.state === "running" ? 2000 : null;
                 } catch {
                     if (current() && tick.active)
@@ -334,7 +336,18 @@
                 </p>
             {/if}
             <div aria-live="polite">
-                {#if run.state === "running"}
+                {#if run.status_issue === "aws_access_required"}
+                    <strong>AWS updates paused</strong>
+                    <p class="text-xs text-muted-foreground">
+                        Last update · {awsPhases[run.phase] ??
+                            labelStatus(run.phase)}
+                    </p>
+                    <p class="mt-1 text-xs">
+                        Restore AWS access on the operator host. Studio will
+                        check this job again automatically. Charges may
+                        continue.
+                    </p>
+                {:else if run.state === "running"}
                     {run.plan.aws
                         ? (awsPhases[run.phase] ?? labelStatus(run.phase))
                         : labelStatus(run.phase)}{run.active_trial
