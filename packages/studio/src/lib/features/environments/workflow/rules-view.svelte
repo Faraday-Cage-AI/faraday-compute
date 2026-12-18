@@ -114,7 +114,7 @@
                 : "Freeze the model choices, test tasks and thresholds before the final comparison."}
         </p>
         {#if rules.policies.length}
-            <Table.Root>
+            <Table.Root data-stacked>
                 <Table.Header>
                     <Table.Row>
                         <Table.Head>Rules</Table.Head>
@@ -125,7 +125,7 @@
                 <Table.Body>
                     {#each rules.policies as rule (rule.id)}
                         <Table.Row>
-                            <Table.Cell>
+                            <Table.Cell data-wide>
                                 <div class="flex flex-col items-start">
                                     <ActionButton
                                         variant="link"
@@ -141,10 +141,13 @@
                                     </small>
                                 </div>
                             </Table.Cell>
-                            <Table.Cell class="whitespace-normal">
+                            <Table.Cell
+                                data-label="Models"
+                                class="whitespace-normal"
+                            >
                                 {rule.comparison.models.join(" · ")}
                             </Table.Cell>
-                            <Table.Cell>
+                            <Table.Cell data-label="State">
                                 {workflowRuleState(rule, rules.test_used)}
                             </Table.Cell>
                         </Table.Row>

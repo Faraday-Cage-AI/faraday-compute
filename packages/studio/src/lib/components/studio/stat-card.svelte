@@ -12,16 +12,30 @@
         note?: string;
         /** A lucide icon component, shown beside the label. */
         icon?: Component<{ class?: string }>;
+        compact?: boolean;
     }
 
-    let { label, value, note, icon: Icon }: Props = $props();
+    let { label, value, note, icon: Icon, compact = false }: Props = $props();
 </script>
 
-<Card.Root size="sm" class="gap-2">
-    <Card.Header>
-        <Card.Description>{label}</Card.Description>
+<Card.Root size="sm" class={compact ? "gap-2 max-sm:py-3" : "gap-2"}>
+    <Card.Header
+        class={compact
+            ? "max-sm:flex max-sm:flex-col-reverse max-sm:gap-0.5 max-sm:px-2.5"
+            : undefined}
+    >
+        <Card.Description
+            class={compact ? "max-sm:text-xs max-sm:leading-4" : undefined}
+        >
+            {label}
+        </Card.Description>
         {#if Icon}
-            <Card.Action class="text-muted-foreground" aria-hidden="true">
+            <Card.Action
+                class={compact
+                    ? "text-muted-foreground max-sm:hidden"
+                    : "text-muted-foreground"}
+                aria-hidden="true"
+            >
                 <Icon class="size-4" />
             </Card.Action>
         {/if}
@@ -32,7 +46,11 @@
         </Card.Title>
     </Card.Header>
     {#if note}
-        <Card.Content class="text-xs text-muted-foreground">
+        <Card.Content
+            class={compact
+                ? "text-xs text-muted-foreground max-sm:sr-only"
+                : "text-xs text-muted-foreground"}
+        >
             {note}
         </Card.Content>
     {/if}

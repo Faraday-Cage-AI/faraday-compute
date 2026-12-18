@@ -3,10 +3,14 @@
     How each endpoint's comparison requests are recorded in the trace inbox.
 -->
 <script lang="ts">
+    import { useStudio } from "#lib/state/context.ts";
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { Badge } from "#lib/components/ui/badge/index.js";
     import { captureSummary } from "./messages.ts";
     import type { ComparisonPlan } from "./types.ts";
 
+    const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     let { plan }: { plan: ComparisonPlan } = $props();
 </script>
 
@@ -22,7 +26,9 @@
                 class="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2"
             >
                 <div class="flex flex-col gap-0.5">
-                    <strong class="font-medium">{name}</strong>
+                    <strong class="font-medium" title={name}>
+                        {modelLabel(name)}
+                    </strong>
                     <small class="text-xs text-muted-foreground">
                         {captureSummary(capture)}
                     </small>

@@ -3,8 +3,6 @@ import { inferenceKeyProvider } from "#lib/features/inference/key-provider.ts";
 import type { InferenceEndpoint } from "#lib/features/inference/types.ts";
 import { endpointConfig, type ComparisonSpec } from "./types.ts";
 
-const jsonActionProviders = ["openai", "anthropic", "gemini", "river"];
-
 /** The tool protocol a form starts with: native only when every chosen model supports it. */
 export function comparisonProtocol(
     endpoints: readonly InferenceEndpoint[],
@@ -42,51 +40,44 @@ export function comparisonFields(
     return [
         {
             name: "models",
-            label: "Your model and baselines (up to four)",
+            label: "Models",
             type: "choices",
             value: (previous.models ?? []).filter((name) =>
                 names.includes(name),
             ),
-            options: endpoints.map((e) => {
-                const config = endpointConfig(e);
-                return {
-                    value: config.name ?? "",
-                    label: `${config.name} · ${config.model}${!direct && jsonActionProviders.includes(config.provider ?? "") ? " · JSON actions" : ""}`,
-                };
-            }),
         },
         {
             name: "protocol",
             label: direct ? "Response format" : "How the model uses tools",
             value: comparisonProtocol(endpoints, previous),
             required: true,
-            advanced: !direct,
+            advanced: true,
             options: [
                 {
                     value: "direct_answer",
-                    label: "Direct answers · no recorded tools",
+                    label: "Direct answers",
                 },
                 {
                     value: "native_tools",
-                    label: "Native tool calls · matches workflow RL",
+                    label: "Native tool calls",
                 },
                 {
                     value: "json_actions",
-                    label: "JSON actions · text-only endpoints",
+                    label: "JSON actions",
                 },
             ],
-            hint: "Direct answers send just the input. For recorded tools, choose JSON actions or an endpoint with native tool support.",
+            hint: "Use direct answers for tasks without tools.",
         },
         {
             name: "split",
-            label: "Evaluation partition",
+            label: "Task split",
             value: previous.split || "dev",
             required: true,
             options: [
-                { value: "dev", label: "Development · use while iterating" },
+                { value: "dev", label: "Development" },
                 {
                     value: "test",
-                    label: "Test · reserve for the final comparison",
+                    label: "Test · final results",
                 },
             ],
         },
@@ -112,6 +103,7 @@ export function comparisonFields(
                       name: "prompt_search",
                       type: "checkbox" as const,
                       label: "Try to improve the prompt",
+                      advanced: true,
                       value: previous.prompt_search ?? false,
                       hint: "One model on development tasks. Try up to two more prompts if the original misses a task.",
                   },
@@ -119,7 +111,7 @@ export function comparisonFields(
             : []),
         {
             name: "max_requests",
-            label: "Maximum requests across models",
+            label: "Total request limit",
             type: "number",
             value: previous.max_requests || 24,
             min: 1,
@@ -135,7 +127,7 @@ export function comparisonFields(
             max: 10,
             required: true,
             advanced: true,
-            hint: "Repeats measure variation; they do not add independent test examples.",
+            hint: "Repeats measure variation on the same tasks.",
         },
         {
             name: "concurrency",

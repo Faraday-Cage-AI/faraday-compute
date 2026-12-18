@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { onMount, untrack } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { Input } from "#lib/components/ui/input/index.js";
@@ -31,6 +32,7 @@
     } = $props();
     const uid = $props.id();
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     let data = $state.raw<TaskEconomics | null>(null);
     let error = $state("");
     let loading = $state(true);
@@ -121,7 +123,7 @@
                 disabled={loading}
             >
                 {#each models as name (name)}<option value={name}>
-                        {name}
+                        {modelLabel(name)}
                     </option>{/each}
             </NativeSelect>
         </div>
@@ -201,7 +203,7 @@
                     class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"
                 >
                     <div class="min-w-0 font-medium break-all">
-                        {row.model}
+                        {modelLabel(row.model)}
                         {#if row.model === d.baseline}<span
                                 class="ml-1 text-xs font-normal text-muted-foreground"
                             >
@@ -319,7 +321,9 @@
                 {#each d.rows as row (row.model)}
                     {@const price = row.prices[basis]}
                     <p class="break-words">
-                        {row.model} · {measurementCost(price.total_usd)}
+                        {modelLabel(row.model)} · {measurementCost(
+                            price.total_usd,
+                        )}
                         {basis === "plan" ? "per month" : "measured"}{basis !==
                         "plan"
                             ? " · " +

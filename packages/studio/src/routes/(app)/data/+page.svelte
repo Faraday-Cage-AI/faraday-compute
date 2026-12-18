@@ -105,7 +105,7 @@
     <Card.Root size="sm" class={!total ? "ring-0" : undefined}>
         <Card.Content>
             {#if items.length}
-                <Table.Root>
+                <Table.Root data-stacked>
                     <Table.Header>
                         <Table.Row>
                             <Table.Head>Name</Table.Head>
@@ -124,7 +124,7 @@
                     <Table.Body>
                         {#each items as artifact (artifact.id)}
                             <Table.Row>
-                                <Table.Cell>
+                                <Table.Cell data-wide>
                                     <div class="flex flex-col items-start">
                                         <Button
                                             variant="link"
@@ -143,17 +143,23 @@
                                         </small>
                                     </div>
                                 </Table.Cell>
-                                <Table.Cell>
+                                <Table.Cell
+                                    data-label={datasets
+                                        ? "Train / dev / test"
+                                        : "Type"}
+                                >
                                     {datasets
                                         ? splitCounts(artifact.counts)
                                         : sourceTypeLabel(artifact.source_kind)}
                                 </Table.Cell>
-                                <Table.Cell>
+                                <Table.Cell
+                                    data-label={datasets ? "Metric" : "Records"}
+                                >
                                     {datasets
                                         ? metricLabel(artifact.metric)
                                         : recordTotal(artifact.counts)}
                                 </Table.Cell>
-                                <Table.Cell>
+                                <Table.Cell data-label="Origin">
                                     <StatusBadge
                                         status={artifact.evidence_kind}
                                     />

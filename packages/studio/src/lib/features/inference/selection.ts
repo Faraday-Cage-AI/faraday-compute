@@ -1,3 +1,4 @@
+import { modelLabels } from "./model-labels.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import type { InferenceEndpoint } from "./types.ts";
 
@@ -41,6 +42,7 @@ export interface InferenceModelOption {
 export function inferenceModelOptions(
     studio: Pick<Studio, "endpoints" | "inferenceAliases">,
 ): { names: InferenceModelOption[]; endpoints: InferenceModelOption[] } {
+    const label = modelLabels(studio);
     return {
         names: (studio.inferenceAliases?.items ?? []).map((a) => ({
             value: a.name,
@@ -48,7 +50,7 @@ export function inferenceModelOptions(
         })),
         endpoints: studio.endpoints.map((e) => ({
             value: e.config.name,
-            label: `${e.config.name}${e.enabled ? "" : " · Disabled"}`,
+            label: `${label(e.config.name)}${e.enabled ? "" : " · Disabled"}`,
         })),
     };
 }

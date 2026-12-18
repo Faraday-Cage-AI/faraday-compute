@@ -29,7 +29,7 @@
 </script>
 
 {#if reports.length}
-    <Table.Root>
+    <Table.Root data-stacked>
         <Table.Header>
             <Table.Row>
                 <Table.Head>Report</Table.Head>
@@ -42,7 +42,7 @@
         <Table.Body>
             {#each reports as report, index (report.id ?? index)}
                 <Table.Row>
-                    <Table.Cell>
+                    <Table.Cell data-wide>
                         <div class="flex flex-col items-start">
                             <Button
                                 variant="link"
@@ -56,10 +56,10 @@
                             </small>
                         </div>
                     </Table.Cell>
-                    <Table.Cell>
+                    <Table.Cell data-label="Models">
                         {Object.keys(report.targets ?? {}).length}
                     </Table.Cell>
-                    <Table.Cell>
+                    <Table.Cell data-label="Origin">
                         <div class="flex items-center gap-2">
                             <StatusBadge status={report.evidence_kind} />
                             <small class="text-xs text-muted-foreground">
@@ -67,7 +67,7 @@
                             </small>
                         </div>
                     </Table.Cell>
-                    <Table.Cell>
+                    <Table.Cell data-label="Gate">
                         <StatusBadge
                             status={report.gate_passed ? "passed" : "blocked"}
                         />

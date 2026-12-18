@@ -75,20 +75,23 @@
         </Alert.Root>
     {/if}
 
-    <div class="grid gap-3 sm:grid-cols-3">
+    <div class="grid grid-cols-3 gap-2 sm:gap-3">
         <StatCard
+            compact
             label="Needs review"
             value={counts.review}
             note="Open a row marked Review trace"
             icon={InboxIcon}
         />
         <StatCard
+            compact
             label="Approved"
             value={counts.approved}
             note="Ready for export checks"
             icon={ClipboardCheckIcon}
         />
         <StatCard
+            compact
             label="Metadata only"
             value={counts.metadata}
             note="No request or response content"
@@ -98,17 +101,19 @@
 
     <Panel title="Recorded work" count={traces.items.length}>
         {#snippet action()}
-            <div class="flex flex-wrap gap-2">
-                <ActionButton action={() => planTraceEnvironment(studio)}>
-                    Build environment
-                </ActionButton>
-                <ActionButton
-                    variant="outline"
-                    action={() => exportTraces(studio)}
-                >
-                    Export examples
-                </ActionButton>
-            </div>
+            {#if traces.items.length}
+                <div class="flex flex-wrap gap-2">
+                    <ActionButton action={() => planTraceEnvironment(studio)}>
+                        Build environment
+                    </ActionButton>
+                    <ActionButton
+                        variant="outline"
+                        action={() => exportTraces(studio)}
+                    >
+                        Export examples
+                    </ActionButton>
+                </div>
+            {/if}
         {/snippet}
         <div class="flex flex-col gap-3">
             <div class="flex flex-col gap-1">

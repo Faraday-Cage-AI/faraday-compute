@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import MoreExamples from "./more-examples.svelte";
     import {
         generationPath as api,
@@ -34,6 +35,7 @@
         ) => void;
     } = $props();
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const epoch = untrack(() => studio.epoch);
     const uid = $props.id();
 
@@ -248,8 +250,11 @@
                                     <option value="">Choose an endpoint</option>
                                     {#each endpoints as ep (ep.config.name)}
                                         <option value={ep.config.name}>
-                                            {ep.config.name} · {ep.config
-                                                .model ?? ep.config.provider}
+                                            {modelLabel(
+                                                ep.config.name,
+                                                ep.config.model ??
+                                                    ep.config.provider,
+                                            )}
                                         </option>
                                     {/each}
                                 </select>

@@ -20,6 +20,8 @@
 -->
 <script lang="ts">
     import { tick, untrack, type Snippet } from "svelte";
+    import type { FormRequest } from "#lib/state/types.ts";
+    import ArrowRight from "@lucide/svelte/icons/arrow-right";
     import XIcon from "@lucide/svelte/icons/x";
     import FormFields from "#lib/components/studio/form-fields.svelte";
     import * as AlertDialog from "#lib/components/ui/alert-dialog/index.js";
@@ -49,6 +51,7 @@
         description?: string;
         /** Every field the form can show. Hide fields with `update` rather than leaving them out. */
         fields: readonly FieldSpec[];
+        picker?: FormRequest["picker"];
         /** Keeps the entries between openings. Each opening uses a fresh state otherwise. */
         state?: FormState;
         /** Patches the fields from the live values. It must not write state. */
@@ -92,6 +95,7 @@
         title,
         description,
         fields,
+        picker,
         state: provided,
         update,
         onChange,
@@ -229,47 +233,96 @@
 </script>
 
 {#snippet body()}
-    <form class="flex flex-col gap-5" aria-busy={busy} onsubmit={submit}>
-        <Dialog.Header class="pr-8">
-            {#if danger}
-                <AlertDialog.Title class="text-base leading-none">
-                    {title}
-                </AlertDialog.Title>
-                {#if description}
-                    <AlertDialog.Description class="text-pretty">
-                        {description}
-                    </AlertDialog.Description>
+    <form
+        class="flex min-h-0 min-w-0 flex-col"
+        aria-busy={busy}
+        onsubmit={submit}
+    >
+        <div
+            class="max-h-[30dvh] shrink-0 overflow-y-auto px-5 pt-6 pb-5 sm:px-7"
+        >
+            <Dialog.Header class="pr-8">
+                {#if danger}
+                    <AlertDialog.Title class="text-base leading-none">
+                        {title}
+                    </AlertDialog.Title>
+                    {#if description}
+                        <AlertDialog.Description class="text-pretty">
+                            {description}
+                        </AlertDialog.Description>
+                    {/if}
+                {:else}
+                    <Dialog.Title class="wrap-anywhere">{title}</Dialog.Title>
+                    {#if description}
+                        <Dialog.Description>{description}</Dialog.Description>
+                    {/if}
                 {/if}
-            {:else}
-                <Dialog.Title>{title}</Dialog.Title>
-                {#if description}
-                    <Dialog.Description>{description}</Dialog.Description>
-                {/if}
-            {/if}
-        </Dialog.Header>
+            </Dialog.Header>
+        </div>
         {#key opening}
-            {@render before?.(current.values)}
-            <FormFields
-                bind:this={formFields}
-                fields={resolved}
-                state={current}
-                onChange={changed}
-                {advancedLabel}
-                {invalid}
-                bind:advancedOpen={advanced}
-            />
-            {@render after?.(current.values)}
+            <div
+                class={cn(
+                    "min-h-0 overflow-y-auto overscroll-contain",
+                    picker
+                        ? "grid border-y sm:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]"
+                        : "flex flex-col gap-5 px-5 py-1 sm:px-7",
+                )}
+            >
+                {#if picker}
+                    <div
+                        class="min-w-0 px-5 py-5 sm:top-0 sm:self-start lg:px-7 sm:[@media(min-height:600px)]:sticky"
+                    >
+                        {@render picker.content(current.values)}
+                    </div>
+                {/if}
+                <div
+                    class={cn(
+                        "flex min-w-0 flex-col gap-4",
+                        picker &&
+                            "border-t bg-[#f8f8f5] px-5 py-5 sm:border-t-0 sm:border-l lg:px-7",
+                    )}
+                >
+                    {#if picker}
+                        <h3 class="font-medium wrap-anywhere">
+                            {picker.heading}
+                        </h3>
+                    {/if}
+                    {@render before?.(current.values)}
+                    <FormFields
+                        bind:this={formFields}
+                        fields={picker ? resolved.slice(1) : resolved}
+                        state={current}
+                        onChange={changed}
+                        {advancedLabel}
+                        {invalid}
+                        bind:advancedOpen={advanced}
+                    />
+                    {@render after?.(current.values)}
+                </div>
+            </div>
         {/key}
         <p
             role="alert"
             class={cn(
-                "text-sm whitespace-pre-line text-destructive",
+                "max-h-[18dvh] shrink-0 overflow-y-auto px-5 pt-3 text-sm whitespace-pre-line text-destructive sm:px-7",
                 !error && "hidden",
             )}
         >
             {error}
         </p>
-        <Dialog.Footer>
+        <Dialog.Footer
+            class={cn(
+                "shrink-0 flex-wrap items-center justify-end px-5 py-5 max-sm:flex-row sm:px-7",
+                !picker && "border-t border-border/65",
+            )}
+        >
+            {#if picker}
+                <span
+                    class="mr-auto min-w-0 flex-1 text-xs text-muted-foreground max-sm:hidden"
+                >
+                    {picker.note}
+                </span>
+            {/if}
             <Button variant="outline" disabled={busy} onclick={cancel}>
                 Cancel
             </Button>
@@ -282,6 +335,7 @@
                     <Spinner data-icon="inline-start" aria-hidden="true" />
                 {/if}
                 {submitText}
+                {#if picker && !busy}<ArrowRight data-icon="inline-end" />{/if}
             </Button>
         </Dialog.Footer>
         <Button
@@ -302,7 +356,7 @@
     <AlertDialog.Root bind:open>
         <AlertDialog.Content
             escapeKeydownBehavior={busy ? "ignore" : "close"}
-            class="max-h-[calc(100dvh-2rem)] overflow-y-auto text-sm data-[size=default]:max-w-[calc(100%_-_2rem)]"
+            class="max-h-[calc(100dvh-2rem)] grid-rows-[minmax(0,1fr)] overflow-hidden p-0 text-sm data-[size=default]:max-w-[calc(100%_-_2rem)]"
         >
             {@render body()}
         </AlertDialog.Content>
@@ -313,7 +367,10 @@
             showCloseButton={false}
             escapeKeydownBehavior={busy ? "ignore" : "close"}
             interactOutsideBehavior={busy ? "ignore" : "close"}
-            class="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+            class={cn(
+                "max-h-[calc(100dvh-2rem)] grid-rows-[minmax(0,1fr)] overflow-hidden p-0",
+                picker ? "sm:max-w-[min(58rem,100vw-2rem)]" : "sm:max-w-lg",
+            )}
         >
             {@render body()}
         </Dialog.Content>

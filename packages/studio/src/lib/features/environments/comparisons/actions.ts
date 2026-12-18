@@ -1,3 +1,7 @@
+import type { FormValues } from "#lib/forms/index.ts";
+import { componentSection } from "#lib/forms/component-section.ts";
+import { studioContext } from "#lib/state/context.ts";
+import { modelChoices } from "#lib/features/inference/model-labels.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import type { BenchmarkPlan, BenchmarkSpec } from "../types.ts";
 import {
@@ -83,37 +87,74 @@ export function compareEnvironment(
         startModelComparison(studio);
         return false;
     }
-    const fromDataset = studio.environments.items.some(
-        (e) => e.id === environmentId && e.dataset_id,
+    const environment = studio.environments.items.find(
+        (e) => e.id === environmentId,
     );
+    const fromDataset = environment?.dataset_id;
     const spec = {
         ...(fromDataset ? { protocol: "direct_answer" } : {}),
         ...previous,
     } as ComparisonSpec;
     const coverage = coverageControls(
-        eligibleEnvironments(studio).find((e) => e.id === environmentId)
-            ?.counts,
+        (environment as ComparisonEnvironment | undefined)?.counts,
         spec,
     );
     const epoch = studio.epoch;
-    return studio.openForm({
+    const prior = studio.detail;
+    const page = studio.page;
+    const onChange = (name: string, values: FormValues) => {
+        coverage.change(name, values);
+        if (name !== "models") return;
+        const names = (values.models as readonly string[] | null) ?? [];
+        if (
+            values.protocol !== "direct_answer" &&
+            needsJsonActions(studio.endpoints, names)
+        )
+            values.protocol = "json_actions";
+    };
+    const opened = studio.openForm({
         title: "Benchmark models",
-        description:
-            "Same tasks. Pass rate, latency and cost per successful task. No requests until you review the budget.",
+        description: "Compare accuracy, latency and cost per successful task.",
         fields: comparisonFields(studio.endpoints, spec),
         update: coverage.update,
-        submitLabel: "Preview comparison",
-        advancedLabel: "Tools, repeats and load test",
-        advancedOpen: environmentLoadTest(spec),
-        onChange: (name, values) => {
-            coverage.change(name, values);
-            if (name !== "models") return;
-            const names = (values.models as readonly string[] | null) ?? [];
+        picker: {
+            heading: String(environment?.name || "Evaluation settings"),
+            note: "Nothing runs until you approve the budget.",
+            content: componentSection(() => import("./model-picker.svelte"), {
+                context: studioContext(studio),
+                props: (values) => ({
+                    get values() {
+                        return values();
+                    },
+                    select: (models: string[]) => {
+                        values().models = models;
+                        onChange("models", values());
+                    },
+                }),
+            }),
+        },
+        submitLabel: "Review budget",
+        advancedLabel: "Advanced settings",
+        advancedOpen: environmentLoadTest(spec) || !!spec.prompt_search,
+        onChange,
+        canSubmit: (values) => {
+            const selected = values.models as string[];
+            if (!selected?.length || selected.length > 4) return false;
+            const choices = modelChoices(studio);
+            return selected.every((n) =>
+                choices.some((c) => c.name === n && !c.reason),
+            );
+        },
+        onClose: () => {
             if (
-                values.protocol !== "direct_answer" &&
-                needsJsonActions(studio.endpoints, names)
+                prior &&
+                !studio.detail &&
+                !studio.form &&
+                page === studio.page &&
+                epoch === studio.epoch &&
+                studio.connected
             )
-                values.protocol = "json_actions";
+                studio.openDetail(prior);
         },
         onSubmit: async (values) => {
             const request = benchmarkRequest(values, studio.endpoints);
@@ -125,6 +166,8 @@ export function compareEnvironment(
             showEnvironmentPreview(studio, environmentId, plan);
         },
     });
+    if (opened && prior) studio.closeDetail();
+    return opened;
 }
 
 /**

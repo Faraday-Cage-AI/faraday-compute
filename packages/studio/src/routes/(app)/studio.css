@@ -1,0 +1,212 @@
+/* Keep the workspace still during polling. Only newly opened surfaces enter. */
+:root {
+    --background: #fafaf7;
+    --foreground: #1b1d1b;
+    --muted: #f2f3ef;
+    --muted-foreground: #595c5a;
+    --border: #e0e1db;
+    --input: #d6d8d3;
+    --sidebar: #f2f3ee;
+    --sidebar-accent: #e9eae5;
+    --sidebar-border: var(--border);
+    --studio-ease: cubic-bezier(0.2, 0.8, 0.25, 1);
+    --studio-lift: 5px;
+    --studio-scale: 0.987;
+    --studio-enter: 210ms;
+}
+@media (prefers-reduced-motion: reduce) {
+    :root {
+        --studio-lift: 0px;
+        --studio-scale: 1;
+        --studio-enter: 110ms;
+        --tab-scale: 1;
+    }
+}
+
+@keyframes studio-enter {
+    from {
+        opacity: 0.4;
+        transform: translateY(var(--studio-lift));
+    }
+}
+@keyframes studio-open {
+    from {
+        opacity: 0;
+        scale: var(--studio-scale);
+    }
+}
+@keyframes studio-close {
+    to {
+        opacity: 0;
+        scale: var(--studio-scale);
+    }
+}
+
+#main > :last-child,
+[data-slot="tabs-content"][data-state="active"],
+.studio-appear,
+.studio-detail-body,
+section[aria-label="Upload and train"] > h2 {
+    animation: studio-enter var(--studio-enter) var(--studio-ease);
+}
+:is([data-slot="dialog-content"], [data-slot="alert-dialog-content"]) {
+    box-shadow:
+        0 24px 70px -18px #23251e38,
+        0 3px 14px -3px #23251e0d,
+        0 0 0 1px #23251e14;
+    overflow-wrap: anywhere;
+}
+:is(
+    [data-slot="dialog-content"],
+    [data-slot="alert-dialog-content"]
+)[data-state="open"] {
+    animation: studio-open var(--studio-enter) var(--studio-ease);
+}
+:is(
+    [data-slot="dialog-content"],
+    [data-slot="alert-dialog-content"]
+)[data-state="closed"] {
+    animation: studio-close 110ms ease-in;
+}
+[data-slot="dialog-overlay"] {
+    background: rgb(24 26 21 / 14%);
+    animation-duration: 140ms;
+}
+[data-slot="sidebar-inset"] > header {
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+[data-sidebar="menu-button"][data-active="true"] {
+    background: var(--card);
+    box-shadow:
+        0 0 0 1px #0000000b,
+        0 1px 2px #00000008;
+}
+[data-slot="sidebar-menu-button"] {
+    transition:
+        background-color 150ms ease,
+        color 150ms ease,
+        padding var(--studio-enter) var(--studio-ease);
+}
+[data-slot="sidebar-menu-button"] svg {
+    transition: color 160ms ease;
+}
+[data-slot="tabs-list"][data-variant="line"] [data-slot="tabs-trigger"]::after {
+    background: var(--primary);
+    border-radius: 4px;
+    transition:
+        opacity 160ms ease,
+        scale var(--studio-enter) var(--studio-ease);
+    scale: var(--tab-scale, 0.8) 1;
+}
+[data-slot="tabs-list"][data-variant="line"]
+    [data-slot="tabs-trigger"][data-state="active"]::after {
+    scale: 1;
+}
+[data-slot="button"],
+[data-slot="dropdown-menu-trigger"],
+[data-slot="tabs-trigger"] {
+    cursor: pointer;
+    transition-timing-function: var(--studio-ease);
+}
+[data-slot="button"]:disabled,
+[data-slot="tabs-trigger"]:disabled {
+    cursor: default;
+}
+@media (hover: hover) {
+    [data-slot="table-row"]:has(a, button):hover {
+        background-color: var(--muted);
+    }
+    [data-slot="button"]:enabled:hover [data-icon="inline-end"] {
+        translate: calc(var(--studio-lift) * 0.35) 0;
+    }
+}
+[data-slot="button"] [data-icon="inline-end"] {
+    transition: translate var(--studio-enter) var(--studio-ease);
+}
+@media (width > 600px) {
+    [data-slot="table-cell"] {
+        padding-block: 0.84rem;
+    }
+    [data-slot="table-head"] {
+        color: var(--muted-foreground);
+        font-size: 0.88rem;
+        font-weight: 500;
+    }
+}
+@media (width <= 600px) {
+    [data-slot="dialog-content"] [data-slot="button"]:not(:has(.sr-only)) {
+        min-height: 2.65rem;
+    }
+}
+@layer components {
+    .studio-title {
+        animation: none; /* Its page already enters as a unit. */
+        font-family: var(--font-serif);
+        font-size: clamp(2.2rem, 1.6rem + 1.65vw, 3.1rem);
+        font-weight: 400;
+        line-height: 1.1;
+        letter-spacing: -0.035em;
+        text-wrap: balance;
+    }
+}
+
+/* A sidebar or a dialog can leave a table with phone-sized space on a wide screen. */
+[data-slot="table-container"]:has(> table[data-stacked]) {
+    container: studio-table / inline-size;
+}
+@container studio-table (width <= 570px) {
+    table[data-stacked] {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+    table[data-stacked] :is(button, a) {
+        white-space: normal;
+        max-width: 100%;
+        overflow-wrap: anywhere;
+        height: auto;
+    }
+    table[data-stacked] td[data-wide] button {
+        text-align: left;
+    }
+    table[data-stacked] td[data-label]::before {
+        font-size: var(--text-xs, 0.835rem);
+    }
+    /* Below 600px the base layout already stacks these rows. */
+    @media (width > 600px) {
+        table[data-stacked],
+        table[data-stacked] tbody {
+            display: block;
+        }
+        table[data-stacked] thead {
+            display: none;
+        }
+        table[data-stacked] tr {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 1rem 0.75rem;
+            padding: 1rem;
+        }
+        table[data-stacked] td {
+            display: block;
+            min-width: 0;
+            padding: 0;
+            white-space: normal;
+            text-align: left;
+        }
+        table[data-stacked] td[data-wide] {
+            grid-column: 1 / -1;
+        }
+        table[data-stacked] td[data-label]::before {
+            display: block;
+            margin-bottom: 0.375rem;
+            color: var(--muted-foreground);
+            content: attr(data-label);
+        }
+    }
+}
+@media (height < 500px) {
+    [data-slot="dialog-content"] form > div:first-child,
+    [data-slot="dialog-content"] form [data-slot="dialog-footer"] {
+        padding-block: 0.8rem;
+    }
+}

@@ -88,6 +88,15 @@ describe("comparison filters", () => {
             matchingWorkflowReports(reports, list, "order-review"),
         ).toHaveLength(3);
         expect(matchingWorkflowReports(reports, list, "unknown")).toEqual([]);
+        expect(
+            matchingWorkflowReports(
+                reports,
+                list,
+                "Order assistant",
+                "active",
+                (name) => (name === "candidate" ? "Order assistant" : name),
+            ),
+        ).toEqual([reports[0]]);
         const row = comparisonRow(reports[1], list);
         expect(row).toEqual({
             name: "order-review",

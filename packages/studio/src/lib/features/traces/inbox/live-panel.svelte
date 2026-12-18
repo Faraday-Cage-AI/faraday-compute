@@ -77,13 +77,19 @@
         id="trace-live"
         data-state={view.warning ? "warning" : current ? "current" : "paused"}
         class={cn(
-            "flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3",
+            "flex items-center justify-between gap-3",
+            !current && "flex-wrap rounded-lg border px-4 py-3",
             view.warning && "border-warning/50 bg-warning-soft/40",
-            current && "border-success/40 bg-success-soft/30",
         )}
     >
-        <div role="status" class="flex min-w-0 flex-col gap-0.5">
-            <strong class="text-sm font-medium">{view.title}</strong>
+        <div
+            role="status"
+            class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1"
+        >
+            <strong class="inline-flex items-center gap-2 text-sm font-medium">
+                {#if current}<span class="size-1.5 rounded-full bg-success"
+                    ></span>{/if}{view.title}
+            </strong>
             <p class="text-xs text-muted-foreground">{view.detail}</p>
         </div>
         <Button

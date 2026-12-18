@@ -129,13 +129,14 @@ export function matchingWorkflowReports(
     environments: Environments,
     filter: string,
     status = "",
+    label?: (name: string) => string,
 ): EnvironmentReport[] {
     return filtered(
         reports,
         (r) => {
             const plan = r.plan ?? {};
             const models = (plan.spec?.models as string[] | undefined) ?? [];
-            return `${text(r.id)} ${text(plan.environment_id)} ${environmentName(environments, plan.environment_id)} ${models.join(" ")} ${comparisonState(r)}`;
+            return `${text(r.id)} ${text(plan.environment_id)} ${environmentName(environments, plan.environment_id)} ${models.join(" ")} ${label ? models.map((n) => label(n)).join(" ") : ""} ${comparisonState(r)}`;
         },
         filter,
     ).filter((r) => !status || (status === "active") === comparisonActive(r));

@@ -44,7 +44,7 @@ export function recordTraceFields(approvedBy = ""): FieldSpec[] {
         {
             name: "source_ref",
             label: "Source reference",
-            placeholder: "Request ID or reviewed export reference",
+            placeholder: "Request ID or export reference",
             required: true,
             maxLength: 1000,
         },

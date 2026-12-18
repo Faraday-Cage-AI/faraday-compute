@@ -67,8 +67,8 @@ it("test_benchmark_entry_preserves_model_and_uses_compatible_protocol", async ()
     expect(values.protocol).toBe("json_actions");
     expect(field(h, "split")?.value).toBe("dev");
     expect(field(h, "protocol")?.advanced).toBe(true);
-    expect(h.studio.form?.submitLabel).toBe("Preview comparison");
-    expect(h.studio.form?.advancedLabel).toBe("Tools, repeats and load test");
+    expect(h.studio.form?.submitLabel).toBe("Review budget");
+    expect(h.studio.form?.advancedLabel).toBe("Advanced settings");
     expect(h.studio.form?.advancedOpen).toBe(false);
     expect(posts(h)).toHaveLength(0);
 

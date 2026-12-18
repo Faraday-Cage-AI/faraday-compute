@@ -103,6 +103,8 @@ export interface FormRequest {
      * Error, such as an ApiError with `fields`, to show its message and keep the form open.
      */
     onSubmit: (values: FieldValues, form: HTMLFormElement) => unknown;
+    /** A two-pane form. The picker renders and submits the first field, alongside the remaining settings. */
+    picker?: { content: Snippet<[FormValues]>; heading: string; note: string };
     /** Content above the fields. It receives the live values. */
     before?: Snippet<[FormValues]>;
     /** Content below the fields. It receives the live values. */

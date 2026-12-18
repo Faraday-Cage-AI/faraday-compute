@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import BoxesIcon from "@lucide/svelte/icons/boxes";
     import { Switch } from "#lib/components/ui/switch/index.js";
     import { Input } from "#lib/components/ui/input/index.js";
@@ -14,6 +15,7 @@
         disabled?: boolean;
     } = $props();
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const options = $derived(
         studio.endpoints.filter((e) => e.enabled && e.config?.name),
     );
@@ -69,7 +71,7 @@
                         <option value="">Choose later</option>
                         {#each options as e (e.config?.name)}
                             <option value={e.config?.name}>
-                                {e.config?.name} · {e.config?.model}
+                                {modelLabel(e.config?.name, e.config?.model)}
                             </option>
                         {/each}
                     </NativeSelect>
@@ -99,7 +101,10 @@
                             {#each options as e (e.config?.name)}
                                 {#if e.config?.name !== setup.model}
                                     <option value={e.config?.name}>
-                                        {e.config?.name} · {e.config?.model}
+                                        {modelLabel(
+                                            e.config?.name,
+                                            e.config?.model,
+                                        )}
                                     </option>
                                 {/if}
                             {/each}

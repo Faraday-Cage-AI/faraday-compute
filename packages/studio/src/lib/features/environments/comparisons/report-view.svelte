@@ -6,6 +6,7 @@
     "Refresh report" opens it again with a fresh retry count.
 -->
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { untrack } from "svelte";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import KeyValues from "#lib/components/studio/key-values.svelte";
@@ -47,6 +48,7 @@
     let { detail }: DetailViewProps = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     let view = $state.raw<ReportView | null>(null);
     let results = $state<HTMLElement>();
 
@@ -277,7 +279,10 @@
                 />
                 {#if current && active}
                     <p class="text-xs text-muted-foreground">
-                        Current task: <strong>{current.model}</strong> ·
+                        Current task: <strong title={current.model}>
+                            {modelLabel(current.model)}
+                        </strong>
+                        ·
                         <span class="font-mono">{short(current.task_id)}</span>
                     </p>
                 {/if}
@@ -351,7 +356,9 @@
                         {#each r.cases as c, index (index)}
                             <Table.Row>
                                 <Table.Cell data-wide>
-                                    <span class="block">{c.model}</span>
+                                    <span class="block" title={c.model}>
+                                        {modelLabel(c.model)}
+                                    </span>
                                     <small
                                         class="text-xs text-muted-foreground"
                                     >
