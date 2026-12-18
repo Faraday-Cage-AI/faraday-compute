@@ -100,12 +100,6 @@ async def capabilities(op, args):
                 "environment_status",
                 "verify_environment",
             ],
-            "improve": [
-                "improvement_drafts",
-                "preview_improvement",
-                "start_improvement",
-                "improvement_status",
-            ],
             "train": [
                 "training_catalog",
                 "quote_training",
@@ -113,6 +107,12 @@ async def capabilities(op, args):
                 "training_status",
                 "training_metrics",
                 "stop_training",
+            ],
+            "improve": [
+                "improvement_drafts",
+                "preview_improvement",
+                "start_improvement",
+                "improvement_status",
             ],
             "checkpoints": [
                 "quote_checkpoint_transfer",
@@ -154,9 +154,6 @@ async def capabilities(op, args):
 
 
 READS = {
-    "improvement_drafts": (Page, improvement.improvement_drafts),
-    "preview_improvement": (improvement.Request, improvement.preview_improvement),
-    "improvement_status": (improvement.Status, improvement.improvement_status),
     "next_step": (guide.Guide, guide.next_step),
     "quote_checkpoint_transfer": (checkpoints.Route, checkpoints.quote_checkpoint_transfer),
     "checkpoint_status": (checkpoints.Route, checkpoints.checkpoint_status),
@@ -203,6 +200,9 @@ READS = {
     "preview_paste": (data.Paste, data.preview_paste),
     "review_data": (data.Review, data.review_data),
     "check_dataset": (data.Dataset, data.check_dataset),
+    "improvement_drafts": (Page, improvement.improvement_drafts),
+    "preview_improvement": (improvement.Request, improvement.preview_improvement),
+    "improvement_status": (improvement.Status, improvement.improvement_status),
     "training_catalog": (Contract, training.training_catalog),
     "quote_training": (training.Training, training.quote_training),
     "training_status": (training.Run, training.training_status),
@@ -213,7 +213,6 @@ READS = {
     "list_runs": (benchmarks.History, benchmarks.list_runs),
 }
 WRITES = {
-    "start_improvement": (improvement.Approval, improvement.start_improvement),
     "save_answer_checks": (checks.Approval, checks.save),
     "transfer_checkpoint": (checkpoints.Approval, checkpoints.transfer_checkpoint),
     "start_local_documents": (Start, study.start_local_documents),
@@ -228,6 +227,7 @@ WRITES = {
     "preview_cpu_revision": (revisions.Preview, revisions.preview_cpu_revision),
     "save_cpu_revision": (revisions.Approval, revisions.save_cpu_revision),
     "retain_evaluation": (data.Retain, data.retain_evaluation),
+    "start_improvement": (improvement.Approval, improvement.start_improvement),
     "start_training": (Start, training.start_training),
     "start_benchmark": (Start, benchmarks.start_benchmark),
     "stop_training": (Stop, training.stop_training),

@@ -76,6 +76,7 @@
     const root = "/v1/improvements";
     const poll = "training.improvement";
     const epoch = studio.epoch;
+    const viewer = $derived(studio.workspace?.workspace_role === "viewer");
     let mounted = false;
     const current = () => mounted && studio.connected && epoch === studio.epoch;
     let option = $state<Option>();
@@ -163,6 +164,7 @@
     }
 
     async function review() {
+        if (viewer || !current()) return;
         reviewing = true;
         try {
             const plan = await studio.post<Plan>(root + "/preview", request());
@@ -175,7 +177,12 @@
     }
 
     async function start() {
-        if (!current() || !preview || preview.draft_digest !== draft.digest)
+        if (
+            viewer ||
+            !current() ||
+            !preview ||
+            preview.draft_digest !== draft.digest
+        )
             return;
         follow(
             await studio.post<Run>(root, {
@@ -262,6 +269,14 @@
                     Run stopped. {labels[run.stop ?? ""]}
                 {/if}
             </div>
+            {#if run.plan.min_accuracy_pct || run.plan.max_p95_ms}
+                <p class="text-xs text-muted-foreground">
+                    Run limits{#if run.plan.min_accuracy_pct}
+                        · Accuracy ≥ {run.plan
+                            .min_accuracy_pct}%{/if}{#if run.plan.max_p95_ms}
+                        · p95 ≤ {run.plan.max_p95_ms} ms{/if}
+                </p>
+            {/if}
             {#if run.history.length}
                 <Table.Root>
                     <Table.Header>
@@ -337,7 +352,11 @@
             </details>
         {/if}
         {#if problem}<p role="alert" class="text-destructive">{problem}</p>{/if}
-        {#if run?.state !== "running"}
+        {#if viewer}
+            <p class="text-xs text-muted-foreground">
+                Ask a workspace operator to start trials.
+            </p>
+        {:else if run?.state !== "running"}
             {#if preview}
                 <p>
                     Up to {preview.trials} trials × {preview.steps_per_trial} steps

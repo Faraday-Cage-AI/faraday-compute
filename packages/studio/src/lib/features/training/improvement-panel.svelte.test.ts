@@ -148,3 +148,41 @@ it("offers a retry when the catalog fails and recovers without starting a run", 
         .toBeVisible();
     expect(h.calls.every((c) => c.options.method !== "POST")).toBe(true);
 });
+
+it("shows the saved limits to viewers without offering a start action", async () => {
+    const h = connectHarness(createHarness(), { workspace_role: "viewer" });
+    const draft = savedDraft();
+    h.route = async (path) =>
+        path.startsWith("/v1/improvements?")
+            ? h.response(200, {
+                  items: [
+                      {
+                          draft_digest: draft.digest,
+                          step_limit: 100,
+                          trial_limit: 3,
+                          latest_run_id: "a".repeat(64),
+                      },
+                  ],
+              })
+            : h.response(200, {
+                  state: "kept",
+                  plan: {
+                      draft_digest: draft.digest,
+                      run_id: "a".repeat(64),
+                      metric: "exact_match",
+                      min_accuracy_pct: 82,
+                      max_p95_ms: 350,
+                  },
+                  stop: "below_target",
+                  history: [],
+              });
+    await render(ImprovementPanel, {
+        props: { draft },
+        context: studioContext(h.studio),
+    });
+    await expect.element(page.getByText("Kept the baseline")).toBeVisible();
+    await expect.element(page.getByText(/Accuracy ≥ 82%/)).toBeVisible();
+    await expect
+        .element(page.getByRole("button", { name: "Review trials" }))
+        .not.toBeInTheDocument();
+});
