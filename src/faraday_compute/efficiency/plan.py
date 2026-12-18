@@ -1,5 +1,6 @@
 """Partition one explicit inference request. No state survives between requests."""
 
+from collections import Counter
 from dataclasses import dataclass
 from itertools import groupby, pairwise
 from os.path import commonprefix
@@ -28,6 +29,42 @@ class Block:
             if source == len(initial):
                 initial.append(rows[i][: self.prefix])
         return initial
+
+
+class PrefixPool:
+    """Exact prefill tables for one grouped call. Never store expanded rows or outputs."""
+
+    def __init__(self, rows, plan, limit=128 * 1024 * 1024):
+        self.remaining = Counter(self.key(b.initial(rows)) for b in plan if b.prefix)
+        self.limit = limit
+        self.entries = {}
+        self.reused = 0
+
+    @staticmethod
+    def key(initial):
+        # Order and shape matter. Each block applies its own gather after lookup.
+        return tuple(map(tuple, initial))
+
+    def take(self, initial):
+        key = self.key(initial)
+        self.remaining[key] -= 1
+        if key not in self.entries:
+            return None
+        state, size = self.entries.pop(key)
+        self.reused += len(key) * len(key[0])
+        if self.remaining[key]:
+            self.entries[key] = (state, size)
+        return state
+
+    def remember(self, initial, state, size):
+        key = self.key(initial)
+        if self.remaining[key] <= 0 or size > self.limit:
+            return
+        while self.entries and (
+            len(self.entries) >= 4 or sum(n for _, n in self.entries.values()) + size > self.limit
+        ):
+            del self.entries[next(iter(self.entries))]
+        self.entries[key] = (state, size)
 
 
 def _grouped(rows, ids, prefix):

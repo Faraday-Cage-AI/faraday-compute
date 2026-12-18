@@ -2,7 +2,7 @@
 
 from time import perf_counter
 
-from .plan import batches
+from .plan import PrefixPool, batches
 
 
 def render(tok, prompts, maximum):
@@ -26,12 +26,18 @@ def measure(engine, tok, prompts, width, mode, maximum=8, *, prefill=None, calib
     ids = render(tok, prompts, maximum)
     prep = perf_counter() - t0
     plan = list(batches(ids, width, mode, output=maximum))
+    pool = None
+    if mode == "grouped" and len(plan) > 1 and prefill is None:
+        pool = PrefixPool(ids, plan)
+        if max(pool.remaining.values(), default=0) > 1:
+            extra["prefixes"] = pool
     answers = [None] * len(ids)
     spans = []
     eos = tok.eos_token_id
     pad = tok.pad_token_id if tok.pad_token_id is not None else eos
     for block in plan:
         at = perf_counter()
+        reused = pool.reused if pool else 0
         seqs = engine.decode(ids, block, pad, eos, maximum, mode != "off", **extra)
         texts = tok.batch_decode(seqs, skip_special_tokens=True)
         duration = perf_counter() - at
@@ -39,7 +45,7 @@ def measure(engine, tok, prompts, width, mode, maximum=8, *, prefill=None, calib
             {
                 "seconds": duration,
                 "rows": len(block.indices),
-                "kv_reuse": block.reused_tokens,
+                "kv_reuse": block.reused_tokens + (pool.reused - reused if pool else 0),
                 "padding": sum(block.padding),
             }
         )

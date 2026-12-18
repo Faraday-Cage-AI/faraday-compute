@@ -175,7 +175,7 @@ class Metal:
         self.model = model
         self.head = head
 
-    def decode(self, rows, block, pad, eos, maximum, cache, *, prefill=None):
+    def decode(self, rows, block, pad, eos, maximum, cache, *, prefill=None, prefixes=None):
         if self.head and (maximum != 1 or prefill is None):
             raise ValueError("Expected one classifier token with a label selection")
         import mlx.core as mx
@@ -192,15 +192,20 @@ class Metal:
         history = ids
         layers = [Layer(0, left) for _ in decoder.layers]
         if prefix:
-            initial = mx.array(block.initial(rows))
-            zero = mx.zeros((initial.shape[0],), dtype=mx.int32)
-            shared = [Layer(0, zero) for _ in decoder.layers]
-            decoder(initial, cache=shared)
+            initial = block.initial(rows)
+            state = prefixes.take(initial) if prefixes else None
+            if state is None:
+                zero = mx.zeros((len(initial),), dtype=mx.int32)
+                shared = [Layer(0, zero) for _ in decoder.layers]
+                decoder(mx.array(initial), cache=shared)
+                state = tuple(layer.kv for layer in shared)
+                if prefixes:
+                    size = sum(x.nbytes for pair in state for x in pair)
+                    prefixes.remember(initial, state, size)
             if block.sources:
                 index = mx.array(block.sources)
-                for layer in shared:
-                    layer.kv = tuple(mx.take(x, index, axis=0) for x in layer.kv)
-            layers = [Layer(prefix, left, prefix, layer.kv) for layer in shared]
+                state = tuple(tuple(mx.take(x, index, axis=0) for x in pair) for pair in state)
+            layers = [Layer(prefix, left, prefix, kv) for kv in state]
         streams = Streams(block, eos)
         for step in range(maximum):
             hidden = decoder(ids, cache=layers)[:, -1, :]
