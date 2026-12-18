@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - "packages/studio/**"
+      - "deploy/aws/cloud/**"
       - ".github/workflows/studio-cloud.yml"
   workflow_dispatch:
 permissions:
@@ -22,9 +23,10 @@ jobs:
           cache-dependency-path: packages/studio/package-lock.json
       - run: npm ci --prefix packages/studio --ignore-scripts
       - run: npm run build --prefix packages/studio
+      - run: python3 deploy/aws/cloud/package.py src/faraday_compute/studio cloud.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: studio-static
-          path: src/faraday_compute/studio/
+          name: cloud-release
+          path: cloud.zip
           if-no-files-found: error
           retention-days: 7

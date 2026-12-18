@@ -1,0 +1,102 @@
+"""Read-only capability checks. No credential leaves its provider or appears in the response."""
+
+import http.client
+import json
+import re
+import ssl
+from contextlib import closing
+
+from botocore.exceptions import ClientError
+
+from .access import aws
+
+PARAMS = {"modal": "/faraday/studio/modal", "shadeform": "/faraday/studio/shadeform"}
+MAX_SIZE = 4 * 1024**2
+
+
+def parameter(provider):
+    try:
+        row = aws("ssm").get_parameter(Name=PARAMS[provider], WithDecryption=True)["Parameter"]
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] == "ParameterNotFound":
+            return None
+        raise
+    if row["Type"] != "SecureString":
+        raise ValueError("Expected SecureString")
+    return json.loads(row["Value"])
+
+
+def read(host, path, headers):
+    # Use a fixed TLS destination. Never follow redirects or forward auth headers.
+    with closing(
+        http.client.HTTPSConnection(host, timeout=5, context=ssl.create_default_context())
+    ) as connection:
+        connection.request("GET", path, headers=headers)
+        response = connection.getresponse()
+        if response.status != 200:
+            return response.status, {}
+        if response.headers.get_content_type() != "application/json":
+            raise ValueError("Unexpected media type")
+        data = response.read(MAX_SIZE + 1)
+        if len(data) > MAX_SIZE:
+            raise ValueError("Too much data")
+        return response.status, json.loads(data)
+
+
+def credential(key):
+    if not isinstance(key, str) or not re.fullmatch("[!-~]{8,1024}", key):
+        raise ValueError("Invalid credential")
+    return key
+
+
+def modal(config):
+    host = config["host"]
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,37}--faraday-probe-check\.modal\.run", host):
+        raise ValueError("Unknown Modal host")
+    if read(host, "/", {})[0] != 401:
+        raise ValueError("Proxy authorization is required")
+    status, data = read(
+        host,
+        "/",
+        {"Modal-Key": credential(config["key"]), "Modal-Secret": credential(config["secret"])},
+    )
+    if status != 200 or data != {"service": "faraday-probe", "version": 1, "gpu": False}:
+        raise ValueError("Unexpected Modal probe")
+    return dict(status="authenticated", detail="Private CPU probe verified. GPU test pending.")
+
+
+def shadeform(config):
+    status, data = read(
+        "api.shadeform.ai",
+        "/v1/instances/types?available=true",
+        {"X-API-KEY": credential(config["key"])},
+    )
+    if status != 200 or not isinstance(data.get("instance_types"), list):
+        raise ValueError("Invalid catalog")
+    available = set()
+    for row in data["instance_types"]:
+        gpu = row["configuration"]["gpu_type"]
+        if re.fullmatch(r"[A-Za-z0-9 ._-]{1,40}", gpu) and any(
+            x.get("available") is True and x.get("rental_type") == "on_demand"
+            for x in row.get("availability", [])
+        ):
+            available.add(gpu)
+    return dict(
+        status="catalog",
+        detail=f"{len(available)} on-demand GPU types listed. Rental test pending.",
+        gpus=sorted(available),
+    )
+
+
+def check(provider, probe=False):
+    try:
+        config = parameter(provider)
+        if config is None:
+            return dict(status="missing", detail="Add a private connection in AWS.")
+        if not probe:
+            return dict(status="configured", detail="Credentials stored. Check access before use.")
+        return {"modal": modal, "shadeform": shadeform}[provider](config)
+    except Exception:
+        return dict(
+            status="unverified", detail="Check the stored configuration and provider permissions."
+        )
