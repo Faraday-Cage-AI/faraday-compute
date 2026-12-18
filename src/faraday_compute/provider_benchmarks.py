@@ -98,6 +98,7 @@ def _score(model, raw, expected, limit, prompt_limit):
         raise ValueError("Usage outside the quoted envelope")
     if not re.fullmatch(re.escape(model) + r"(?:-\d{4}-?\d{2}-?\d{2})?", raw["model"]):
         raise ValueError("Unexpected model revision")
+    expected = expected.strip()
     label = re.match(r"^[^a-zA-Z]*([a-z]+)\b", text.lower())
     return {
         "revision": raw["model"],
@@ -113,6 +114,18 @@ def _score(model, raw, expected, limit, prompt_limit):
             (incoming - cached) * spec.prompt + cached * spec.cached + generated * spec.completion
         ),
     }
+
+
+_REQUEST_ERRORS = (
+    ValueError,
+    TypeError,
+    AttributeError,
+    KeyError,
+    IndexError,
+    HTTPException,
+    OSError,
+    RecursionError,
+)
 
 
 class NativeClient:
@@ -135,15 +148,30 @@ class NativeClient:
             headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
         start = time.perf_counter()
         self.connection.request("POST", path, json.dumps(body).encode(), headers)
+        trace = {}
         with self.connection.getresponse() as response:
+            header = "x-request-id" if MODELS[self.model].provider == "openai" else "request-id"
+            request_id = response.getheader(header)
+            # Do not persist arbitrary headers, including reflected credentials.
+            if (
+                isinstance(request_id, str)
+                and re.fullmatch(r"req_[A-Za-z0-9_-]{8,120}|[a-fA-F0-9-]{32,36}", request_id)
+                and key not in request_id
+            ):
+                trace["request_id"] = request_id
             if response.status != 200:
-                return {"error": "http", "status": response.status}
-            data = response.read(MAX_RESPONSE_BYTES + 1)
-        elapsed = round(1000 * (time.perf_counter() - start), 2)
-        if len(data) > MAX_RESPONSE_BYTES:
-            raise ValueError("Response too large")
-        score = _score(self.model, json.loads(data), expected, limit, len(prompt.encode()) + 256)
-        return {**score, "latency_ms": elapsed}
+                return {**trace, "error": "http", "status": response.status}
+            try:
+                data = response.read(MAX_RESPONSE_BYTES + 1)
+                elapsed = round(1000 * (time.perf_counter() - start), 2)
+                if len(data) > MAX_RESPONSE_BYTES:
+                    raise ValueError("Response too large")
+                score = _score(
+                    self.model, json.loads(data), expected, limit, len(prompt.encode()) + 256
+                )
+            except _REQUEST_ERRORS:
+                return {**trace, "error": "unknown_usage"}
+        return {**trace, **score, "latency_ms": elapsed}
 
     def close(self):
         self.connection.close()
@@ -227,16 +255,7 @@ def run(cases, models, budget, limit, approved, output: Path, keys=None):
                     remaining -= hold
                     try:
                         result = clients[model].measure(prompt, row["expected"], limit)
-                    except (
-                        ValueError,
-                        TypeError,
-                        AttributeError,
-                        KeyError,
-                        IndexError,
-                        HTTPException,
-                        OSError,
-                        RecursionError,
-                    ):
+                    except _REQUEST_ERRORS:
                         result = {"error": "unknown_usage"}
                     count += 1
                     append({"event": "result", **ref, **result})

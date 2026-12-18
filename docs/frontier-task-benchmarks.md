@@ -227,4 +227,5 @@ unconfirmed call. An existing receipts file cannot be overwritten. Check
 completed rows before starting another run. Exact accuracy requires a finished
 response matching the expected text after whitespace trimming. A first-word
 match for a lowercase word label is a separate diagnostic. Latency includes
-network time. The receipts omit prompts, answers, raw replies and error bodies.
+network time. Receipts include recognized provider request IDs when available,
+including HTTP errors. They omit prompts, answers, raw replies and error bodies.
