@@ -271,6 +271,8 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
         )
         for provider in execution["providers"]:
             if provider in ("modal", "shadeform"):
+                if "fleet" in execution:
+                    continue
                 grants.append(
                     allow(
                         "ssm:GetParameter",
@@ -309,6 +311,10 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
                 )
             else:
                 raise ValueError("Unknown provider")
+    if execution and "fleet" in execution:
+        from deploy.aws.fleet_stack import controllers
+
+        worker_env.update(controllers(add, plan, region, account, digest, execution, grants))
     executor = function(
         "Execution",
         grants,

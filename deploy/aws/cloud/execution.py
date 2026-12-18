@@ -11,7 +11,7 @@ from functools import cache
 
 from botocore.exceptions import ClientError
 
-from . import ledger, lora, providers, routing
+from . import fleet, ledger, lora, providers, routing
 from .access import aws
 
 ID = r"[a-zA-Z0-9_.-]{1,96}"
@@ -79,13 +79,26 @@ def valid(action, args):
 
 def public(job):
     result = {key: job[key] for key in PUBLIC}
-    for field in ("stage", "selected_sku", "billable_seconds", "compute_usd", "result", "capacity"):
+    for field in (
+        "stage",
+        "selected_sku",
+        "billable_seconds",
+        "compute_usd",
+        "result",
+        "capacity",
+        "attempts",
+        "routes",
+        "qualify_all",
+        "selected_provider",
+    ):
         if field in job:
             result[field] = job[field]
     return result
 
 
 def inspect(job, stop=False):
+    if job.get("recipe") == fleet.WORK:
+        return public(fleet.advance(job, stop))
     if job["state"] in TERMINAL:
         return public(job)
     now = int(time.time())
@@ -146,6 +159,11 @@ def bind(work, item, binding):
 
 
 def preview(workload, jobs, now):
+    if workload == fleet.WORK:
+        cfg = policy()
+        return fleet.preview(
+            cfg.get("fleet"), jobs, cfg["limit_cents"] - ledger.committed(jobs), now, fingerprint
+        )
     matches = [w for w in routing.study() if w["id"] == workload]
     if len(matches) != 1:
         return {"error": "Unknown workload"}, None
@@ -267,6 +285,10 @@ def submit(args, jobs, etag, now):
         handle=providers.name(plan) if plan["provider"] == "aws" else None,
         stop_at=now + plan["runtime_s"],
     )
+    if plan.get("recipe") == fleet.WORK:
+        job.update(
+            state="queued", policy=os.environ["POLICY_SHA"], dispatch_before=result["expires"]
+        )
     if plan.get("recipe") == lora.WORKLOAD:
         job.update(
             state="queued", dispatch_before=result["expires"], policy=os.environ["POLICY_SHA"]
@@ -287,6 +309,8 @@ def dispatch(job):
     now = int(time.time())
     if job["policy"] != os.environ["POLICY_SHA"] or now >= job["dispatch_before"]:
         return ledger.transition(key, job, state="stopped", stage="Approval expired", updated=now)
+    if job.get("recipe") == fleet.WORK:
+        return fleet.advance(job)
     claimed = dict(job, state="submitting", updated=now)
     jobs[key] = claimed
     try:
@@ -356,6 +380,8 @@ def run(action, args):
         held = ledger.committed(jobs)
         remaining = max(0, config["limit_cents"] - held)
         approved = []
+        if config.get("fleet") and preview(fleet.WORK, jobs, now)[0].get("launch_enabled"):
+            approved.append(fleet.WORK)
         for work in routing.study():
             ticket = config["tickets"].get(work["id"])
             if (

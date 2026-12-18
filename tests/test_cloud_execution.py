@@ -702,3 +702,193 @@ def test_worker_role_access_is_scoped(batch):
     cfg["model_prefix"] = "private/other/"
     with pytest.raises(ValueError):
         stack()
+
+
+@pytest.fixture
+def routed(batch, monkeypatch):
+    from deploy.aws.cloud import fleet
+    from deploy.qualification import gpu
+
+    q = fleet.WORK
+    train, _, test, _ = gpu.split("balance")
+    common = dict(
+        batch.work["options"][0],
+        workload_id=q,
+        seconds=180,
+        p95_ms=40,
+        worker_sha=gpu.sha(Path(gpu.__file__)),
+        test_sha=gpu.digest(test),
+        training_sha=gpu.digest(train),
+    )
+    study = dict(
+        batch.work,
+        id=q,
+        regions=["us-east-1", "auto", "desmoines-usa-1"],
+        options=[
+            dict(common, id="a", hourly_usd=1.5),
+            dict(common, id="b", sku="L4", provider="modal", region="auto", hourly_usd=1.2),
+            dict(
+                common,
+                id="c",
+                sku="L40S",
+                provider="shadeform",
+                region="desmoines-usa-1",
+                hourly_usd=0.98,
+            ),
+        ],
+    )
+    cfg = dict(
+        serial="testing-one", expires=batch.ticket["expires"], qualify_all=False, study=study
+    )
+    batch.policy.update(
+        limit_cents=330, tickets={}, fleet=cfg, providers=["modal", "aws", "shadeform"]
+    )
+    batch.fleet = fleet
+    batch.cfg = cfg
+    batch.preview = lambda: batch.call("preview_job", workload=q)
+    batch.submit = lambda p: batch.call("submit_job", workload=q, quote=p["quote"])
+    batch.get = lambda: batch.call("get_job", job_id=batch.id)["job"]
+    batch.id = batch.e.fingerprint([q, cfg["serial"]])[:32]
+    batch.calls = []
+    monkeypatch.setattr(fleet, "start", lambda j, r: batch.calls.append(r["provider"]))
+    return batch
+
+
+def test_fleet_quote_age_budget_and_quality(routed):
+    from deploy.aws.cloud import views
+
+    r = routed
+    q = r.preview()
+    assert q["launch_enabled"] and q["hold_cents"] == 330
+    assert [a["provider"] for a in q["routes"]] == ["shadeform", "modal", "aws"]
+    assert "shadeform" in views.job(q) and "Compare GPU routes" in views.job_panel(
+        r.call("list_jobs")
+    )
+    r.policy["limit_cents"] = 329
+    assert not r.preview()["launch_enabled"]
+    r.policy["limit_cents"] = 330
+    a, b, c = r.cfg["study"]["options"]
+    c["unsafe"] = 1
+    b["measured_on"] = "2001-01-01"
+    assert r.preview()["choice"]["provider"] == "aws"
+    assert "error" in r.submit(q) and not r.calls
+    a["best_correct"] = 10
+    assert not r.preview()["launch_enabled"]
+    b["training_sha"] = "x"
+    assert "error" in r.preview()
+
+
+def test_fleet_unavailable_then_confirmed_success_stops(routed, monkeypatch):
+    r = routed
+    q = r.preview()
+    first = r.submit(q)
+    assert first["job"]["state"] == "running" and r.calls == ["shadeform"]
+    assert r.submit(q)["replayed"] and len(r.calls) == 1
+
+    def external(job, route):
+        if route["provider"] == "shadeform":
+            return "unavailable", {"stage": "Price changed"}
+        return "completed", dict(stage="OK", result=dict(correct=92, false_ship=0, p95_ms=30))
+
+    monkeypatch.setattr(r.fleet, "external", external)
+    assert r.get()["attempts"][0]["state"] == "unavailable"
+    assert r.get()["state"] == "running"
+    receipt = r.get()
+    assert receipt["state"] == "completed" and receipt["selected_provider"] == "modal"
+    assert r.get() == receipt and r.calls == ["shadeform", "modal"]
+    assert r.call("list_jobs")["held_cents"] == 330
+
+
+def test_fleet_never_races_or_switches_on_unknown(routed, monkeypatch):
+    r = routed
+
+    def start(job, route):
+        r.calls.append(route["provider"])
+        raise TimeoutError
+
+    monkeypatch.setattr(r.fleet, "start", start)
+    monkeypatch.setattr(r.fleet, "external", lambda *args: (_ for _ in ()).throw(TimeoutError()))
+    actual_save = r.e.ledger.save
+
+    def race(jobs, etag):
+        actual_save(jobs, etag)
+        first = jobs[r.id]
+        if first["state"] == "queued":
+            monkeypatch.setattr(r.e.ledger, "save", actual_save)
+            r.fleet.advance(first)
+
+    monkeypatch.setattr(r.e.ledger, "save", race)
+    q = r.preview()
+    r.submit(q)
+    assert r.get()["state"] == "unconfirmed" and r.get()["state"] == "unconfirmed"
+    assert r.calls == ["shadeform"] and r.submit(q)["replayed"]
+
+
+def test_fleet_unacceptable_results_are_not_capacity_failures(routed, monkeypatch):
+    r = routed
+    monkeypatch.setattr(
+        r.fleet,
+        "external",
+        lambda *_: ("completed", dict(stage="OK", result=dict(correct=91, false_ship=1, p95_ms=2))),
+    )
+    r.submit(r.preview())
+    assert r.get()["state"] == "failed"
+    assert r.get()["state"] == "failed" and r.calls == ["shadeform"]
+
+
+def test_fleet_only_explicit_comparison_runs_all_providers(routed, monkeypatch):
+    r = routed
+    r.cfg["qualify_all"] = True
+    complete = ("completed", dict(stage="OK", result=dict(correct=93, false_ship=0, p95_ms=32)))
+    monkeypatch.setattr(r.fleet, "external", lambda *_: complete)
+    monkeypatch.setattr(r.lora, "inspect", lambda *_: complete)
+    r.submit(r.preview())
+    for _ in range(6):
+        j = r.get()
+    assert r.calls == ["shadeform", "modal", "aws"] and j["state"] == "completed"
+    assert len(j["attempts"]) == 3 and j["selected_provider"] == "shadeform"
+
+
+def test_fleet_provider_boundaries(routed):
+    from deploy.aws.cloud import controller
+    from deploy.aws.fleet_stack import controllers
+
+    r = routed
+    route = r.preview()["routes"][0]
+    item = dict(
+        cloud="massedcompute",
+        deployment_type="vm",
+        configuration=dict(num_gpus=1, memory_in_gb=80, storage_in_gb=300, gpu_type="L40S"),
+        availability=[dict(region=route["region"], available=True, rental_type="on_demand")],
+        shade_instance_type="L40S",
+        hourly_price=98,
+    )
+    assert controller.available(dict(instance_types=[item]), route)
+    item["hourly_price"] = 99
+    assert not controller.available(dict(instance_types=[item]), route)
+    resources = {}
+    grants = []
+
+    def add(key, kind, **props):
+        resources[key] = props
+
+    controllers(
+        add,
+        dict(modal_sdk=dict(workspace="sample"), bucket="bucket"),
+        "us-east-1",
+        "123456789012",
+        "f" * 64,
+        dict(r.policy, lora=True),
+        grants,
+    )
+    roles = json.dumps(grants)
+    assert (
+        "states:StartExecution" in roles
+        and "codebuild:StartBuild" not in roles
+        and "ssm:" not in roles
+    )
+    for p, other in (("Modal", "shadeform"), ("Shadeform", "modal-sample-deploy")):
+        assert other not in json.dumps(resources[p + "RunnerRole"])
+        assert r.id in json.dumps(resources[p + "Runner"])
+        assert "StartBuild" in json.dumps(resources[p + "LaunchRole"])
+        assert "Override" not in json.dumps(resources[p + "Flow"])

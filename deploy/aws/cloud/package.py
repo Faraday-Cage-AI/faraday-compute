@@ -14,7 +14,10 @@ def package(ui, output):
             (root, root.glob("*.py"), "cloud/"),
             (
                 root.parents[1] / "qualification",
-                [root.parents[1] / "qualification" / name for name in ("gpu.py", "verify.py")],
+                [
+                    root.parents[1] / "qualification" / name
+                    for name in ("gpu.py", "verify.py", "modal_job.py", "shade_node.py")
+                ],
                 "deploy/qualification/",
             ),
             (ui, ui.rglob("*"), "cloud/static/"),

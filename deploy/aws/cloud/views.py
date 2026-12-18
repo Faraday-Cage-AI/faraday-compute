@@ -148,6 +148,16 @@ def job_line(row):
         <br>{summary["false_ship"]} unsafe approvals · {summary["p50_ms"]:.1f} ms p50 · {summary["p95_ms"]:.1f} ms p95
         <br>Synthetic orders with inventory balance supplied. No production deployment.
         <details><summary>Checkpoint SHA-256</summary><code>{escape(summary["checkpoint_sha256"])}</code></details></div>"""
+    if row.get("attempts"):
+        detail += "<ul>"
+        for attempt in row["attempts"]:
+            text = f"{attempt['provider']} · {attempt['sku']} · {attempt['stage']}"
+            if a := attempt.get("result"):
+                text += f" · {a['correct']}/{a['samples']} correct · {a['p95_ms']:.1f} ms p95"
+            if "compute_usd" in attempt:
+                text += f" · ${attempt['compute_usd']:.4f} estimated"
+            detail += "<li>" + escape(text) + "</li>"
+        detail += "</ul>"
     buttons = action("get_job", "Check status", **fields)
     if row["state"] not in ("stopped", "completed", "failed", "stopping"):
         buttons += action("stop_job", "Request stop", **fields)
@@ -176,6 +186,22 @@ def job(result):
             choice = result["choice"]
             amount = f"${result['hold_cents'] / 100:.2f}"
             capacity = ""
+            if "routes" in result:
+                mode = (
+                    "Run each eligible provider once for comparison"
+                    if result["qualify_all"]
+                    else "Use the cheapest eligible provider. Switch only after confirmed non-allocation"
+                )
+                capacity = "<p>" + mode + ". Synthetic orders only.</p><ol>"
+                for r in result["routes"]:
+                    label = (
+                        f"{r['provider']} · {r['sku']} · {r['region']} · "
+                        f"${r['estimate_usd']:.4f} estimate · {r['correct']}/96 correct · "
+                        f"{r['unsafe']} unsafe · {r['p95_ms']:.1f} ms p95 · "
+                        f"${r['hold_cents'] / 100:.2f} hold"
+                    )
+                    capacity += "<li>" + escape(label) + "</li>"
+                capacity += "</ol>"
             if result.get("capacity"):
                 options = " · ".join(
                     f"{escape(v['sku'])} at ${v['hourly_usd']:.3f}/hr" for v in result["capacity"]
@@ -218,9 +244,13 @@ def job_panel(book):
         detail = "No GPU budget assigned. You can still prepare data and review benchmarks."
     rows = "".join(job_line(row) for row in book["jobs"])
     ready = "".join(
-        action("preview_job", "Review Qwen3-4B LoRA run", workload=k)
+        action(
+            "preview_job",
+            "Compare GPU routes" if "routed" in k else "Review Qwen3-4B LoRA run",
+            workload=k,
+        )
         for k in book["previewable"]
-        if k == "qwen3-4b-lora-balance-v1"
+        if k in ("qwen3-4b-lora-balance-v1", "qwen3-4b-lora-routed-v1")
     )
     return f'<div class="notice"><strong>{title}</strong><br>{detail}{ready}</div>' + (
         f"<h2>Cloud jobs</h2><ul>{rows}</ul>" if rows else ""
