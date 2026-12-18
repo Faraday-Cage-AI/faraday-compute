@@ -1,6 +1,6 @@
 /** The company identity behind the browser's cookie session, from `/v1/session`. */
 export interface CompanySession {
-    method: "cloudflare_access";
+    method: "cloudflare_access" | "cognito";
     email: string;
     tenant: string;
     /** A member may only use the chat page; Studio sends them there. */
@@ -15,7 +15,8 @@ export function isCompanySession(value: unknown): value is CompanySession {
         unknown
     >;
     return (
-        session.method === "cloudflare_access" &&
+        (session.method === "cloudflare_access" ||
+            session.method === "cognito") &&
         typeof session.email === "string" &&
         typeof session.tenant === "string" &&
         (session.role === "operator" ||

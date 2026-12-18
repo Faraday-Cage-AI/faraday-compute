@@ -47,6 +47,40 @@ describe("api requests", () => {
         expect(options.signal).toBeInstanceOf(AbortSignal);
     });
 
+    it("loads an AWS refresh from one revision and never reuses it for the next request", async () => {
+        const h = createHarness();
+        h.session.method = "cognito";
+        h.route = async (path) => {
+            if (path === "/cloud/snapshot")
+                return response(200, {
+                    "/v1/plans": { status: 200, body: [] },
+                    "/v1/data/workspace": {
+                        status: 200,
+                        body: { tenant: "snapshot", errors: [], artifacts: [] },
+                    },
+                });
+            return h.normal(path);
+        };
+        await h.studio.start();
+        expect(h.studio.workspace?.tenant).toBe("snapshot");
+        expect(h.calls.some((c) => c.path === "/v1/plans")).toBe(false);
+        await h.studio.api("/v1/plans");
+        expect(h.calls.filter((c) => c.path === "/v1/plans")).toHaveLength(1);
+    });
+
+    it("clears a session revoked between sign-in and a cloud snapshot", async () => {
+        const h = createHarness();
+        h.session.method = "cognito";
+        h.route = async (path) =>
+            path === "/cloud/snapshot"
+                ? Response.json({}, { status: 401 })
+                : h.normal(path);
+        await h.studio.start();
+        expect(h.studio.session).toBeNull();
+        expect(h.studio.workspace).toBeNull();
+        expect(h.sessionTimers()).toHaveLength(0);
+    });
+
     it("sends the CSRF header and no token in session mode", async () => {
         const h = createHarness();
         h.studio.session = h.session;
