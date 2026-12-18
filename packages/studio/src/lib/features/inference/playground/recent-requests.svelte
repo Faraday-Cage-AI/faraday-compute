@@ -11,7 +11,7 @@
     import { Button } from "#lib/components/ui/button/index.js";
     import * as Card from "#lib/components/ui/card/index.js";
     import * as Table from "#lib/components/ui/table/index.js";
-    import { short } from "#lib/format/index.ts";
+    import { short, timestamp } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { openInferenceRequest } from "../open.ts";
     import { refreshInference } from "../state.ts";
@@ -63,16 +63,20 @@
                                     <Button
                                         variant="link"
                                         size="sm"
-                                        class="h-auto px-0 font-mono"
+                                        class="h-auto max-w-full px-0 text-left wrap-anywhere whitespace-normal"
+                                        aria-label={"Open request " +
+                                            short(r.id)}
                                         onclick={() =>
                                             openInferenceRequest(studio, r.id)}
                                     >
-                                        {short(r.id)}
+                                        {modelLabel(r.endpoint)}
                                     </Button>
                                     <small
                                         class="text-xs text-muted-foreground"
                                     >
-                                        {modelLabel(r.endpoint)}
+                                        {typeof r.started_at === "string"
+                                            ? timestamp(r.started_at)
+                                            : short(r.id)}
                                     </small>
                                 </div>
                             </Table.Cell>

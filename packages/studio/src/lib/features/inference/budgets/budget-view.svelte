@@ -1,7 +1,7 @@
 <!--
     @component
     One budget's review: its amounts, pause or resume, attaching it to the playground's
-    endpoint, the requests still holding funds (50 per page) and the audit trail. `runId`
+    endpoint, the requests still holding funds (ten visible at a time) and the audit trail. `runId`
     is set when opened from a workflow comparison.
 -->
 <script lang="ts">
@@ -14,7 +14,7 @@
     import { Button } from "#lib/components/ui/button/index.js";
     import { Skeleton } from "#lib/components/ui/skeleton/index.js";
     import * as Table from "#lib/components/ui/table/index.js";
-    import { budgetMoney, short } from "#lib/format/index.ts";
+    import { budgetMoney, short, timestamp } from "#lib/format/index.ts";
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { openInferenceRequest } from "../open.ts";
@@ -39,6 +39,10 @@
     let events = $state.raw<BudgetEvent[]>([]);
     let holds = $state.raw<BudgetHolds | null>(null);
     let after = $state(0);
+    // Keep the server cursor separate from the offset within the current batch.
+    const pageSize = 10;
+    let offset = $state(0);
+    const end = $derived(Math.min(offset + pageSize, holds?.items.length ?? 0));
     let loading = $state(false);
     let failure = $state("");
     let ticket = 0;
@@ -63,6 +67,7 @@
             events = e;
             holds = h;
             after = from;
+            offset = 0;
             failure = "";
         } catch (error) {
             if (current() && mine === ticket)
@@ -96,10 +101,9 @@
     {:else}
         {@const b = budget}
         <BudgetSummary budget={b} review={false} />
-        <p>
-            Calls that fail, time out or return no usage keep their hold. Token
-            estimates do not release funds. Pause stops new requests; reserved
-            calls may finish.
+        <p class="text-xs text-muted-foreground">
+            Failed calls can still hold funds. Token estimates do not release
+            funds. Pausing blocks new requests. Reserved calls may finish.
         </p>
         <div class="flex flex-wrap gap-2">
             <Button
@@ -123,12 +127,17 @@
                 charges before resuming.
             </p>
         {/if}
-        <p class="text-xs text-muted-foreground">
-            Approval: {b.config.approval_ref}. This ledger covers requests made
-            through this installation after attachment. Earlier requests and
-            other cloud costs are excluded. Recorded charges are entered by your
-            operator and are not verified against AWS invoices.
-        </p>
+        <details class="text-xs text-muted-foreground">
+            <summary class="cursor-pointer font-medium">
+                Approval and billing scope
+            </summary>
+            <p class="mt-2 wrap-anywhere">Approval: {b.config.approval_ref}.</p>
+            <p class="mt-1">
+                This budget covers requests since attachment. It excludes other
+                cloud costs. Operators record charges separately from AWS
+                invoices.
+            </p>
+        </details>
         <section
             aria-label="Requests with held funds"
             aria-busy={loading || undefined}
@@ -145,14 +154,14 @@
                         </Table.Row>
                     </Table.Header>
                     <Table.Body>
-                        {#each holds.items as request (request.id)}
+                        {#each holds.items.slice(offset, end) as request (request.id)}
                             <Table.Row>
                                 <Table.Cell data-wide>
                                     <div class="flex flex-col items-start">
                                         <Button
                                             variant="link"
                                             size="sm"
-                                            class="h-auto px-0 font-mono"
+                                            class="h-auto max-w-full px-0 text-left wrap-anywhere whitespace-normal"
                                             aria-label={`Open request ${short(request.id)}`}
                                             onclick={() =>
                                                 openInferenceRequest(
@@ -161,14 +170,16 @@
                                                     runId,
                                                 )}
                                         >
-                                            {short(request.id)}
+                                            {request.endpoint
+                                                ? modelLabel(request.endpoint)
+                                                : "Request"}
                                         </Button>
                                         <small
                                             class="text-xs text-muted-foreground"
                                         >
-                                            {request.endpoint
-                                                ? modelLabel(request.endpoint)
-                                                : ""}
+                                            {request.started_at
+                                                ? timestamp(request.started_at)
+                                                : short(request.id)}
                                         </small>
                                     </div>
                                 </Table.Cell>
@@ -187,9 +198,20 @@
                     No unreconciled requests on this page.
                 </p>
             {/if}
-            {#if after || holds.next_cursor}
+            {#if after || holds.next_cursor || holds.items.length > pageSize}
                 {@const next = holds.next_cursor}
-                <div class="flex flex-wrap gap-2">
+                <div class="flex flex-wrap items-center justify-end gap-2">
+                    {#if holds.items.length}
+                        <span
+                            class="mr-auto text-xs text-muted-foreground"
+                            aria-live="polite"
+                        >
+                            {offset + 1}–{end} of {holds.items.length}{after ||
+                            next
+                                ? " loaded"
+                                : ""}
+                        </span>
+                    {/if}
                     {#if after}
                         <Button
                             variant="outline"
@@ -199,8 +221,28 @@
                             First page
                         </Button>
                     {/if}
-                    {#if next}
+                    {#if offset}
                         <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={loading}
+                            onclick={() => (offset -= pageSize)}
+                        >
+                            Previous
+                        </Button>
+                    {/if}
+                    {#if end < holds.items.length}
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={loading}
+                            onclick={() => (offset += pageSize)}
+                        >
+                            Next
+                        </Button>
+                    {:else if next}
+                        <Button
+                            size="sm"
                             variant="outline"
                             disabled={loading}
                             onclick={() => load(next)}
