@@ -4,6 +4,9 @@ on:
     paths:
       - "packages/studio/**"
       - "deploy/aws/cloud/**"
+      - "deploy/aws/cloud_stack.py"
+      - "deploy/modal/**"
+      - "tests/test_cloud*.py"
       - ".github/workflows/studio-cloud.yml"
   workflow_dispatch:
 permissions:
@@ -21,6 +24,16 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: packages/studio/package-lock.json
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Check cloud job contracts before packaging
+        run: |
+          python -m pip install uv==0.9.18
+          uv sync --locked --dev
+          uv run ruff check deploy/aws/cloud deploy/aws/cloud_stack.py deploy/modal tests/test_cloud*.py
+          uv run ruff format --check deploy/aws/cloud deploy/aws/cloud_stack.py deploy/modal tests/test_cloud*.py
+          uv run python -m pytest -q tests/test_cloud*.py
       - run: npm ci --prefix packages/studio --ignore-scripts
       - run: npm run build --prefix packages/studio
       - run: python3 deploy/aws/cloud/package.py src/faraday_compute/studio cloud.zip

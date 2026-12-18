@@ -1,0 +1,323 @@
+"""Private cloud execution contracts. The tests never rent compute."""
+
+import copy
+import io
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from botocore.exceptions import ClientError
+
+IMAGE = "ghcr.io/example/batch@sha256:" + "a" * 64
+HOST = "example--faraday-batch-control.modal.run"
+
+
+class Store:
+    def __init__(self):
+        self.raw = b'{"jobs":{},"version":1}'
+        self.revision = 1
+
+    def get_object(self, **kwargs):
+        return dict(
+            ETag=str(self.revision), Body=io.BytesIO(self.raw), VersionId=str(self.revision)
+        )
+
+    def put_object(self, **kwargs):
+        assert kwargs["ServerSideEncryption"] == "AES256"
+        if kwargs["IfMatch"] != str(self.revision):
+            raise ClientError(
+                {
+                    "ResponseMetadata": {"HTTPStatusCode": 412},
+                    "Error": {"Code": "PreconditionFailed"},
+                },
+                "PutObject",
+            )
+        self.raw = kwargs["Body"]
+        self.revision += 1
+        return dict(VersionId=str(self.revision))
+
+
+@pytest.fixture
+def env(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from deploy.aws.cloud import execution as e
+    from deploy.aws.cloud import providers as p
+
+    for key, value in dict(
+        RECOVERY="test",
+        AWS_REGION="us-east-1",
+        POLICY_SHA="test",
+        JOB_ROLE="worker",
+        ECR_PREFIX="ghcr.io/example/",
+        OUTPUT_PREFIX="s3://test/",
+    ).items():
+        monkeypatch.setenv(key, value)
+    store = Store()
+    monkeypatch.setattr(e.ledger, "aws", lambda service: store)
+
+    def reject(*args, **kwargs):
+        raise AssertionError("Unexpected network call")
+
+    monkeypatch.setattr(p, "aws", reject)
+    monkeypatch.setattr(p, "post", reject)
+    monkeypatch.setattr(p.targets, "read", reject)
+    monkeypatch.setattr(p.targets, "parameter", reject)
+    day = datetime.now(UTC).date().isoformat()
+    baseline = dict(
+        id="one",
+        provider="aws",
+        region="us-east-1",
+        sku="ml.g5.xlarge",
+        qualified=True,
+        workload_id="mixed",
+        seconds=60,
+        measured_on=day,
+        failures=0,
+        isolated=True,
+        hourly_usd=3,
+        billing_increment_s=1,
+        minimum_s=60,
+        other_usd=0,
+        transfer_usd=0,
+        overhead_s=30,
+        correct=95,
+        unsafe=0,
+        p95_ms=90,
+        batching="continuous",
+        best_correct=95,
+    )
+    work = dict(
+        id="mixed",
+        label="Mixed",
+        operation="inference",
+        samples=100,
+        regions=["us-east-1"],
+        min_correct=91,
+        max_p95_ms=100,
+        max_unsafe=0,
+        deadline_s=400,
+        options=[
+            baseline,
+            dict(baseline, id="two", provider="shadeform", sku="A10", hourly_usd=1),
+            dict(baseline, id="three", provider="modal", sku="A10G", hourly_usd=2),
+        ],
+    )
+    ticket = dict(serial="one", expires=int(time.time()) + 1200, profiles={})
+
+    def sign():
+        ticket["profiles"] = {
+            r["id"]: dict(
+                evidence=e.fingerprint(r),
+                runtime_s=180,
+                hold_cents=40,
+                operation=work["operation"],
+                image=IMAGE,
+                cloud="private",
+                host=HOST,
+            )
+            for r in work["options"]
+        }
+
+    sign()
+    policy = dict(limit_cents=40, synthetic_only=True, tickets={"mixed": ticket})
+    monkeypatch.setattr(e.routing, "study", lambda: [work])
+    monkeypatch.setattr(e, "policy", lambda: policy)
+
+    def call(action, **arguments):
+        return e.handler(dict(action=action, arguments=arguments), None)
+
+    return SimpleNamespace(
+        e=e, p=p, work=work, policy=policy, store=store, call=call, sign=sign, ticket=ticket
+    )
+
+
+def ready(env, monkeypatch):
+    monkeypatch.setattr(env.p, "preflight", lambda *args: {})
+
+
+@pytest.mark.parametrize("operation", ["train", "inference"])
+def test_automatic_provider_ranking_and_fail_closed(env, monkeypatch, operation):
+    ready(env, monkeypatch)
+    env.work["operation"] = operation
+    env.sign()
+
+    def quote():
+        return env.call("preview_job", workload="mixed")
+
+    assert quote()["choice"]["provider"] == "shadeform"
+    opts = env.work["options"]
+    opts[1].update(p95_ms=105, best_correct=80)
+    env.sign()
+    assert quote()["choice"]["provider"] == "modal"
+    opts[2]["hourly_usd"] = 0.001  # evidence no longer matches
+    assert quote()["choice"]["provider"] == "aws"
+    env.ticket["profiles"]["one"]["hold_cents"] = 1
+    assert not quote()["launch_enabled"]
+    env.policy["limit_cents"] = 0
+    assert not quote()["launch_enabled"]
+    assert env.store.revision == 1
+
+
+def test_lost_start_never_replayed_or_released(env, monkeypatch):
+    ready(env, monkeypatch)
+    count = []
+
+    def timeout(job):
+        assert env.call("list_jobs")["available_cents"] == 0
+        count.append(job["job_id"])
+        raise TimeoutError("private details")
+
+    monkeypatch.setattr(env.p, "start", timeout)
+    preview = env.call("preview_job", workload="mixed")
+    kwargs = dict(workload="mixed", quote=preview["quote"])
+    for i in range(3):
+        result = env.call("submit_job", **kwargs)
+        assert result["replayed"] == (i > 0)
+        assert result["job"]["state"] == "unconfirmed"
+        assert not any(x in str(result) for x in ("private", "handle", "image", "quote"))
+    assert len(count) == 1
+    assert env.call("list_jobs")["held_cents"] == 40
+    assert env.call("get_job", job_id=count[0])["job"]["state"] == "unconfirmed"
+
+
+def test_etag_contention_and_changed_route(env, monkeypatch):
+    ready(env, monkeypatch)
+    calls = []
+    monkeypatch.setattr(env.p, "start", lambda job: calls.append(job))
+    params = dict(workload="mixed", quote=env.call("preview_job", workload="mixed")["quote"])
+    old, etag = env.e.ledger.load()
+    env.e.ledger.save({}, etag)
+    with pytest.raises(env.e.ledger.Conflict):
+        env.e.submit(params, old, etag, int(time.time()))
+    del env.ticket["profiles"]["two"]
+    assert "error" in env.call("submit_job", **params)
+    assert not calls
+    for extra in (dict(provider="aws"), dict(key="secret"), dict(runtime=1), dict(hold_cents=1)):
+        assert "error" in env.call("submit_job", **params, **extra)
+    assert env.store.revision == 2
+
+
+def test_aws_contract_stop_and_reconcile(env, monkeypatch):
+    from botocore.session import Session
+    from botocore.validate import validate_parameters
+
+    model = Session().get_service_model("sagemaker").operation_model("CreateTrainingJob")
+    rows = []
+    stops = []
+
+    def create(**kwargs):
+        validate_parameters(kwargs, model.input_shape)
+        assert kwargs["EnableNetworkIsolation"] and kwargs["ResourceConfig"]["InstanceCount"] == 1
+        assert kwargs["RetryStrategy"]["MaximumRetryAttempts"] == 0
+        assert kwargs["StoppingCondition"] == dict(MaxRuntimeInSeconds=180)
+        rows.append(dict(kwargs, TrainingJobStatus="InProgress"))
+        return dict(TrainingJobArn="arn:test/" + kwargs["TrainingJobName"])
+
+    client = SimpleNamespace(
+        create_training_job=create,
+        describe_training_job=lambda **kw: rows[0],
+        stop_training_job=lambda **kw: stops.append(kw),
+    )
+    monkeypatch.setattr(env.p, "aws", lambda s: client)
+    result = env.call("preview_job", workload="mixed")
+    assert result["choice"]["provider"] == "aws"
+    job = env.call("submit_job", workload="mixed", quote=result["quote"])["job"]
+    assert job["state"] == "submitted"
+    job_id = job["job_id"]
+    assert env.call("get_job", job_id=job_id)["job"]["state"] == "running"
+    assert env.call("stop_job", job_id=job_id)["job"]["state"] == "stopping"
+    assert stops == [dict(TrainingJobName="fc-batch-" + job_id)]
+    rows[0]["TrainingJobStatus"] = "Stopped"
+    env.call("sweep")
+    assert env.call("get_job", job_id=job_id)["job"]["state"] == "stopped"
+    assert env.call("list_jobs")["held_cents"] == 40
+    assert len(rows) == 1
+
+
+def test_shadeform_authenticated_rate_lifecycle(env, monkeypatch):
+    p = env.p
+    calls = []
+    offer = dict(available=True, rental_type="on_demand", region="us-east-1")
+    item = dict(
+        cloud="private",
+        shade_instance_type="A10",
+        deployment_type="container",
+        hourly_price=100,
+        num_gpus=1,
+        availability=[offer],
+    )
+
+    def get(host, path, headers):
+        assert host == p.SHADE and headers == {"X-API-KEY": "secret-key"}
+        if path.endswith("/info"):
+            return 200, dict(id="rental", name=calls[0][1]["name"], status="active")
+        return 200, dict(instance_types=[item])
+
+    def post(host, path, headers, payload):
+        calls.append((path, payload))
+        return {"id": "rental"}
+
+    monkeypatch.setattr(p.targets, "parameter", lambda n: {"key": "secret-key"})
+    monkeypatch.setattr(p.targets, "read", get)
+    monkeypatch.setattr(p, "post", post)
+    q = env.call("preview_job", workload="mixed")
+    assert q["choice"]["provider"] == "shadeform"
+
+    def submit():
+        return env.call("submit_job", workload="mixed", quote=q["quote"])
+
+    offer["rental_type"] = "spot"
+    assert "error" in submit()
+    offer["rental_type"] = "on_demand"
+    item["hourly_price"] = 101
+    assert "error" in submit()
+    item["hourly_price"] = 100
+    assert not calls
+    job = submit()["job"]
+    path, data = calls[0]
+    assert path.endswith("/create") and data["auto_delete"]["spend_threshold"] == "0.40"
+    assert data["auto_delete"]["date_threshold"].endswith("Z")
+    assert data["launch_configuration"]["docker_configuration"]["port_mappings"] == []
+    assert env.call("get_job", job_id=job["job_id"])["job"]["state"] == "running"
+    assert env.call("stop_job", job_id=job["job_id"])["job"]["state"] == "stopping"
+    assert calls[-1][0] == "/v1/instances/rental/delete"
+
+
+def test_modal_private_binding_and_no_host_override(env, monkeypatch):
+    p = env.p
+    health = dict(
+        service="faraday-batch",
+        profile="three",
+        sku="A10G",
+        region="us-east-1",
+        timeout=180,
+        operation="inference",
+        image=IMAGE,
+    )
+    auth = dict(host=HOST, key="test-key", secret="very-secret")
+    calls = []
+
+    def post(host, path, headers, data):
+        assert host == HOST and headers["Modal-Secret"] == auth["secret"]
+        calls.append(data["action"])
+        if data["action"] == "health":
+            return health
+        return dict(id="fc-test", state="completed")
+
+    monkeypatch.setattr(p.targets, "parameter", lambda name: auth)
+    monkeypatch.setattr(p.targets, "post_probe", lambda *args: 401)
+    monkeypatch.setattr(p, "post", post)
+    approved = env.call("preview_job", workload="mixed")
+    assert approved["choice"]["provider"] == "modal"
+    changed = copy.deepcopy(approved)
+    auth["host"] = "other.invalid"
+    assert "error" in env.call("submit_job", workload="mixed", quote=approved["quote"])
+    auth["host"] = HOST
+    health["image"] = "changed"
+    assert "error" in env.call("submit_job", workload="mixed", quote=approved["quote"])
+    health["image"] = IMAGE
+    job = env.call("submit_job", workload="mixed", quote=changed["quote"])["job"]
+    assert job["state"] == "submitted" and calls.count("start") == 1
+    assert env.call("get_job", job_id=job["job_id"])["job"]["state"] == "completed"

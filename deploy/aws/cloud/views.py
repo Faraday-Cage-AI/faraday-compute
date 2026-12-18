@@ -38,7 +38,7 @@ def login(challenge=False, failed=False):
     )
 
 
-def recommendations(routes):
+def recommendations(routes, book):
     if not routes:
         return ""
     lines = []
@@ -55,8 +55,11 @@ def recommendations(routes):
                 f"{option['sku']} · {option['batching']} · {option['correct']}/{option['samples']} · "
                 f"${option['warm_usd_per_1k_correct']:.4f} warm · ${option['cold_usd_per_1k_correct']:.4f} cold"
             )
+        button = ""
+        if row["workload"] in book.get("previewable", []):
+            button = action("preview_job", "Review run", workload=row["workload"])
         lines.append(
-            f"<li><strong>{escape(row['label'])}</strong><span>{escape(summary)}</span></li>"
+            f"<li><strong>{escape(row['label'])}</strong><span>{escape(summary)}</span>{button}</li>"
         )
     return f"""<h2>Lowest measured cost</h2>
     <p>Inference shows GPU cost per 1,000 correct answers. Cold includes time outside the measured request windows. Training shows the full billed job.</p>
@@ -64,14 +67,14 @@ def recommendations(routes):
     <p>Each workload keeps its model and traffic level. Studio checks accuracy, false releases and p95 latency before comparing cost. It uses the conservative end of repeated measurements and excludes results over seven days old. Each training recipe is separate. These synthetic tests exclude storage and network charges.</p></details>"""
 
 
-def cloud(actor, providers, history, routes):
+def cloud(actor, providers, history, routes, book):
     cards = []
     for key, display in [("aws", "AWS"), ("modal", "Modal"), ("shadeform", "Shadeform")]:
         row = providers[key]
         controls = ""
         if key in PARAMS:
             config = (
-                '{"region":"us-west","key":"TOKEN_ID","secret":"TOKEN_SECRET"}'
+                '{"host":"TEAM--faraday-batch-control.modal.run","key":"PROXY_KEY","secret":"PROXY_SECRET"}'
                 if key == "modal"
                 else '{"key":"API_KEY"}'
             )
@@ -95,9 +98,9 @@ def cloud(actor, providers, history, routes):
         f"""<nav><span>{escape(actor["email"])}</span> <a href="/sign-out">Sign out</a></nav>
     <div class="intro"><div><h1>Workspace</h1><p>Private AWS workspace · Synthetic data only</p></div>
     <a class="button" href="/studio/training">Open Studio →</a></div>
-    <div class="notice"><strong>GPU launches paused</strong><br>Review runs, prepare synthetic data and save drafts. New compute requires a funded run.</div>
+    {job_panel(book)}
     <h2>Connections</h2><section class="grid">{"".join(cards)}</section>
-    {recommendations(routes)}
+    {recommendations(routes, book)}
     <div class="line"><h2>Training</h2><a href="/reports/benchmark">Benchmark report ↗</a></div>
     <ul>{rows or "<li>No saved runs</li>"}</ul><footer><a href="/studio/data">Data</a> <a href="/studio/training">Training</a> <a href="/studio/evals">Evaluations</a></footer>""",
     )
@@ -120,3 +123,66 @@ details{margin-top:16px;font-size:13px}summary{cursor:pointer}code,span,li a{ove
 ul{margin:0;padding:0 19px}li{padding:15px 0}li+li{border-top:1px solid #e2e7ee}
 footer{gap:20px;margin-top:22px}[role=alert]{color:#a71717}*:focus-visible{outline:3px solid #6093ee;outline-offset:3px}
 @media(max-width:520px){.login{padding:22px}h1{font-size:27px}.button{width:100%;text-align:center}.line{margin-bottom:8px}}"""
+
+
+def action(name, label, **fields):
+    inputs = "".join(
+        f'<input type="hidden" name="{k}" value="{escape(v)}">' for k, v in fields.items()
+    )
+    return f'<form action="/cloud/jobs/{name}" method="post">{inputs}<button>{escape(label)}</button></form>'
+
+
+def job_line(row):
+    fields = dict(job_id=row["job_id"])
+    status = escape(row["state"])
+    buttons = action("get_job", "Check status", **fields)
+    if row["state"] not in ("stopped", "completed", "failed", "stopping"):
+        buttons += action("stop_job", "Request stop", **fields)
+    return f"""<li><div><strong>{escape(row["provider"])} · {escape(row["sku"])} · {status}</strong>
+    <br><span>{escape(row["profile"])} · ${row["hold_cents"] / 100:.2f} reserved</span>
+    <br><code>{escape(row["job_id"])}</code></div>{buttons}</li>"""
+
+
+def job(result):
+    if "error" in result:
+        text = f'<p role="alert">{escape(result["error"])}</p>'
+    elif result.get("job"):
+        row = result["job"]
+        text = "<ul>" + job_line(row) + "</ul>"
+        if row["state"] == "unconfirmed":
+            text += (
+                "<p>The provider has not confirmed the job. Its reservation remains in place.</p>"
+            )
+        if row["provider"] == "shadeform":
+            text += "<p>This status tracks the rental. Verify the model output separately.</p>"
+    elif "jobs" in result:
+        text = job_panel(result)
+    else:
+        text = f"<h2>{escape(result['label'])}</h2>"
+        if result["launch_enabled"]:
+            choice = result["choice"]
+            amount = f"${result['hold_cents'] / 100:.2f}"
+            text += f"""<article><h3>{escape(choice["provider"])} · {escape(choice["sku"])} · {escape(choice["region"])}</h3>
+            <p>{escape(choice["profile"])} · {result["runtime_s"]} seconds maximum runtime</p>
+            <p>Estimated ${choice["total_usd"]:.4f} · {amount} reserved until reconciliation</p>
+            {action("submit_job", f"Reserve {amount} and start", workload=result["workload"], quote=result["quote"])}</article>"""
+        else:
+            text += f"<p>{escape(result['reason'])}</p>"
+        for r in result["excluded"]:
+            text += f"<p>{escape(r['profile'])} · {escape(r['reason'])}</p>"
+    return page("Cloud jobs", f'<nav><a href="/">← Workspace</a></nav><h1>Cloud jobs</h1>{text}')
+
+
+def job_panel(book):
+    if "error" in book:
+        return '<p role="alert">Job history is unavailable. Check again before submitting.</p>'
+    title = "Review a job" if book["previewable"] else "GPU launches paused"
+    detail = (
+        f"${book['available_cents'] / 100:.2f} available · ${book['held_cents'] / 100:.2f} reserved"
+    )
+    if not book["limit_cents"]:
+        detail = "No GPU budget assigned. You can still prepare data and review benchmarks."
+    rows = "".join(job_line(row) for row in book["jobs"])
+    return f'<div class="notice"><strong>{title}</strong><br>{detail}</div>' + (
+        f"<h2>Cloud jobs</h2><ul>{rows}</ul>" if rows else ""
+    )

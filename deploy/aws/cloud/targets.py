@@ -26,12 +26,12 @@ def parameter(provider):
     return json.loads(row["Value"])
 
 
-def read(host, path, headers):
+def read(host, path, headers, *, body=None):
     # Use a fixed TLS destination. Never follow redirects or forward auth headers.
     with closing(
         http.client.HTTPSConnection(host, timeout=5, context=ssl.create_default_context())
     ) as connection:
-        connection.request("GET", path, headers=headers)
+        connection.request("POST" if body else "GET", path, body=body, headers=headers)
         response = connection.getresponse()
         if response.status != 200:
             return response.status, {}
@@ -47,6 +47,12 @@ def credential(key):
     if not isinstance(key, str) or not re.fullmatch("[!-~]{8,1024}", key):
         raise ValueError("Invalid credential")
     return key
+
+
+def post_probe(host, headers):
+    return read(
+        host, "/", {**headers, "Content-Type": "application/json"}, body=b'{"action":"health"}'
+    )[0]
 
 
 def modal(config):
@@ -69,6 +75,27 @@ def modal(config):
             detail=f"{count} accessible models in {region}. Inference test pending.",
         )
     host = config["host"]
+    from .providers import MODAL
+
+    if re.fullmatch(MODAL, host):
+        if post_probe(host, {}) != 401:
+            raise ValueError("Proxy authorization is required")
+        status, result = read(
+            host,
+            "/",
+            {
+                "Modal-Key": credential(config["key"]),
+                "Modal-Secret": credential(config["secret"]),
+                "Content-Type": "application/json",
+            },
+            body=b'{"action":"health"}',
+        )
+        if status != 200 or result.get("service") != "faraday-batch":
+            raise ValueError("Batch control unavailable")
+        return dict(
+            status="authenticated",
+            detail="Private batch controller verified. Check job eligibility.",
+        )
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,37}--faraday-probe-check\.modal\.run", host):
         raise ValueError("Unknown Modal host")
     if read(host, "/", {})[0] != 401:

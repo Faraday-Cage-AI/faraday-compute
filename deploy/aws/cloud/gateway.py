@@ -15,7 +15,7 @@ from functools import cache
 from pathlib import Path
 from urllib.parse import parse_qs
 
-from . import access, routing, targets, views
+from . import access, execution, routing, targets, views
 
 STATIC = Path(__file__).parent / "static"
 WRITE = {"/v1/data/demo", "/v1/data/synthetic-examples", "/v1/data/datasets", "/v1/training-drafts"}
@@ -283,14 +283,52 @@ def dispatch(event):
     return result
 
 
+def jobs(action, arguments):
+    return invoke("EXECUTION", dict(action=action, arguments=arguments))
+
+
+def job_request(path, headers, body):
+    action = path.removeprefix("/cloud/jobs/")
+    media = headers.get("content-type", "").split(";")[0]
+    if len(body) > 1024:
+        return error(413)
+    try:
+        if media == JSON and headers.get("x-faraday-csrf") == "1":
+            args = json.loads(body)
+        elif media == "application/x-www-form-urlencoded":
+            fields = parse_qs(
+                body.decode(), keep_blank_values=True, max_num_fields=2, strict_parsing=True
+            )
+            if any(len(v) != 1 for v in fields.values()):
+                return error(400)
+            args = {k: v[0] for k, v in fields.items()}
+        else:
+            return error(403)
+    except (ValueError, RecursionError):
+        return error(400)
+    if not execution.valid(action, args):
+        return error(400)
+    result = jobs(action, args)
+    code = 409 if "error" in result else 200
+    if media == JSON:
+        return response(code, result)
+    return response(code, views.job(result), HTML)
+
+
 def authorized(path, method, actor, headers, event, body):
+    if path.startswith("/cloud/jobs/") and method == "POST":
+        return job_request(path, headers, body)
     probe = (
         path.removeprefix("/check/") if path.startswith("/check/") and method == "POST" else None
     )
     if (path == "/" and method == "GET") or probe in targets.PARAMS:
         state = roster(probe)
         return response(
-            200, views.cloud(actor, state["providers"], state["training"], state["routes"]), HTML
+            200,
+            views.cloud(
+                actor, state["providers"], state["training"], state["routes"], jobs("list_jobs", {})
+            ),
+            HTML,
         )
     if method == "GET":
         if path == "/v1/session":

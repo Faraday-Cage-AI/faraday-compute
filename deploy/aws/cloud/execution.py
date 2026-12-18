@@ -1,0 +1,308 @@
+"""Private, single-workspace execution. Only a release can define a paid recipe."""
+
+import hashlib
+import json
+import math
+import os
+import re
+import time
+from contextlib import closing
+from functools import cache
+
+from . import ledger, providers, routing
+from .access import aws
+
+ID = r"[a-zA-Z0-9_.-]{1,96}"
+TERMINAL = {"failed", "completed", "stopped"}
+PUBLIC = (
+    "job_id",
+    "operation",
+    "workload",
+    "profile",
+    "provider",
+    "region",
+    "sku",
+    "hold_cents",
+    "created",
+    "stop_at",
+    "state",
+    "updated",
+)
+ACTIONS = {
+    "list_jobs": (),
+    "preview_job": ("workload",),
+    "submit_job": ("workload", "quote"),
+    "get_job": ("job_id",),
+    "stop_job": ("job_id",),
+}
+
+
+def fingerprint(data):
+    return hashlib.sha256(
+        json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    ).hexdigest()
+
+
+@cache
+def policy():
+    digest = os.environ["POLICY_SHA"]
+    if not digest:
+        return {"limit_cents": 0, "tickets": {}}
+    response = aws("s3").get_object(
+        Bucket=os.environ["POLICY_BUCKET"], Key=f"studio-cloud/policies/{digest}.json"
+    )
+    with closing(response["Body"]) as stream:
+        raw = stream.read(131073)
+    if len(raw) > 131072 or hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("Invalid release")
+    data = json.loads(raw)
+    if (
+        data["synthetic_only"] is not True
+        or type(data["limit_cents"]) is not int
+        or data["limit_cents"] < 0
+        or not isinstance(data["tickets"], dict)
+    ):
+        raise ValueError("Invalid policy")
+    return data
+
+
+def valid(action, args):
+    if not isinstance(action, str) or action not in ACTIONS or not isinstance(args, dict):
+        return False
+    patterns = {"workload": ID, "quote": "[a-f0-9]{64}", "job_id": "[a-f0-9]{32}"}
+    return set(args) == set(ACTIONS[action]) and all(
+        isinstance(value, str) and re.fullmatch(patterns[key], value) for key, value in args.items()
+    )
+
+
+def public(job):
+    return {key: job[key] for key in PUBLIC}
+
+
+def inspect(job, stop=False):
+    if job["state"] in TERMINAL:
+        return public(job)
+    now = int(time.time())
+    if not job.get("handle"):
+        # An interrupted create is ambiguous. Never spend again to find out.
+        return dict(public(job), state="unconfirmed" if now - job["created"] > 30 else job["state"])
+    try:
+        state = providers.inspect(job, stop=stop or now >= job["stop_at"])
+    except Exception:
+        return dict(public(job), state="unconfirmed")
+    if state != job["state"] and not (
+        job["state"] == "stopping" and state in ("submitted", "running")
+    ):
+        job = ledger.transition(job["job_id"], job, state=state, updated=now)
+    return public(job)
+
+
+def bind(work, item, binding):
+    """Validate the budget envelope independently of the expected-cost ranking."""
+    seconds = binding["runtime_s"]
+    hold = binding["hold_cents"]
+    if (
+        binding["operation"] != work["operation"]
+        or binding["evidence"] != fingerprint(item)
+        or type(seconds) is not int
+        or not 60 <= seconds <= 3600
+        or type(hold) is not int
+        or hold <= 0
+        or not re.fullmatch(ID, item["id"])
+    ):
+        raise ValueError("Recipe mismatch")
+    if item["seconds"] + item["overhead_s"] > seconds:
+        raise ValueError("Short allocation")
+    if work["operation"] == "train" and (
+        seconds > work["deadline_s"]
+        or not work["min_correct"] <= item["best_correct"] <= work["samples"]
+    ):
+        raise ValueError("Below training floor")
+    # Minimum reserve includes a shutdown allowance and any longer observed
+    # non-serving interval. This is an admission limit, not a provider invoice.
+    upper = dict(item, seconds=seconds, overhead_s=max(180, item["overhead_s"]))
+    bound, _ = routing.price(work, upper, 1, 0)
+    if hold < math.ceil(bound * 100):
+        raise ValueError("Insufficient reservation")
+
+
+def preview(workload, jobs, now):
+    matches = [w for w in routing.study() if w["id"] == workload]
+    if len(matches) != 1:
+        return {"error": "Unknown workload"}, None
+    work = matches[0]
+    config = policy()
+    left = config["limit_cents"] - ledger.committed(jobs)
+    ticket = config["tickets"].get(workload)
+    report = dict(
+        workload=workload,
+        operation=work["operation"],
+        label=work["label"],
+        available_cents=max(0, left),
+        launch_enabled=False,
+        synthetic_only=True,
+        excluded=[],
+        choice=None,
+    )
+    if left <= 0:
+        return dict(report, reason="No GPU budget assigned"), None
+    if not ticket or type(ticket["expires"]) is not int or ticket["expires"] <= now:
+        return dict(report, reason="No current job approval"), None
+    if not re.fullmatch(ID, ticket["serial"]):
+        raise ValueError("Invalid serial")
+    job_id = fingerprint([workload, ticket["serial"]])[:32]
+    if job_id in jobs:
+        return dict(report, reason="Already submitted", job=public(jobs[job_id])), None
+    if len(jobs) >= ledger.MAX_JOBS:
+        return dict(report, reason="Reconcile the ledger"), None
+    options = {}
+    runtime = {}
+    cache = {}
+    for item in work["options"]:
+        key = item["id"]
+        if key in options:
+            raise ValueError("Duplicate profile")
+        options[key] = item
+        binding = ticket["profiles"].get(key)
+        rejection = "Missing approved worker"
+        if binding:
+            rejection = "Evidence, worker or budget mismatch"
+            try:
+                bind(work, item, binding)
+                if binding["hold_cents"] > left:
+                    rejection = "Over available budget"
+                else:
+                    rejection = "Provider check failed"
+                    details = providers.preflight(item, binding, cache)
+                    runtime[key] = dict(
+                        details,
+                        image=binding["image"],
+                        runtime_s=binding["runtime_s"],
+                        hold_cents=binding["hold_cents"],
+                    )
+                    continue
+            except Exception:
+                pass
+        report["excluded"].append(dict(profile=key, reason=rejection))
+    eligible = dict(work, options=[options[k] for k in runtime])
+    selection = routing.select(eligible, {"aws", "modal", "shadeform"})
+    report["excluded"].extend(
+        dict(profile=r["id"], reason=r["reason"]) for r in selection["rejected"]
+    )
+    choice = selection["choice"]
+    if not choice:
+        return dict(report, reason="No qualified provider within budget"), None
+    profile = choice["profile"]
+    spec = runtime[profile]
+    plan = dict(
+        job_id=job_id,
+        workload=workload,
+        operation=work["operation"],
+        profile=profile,
+        provider=choice["provider"],
+        sku=choice["sku"],
+        region=choice["region"],
+        **spec,
+    )
+    expires = min(ticket["expires"], (now // 300 + 1) * 300)
+    quote = fingerprint([plan, work, ticket, expires, os.environ["POLICY_SHA"]])
+    return dict(
+        report,
+        choice=choice,
+        quote=quote,
+        expires=expires,
+        hold_cents=spec["hold_cents"],
+        runtime_s=spec["runtime_s"],
+        launch_enabled=True,
+        job_id=job_id,
+    ), plan
+
+
+def submit(args, jobs, etag, now):
+    # Retries, including after a release, can retrieve their original receipt.
+    for job in jobs.values():
+        if job["quote"] == args["quote"] and job["workload"] == args["workload"]:
+            return {"job": public(job), "replayed": True}
+    result, plan = preview(args["workload"], jobs, now)
+    if plan is None or args["quote"] != result["quote"] or time.time() >= result["expires"]:
+        return {"error": "Quote changed or expired. Preview again."}
+    job_id = plan["job_id"]
+    job = dict(
+        plan,
+        quote=args["quote"],
+        created=now,
+        updated=now,
+        state="submitting",
+        handle=providers.name(plan) if plan["provider"] == "aws" else None,
+        stop_at=now + plan["runtime_s"],
+    )
+    jobs[job_id] = job
+    # One conditional write takes both the ticket and the full shared reservation.
+    # Only its winner may call create. Never retry an ambiguous provider response.
+    ledger.save(jobs, etag)
+    try:
+        handle = providers.start(job)
+    except Exception:
+        job = ledger.transition(job_id, job, state="unconfirmed", updated=int(time.time()))
+    else:
+        job = ledger.transition(
+            job_id, job, state="submitted", handle=handle, updated=int(time.time())
+        )
+    return {"job": public(job), "replayed": False}
+
+
+def run(action, args):
+    jobs, etag = ledger.load()
+    now = int(time.time())
+    if action == "sweep":
+        active = [j for j in jobs.values() if j["state"] not in TERMINAL]
+        for job in sorted(active, key=lambda j: j["stop_at"])[:3]:
+            inspect(job)
+        return dict(active=len(active))
+    if action == "list_jobs":
+        config = policy()
+        held = ledger.committed(jobs)
+        remaining = max(0, config["limit_cents"] - held)
+        approved = []
+        for work in routing.study():
+            ticket = config["tickets"].get(work["id"])
+            if (
+                ticket
+                and ticket["expires"] > now
+                and fingerprint([work["id"], ticket["serial"]])[:32] not in jobs
+                and remaining
+            ):
+                approved.append(work["id"])
+        return dict(
+            limit_cents=config["limit_cents"],
+            held_cents=held,
+            available_cents=remaining,
+            previewable=approved,
+            synthetic_only=True,
+            jobs=[public(j) for j in sorted(jobs.values(), key=lambda j: -j["created"])],
+        )
+    if action == "preview_job":
+        return preview(args["workload"], jobs, now)[0]
+    if action == "submit_job":
+        return submit(args, jobs, etag, now)
+    job = jobs.get(args["job_id"])
+    if not job:
+        return {"error": "Job not found"}
+    return {"job": inspect(job, action == "stop_job")}
+
+
+def handler(event, context):
+    try:
+        action = event["action"]
+        args = event["arguments"]
+        if set(event) != {"action", "arguments"} or not (
+            (action == "sweep" and args == {}) or valid(action, args)
+        ):
+            return {"error": "Invalid request"}
+        return run(action, args)
+    except ledger.Conflict:
+        return {"error": "Workspace changed. Check jobs before retrying."}
+    except Exception:
+        # Do not log credentials, provider HTTP bodies or user data.
+        print(json.dumps({"event": "execution_unavailable"}))
+        return {"error": "Unavailable. Check jobs before retrying."}

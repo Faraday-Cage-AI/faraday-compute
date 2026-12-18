@@ -4,7 +4,8 @@ import json
 import os
 import re
 
-from .gateway import error, response, roster
+from . import execution
+from .gateway import error, jobs, response, roster
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 TOOLS = {
@@ -15,7 +16,22 @@ TOOLS = {
 }
 
 
+JOB_TOOLS = {
+    "list_jobs": "Show workspace budget, approved workloads and submitted cloud jobs.",
+    "preview_job": "Compare eligible providers and preview the synthetic batch reservation.",
+    "submit_job": "Start once. Show the preview and obtain approval for this exact quote first.",
+    "get_job": "Check one cloud job and reconcile its provider status.",
+    "stop_job": "Request cancellation. Confirm the exact job ID with the operator first.",
+}
+
+
 def arguments(name):
+    if name in JOB_TOOLS:
+        patterns = {"quote": "[a-f0-9]{64}", "workload": execution.ID, "job_id": "[a-f0-9]{32}"}
+        return {
+            k: {"type": "string", "pattern": "^" + patterns[k] + "$"}
+            for k in execution.ACTIONS[name]
+        }
     if name == "check_compute_target":
         return {"provider": {"type": "string", "enum": ["modal", "shadeform"]}}
     if name == "recommend_compute":
@@ -71,6 +87,9 @@ def serve(context, headers, body):
     if type(rid) not in (str, int):
         return error(400)
 
+    operator = re.fullmatch(re.escape(roles[0]) + r"/[\w+=,.@-]{1,64}", iam["userArn"])
+    tools = {**TOOLS, **JOB_TOOLS} if operator else TOOLS
+
     def send(result):
         return response(200, dict(jsonrpc="2.0", id=rid, result=result))
 
@@ -102,20 +121,36 @@ def serve(context, headers, body):
                         inputSchema={
                             "type": "object",
                             "properties": arguments(k),
-                            "required": ["provider"] if k == "check_compute_target" else [],
+                            "required": ["provider"]
+                            if k == "check_compute_target"
+                            else list(execution.ACTIONS.get(k, ())),
                             "additionalProperties": False,
                         },
-                        annotations={"readOnlyHint": True, "destructiveHint": False},
+                        annotations={
+                            "readOnlyHint": k not in ("submit_job", "get_job", "stop_job"),
+                            "destructiveHint": k in ("submit_job", "stop_job"),
+                        },
                     )
-                    for k, v in TOOLS.items()
+                    for k, v in tools.items()
                 ]
             }
         )
     if method == "tools/call":
         name = params.get("name")
         args = params.get("arguments", {})
-        if not isinstance(name, str) or name not in TOOLS or not isinstance(args, dict):
+        if not isinstance(name, str) or name not in tools or not isinstance(args, dict):
             return reject(-32602, "Unknown tool or arguments")
+        if name in JOB_TOOLS:
+            if not execution.valid(name, args):
+                return reject(-32602, "Invalid cloud job arguments")
+            result = jobs(name, args)
+            return send(
+                {
+                    "structuredContent": result,
+                    "isError": "error" in result,
+                    "content": [{"type": "text", "text": json.dumps(result)}],
+                }
+            )
         if name == "check_compute_target":
             if set(args) != {"provider"} or args["provider"] not in ("modal", "shadeform"):
                 return reject(-32602, "Choose a provider")

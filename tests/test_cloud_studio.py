@@ -226,7 +226,18 @@ def test_mcp_requires_exact_iam_role_even_on_default_route(cloud, monkeypatch):
     ctx["authorizer"] = {"iam": {"userArn": ROLE + "/session"}}
     assert call()["statusCode"] == 403
     ctx["routeKey"] = "POST /mcp"
+    tools = json.loads(decoded(call()))["result"]["tools"]
+    assert len(tools) == 9
+    assert not next(t for t in tools if t["name"] == "submit_job")["annotations"]["readOnlyHint"]
+    monkeypatch.setenv("SERVICE_ROLE", ROLE + "-service")
+    ctx["authorizer"]["iam"]["userArn"] = ROLE + "-service/session"
     assert len(json.loads(decoded(call()))["result"]["tools"]) == 4
+    payload.update(
+        method="tools/call",
+        params={"name": "submit_job", "arguments": {"workload": "work", "quote": "a" * 64}},
+    )
+    assert json.loads(decoded(call()))["error"]["code"] == -32602
+    ctx["authorizer"]["iam"]["userArn"] = ROLE + "/session"
     payload.update(method="tools/call", params={"name": "start_training"})
     assert json.loads(decoded(call()))["error"]["code"] == -32602
     ctx["authorizer"]["iam"]["userArn"] = ROLE + "Other/session"
