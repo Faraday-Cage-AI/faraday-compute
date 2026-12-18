@@ -15,9 +15,44 @@ class Knobs(StrictModel):
     kl_beta: float = Field(default=0.04, gt=0, le=1, allow_inf_nan=False)
 
 
+class Request(StrictModel):
+    draft_id: UUID
+    draft_digest: Digest
+    trials: int = Field(default=3, strict=True, ge=2, le=12)
+    patience: int = Field(default=3, strict=True, ge=1, le=12)
+    min_accuracy_pct: int = Field(default=0, strict=True, ge=0, le=100)
+    max_p95_ms: int | None = Field(default=None, strict=True, ge=1, le=3600000)
+
+
+class AWSJob(StrictModel):
+    region: str = Field(pattern=r"^[a-z]{2}-[a-z]+-\d+$")
+    job_name: str = Field(pattern=r"^fc-auto-[0-9a-f]{20}$")
+    instance_type: Literal["ml.g5.4xlarge"] = "ml.g5.4xlarge"
+    hold_cents: int = Field(ge=1, le=10000, strict=True)
+    runtime_seconds: int = Field(ge=60, le=3600, strict=True)
+
+
+class AWSRoute(StrictModel):
+    """The dispatcher is private and single-use. Never expose its ARN in a preview."""
+
+    function_arn: str = Field(
+        pattern=r"^arn:aws:lambda:[a-z0-9-]+:[0-9]{12}:function:fc-auto-[0-9a-f]{20}:1$"
+    )
+    job: AWSJob
+    preset: Request
+
+    @model_validator(mode="after")
+    def bound(self):
+        arn = self.function_arn.split(":")
+        if arn[3] != self.job.region or arn[6] != self.job.job_name:
+            raise ValueError("Inconsistent AWS job binding")
+        return self
+
+
 class Profile(StrictModel):
     """Only read from operator configuration. Never use paths from clients."""
 
+    aws: AWSRoute | None = None
     tenant: Slug
     project: Name
     model_choice: str = Field(min_length=1, max_length=300)
@@ -41,6 +76,14 @@ class Profile(StrictModel):
 
     @model_validator(mode="after")
     def valid(self):
+        if self.aws and (
+            self.method != "sft"
+            or not self.source_id
+            or self.base_model_path != "/opt/ml/input/data/model"
+            or self.timeout_seconds + 60 > self.aws.job.runtime_seconds
+            or self.aws.preset.trials > self.trial_limit
+        ):
+            raise ValueError("AWS requires a bounded, source-specific SFT preset")
         if self.start.lora_rank > self.max_rank or self.max_completion_length >= self.max_length:
             raise ValueError("Invalid local rank or length limit")
         if self.method.startswith("grpo") and self.batch_size != 1:
@@ -60,16 +103,8 @@ class Profile(StrictModel):
         return self
 
 
-class Request(StrictModel):
-    draft_id: UUID
-    draft_digest: Digest
-    trials: int = Field(default=3, strict=True, ge=2, le=12)
-    patience: int = Field(default=3, strict=True, ge=1, le=12)
-    min_accuracy_pct: int = Field(default=0, strict=True, ge=0, le=100)
-    max_p95_ms: int | None = Field(default=None, strict=True, ge=1, le=3600000)
-
-
 class Plan(Request):
+    aws: AWSJob | None = None
     run_id: Digest
     method: TrainingMethod
     source_id: Digest
@@ -92,6 +127,7 @@ class Plan(Request):
 class Start(StrictModel):
     request: Request
     approved_run_id: Digest
+    approved_hold_cents: int | None = Field(default=None, strict=True, gt=0)
 
 
 class Score(StrictModel):
@@ -138,11 +174,12 @@ class Confirmation(StrictModel):
 
 
 class Run(StrictModel):
+    billable_seconds: int | None = Field(default=None, ge=0, strict=True)
     plan: Plan
     state: Literal["running", "kept", "recommended", "failed", "timed_out"] = "running"
-    phase: Literal["queued", "baseline", "training", "scoring", "confirmation", "finished"] = (
-        "queued"
-    )
+    phase: Literal[
+        "queued", "checking", "baseline", "training", "scoring", "confirmation", "finished"
+    ] = "queued"
     stop: (
         Literal[
             "trial_limit",

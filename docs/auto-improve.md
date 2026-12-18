@@ -3,7 +3,8 @@
 Open **Training → Drafts**, resume a saved draft and select **Review trials**.
 Check the model, number of steps, time limit and development split. Set a minimum
 accuracy and a maximum p95 in milliseconds if the task needs them. **Start trials**
-runs the whole search on the configured host. Closing Studio leaves the worker running.
+runs the whole search on the configured worker. The default is local. An operator can
+also prepare a [single AWS training job](aws-auto-improve.md) for synthetic SFT. Closing Studio leaves the worker running.
 Reopen the draft to see its latest run.
 
 A candidate must solve more development cases without breaking a previous success.
@@ -117,7 +118,7 @@ The following is a template. Replace the path and digest before use.
   at 1 and set `num_generations` from 2 to 16. Workflow RL needs at least two
   training steps. For large models, budget for the reference policy, reward
   head, activation memory and merged checkpoints.
-- The worker uses CPU or available CUDA on the operator host. It creates no cloud
+- The default worker uses CPU or available CUDA on the operator host. It creates no cloud
   resources. An already running paid host can still accrue charges. Choose a host
   with sufficient RAM, VRAM and disk for the base and concurrent on-disk artifacts.
   Use `FARADAY_IMPROVEMENT_PYTHON` for a separate local training interpreter.
@@ -131,15 +132,18 @@ with a draft ID, digest and trial limits. Show the exact preview. After approval
 pass its `review_id`, `approved_run_id` (the plan's `run_id`) and `approved: true`
 to `start_improvement`. Use `improvement_status` with that run ID. Keep the
 target fixed. The normal [MCP start switch](workspace-mcp.md) must be enabled.
-No provider reservation is created.
+For a draft with `aws_preset`, use those request fields exactly. Show the region,
+instance, runtime and hold before approval. Send the exact integer `approved_hold_cents`
+from `plan.aws.hold_cents` with the start. MCP also checks its own per-action limit.
+A local start has no provider reservation.
 
 The authenticated operator API uses the same contracts. This example stops for
-review before launching. It uses `jq` and the first eligible draft.
+review before launching. It uses `jq` and the first eligible local draft.
 
 ```bash
 url=http://127.0.0.1:8080/v1/improvements
 auth="Authorization: Bearer $FARADAY_API_TOKEN"
-request=$(curl -fsS -H "$auth" "$url" | jq -ce '.items[0] | {draft_id,draft_digest,trials:3,patience:2,min_accuracy_pct:80,max_p95_ms:500}')
+request=$(curl -fsS -H "$auth" "$url" | jq -ce '[.items[] | select(.aws_preset == null)][0] | {draft_id,draft_digest,trials:3,patience:2,min_accuracy_pct:80,max_p95_ms:500}')
 preview=$(curl -fsS -H "$auth" --json "$request" "$url/preview")
 echo "$preview" | jq
 ```
@@ -154,12 +158,12 @@ curl -fsS -H "$auth" "$url/$id"
 ```
 
 Identical submissions return the existing run. A changed draft, operator profile
-or limits require a new preview. One worker runs per workspace. A timeout or
+or limits require a new preview. Local workers run one at a time per workspace. A timeout or
 interrupted run fails closed. Review the failure, then use a revised draft or
 limits for another attempt.
 
 Results live under `$FARADAY_DATA_DIR/<tenant>/improvements/<run_id>/`. The
-recommended `trial-<number>/` contains the adapter, merged snapshot and verified
+recommended local `trial-<number>/` contains the adapter, merged snapshot and verified
 training receipt. The receipt remains in `requires_evaluation`. Rejected trial
 folders are removed. Run summaries expose aggregate scores and hashes. Treat
 retained weights and local records as private workspace data under the operator's
