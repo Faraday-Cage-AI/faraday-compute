@@ -19,6 +19,7 @@ class Settings:
     managed_profile: Path | None = None
     local_lora_python: Path | None = None
     local_dataset_lora: bool = False
+    private_mcp: bool = False
 
     def __post_init__(self):
         if self.workflow_engine not in {"recorded", "harbor"}:
@@ -58,6 +59,7 @@ class Settings:
             ),
             studio_origin=os.getenv("FARADAY_STUDIO_ORIGIN", "").strip(),
             workflow_engine=os.getenv("FARADAY_WORKFLOW_ENGINE", "recorded").strip(),
+            private_mcp=os.getenv("FARADAY_PRIVATE_MCP") == "true",
             local_dataset_lora=os.getenv("FARADAY_LOCAL_DATASET_LORA") == "true",
             local_lora_python=Path(os.environ["FARADAY_LOCAL_LORA_PYTHON"])
             if os.getenv("FARADAY_LOCAL_LORA_PYTHON")

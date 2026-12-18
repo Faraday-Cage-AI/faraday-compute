@@ -82,6 +82,17 @@ def create_app(
     _draining=None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
+    enable_private_mcp = _directory is None and settings.private_mcp
+    if enable_private_mcp and (
+        not settings.local_dataset_lora
+        or not settings.local_lora_python
+        or settings.managed_profile
+        or settings.access_team
+        or settings.access_audience
+        or settings.access_emails
+        or settings.studio_origin
+    ):
+        raise ValueError("Private MCP requires a standalone local dataset operator.")
     if len(settings.token) < 32:
         raise RuntimeError("Set FARADAY_API_TOKEN to a random token of at least 32 characters")
     service = service or Service(settings)
@@ -136,7 +147,7 @@ def create_app(
     children = WorkspaceApps(directory, create_app, draining) if home else None
 
     @asynccontextmanager
-    async def lifespan(_):
+    async def lifespan(app):
         await run_in_threadpool(comparisons.start)
         try:
             await run_in_threadpool(controller.start)
@@ -145,7 +156,12 @@ def create_app(
             if lab:
                 await run_in_threadpool(lab.recover)
             retention.start()
-            async with children or nullcontext():
+            link = nullcontext()
+            if enable_private_mcp:
+                from .mcp.private import listen
+
+                link = listen(app, settings)
+            async with children or nullcontext(), link:
                 yield
         finally:
             try:
@@ -201,6 +217,7 @@ def create_app(
         lifespan=lifespan,
     )
     api.add_middleware(InferenceBodyLimit)
+    api.state.private_mcp = enable_private_mcp
     api.state.managed_runs = managed
     api.state.synthetic_only = directory.synthetic_only
     api.state.workspace_name = directory.name(HOME if home else settings.tenant)

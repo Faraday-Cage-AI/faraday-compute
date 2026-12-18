@@ -22,6 +22,7 @@ dependencies = [
 [project.scripts]
 faraday = "faraday_compute.cli:app"
 faraday-mcp = "faraday_compute.mcp:main"
+faraday-private-mcp = "faraday_compute.mcp.private:main"
 
 [project.optional-dependencies]
 mcp = [

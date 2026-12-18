@@ -311,7 +311,18 @@ def data_router(
                     errors.append(
                         {"id": path.name, "kind": kind, "error": "Integrity check failed"}
                     )
+        # Only the authenticated loopback UI needs this path to form a client command.
+        # It is not part of the MCP workspace projection.
+        link = {}
+        if (
+            getattr(request.app.state, "private_mcp", False)
+            and request.client
+            and request.client.host in {"127.0.0.1", "::1"}
+            and request.state.principal.get("method") == "operator_token"
+        ):
+            link["private_mcp_directory"] = str(settings.data_dir)
         return {
+            **link,
             "tenant": settings.tenant,
             "synthetic_only": request.app.state.synthetic_only,
             "eval_suites": request.app.state.managed_runs.profile is None,

@@ -5,11 +5,11 @@ from uuid import UUID
 
 from pydantic import Field
 
-from ..learning_models import Contract
+from ..learning_models import Contract, Digest
 from ..managed_store import TERMINAL
 from ..models import Slug
-from . import benchmarks, data, training
-from .operator import Page, Problem
+from . import benchmarks, data, local_lora, training
+from .operator import OperatorConflict, Page, Problem
 
 
 class Guide(Contract):
@@ -18,6 +18,10 @@ class Guide(Contract):
     ] = Field(
         default="auto",
         description="Auto resumes active work first. Sample needs no data or compute.",
+    )
+    dataset_id: Digest | None = Field(
+        default=None,
+        description="Select a reviewed Private Studio dataset, including for inference.",
     )
     run_id: UUID | None = Field(
         default=None, description="For runs only. Use the exact run ID from Studio or list_runs."
@@ -73,6 +77,79 @@ async def predict(op):
             ),
         ],
     )
+
+
+async def local_trial(op, goal, dataset):
+    """Read the operator's verified recipe. Never suggest a switch or spend by default."""
+    source = {"dataset_id": dataset}
+    status = ("local_lora_status", source)
+    try:
+        info = await local_lora.local_lora_status(op, local_lora.Source(**source))
+    except OperatorConflict:
+        return (
+            "Check the saved dataset",
+            "Check the labels, split and local training limits in Studio.",
+            "data",
+            [("check_dataset", source)],
+        )
+    if (info["attempt"] or {}).get("status") == "running":
+        return "Follow local training", "Check the current phase and progress.", "data", [status]
+    if not info["ready"]:
+        return (
+            "Check Private Studio",
+            "Check the local MLX worker and cached model before training.",
+            "data",
+            [status],
+        )
+    if info.get("active_model"):
+        detail = (
+            "Use the active model ID and adapter digest with predict_local_lora after approval."
+            if goal == "infer"
+            else "Use evaluate_local_lora after approval to score a fresh labeled file."
+        )
+        if info.get("review", {}).get("alternative_id") and goal != "infer":
+            detail += " Compare both versions with the review digest before switching."
+        if goal == "train":
+            detail = (
+                "Check the active model, earlier examples and label names. "
+                "Review a new quote_local_lora before approving any replacement."
+            )
+        return "Review the saved model", detail, "data", [status]
+    if goal == "runs" or info.get("last_completed"):
+        return "Check local training", "Review the last attempt and score.", "data", [status]
+    detail = "Check label coverage and the exact quote. Start only after approval."
+    if info.get("can_calculate_balance"):
+        detail += " You can also preview training with order balance."
+    return (
+        "Preview Qwen3-4B LoRA on this Mac",
+        detail,
+        "data",
+        [status, ("quote_local_lora", source)],
+    )
+
+
+async def private_plan(op, goal, dataset):
+    if goal == "sample":
+        return sample()
+    if dataset:
+        return await local_trial(op, goal, dataset)
+    page = await data.workspace(op, Page(limit=50))
+    datasets = [row["id"] for row in page["items"] if row.get("kind") == "datasets"]
+    if (
+        len(datasets) > 1
+        or page["operator_truncated"]
+        or page["next_offset"] is not None
+        or page["integrity_errors"]
+    ):
+        return (
+            "Choose a dataset",
+            "Check the workspace and any errors. Pass one saved dataset_id to next_step.",
+            "data",
+            [("workspace", {})],
+        )
+    if not datasets:
+        return sample()
+    return await local_trial(op, goal, datasets[0])
 
 
 async def prepare(op, goal):
@@ -136,6 +213,8 @@ async def prepare(op, goal):
             [check],
         )
     catalog = await training.training_catalog(op, None)
+    if catalog.get("local_dataset_lora") is True and catalog["available"] is False:
+        return await local_trial(op, goal, dataset)
     if catalog["available"] is not True or not catalog.get("project"):
         return (
             "Check your dataset",
@@ -257,7 +336,17 @@ async def next_step(op, args):
         raise Problem("Workspace mismatch. Check FARADAY_WORKSPACE and reconnect.")
     if args.expected_tenant is not None and args.expected_tenant != op.tenant:
         raise Problem("Tenant mismatch. Check the Studio instance and compute target.")
-    if args.run_id is not None:
+    if args.dataset_id or op.private_studio:
+        if args.goal in {"monitor", "performance"}:
+            raise Problem("Choose compare or infer for a saved Private Studio model.")
+        if args.run_id or (args.dataset_id and args.goal == "sample"):
+            raise Problem("For Private Studio use a saved dataset ID or choose sample.")
+        if not op.private_studio:
+            catalog = await training.training_catalog(op, None)
+            if catalog.get("local_dataset_lora") is not True:
+                raise Problem("Choose a Private Studio connection for a local dataset.")
+        title, detail, page, calls = await private_plan(op, args.goal, args.dataset_id)
+    elif args.run_id is not None:
         if args.goal != "runs":
             raise Problem("Choose the runs task to check a specific run.")
         title, detail, page, calls = inspect_run(args.run_id)

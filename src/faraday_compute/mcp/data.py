@@ -33,6 +33,11 @@ class Paste(StrictModel):
     content: str = Field(min_length=1, max_length=1048576)
     format: Literal["csv", "tsv", "json", "jsonl"]
     evidence_kind: Literal["synthetic", "customer"]
+    clean: StrictBool = Field(
+        default=False,
+        description="Skip incomplete and duplicate records, exclude every conflicting group. "
+        "Review one-based excluded record numbers (header omitted) before saving.",
+    )
     group_column: str = "id"
     prompt_column: str = "prompt"
     answer_column: str = "answer"
@@ -104,13 +109,16 @@ def project(args):
         columns["rejected"] = args.rejected_column
     if not all(columns.values()) or len(set(columns.values())) != len(columns):
         raise Problem("Map distinct, nonempty columns.")
-    rows = []
+    buckets = {}
+    excluded = {"incomplete": [], "duplicate": [], "conflicting": []}
     for index, record in enumerate(records(args), 1):
         if index > 1000 or not isinstance(record, dict):
             raise Problem("Paste at most 1,000 records, each an object or table row.")
         row = {}
         for field, key in columns.items():
             value = record.get(key)
+            if args.clean and (value is None or (isinstance(value, str) and not value.strip())):
+                continue
             if not isinstance(value, str | int | float) or isinstance(value, bool):
                 raise Problem(f"Check the {field} mapping on record {index}.")
             text = str(value).strip()
@@ -123,12 +131,28 @@ def project(args):
             ):
                 raise Problem(f"Check record {index} for missing, private or unsupported content.")
             row[field] = text
+        if len(row) != len(columns):
+            excluded["incomplete"].append(index)
+            continue
         # Match Studio's projectRows. Never keep the original group or unmapped columns.
         row["group"] = sha(("faraday-upload-v1\0" + row["group"]).encode())
-        rows.append(Example(row=index, **row))
-    if len({r.group for r in rows}) < 3 or len({normalize(r.prompt) for r in rows}) != len(rows):
+        buckets.setdefault(normalize(row["prompt"]), []).append(Example(row=index, **row))
+    rows = []
+    for batch in buckets.values():
+        first = batch[0]
+        if len(batch) > 1 and not args.clean:
+            raise Problem("Provide distinct prompts and at least three independent groups.")
+        if any(
+            (r.group, r.answer, r.rejected) != (first.group, first.answer, first.rejected)
+            for r in batch[1:]
+        ):
+            excluded["conflicting"].extend(r.row for r in batch)
+            continue
+        rows.append(first)
+        excluded["duplicate"].extend(r.row for r in batch[1:])
+    if len({r.group for r in rows}) < 3:
         raise Problem("Provide distinct prompts and at least three independent groups.")
-    return rows
+    return rows, {k: sorted(v) for k, v in excluded.items()}
 
 
 def page(op, args):
@@ -136,7 +160,10 @@ def page(op, args):
     rows = preview["rows"]
     selection = args.select(rows)
     return {
-        **fields(preview, "recipe version evidence_kind edge_cases labels metric model_requests"),
+        **fields(
+            preview,
+            "recipe version evidence_kind edge_cases labels metric model_requests excluded_records",
+        ),
         "preview_id": str(args.preview_id),
         "count": len(rows),
         "groups": len({r.group for r in rows}),
@@ -148,8 +175,11 @@ def page(op, args):
 
 async def preview_paste(op, args):
     """Map sanitized pasted data locally. Only mapped fields are previewed. Never paste secrets."""
-    rows = project(args)
-    identifier = op.remember("data", {"rows": rows, "evidence_kind": args.evidence_kind})
+    rows, excluded = project(args)
+    preview = {"rows": rows, "evidence_kind": args.evidence_kind}
+    if args.clean:
+        preview["excluded_records"] = excluded
+    identifier = op.remember("data", preview)
     return page(op, Review(preview_id=identifier))
 
 

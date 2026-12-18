@@ -2,6 +2,7 @@ import type { SourceEligibility } from "#lib/features/plans/types.ts";
 
 export interface Workspace {
     workspace_name?: string;
+    private_mcp_directory?: string;
     synthetic_only?: boolean;
     eval_suites?: boolean;
     workspace_role?: "admin" | "operator" | "viewer";
