@@ -8,6 +8,7 @@
     import * as NativeSelect from "#lib/components/ui/native-select/index.js";
     import { Label } from "#lib/components/ui/label/index.js";
     import { Textarea } from "#lib/components/ui/textarea/index.js";
+    import { receiptLabel } from "./format.ts";
     import { chatMessages, type Chat } from "./chat.svelte.ts";
 
     // A member has access to the grant only, never the operator's model catalog.
@@ -52,6 +53,17 @@
         if (chat.canSend) form?.requestSubmit();
     }
 </script>
+
+{#snippet reference(id: string, label = "Request ID")}
+    {#key id}
+        <details class="text-xs text-muted-foreground">
+            <summary class="cursor-pointer hover:text-foreground">
+                {label}
+            </summary>
+            <code class="mt-1 block break-all select-all">{id}</code>
+        </details>
+    {/key}
+{/snippet}
 
 <svelte:window onpagehide={() => chat.close(chatMessages.pageHidden)} />
 
@@ -104,6 +116,7 @@
         </p>
 
         {#if chat.phase === "closed"}
+            {#if chat.reference}{@render reference(chat.reference)}{/if}
             <Button href={resolve("/(app)")} variant="outline" class="mt-4">
                 Reopen Studio
             </Button>
@@ -189,11 +202,10 @@
                             >
                                 {turn.reply}
                             </p>
-                            <strong
-                                class="text-sm font-semibold break-words text-muted-foreground"
-                            >
-                                {turn.receipt}
-                            </strong>
+                            {@render reference(
+                                turn.receipt.id,
+                                receiptLabel(turn.receipt),
+                            )}
                         </article>
                     {/each}
                 </div>
@@ -235,6 +247,7 @@
                     >
                         {chat.status}
                     </p>
+                    {#if chat.reference}{@render reference(chat.reference)}{/if}
                     {#if chat.unknown}
                         <Button
                             variant="outline"

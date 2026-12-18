@@ -21,13 +21,13 @@ import {
     type ReviewDecision,
 } from "./logic.ts";
 import { openCapability, openCorrection } from "./open.ts";
-import type { Capability, Correction } from "./types.ts";
+import type { Capability, CapabilityLesson, Correction } from "./types.ts";
 
 /** Shows the record again after a change: reloads the open view or reopens it. */
 export type Reopen = () => Promise<void>;
 
 export interface ContextResult {
-    lessons?: unknown[];
+    lessons?: CapabilityLesson[];
     [key: string]: unknown;
 }
 

@@ -8,7 +8,7 @@
     import DownloadIcon from "@lucide/svelte/icons/download";
     import TriangleAlertIcon from "@lucide/svelte/icons/triangle-exclamation-point";
     import ActionButton from "#lib/components/studio/action-button.svelte";
-    import CodeBlock from "#lib/components/studio/code-block.svelte";
+    import Identifier from "#lib/components/studio/identifier.svelte";
     import EventList, {
         type AuditEvent,
     } from "#lib/components/studio/event-list.svelte";
@@ -21,7 +21,7 @@
     import * as Card from "#lib/components/ui/card/index.js";
     import { Skeleton } from "#lib/components/ui/skeleton/index.js";
     import ReportTable from "#lib/features/evaluations/report-table.svelte";
-    import { json, timestamp } from "#lib/format/index.ts";
+    import { timestamp } from "#lib/format/index.ts";
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
     import {
@@ -54,6 +54,10 @@
 
     const content = $derived(record?.content ?? {});
     const lessons = $derived(content.lessons ?? []);
+    const matching = $derived(
+        output?.kind === "context" ? (output.result.lessons ?? []) : null,
+    );
+    const shownLessons = $derived(matching ?? lessons);
     const reports = $derived(capabilityReports(studio.reports, id));
     const current = () =>
         studio.epoch === epoch && studio.detail?.key === detail.key;
@@ -131,9 +135,7 @@
         <KeyValues>
             <KeyValue label="Workflow" value={content.workflow} />
             <KeyValue label="Digest">
-                <span class="font-mono text-xs break-all">
-                    {capability.digest ?? "—"}
-                </span>
+                <Identifier label="digest" value={capability.digest} />
             </KeyValue>
             <KeyValue label="Created" value={timestamp(content.created_at)} />
             <KeyValue label="Lessons" value={lessons.length} />
@@ -163,16 +165,33 @@
             {#if output?.kind === "events"}
                 <h3 class="text-sm font-medium">Audit trail</h3>
                 <EventList events={output.events} />
-            {:else if output?.kind === "context"}
-                <h3 class="text-sm font-medium">
-                    {output.result.lessons?.length ?? 0} matching lessons
-                </h3>
-                <CodeBlock class="max-h-96" code={json(output.result)} />
             {/if}
         </div>
         <section class="flex flex-col gap-3">
-            <h3 class="text-sm font-medium">Reviewed lessons</h3>
-            {#each lessons as lesson, index (index)}
+            {#if output?.kind === "context"}
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h3 class="text-sm font-medium">
+                        {shownLessons.length} matching {shownLessons.length ===
+                        1
+                            ? "lesson"
+                            : "lessons"}
+                    </h3>
+                    <Button
+                        size="sm"
+                        variant="ghost"
+                        onclick={() => (output = null)}
+                    >
+                        Show all lessons
+                    </Button>
+                </div>
+                <RawDetails
+                    title="Matching lesson data"
+                    value={output.result}
+                />
+            {:else}
+                <h3 class="text-sm font-medium">Reviewed lessons</h3>
+            {/if}
+            {#each shownLessons as lesson, index (index)}
                 <Card.Root size="sm">
                     <Card.Header>
                         <Card.Title><h4>{lesson.key}</h4></Card.Title>
@@ -180,11 +199,20 @@
                             {lesson.lesson}
                         </Card.Description>
                     </Card.Header>
-                    <Card.Content>
-                        <span class="font-mono text-xs break-all">
-                            {json(lesson.scope)}
-                        </span>
-                    </Card.Content>
+                    {#if lesson.scope && Object.keys(lesson.scope).length}
+                        <Card.Content>
+                            <dl class="flex flex-wrap gap-x-5 gap-y-1 text-xs">
+                                {#each Object.entries(lesson.scope) as [field, value] (field)}
+                                    <div class="flex gap-1 wrap-anywhere">
+                                        <dt class="text-muted-foreground">
+                                            {field}
+                                        </dt>
+                                        <dd>{value}</dd>
+                                    </div>
+                                {/each}
+                            </dl>
+                        </Card.Content>
+                    {/if}
                     <Card.Footer>
                         <p class="text-xs text-muted-foreground">
                             Source: {lesson.source_ref} · Reviewed by {lesson

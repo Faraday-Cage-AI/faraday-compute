@@ -91,6 +91,10 @@ test("create a workspace, generate reviewed examples and keep its evals separate
     });
     await field("Max new examples").fill("6");
     await button("Preview examples").click();
+    await expect(page.getByText(/First line of each prompt/)).toHaveCount(1);
+    await button("Show full inputs").click();
+    await expect(page.getByText(/"request":/).first()).toBeVisible();
+    await button("Show changes").click();
     await button("Select all 6").click();
     await button("Approve 6 for training").click();
     await expect(

@@ -198,7 +198,17 @@ it("previews the scope of this version without activating it", async () => {
         scope: { site: "plant-a" },
     });
     await expect
-        .element(page.getByRole("heading", { name: "1 matching lessons" }))
+        .element(page.getByRole("heading", { name: "1 matching lesson" }))
+        .toBeVisible();
+    await expect
+        .element(page.getByRole("heading", { name: "refund-policy" }))
+        .toBeVisible();
+    await expect
+        .element(page.getByRole("button", { name: "Matching lesson data" }))
+        .toBeVisible();
+    await page.getByRole("button", { name: "Show all lessons" }).click();
+    await expect
+        .element(page.getByRole("heading", { name: "Reviewed lessons" }))
         .toBeVisible();
     expect(requested(h, `${path}/activate`, "POST")).toBe(false);
 });

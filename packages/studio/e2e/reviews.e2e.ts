@@ -133,7 +133,7 @@ test("records, reviews and builds a lesson set, then previews, exports and rejec
     await preview.getByRole("button", { name: "Preview lessons" }).click();
     await expect(preview).toBeHidden();
     await expect(
-        detail.getByRole("heading", { name: "1 matching lessons" }),
+        detail.getByRole("heading", { name: "1 matching lesson" }),
     ).toBeVisible();
     await expect(detail.getByText("draft", { exact: true })).toBeVisible();
 

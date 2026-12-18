@@ -14,10 +14,14 @@
 </script>
 
 <div class="flex flex-col gap-3">
-    <CodeBlock code={environmentCliCommands} />
+    {#each environmentCliCommands as step (step.title)}
+        <section class="space-y-1">
+            <h3 class="text-sm font-medium">{step.title}</h3>
+            <CodeBlock code={step.code} />
+        </section>
+    {/each}
     <p class="text-sm text-muted-foreground">
-        CLI previews use saved endpoint and budget configuration on the same
-        operator host. CLI benchmark --run is synchronous. Studio runs in the
-        background; use its report or env stop to request a stop.
+        Use the same host as Studio. CLI benchmark --run is synchronous. Studio
+        runs in the background.
     </p>
 </div>
