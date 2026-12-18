@@ -19,7 +19,9 @@ export const practiceTasks = {
     shipment: "Unshipped units",
     inspection: "Inspection limits",
     parts: "Stock shortages",
+    order_release: "Stock and QA decisions",
 } as const;
+export const orderPracticeCount = 480;
 export type PracticeTask = keyof typeof practiceTasks;
 export type PracticeRecipe = {
     task: PracticeTask;
@@ -27,6 +29,9 @@ export type PracticeRecipe = {
     seed: number;
 };
 export type PracticeSet = { recipe: PracticeRecipe; data: Generated };
+export function matchedOrders(recipe: Recipe | PracticeRecipe | undefined) {
+    return recipe?.task === "order_release" && !("pairs" in recipe);
+}
 export const stockRecipe: Recipe = {
     task: "compare",
     left: "Available",
@@ -54,6 +59,28 @@ export type Generated = {
     metric: string;
 };
 
+function validOrderGroups(rows: Generated["rows"]) {
+    if (
+        rows.length % 4 ||
+        new Set(rows.map((r) => r.prompt)).size !== rows.length
+    )
+        return false;
+    const groups = new Set<string>();
+    for (let i = 0; i < rows.length; i += 4) {
+        const group = rows[i].group;
+        const block = rows.slice(i, i + 4);
+        if (
+            groups.has(group) ||
+            block.some((r) => r.group !== group) ||
+            block.filter((r) => r.answer === "ship").length !== 1 ||
+            block.filter((r) => r.answer === "hold").length !== 3
+        )
+            return false;
+        groups.add(group);
+    }
+    return true;
+}
+
 export async function requestExamples(
     studio: Studio,
     recipe: Recipe | PracticeRecipe,
@@ -61,6 +88,7 @@ export async function requestExamples(
 ) {
     const { count, task } = recipe;
     const practice = !("pairs" in recipe);
+    const matched = matchedOrders(recipe);
     const edge_percent = practice ? 50 : recipe.edge_percent;
     const pairs = practice ? false : recipe.pairs;
     const data = await studio.post<
@@ -80,15 +108,24 @@ export async function requestExamples(
         data.rows?.length !== count ||
         data.edge_cases !== edges(offset + count) - edges(offset) ||
         data.metric !==
-            (practice || task === "extract" ? "json_match" : "exact_match") ||
-        (task === "order_release" && data.version !== "order-release-v1") ||
+            ((practice && !matched) || task === "extract"
+                ? "json_match"
+                : "exact_match") ||
+        (!practice &&
+            task === "order_release" &&
+            data.version !== "order-release-v1") ||
         (practice &&
-            (data.version !== "record-practice-v1" ||
+            (data.version !==
+                (matched ? "order-checks-v1" : "record-practice-v1") ||
                 data.recipe?.task !== task ||
                 data.recipe.seed !== recipe.seed ||
                 data.recipe.offset !== offset ||
                 data.recipe.count !== count)) ||
-        new Set(data.rows.map((r) => r.group)).size !== count ||
+        (matched
+            ? !validOrderGroups(data.rows) ||
+              data.labels?.ship !== count / 4 ||
+              data.labels?.hold !== (count * 3) / 4
+            : new Set(data.rows.map((r) => r.group)).size !== count) ||
         data.rows.some(
             (r, i) =>
                 r.row !== offset + i + 1 ||

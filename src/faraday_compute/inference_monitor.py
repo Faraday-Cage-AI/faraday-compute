@@ -4,7 +4,6 @@ import json
 import math
 import re
 from decimal import Decimal
-from hashlib import sha256
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -14,8 +13,9 @@ from . import answer_checks as checks
 from .connectors import strict_json
 from .evaluator import score_answer
 from .learning_models import Contract, Digest, Name
+from .local_lora.orders import identity
+from .order_practice import matches_rule
 from .record_practice import Skill, suggest
-from .source_data import normalize
 from .store import Conflict, now
 
 Reason = Literal[
@@ -199,13 +199,15 @@ def _review(db, traces, cfg, request_id, at, tally=None, *, previous=False):
         and "input" in fields
         and body["content"].get("input") is not None
     ):
-        # Match the exporter's duplicate check. Keep no input or reusable hash in the report.
-        key = sha256(normalize(body["content"]["input"]).encode()).digest()
-        skill = (
-            suggest(body["content"]["input"], review["expected"])
-            if not previous and score is False and review["metric"] == "json_match"
-            else None
-        )
+        # Also collapse the same worksheet with reordered fields. No reusable hash in reports.
+        prompt = body["content"]["input"]
+        key = identity(prompt)
+        skill = None
+        if not previous and score is False:
+            if review["metric"] == "json_match":
+                skill = suggest(prompt, review["expected"])
+            elif review["metric"] == "exact_match" and matches_rule(prompt, review["expected"]):
+                skill = "order_release"
         candidate = key, review["metric"], skill
     reason = (
         correction_reason(answer, review["expected"], review["metric"])

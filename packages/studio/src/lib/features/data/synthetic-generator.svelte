@@ -3,8 +3,10 @@
     import {
         generationPath as api,
         stockRecipe,
+        orderPracticeCount,
         requestExamples,
         type Recipe,
+        type PracticeRecipe,
         type Rule,
         type Generated,
     } from "./synthetic.ts";
@@ -28,7 +30,7 @@
             content: string,
             file: string,
             sample: boolean,
-            recipe?: Recipe,
+            recipe?: Recipe | PracticeRecipe,
         ) => void;
     } = $props();
     const studio = useStudio();
@@ -53,7 +55,9 @@
     let brief = $state("");
     const { task, left, right, yes, no } = stockRecipe;
     let rule = $state<Rule>({ task, left, right, yes, no });
-    let count = $state(stockRecipe.count);
+    let singleCount = $state(stockRecipe.count);
+    let groupCount = $state(orderPracticeCount);
+    let groupOrders = $state(false);
     let seed = $state(stockRecipe.seed);
     let edge = $state(stockRecipe.edge_percent);
     let pairs = $state(stockRecipe.pairs);
@@ -63,6 +67,12 @@
     let drafted = $state(false);
     let preview = $state.raw<{ key: string; data: Generated } | null>(null);
     const orderRelease = $derived(rule.task === "order_release");
+    const matched = $derived(orderRelease && groupOrders);
+    const count = $derived(matched ? groupCount : singleCount);
+    function setCount(value: number) {
+        if (matched) groupCount = value;
+        else singleCount = value;
+    }
     const config = $derived({
         ...rule,
         ...(orderRelease
@@ -73,18 +83,19 @@
         edge_percent: edge,
         pairs: feedback && pairs,
     });
-    const key = $derived(JSON.stringify(config));
+    const recipe = $derived<Recipe | PracticeRecipe>(
+        matched ? { task: "order_release", count, seed } : config,
+    );
+    const key = $derived(JSON.stringify(recipe));
     const result = $derived(preview?.key === key ? preview.data : null);
     const valid = $derived(
         Number.isInteger(count) &&
-            count >= 3 &&
+            (matched ? count >= 12 && count % 4 === 0 : count >= 3) &&
             count <= 1000 &&
             Number.isInteger(seed) &&
             seed >= 0 &&
             seed <= 2147483647 &&
-            Number.isInteger(edge) &&
-            edge >= 0 &&
-            edge <= 100,
+            (matched || (Number.isInteger(edge) && edge >= 0 && edge <= 100)),
     );
     const near = $derived(Math.round((count * edge) / 100));
     const blocked = $derived(
@@ -99,7 +110,7 @@
         try {
             const part = await requestExamples(
                 studio,
-                { ...config, count: extra || count },
+                { ...recipe, count: extra || count },
                 current?.count,
             );
             if (studio.epoch !== epoch || key !== requested) return;
@@ -108,7 +119,10 @@
                 return;
             }
             const rows = [...current.rows, ...part.rows];
-            if (new Set(rows.map((r) => r.group)).size !== rows.length)
+            if (
+                new Set(rows.map((r) => r.group)).size !==
+                rows.length / (matched ? 4 : 1)
+            )
                 throw new Error(
                     "Duplicate examples. Your existing rows are unchanged.",
                 );
@@ -120,12 +134,12 @@
                         rows.filter((r) => r.answer === label).length,
                     ]),
                 );
-            count = rows.length;
+            setCount(rows.length);
             preview = {
-                key: JSON.stringify({ ...config, count }),
+                key: JSON.stringify({ ...recipe, count: rows.length }),
                 data: {
                     ...part,
-                    count,
+                    count: rows.length,
                     rows,
                     labels,
                     edge_cases: current.edge_cases + part.edge_cases,
@@ -289,7 +303,11 @@
                         stock covers the order.
                         <strong>Hold</strong> otherwise.
                         <span class="mt-1 block text-xs text-muted-foreground">
-                            {#if count >= 48}
+                            {#if matched}
+                                Each order gets two stock levels and two QA
+                                grades. All four versions stay together in
+                                training or evaluation.
+                            {:else if count >= 48}
                                 Includes all 26 grades. Check coverage after
                                 splitting the data.
                             {:else}
@@ -298,6 +316,10 @@
                             {/if}
                         </span>
                     </p>
+                    <label class="flex items-center gap-2">
+                        <input type="checkbox" bind:checked={groupOrders} />
+                        Test four versions of each order
+                    </label>
                 {:else}
                     <div class="grid gap-3 sm:grid-cols-2">
                         <label>
@@ -339,22 +361,24 @@
                         Examples<Input
                             class="mt-1"
                             type="number"
-                            min={3}
+                            min={matched ? 12 : 3}
                             max={1000}
-                            step={1}
-                            bind:value={count}
+                            step={matched ? 4 : 1}
+                            bind:value={() => count, setCount}
                         />
                     </label>
-                    <label>
-                        Edge cases (%)<Input
-                            class="mt-1"
-                            type="number"
-                            min={0}
-                            max={100}
-                            step={1}
-                            bind:value={edge}
-                        />
-                    </label>
+                    {#if !matched}
+                        <label>
+                            Edge cases (%)<Input
+                                class="mt-1"
+                                type="number"
+                                min={0}
+                                max={100}
+                                step={1}
+                                bind:value={edge}
+                            />
+                        </label>
+                    {/if}
                     <label>
                         Random seed<Input
                             class="mt-1"
@@ -367,7 +391,13 @@
                     </label>
                 </div>
                 <p class="text-xs text-muted-foreground" aria-live="polite">
-                    {#if valid && orderRelease}
+                    {#if valid && matched}
+                        {count / 4} orders · {count / 2} examples at the stock limit
+                        or one unit short.
+                    {:else if matched}
+                        Use a multiple of four from 12 to 1,000 and a whole seed
+                        from 0 to 2147483647.
+                    {:else if valid && orderRelease}
                         {near} of {count} examples are at the stock limit or one unit
                         away.
                     {:else if valid}{near} of {count} examples have numbers equal
@@ -375,7 +405,9 @@
                     {:else}Use 3–1,000 examples, 0–100% edge cases and a seed
                         from 0 to 2147483647. Whole numbers only.{/if}
                 </p>
-                {#if feedback}<label class="flex items-center gap-2">
+                {#if feedback && !matched}<label
+                        class="flex items-center gap-2"
+                    >
                         <input type="checkbox" bind:checked={pairs} /> Include a rejected
                         answer for each example
                     </label>{/if}
@@ -406,14 +438,16 @@
                             {#if result.labels}{#each Object.entries(result.labels) as [label, n] (label)}
                                     · {n} {label}{/each}{/if}
                         </p>
-                        {#each result.rows.slice(0, 3) as row (row.group)}
+                        {#each result.rows.slice(0, matched ? 4 : 3) as row (row.row)}
                             <div
                                 class="flex flex-wrap items-center justify-between gap-2 p-3 text-xs"
                             >
                                 <span
                                     class="min-w-0 break-words whitespace-pre-wrap"
                                 >
-                                    {row.prompt}
+                                    {matched
+                                        ? row.prompt.split("\n").at(-1)
+                                        : row.prompt}
                                 </span>
                                 <span class="font-mono font-medium break-all">
                                     {row.answer}{#if row.rejected}<span
@@ -427,17 +461,21 @@
                     </div>
                     <MoreExamples
                         count={result.count}
+                        step={matched ? 4 : 1}
                         disabled={blocked}
                         append={generate}
                     />
                     {@const file =
-                        "generated-" + rule.task + "-" + seed + ".json"}
+                        (matched ? "order-checks" : "generated-" + rule.task) +
+                        "-" +
+                        seed +
+                        ".json"}
                     <div class="flex flex-wrap gap-2">
                         <Button
                             type="button"
                             onclick={() =>
                                 load(JSON.stringify(result.rows), file, true, {
-                                    ...config,
+                                    ...recipe,
                                 })}
                         >
                             Review all {result.count} examples

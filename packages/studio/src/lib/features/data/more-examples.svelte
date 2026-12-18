@@ -6,15 +6,20 @@
         count,
         disabled,
         append,
+        step = 1,
     }: {
         count: number;
         disabled: boolean;
         append: (n: number) => Promise<void>;
+        step?: 1 | 4;
     } = $props();
     const room = $derived(1000 - count);
-    let amount = $state(untrack(() => Math.min(50, room)));
+    let amount = $state(untrack(() => Math.min(step === 4 ? 48 : 50, room)));
     const valid = $derived(
-        Number.isInteger(amount) && amount >= 1 && amount <= room,
+        Number.isInteger(amount) &&
+            amount >= step &&
+            amount <= room &&
+            amount % step === 0,
     );
     async function more() {
         if (!valid || disabled) return;
@@ -30,9 +35,9 @@
             <Input
                 type="number"
                 class="mt-1 w-28"
-                min={1}
+                min={step}
                 max={room}
-                step={1}
+                {step}
                 {disabled}
                 bind:value={amount}
             />
@@ -48,7 +53,9 @@
         <span class="pb-2 text-xs text-muted-foreground">
             {valid
                 ? count + " → " + (count + amount) + " rows"
-                : "Add 1 to " + room + " rows"}
+                : step === 4
+                  ? "Add up to " + room + " rows in groups of four"
+                  : "Add 1 to " + room + " rows"}
         </span>
     </div>
 {:else}

@@ -15,6 +15,7 @@ from .decision_boundaries import INTEGER, find_boundary
 from .efficiency import record_cpu
 from .evaluator import score_answer
 from .learning_models import Contract, Digest
+from .local_lora.orders import parse as parse_order
 from .record_practice import training_record
 from .reviewed_uploads import CONTACT, CONTROL, MARKER
 from .source_data import encode
@@ -22,7 +23,7 @@ from .store import Conflict
 from .trace_redaction import redact
 
 Mode = Literal["records", "labels"]
-Method = Literal["field_reader", "word_classifier", "numeric_comparison"]
+Method = Literal["field_reader", "word_classifier", "numeric_comparison", "order_tree"]
 
 
 class TrialRequest(Contract):
@@ -169,10 +170,58 @@ def _numbers(text):
     return fields or None
 
 
+def _fit_order_tree(train):
+    """Learn a one-dimensional split per QA grade. No policy text or fixed labels."""
+    by_grade = defaultdict(list)
+    for row in train:
+        order = parse_order(row["input"])
+        if order is None:
+            return None
+        balance = order.stock - order.reserved - order.order
+        by_grade[order.qa].append((balance, row["expected"], row["group"]))
+
+    # A leaf needs independent support. Ambiguous boundaries abstain in
+    # the gap between observed classes. Conflicting labels get no leaf.
+    constants = {}
+    boundaries = {}
+    for grade, observations in by_grade.items():
+        if len({group for _, _, group in observations}) < 2:
+            continue
+        by_label = defaultdict(list)
+        for balance, label, _ in observations:
+            by_label[label].append(balance)
+        ranges = sorted((min(v), max(v), label) for label, v in by_label.items())
+        if len(ranges) == 1:
+            low, high, label = ranges[0]
+            if low < 0 <= high:
+                constants[grade] = label
+        elif len(ranges) == 2:
+            (_, low, below), (high, _, above) = ranges
+            if low < high:
+                boundaries[grade] = (low, below, high, above)
+
+    def classify(text):
+        order = parse_order(text)
+        if order is None:
+            return None
+        if order.qa not in boundaries:
+            return constants.get(order.qa)
+        low, below, high, above = boundaries[order.qa]
+        balance = order.stock - order.reserved - order.order
+        if balance <= low:
+            return below
+        return above if balance >= high else None
+
+    return classify
+
+
 def _fit_labels(train):
     labels = [t["expected"] for t in train]
     frequency = Counter(labels)
     majority = min(frequency, key=lambda v: (-frequency[v], v))
+    order_tree = _fit_order_tree(train)
+    if order_tree is not None:
+        return "order_tree", lambda _: majority, order_tree, None
     boundary = find_boundary(
         [_numbers(t["input"]) for t in train], labels, [t["group"] for t in train]
     )
@@ -380,7 +429,7 @@ def run(scratch, package, spec: TrialRequest, previous=None, *, additions=(), ch
         ]
     if spec.include_examples:
         result["examples"] = examples
-        if method == "word_classifier":
+        if method in ("word_classifier", "order_tree"):
             result["labels"] = sorted({row["expected"] for row in train})
         if rule:
             result["rule"] = rule

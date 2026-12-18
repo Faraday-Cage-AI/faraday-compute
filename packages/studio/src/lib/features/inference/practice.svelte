@@ -4,6 +4,7 @@
     import { Button } from "#lib/components/ui/button/index.js";
     import {
         requestExamples,
+        orderPracticeCount,
         practiceTasks,
         type PracticeTask,
         type PracticeSet,
@@ -30,6 +31,9 @@
             ? selected
             : (options[0] ?? "custom"),
     );
+    const count = $derived(
+        choice === "order_release" ? orderPracticeCount : 60,
+    );
     let loading = $state(false);
     let error = $state(false);
     let disposed = false;
@@ -48,7 +52,7 @@
             const recipe = {
                 task,
                 seed: crypto.getRandomValues(new Uint32Array(1))[0] >>> 1,
-                count: 60,
+                count,
             };
             const data = await requestExamples(studio, recipe);
             if (
@@ -79,9 +83,11 @@
         <p class="text-xs text-muted-foreground">
             {choice === "custom"
                 ? "Set a rule for new synthetic examples."
-                : sample
-                  ? "Review synthetic examples, train on the workspace CPU and check the results."
-                  : "Suggested from reviewed mistakes. Only the task type carries over."}
+                : choice === "order_release"
+                  ? "Try four versions of each order. Only stock and QA change. No original orders are copied."
+                  : sample
+                    ? "Review synthetic examples, train on the workspace CPU and check the results."
+                    : "Suggested from reviewed mistakes. Only the task type carries over."}
         </p>
     </div>
     {#if options.length}
@@ -110,7 +116,7 @@
             ? "Generating…"
             : choice === "custom"
               ? "Generate data"
-              : "Preview 60 examples"}
+              : "Preview " + count + " examples"}
     </Button>
     {#if error}<p role="alert" class="basis-full text-sm text-destructive">
             Couldn’t verify the new examples. Try again.

@@ -197,8 +197,9 @@ async def preview_synthetic(op, args):
 
 
 async def preview_record_practice(op, args):
-    """Make fresh synthetic repair, parts, shipment or inspection cases. See monitor_inference
-    practice_tasks for suggestions. Pass only the task name, seed and optional count or offset.
+    """Practice a task suggested by monitor_inference using a fresh seed, never source data.
+    For order_release use 480 examples (120 groups). Count and offset must be multiples of
+    four. Each group tests both stock levels and two QA grades in the same split.
     Review the calculation and all rows before saving. No model calls or training.
     """
     preview = await op.request("data/record-practice", args.model_dump())

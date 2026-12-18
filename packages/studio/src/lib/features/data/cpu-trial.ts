@@ -12,6 +12,7 @@ export type TrialCase = Prediction & {
 export const methods = {
     field_reader: "Field reader",
     word_classifier: "Word classifier",
+    order_tree: "Stock and QA classifier",
     numeric_comparison: "Number comparison",
 } as const;
 export type Trial = {
@@ -109,7 +110,8 @@ export function verifyTrial(result: Trial, report: EvalCheck) {
         (result.previous_dataset ?? null) !==
             (report.previous_dataset ?? null) ||
         (result.labels !== undefined &&
-            (result.method !== "word_classifier" ||
+            ((result.method !== "word_classifier" &&
+                result.method !== "order_tree") ||
                 !Array.isArray(result.labels) ||
                 result.labels.length < 2 ||
                 result.labels.length > 32 ||

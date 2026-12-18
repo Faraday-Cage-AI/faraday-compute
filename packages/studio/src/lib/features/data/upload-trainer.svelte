@@ -10,6 +10,7 @@
     } from "./lora-settings.ts";
     import {
         requestExamples,
+        matchedOrders,
         stockRecipe,
         type Generated,
         type Recipe,
@@ -798,7 +799,9 @@
                 true,
                 recipe,
             );
-            name = "practice-" + recipe.task;
+            name = matchedOrders(recipe)
+                ? "order-checks"
+                : "practice-" + recipe.task;
         } else if (stock)
             load(
                 JSON.stringify(stock.rows),
@@ -961,8 +964,16 @@
             >
                 {#if generated}
                     <div class="my-3">
+                        {#if matchedOrders(generator)}
+                            <p class="mb-3 text-xs text-muted-foreground">
+                                Four versions per order. Only stock and QA
+                                change. Versions of the same order stay together
+                                in training or evaluation.
+                            </p>
+                        {/if}
                         <MoreExamples
                             count={parsed.inputs.length}
+                            step={matchedOrders(generator) ? 4 : 1}
                             disabled={busy || !!editing}
                             append={appendExamples}
                         />
