@@ -83,7 +83,7 @@ export async function openSetupForm(studio: Studio): Promise<boolean> {
             ? "Edit model setup"
             : "Add an inference endpoint",
         description:
-            "Choose a destination and limits. Save your choices, then approve them on the host when ready. No model request is sent.",
+            "Review settings here, then approve on the host. No model requests are sent.",
         fields,
         state,
         submitLabel: "Review endpoint",

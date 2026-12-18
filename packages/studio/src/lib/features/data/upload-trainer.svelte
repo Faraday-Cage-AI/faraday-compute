@@ -1029,7 +1029,9 @@
                         {/each}
                         {#if canReject}
                             <label class="min-w-0 text-sm font-medium">
-                                Rejected answer · optional
+                                Rejected answer <span class="max-sm:sr-only">
+                                    · optional
+                                </span>
                                 <select
                                     class="mt-1 block h-10 w-full min-w-0 truncate rounded-lg border bg-muted/50 px-2 text-sm font-normal focus-visible:ring-2 focus-visible:ring-ring sm:h-9"
                                     disabled={busy}
@@ -1042,9 +1044,7 @@
                                         resetFields();
                                     }}
                                 >
-                                    <option value="">
-                                        Use approved answers only
-                                    </option>
+                                    <option value="">None</option>
                                     {#each parsed.columns as col (col)}<option
                                             value={col}
                                             disabled={privateHeader(col)}
@@ -1230,7 +1230,9 @@
                             >
                                 <thead class="bg-muted/60 max-sm:sr-only">
                                     <tr>
-                                        <th class="p-2" scope="col">Row</th>
+                                        <th class="p-2 font-medium" scope="col">
+                                            Row
+                                        </th>
                                         {#if previewColumns.length}
                                             {#each previewColumns as heading (heading)}
                                                 <th
@@ -1245,7 +1247,10 @@
                                                 {extras.length
                                                     ? "Model input"
                                                     : "Question"}
-                                            </th>{/if}<th scope="col">
+                                            </th>{/if}<th
+                                            scope="col"
+                                            class="font-medium"
+                                        >
                                             Expected
                                         </th>{#if paired}<th>
                                                 Rejected

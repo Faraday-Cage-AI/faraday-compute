@@ -155,9 +155,9 @@
                     />
                     <p class="text-xs text-muted-foreground">
                         {item.application
-                            ? "Match the application’s approved policy to this synthetic example. The token cannot browse records or import datasets."
-                            : "This operation needs operator access. An application capture token cannot import data."}
-                        Company sign-in in this browser does not sign in a script.
+                            ? "Match the app’s policy. Its token can’t browse or import data."
+                            : "Imports require operator access."}
+                        Scripts need their own token.
                     </p>
                     <div class="flex flex-col gap-1 rounded-md border p-3">
                         <strong class="text-sm font-medium">
@@ -291,8 +291,8 @@
                         </Toggle>
                     </div>
                     <p class="text-xs text-muted-foreground">
-                        Use HTTPS. Cloudflare headers require an approved
-                        Service Auth policy and token.
+                        Use HTTPS. Cloudflare requires a Service Auth policy and
+                        token for these headers.
                     </p>
                     <details class="rounded-lg border text-sm">
                         <summary class="cursor-pointer px-3 py-2 font-medium">

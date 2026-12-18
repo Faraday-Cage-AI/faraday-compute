@@ -45,7 +45,7 @@ export function setupFields(
                     label: `${b.config.name} · ${budgetMoney(b.available_usd)} available`,
                 })),
             ],
-            hint: "Choose a shared allowance now or attach one from Budgets later. Sending is blocked until a budget is attached.",
+            hint: "Attach a budget before sending requests.",
         },
         {
             name: "auth_mode",
@@ -56,7 +56,7 @@ export function setupFields(
                 { value: "iam", label: "IAM role or local profile" },
                 { value: "key", label: "Existing Bedrock API key" },
             ],
-            hint: "Credentials stay on the host. No AWS secret is entered here.",
+            hint: "AWS credentials stay on the host.",
         },
         {
             name: "aws.bedrock_api",
@@ -82,7 +82,7 @@ export function setupFields(
                 { value: "regional", label: "One AWS region" },
                 { value: "profile", label: "Reviewed region group" },
             ],
-            hint: "Some frontier models require a region group. Review every destination before sending data.",
+            hint: "Review all destination regions before sending data.",
         },
         {
             name: "aws.inference_profile.identifier",
@@ -465,7 +465,7 @@ export function setupFieldUpdate(
         patches[name] = { hidden };
     }
     const note = iam
-        ? "Uses the host's AWS identity and regional Bedrock access. Review the account and data region before approval."
+        ? "Uses the host's AWS identity. Check the account and region before approval."
         : (preset(catalog, provider)?.note ?? "");
     patches.provider_note = { label: note, hidden: !note };
     return patches;
