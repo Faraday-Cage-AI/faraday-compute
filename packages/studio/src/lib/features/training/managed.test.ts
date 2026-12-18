@@ -460,6 +460,33 @@ describe("managed run progress", () => {
         ]);
     });
 
+    it("separates missed answers from rejected replies without showing raw error strings", () => {
+        const evaluation = {
+            total: 10,
+            passed: 4,
+            errors: 5,
+            failure_counts: { timeout: 2, length_limit: 3 },
+        };
+        const rows = managedEvaluationRows(evaluation);
+        expect(rows).toContainEqual(["Hit the output limit", "3"]);
+        expect(rows).toContainEqual(["Timed out", "2"]);
+        expect(rows).toContainEqual(["Incorrect finished answers", "1"]);
+        const invalidCounts: Record<string, number>[] = [
+            { timeout: 2 },
+            { private: 5 },
+            { length_limit: 4.5, timeout: 0.5 },
+        ];
+        for (const counts of invalidCounts) {
+            const invalid = { ...evaluation, failure_counts: counts };
+            expect(managedEvaluationRows(invalid)).toEqual(
+                managedEvaluationRows({
+                    ...evaluation,
+                    failure_counts: undefined,
+                }),
+            );
+        }
+    });
+
     it("shows reused training and checked weights for an inference session", () => {
         const session = {
             ...record("staging"),

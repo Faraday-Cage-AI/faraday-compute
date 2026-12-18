@@ -5,6 +5,7 @@ from typing import Any
 import yaml
 
 from .config import Settings
+from .evaluator import valid_failure_counts
 from .models import EvaluationSpec, ModelSpec, TrainingSpec, spec_adapter
 from .render import LABEL, POOL
 
@@ -182,6 +183,8 @@ class Kubernetes:
                 raise ValueError("Invalid counts")
             if not 1 <= total <= expected["max_samples"] or not 0 <= passed + errors <= total:
                 raise ValueError("Invalid counts")
+            if "failure_counts" in report and not valid_failure_counts(report):
+                raise ValueError("Invalid failure counts")
             if min(passed, errors) < 0 or report["score"] != passed / total:
                 raise ValueError("Invalid score")
             if report["gate_passed"] != (passed / total >= expected["min_score"] and errors == 0):

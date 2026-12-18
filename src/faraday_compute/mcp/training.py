@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 from pydantic import Field, StrictBool
 
+from ..evaluator import valid_failure_counts
 from ..learning_models import Contract, Digest
 from ..managed_models import ManagedRunCreate, ManagedRunOptions
 from ..source_data import encode, sha
@@ -147,6 +148,14 @@ def summary(run):
     }
 
 
+def evaluation_fields(report, *, timings=False):
+    keys = "metric total passed errors score min_score gate_passed"
+    result = fields(report, keys + (" latency_ms tokens" if timings else ""))
+    if valid_failure_counts(report):
+        result["failure_counts"] = report["failure_counts"]
+    return result
+
+
 def status(run):
     progress = run["progress"]
     return {
@@ -157,10 +166,7 @@ def status(run):
             "artifact lease_expires_at provider_status endpoint_startup_ms training_metrics reason",
         ),
         "endpoint": fields(progress.get("endpoint", {}), "model max_concurrency"),
-        "evaluation": fields(
-            progress.get("evaluation", {}),
-            "metric total passed errors score min_score gate_passed latency_ms tokens",
-        ),
+        "evaluation": evaluation_fields(progress.get("evaluation") or {}, timings=True),
     }
 
 

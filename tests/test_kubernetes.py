@@ -82,3 +82,46 @@ def test_expired_job_is_absent_not_successful(settings, service, evaluation, mon
     driver = Kubernetes(settings)
     monkeypatch.setattr(driver, "run", lambda *args: "")
     assert driver.observe(service.create(evaluation))["phase"] == "absent"
+
+
+def test_validates_optional_evaluation_failure_counts(settings, monkeypatch):
+    cluster = Kubernetes(settings)
+    plan = {
+        "namespace": "main",
+        "spec": {
+            "name": "run",
+            "served_model_name": "base",
+            "dataset_sha256": "abc",
+            "metric": "exact_match",
+            "min_score": 0.5,
+            "max_samples": 3,
+        },
+    }
+    report = dict(
+        schema_version=1,
+        model="base",
+        dataset_sha256="abc",
+        metric="exact_match",
+        min_score=0.5,
+        total=2,
+        passed=1,
+        score=0.5,
+        errors=1,
+        gate_passed=False,
+    )
+    monkeypatch.setattr(cluster, "observe", lambda _: {"phase": "succeeded"})
+    monkeypatch.setattr(cluster, "run", lambda *_: json.dumps(report))
+    assert cluster.report(plan) == report
+    report["failure_counts"] = {"length_limit": 1}
+    assert cluster.report(plan) == report
+    for invalid in (
+        None,
+        {},
+        {"private": 1},
+        {"length_limit": True},
+        {"length_limit": 2},
+        {"timeout": 1, "non_text": 0},
+    ):
+        report["failure_counts"] = invalid
+        with pytest.raises(ClusterError, match="valid evaluation report"):
+            cluster.report(plan)

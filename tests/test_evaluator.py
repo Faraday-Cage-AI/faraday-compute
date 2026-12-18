@@ -133,11 +133,45 @@ def test_batch_gate_counts_each_case_and_never_replays(tmp_path, failure):
     assert result["total"] == 3 and result["batch_size"] == 2
     assert result["batches"] == 2 and result["evaluation_elapsed_ms"] >= 0
     assert result["errors"] == {None: 0, "timeout": 2, "partial": 2, "truncated": 1}[failure]
+    assert (
+        result.get("failure_counts")
+        == {
+            None: None,
+            "timeout": {"timeout": 2},
+            "partial": {"incomplete_batch": 2},
+            "truncated": {"length_limit": 1},
+        }[failure]
+    )
     assert result["passed"] == 3 - result["errors"]
     assert result["gate_passed"] is (failure is None)
     counted = 1 if failure in ("timeout", "partial") else 3
     assert result["tokens"] == {"prompt": 5 * counted, "completion": 2 * counted}
     assert "private" not in json.dumps(result)
+
+
+def test_reply_errors_do_not_leak_or_count_finished_misses(tmp_path):
+    path, digest = dataset(tmp_path)
+    replies = iter(
+        [
+            {"choices": [{"finish_reason": "private-value"}]},
+            {
+                "choices": [
+                    {"finish_reason": "stop", "message": {"role": "assistant", "content": " "}}
+                ]
+            },
+            {
+                "choices": [
+                    {"finish_reason": "stop", "message": {"role": "assistant", "content": "no"}}
+                ]
+            },
+        ]
+    )
+    result = evaluate(
+        path, digest, "https://test", "model", "", min_score=0, completion=lambda _: next(replies)
+    )
+    assert result["passed"] == 0 and result["errors"] == 2 and not result["gate_passed"]
+    assert result["failure_counts"] == {"invalid_response": 1, "empty_reply": 1}
+    assert "private-value" not in json.dumps(result)
 
 
 def test_stop_before_next_batch_prevents_dispatch(tmp_path):

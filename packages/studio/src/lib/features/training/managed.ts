@@ -377,12 +377,55 @@ const phaseMessages: Record<string, string> = {
     stopping: "Waiting for worker cleanup.",
 };
 
+const failureLabels = new Map([
+    ["length_limit", "Hit the output limit"],
+    ["empty_reply", "Empty replies"],
+    ["non_text", "Refusals or non-text replies"],
+    ["invalid_response", "Invalid replies"],
+    ["invalid_usage", "Invalid token counts"],
+    ["incomplete_batch", "Cases in incomplete batches"],
+    ["timeout", "Timed out"],
+    ["request_failed", "Request errors"],
+]);
+
+function failureCounts(result: ManagedEvaluationResult) {
+    const counts = result.failure_counts;
+    if (!counts || !result.errors) return;
+    let total = 0;
+    for (const [key, n] of Object.entries(counts)) {
+        if (!failureLabels.has(key) || !Number.isSafeInteger(n) || n < 1)
+            return;
+        total += n;
+    }
+    if (total === result.errors && total + result.passed <= result.total)
+        return counts;
+}
+
+function failureRows(result: ManagedEvaluationResult): [string, string][] {
+    const counts = failureCounts(result);
+    if (!counts) return [];
+    const rows: [string, string][] = [
+        [
+            "Incorrect finished answers",
+            String(result.total - result.passed - (result.errors ?? 0)),
+        ],
+    ];
+    for (const [key, label] of failureLabels)
+        if (counts[key]) rows.push([label, String(counts[key])]);
+    return rows;
+}
+
 /** The sentence under the run's status, explaining what happens now. */
 export function managedRunMessage(run: Partial<ManagedRun>): string {
     const phase = run.phase ?? "";
     if (phase === "evaluation_failed") {
         const result = run.progress?.evaluation;
         const errors = result?.errors ?? 0;
+        const counts = result && failureCounts(result);
+        if (counts?.length_limit)
+            return `Inference stayed off. ${counts.length_limit} of ${result?.total} replies hit the output limit. Check the reply length and training steps before retrying.`;
+        if (counts?.timeout === errors && errors > 0)
+            return "Inference stayed off. Evaluation requests timed out. Check the endpoint before retraining.";
         if (errors > 0)
             return `Inference stayed off. ${errors} ${errors === 1 ? "test returned an error" : "tests returned errors"}. Check Activity before retraining.`;
         if (result && result.total > 0 && result.min_score != null)
@@ -686,6 +729,7 @@ export function managedEvaluationRows(
         ["Required", percent(ev.min_score)],
         ["Metric", labelStatus(ev.metric)],
         ["Cases / errors", `${ev.total} / ${ev.errors}`],
+        ...failureRows(ev),
         ...(ev.execution_contract?.engine === "harbor"
             ? ([
                   [

@@ -59,7 +59,7 @@ class WordingScore(Contract):
     candidate_correct: int = Field(strict=True, ge=0)
 
 
-def _pattern(text: str):
+def wording_pattern(text: str):
     """Compare input templates after folding case, whitespace and digit runs."""
     return tuple(re.split(r"\d+", " ".join(text.casefold().split())))
 
@@ -303,7 +303,7 @@ def run(scratch, package, spec: TrialRequest, previous=None, *, additions=(), ch
         }
     dev = scratch.artifacts.tasks(package["id"], "dev")
     # Diagnostic only. No template or development label affects the fitted models.
-    patterns = {_pattern(t["input"]) for t in train} if method == "word_classifier" else None
+    patterns = {wording_pattern(t["input"]) for t in train} if method == "word_classifier" else None
     fresh = (
         WordingScore(count=0, baseline_correct=0, candidate_correct=0)
         if patterns is not None
@@ -328,7 +328,7 @@ def run(scratch, package, spec: TrialRequest, previous=None, *, additions=(), ch
             hits[i] += correct[i]
         fixed += correct[1] and not correct[0]
         regressed += correct[0] and not correct[1]
-        novel = _pattern(task["input"]) not in patterns if patterns is not None else None
+        novel = wording_pattern(task["input"]) not in patterns if patterns is not None else None
         if novel and fresh is not None:
             fresh.count += 1
             fresh.baseline_correct += correct[0]

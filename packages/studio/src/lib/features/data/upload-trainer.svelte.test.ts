@@ -14,7 +14,12 @@ import { endpoint } from "../environments/comparisons/testing/fixtures.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
-function show(synthetic = false, compact = false, stale = false) {
+function show(
+    synthetic = false,
+    compact = false,
+    stale = false,
+    wrongRecipe = false,
+) {
     const h = connectHarness(createHarness());
     const close = vi.fn();
     const catalog = sagemakerCatalog({
@@ -93,6 +98,7 @@ function show(synthetic = false, compact = false, stale = false) {
                     constant_hits: 7,
                     distinct_train_answers: 2,
                     distinct_dev_answers: 2,
+                    new_wording: 0,
                 },
             });
         }
@@ -145,6 +151,10 @@ function show(synthetic = false, compact = false, stale = false) {
                 instance_type,
                 method,
                 short_answers,
+                batch_size = 1,
+                max_steps,
+                lora_rank,
+                gradient_accumulation_steps = 2,
                 serving_requests = 32,
             } = JSON.parse(String(options.body));
             const resolved =
@@ -164,7 +174,10 @@ function show(synthetic = false, compact = false, stale = false) {
                     source: { kind: "datasets", id: activeDataset.id },
                     recipe: {
                         method: resolved,
-                        max_steps: short_answers ? 64 : 210,
+                        max_steps: max_steps ?? (short_answers ? 64 : 210),
+                        batch_size: wrongRecipe ? 1 : batch_size,
+                        lora_rank,
+                        gradient_accumulation_steps,
                         max_length: short_answers ? 512 : 2048,
                     },
                     evaluation: {
@@ -308,6 +321,69 @@ it("keeps short answers optional for company files and replaces the quote before
     });
 });
 
+it("reviews LoRA edits on the saved dataset and starts only the exact new recipe", async () => {
+    const { h, detail } = show(true);
+    await button("Try a messy sample").click();
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const last = () =>
+        JSON.parse(String(writesOf(h.calls).at(-1)?.options.body));
+    expect(last().max_steps).toBeUndefined();
+    await page.getByText(/LoRA settings/).click();
+    const batch = page.getByLabelText("Batch size");
+    await batch.fill("33");
+    await expect.element(page.getByRole("alert")).toHaveTextContent(/1 to 32/);
+    await expect
+        .element(button("Start training on AWS"))
+        .not.toBeInTheDocument();
+    await expect.element(button("Review run")).toBeDisabled();
+    await batch.fill("8");
+    await page.getByLabelText("Gradient accumulation").fill("4");
+    await page.getByRole("spinbutton", { name: "Training steps" }).fill("950");
+    await page.getByLabelText("LoRA rank").fill("8");
+    expect(writesOf(h.calls)).toHaveLength(3);
+    await button("Review run").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const expected = {
+        max_steps: 950,
+        batch_size: 8,
+        lora_rank: 8,
+        gradient_accumulation_steps: 4,
+    };
+    expect(last()).toMatchObject(expected);
+    const id = last().id;
+    await button("Start training on AWS").click();
+    await vi.waitFor(() => expect(detail).toHaveBeenCalledOnce());
+    expect(last()).toMatchObject({ id, recipe: expected });
+});
+
+it("rejects an estimate for another batch size and clears overrides on reset", async () => {
+    const { h } = show(true, false, false, true);
+    await button("Try a messy sample").click();
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await page.getByText(/LoRA settings/).click();
+    await page.getByLabelText("Batch size").fill("8");
+    await button("Review run").click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Settings changed");
+    await expect
+        .element(button("Start training on AWS"))
+        .not.toBeInTheDocument();
+    await button("Reset to defaults").click();
+    await button("Review run").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    expect(
+        JSON.parse(String(writesOf(h.calls).at(-1)?.options.body)).batch_size,
+    ).toBeUndefined();
+    expect(
+        writesOf(h.calls).filter((c) => c.path === "/v1/managed-runs"),
+    ).toHaveLength(0);
+});
+
 it("quotes the compact preset for the synthetic practice file without spending", async () => {
     const { h } = show(true, true);
     await button("Try a messy sample").click();
@@ -317,6 +393,9 @@ it("quotes the compact preset for the synthetic practice file without spending",
         .element(page.getByRole("checkbox", { name: "Short answers" }))
         .toBeChecked();
     await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect
+        .element(page.getByText(/LoRA settings/))
+        .not.toBeInTheDocument();
     const posts = writesOf(h.calls);
     expect(posts).toHaveLength(3);
     expect(JSON.parse(String(posts[2].options.body))).toMatchObject({
@@ -491,6 +570,11 @@ it("blocks stale checks and retries the exact dataset without resaving or spendi
         .not.toBeInTheDocument();
     await button("Retry eval check").click();
     await expect.element(page.getByText(/7 of 10/)).toBeVisible();
+    await expect
+        .element(
+            page.getByText(/10 development examples repeat training wording/),
+        )
+        .toBeVisible();
     await page.getByText("How this was checked").click();
     await expect
         .element(page.getByText(/Harbor 0.28.0 replayed 3/))

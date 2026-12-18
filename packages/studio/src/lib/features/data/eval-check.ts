@@ -30,6 +30,7 @@ export interface EvalCheck {
         correct_accepted: number;
         wrong_rejected: number;
         constant_hits: number;
+        new_wording?: number;
         distinct_train_answers: number;
         distinct_dev_answers: number;
     };
@@ -166,6 +167,7 @@ export async function checkDataset(
         c.correct_accepted !== n ||
         c.wrong_rejected !== n ||
         !between(c.constant_hits, 0, n) ||
+        (c.new_wording !== undefined && !between(c.new_wording, 0, n)) ||
         !between(c.distinct_dev_answers, 1, n) ||
         !between(c.distinct_train_answers, 1, result.counts.train) ||
         !(

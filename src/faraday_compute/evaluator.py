@@ -13,6 +13,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
 from pathlib import Path
 
 MAX_DATASET_BYTES = 64 * 1024 * 1024
@@ -70,14 +71,56 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError("Inference endpoint redirects are disabled")
 
 
+_FAILURE_KINDS = frozenset(
+    {
+        "length_limit",
+        "empty_reply",
+        "non_text",
+        "invalid_response",
+        "invalid_usage",
+        "incomplete_batch",
+        "timeout",
+        "request_failed",
+    }
+)
+
+
+def valid_failure_counts(report: dict) -> bool:
+    """Only allow a complete partition of failed cases with fixed, non-sensitive labels."""
+    counts, errors = report.get("failure_counts"), report.get("errors")
+    return (
+        isinstance(counts, dict)
+        and type(errors) is int
+        and counts.keys() <= _FAILURE_KINDS
+        and all(type(n) is int and n > 0 for n in counts.values())
+        and sum(counts.values()) == errors
+    )
+
+
+class _InvalidCompletion(ValueError):
+    def __init__(self, kind, message):
+        super().__init__(message)
+        self.kind = kind
+
+
+class _IncompleteBatch(ValueError):
+    pass
+
+
 def completed_answer(result: dict) -> str:
     """Accept one finished text answer, never a partial answer or unfinished tool turn."""
     choices = result.get("choices")
     if not isinstance(choices, list) or len(choices) != 1:
         raise ValueError("Expected one completion")
     choice = choices[0]
-    if not isinstance(choice, dict) or choice.get("finish_reason") != "stop":
-        raise ValueError("Completion did not finish normally")
+    reason = choice.get("finish_reason") if isinstance(choice, dict) else None
+    if reason != "stop":
+        kind = "invalid_response"
+        if reason == "length":
+            kind = "length_limit"
+        elif reason in ("tool_calls", "function_call", "content_filter"):
+            kind = "non_text"
+        raise _InvalidCompletion(kind, "Completion did not finish normally")
     message = choice.get("message")
     if not isinstance(message, dict) or message.get("role") != "assistant":
         raise ValueError("Expected an assistant completion")
@@ -86,10 +129,10 @@ def completed_answer(result: dict) -> str:
         or message.get("function_call") is not None
         or message.get("refusal") not in (None, "")
     ):
-        raise ValueError("Expected a completed text answer")
+        raise _InvalidCompletion("non_text", "Expected a completed text answer")
     answer = message.get("content")
     if not isinstance(answer, str) or not answer.strip():
-        raise ValueError("Expected a nonempty text completion")
+        raise _InvalidCompletion("empty_reply", "Expected a nonempty text completion")
     return answer
 
 
@@ -158,7 +201,8 @@ def evaluate(
     if batch_size > 1 and completion is None:
         raise ValueError("Batching requires a managed evaluation worker")
     cases = load_cases(dataset, dataset_sha256, max_samples, metric)
-    passed, errors, prompt_tokens, completion_tokens = 0, 0, 0, 0
+    passed, prompt_tokens, completion_tokens = 0, 0, 0
+    failure_counts = Counter()
     latencies = []
     # Ignore environment proxies so a customer's payload is not sent to a proxy unexpectedly.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
@@ -176,7 +220,7 @@ def evaluate(
         if len(group) > 1:
             responses = completion(bodies)
             if not isinstance(responses, list) or len(responses) != len(group):
-                raise ValueError("Incomplete evaluation batch")
+                raise _IncompleteBatch("Incomplete evaluation batch")
             return responses
         if completion is not None:
             return [completion(bodies[0])]
@@ -203,9 +247,16 @@ def evaluate(
         start = time.perf_counter()
         try:
             responses = invoke(group)
-        except failures:
+        except failures as exc:
             # Never retry a batch whose execution is unknown, including as individual prompts.
-            errors += len(group)
+            kind = "request_failed"
+            if isinstance(exc, _IncompleteBatch):
+                kind = "incomplete_batch"
+            elif isinstance(exc, TimeoutError) or isinstance(
+                getattr(exc, "reason", None), TimeoutError
+            ):
+                kind = "timeout"
+            failure_counts[kind] += len(group)
             continue
         finally:
             # Every case waits for the full invocation, even when sharing one GPU pass.
@@ -229,11 +280,11 @@ def evaluate(
                 if usage is None:
                     usage = {}
                 if not isinstance(usage, dict):
-                    raise ValueError("Invalid token usage")
+                    raise _InvalidCompletion("invalid_usage", "Invalid token usage")
                 prompt = usage.get("prompt_tokens", 0)
                 output_tokens = usage.get("completion_tokens", 0)
                 if any(type(n) is not int or n < 0 for n in (prompt, output_tokens)):
-                    raise ValueError("Invalid token usage")
+                    raise _InvalidCompletion("invalid_usage", "Invalid token usage")
                 # A rejected/truncated reply can still consume tokens. Keep valid usage
                 # even when the completion below cannot qualify for the release gate.
                 complete_usage &= prompt > 0 and output_tokens > 0
@@ -241,8 +292,11 @@ def evaluate(
                 completion_tokens += output_tokens
                 answer = completed_answer(result)
                 passed += int(score_answer(answer, case["expected"], metric))
+            except _InvalidCompletion as exc:
+                failure_counts[exc.kind] += 1
             except failures:
-                errors += 1
+                failure_counts["invalid_response"] += 1
+    errors = sum(failure_counts.values())
     latencies.sort()
 
     def percentile(p):
@@ -272,6 +326,7 @@ def evaluate(
         "total": len(cases),
         "passed": passed,
         "errors": errors,
+        **({"failure_counts": dict(failure_counts)} if errors else {}),
         "score": score,
         "min_score": min_score,
         "gate_passed": score >= min_score and errors == 0,

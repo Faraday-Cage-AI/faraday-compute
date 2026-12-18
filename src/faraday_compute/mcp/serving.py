@@ -11,7 +11,7 @@ from ..managed_models import ServeSavedModel
 from ..source_data import encode, sha
 from ..training_metrics import MetricsSnapshot
 from .operator import Problem, dollars, fields, money
-from .training import Run, status
+from .training import Run, evaluation_fields, status
 
 SESSION = (
     "session_id session_phase model available state expires_at idle_seconds idle_expires_at "
@@ -44,9 +44,7 @@ def model_info(info):
         "access": fields(info["access"], "allowed state"),
         "source": fields(info["source"], "id kind name evidence_kind"),
         "training": fields(info["training"], "steps training_loss learning_kind"),
-        "evaluation": fields(
-            info.get("evaluation") or {}, "metric total passed errors score min_score gate_passed"
-        ),
+        "evaluation": evaluation_fields(info.get("evaluation") or {}),
         "serving": fields(info["serving"], SESSION),
     }
 
