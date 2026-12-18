@@ -97,6 +97,7 @@
         practiceSet,
         initialFile,
         initialOrders = false,
+        initialPaste = false,
     }: {
         close: () => void;
         generate?: boolean;
@@ -104,9 +105,11 @@
         practiceSet?: PracticeSet;
         initialFile?: File;
         initialOrders?: boolean;
+        initialPaste?: boolean;
     } = $props();
     const studio = useStudio();
     const epoch = untrack(() => studio.epoch);
+    let pasting = $state(untrack(() => initialPaste));
     const catalog = $derived(studio.managed.catalog);
     const compatible = (method: string) =>
         catalog?.training_options?.find((o) => o.method === method)?.models ??
@@ -481,6 +484,7 @@
                 mapping.rejected = "";
             fileName = file;
             parsed = next;
+            pasting = false;
             if (coverage?.preferAnswers) mapping.rejected = "";
         } catch (err) {
             problem = message(err);
@@ -787,7 +791,10 @@
 </script>
 
 <section
-    class="@container mx-auto w-full max-w-5xl min-w-0 bg-card py-2 sm:py-4"
+    class={[
+        "@container mx-auto w-full min-w-0 bg-card py-2 sm:py-4",
+        parsed && !generated ? "max-w-[80rem]" : "max-w-5xl",
+    ]}
     aria-label="Upload and train"
 >
     <div class="mb-5 flex items-center justify-between gap-2 border-b pb-4">
@@ -795,7 +802,7 @@
             class="flex items-center gap-2 text-xs font-medium sm:gap-3 sm:text-sm"
             aria-label="Training steps"
         >
-            {#each [generate ? "Generate" : "Upload", "Clean", practice || evalOnly || standalone ? "Evals" : "Evals & cost"] as label, i (i)}
+            {#each [generate ? "Generate" : pasting ? "Paste" : "Upload", "Clean", practice || evalOnly || standalone ? "Evals" : "Evals & cost"] as label, i (i)}
                 <li
                     class={[
                         "flex items-center gap-1.5 sm:gap-2",
@@ -831,7 +838,7 @@
         </Button>
     </div>
     <h2
-        class="scroll-mt-24 text-[1.85rem] leading-tight font-semibold tracking-[-.035em] outline-none sm:text-[2.35rem]"
+        class="scroll-mt-24 font-serif text-[2.1rem] leading-tight tracking-[-.04em] outline-none sm:text-[2.8rem]"
         tabindex="-1"
         bind:this={heading}
     >
@@ -851,9 +858,11 @@
                 ? "Check your examples"
                 : generate
                   ? "Generate synthetic data"
-                  : standalone
-                    ? "Build an evaluation"
-                    : "Train on your own examples"}
+                  : pasting
+                    ? "Paste your examples"
+                    : standalone
+                      ? "Build an evaluation"
+                      : "Train on your own examples"}
     </h2>
     {#if report?.practice}
         <p class="mt-2 text-sm text-muted-foreground">
@@ -882,6 +891,7 @@
         </div>
     {:else if !parsed && !dataset}
         <UploadStart
+            initialPaste={pasting}
             {generate}
             {busy}
             {pick}
@@ -918,455 +928,507 @@
                       : "Change file"}
             </Button>
         </div>
-        {#if generated}
-            <div class="my-3">
-                <MoreExamples
-                    count={parsed.inputs.length}
-                    disabled={busy || !!editing}
-                    append={appendExamples}
-                />
-            </div>
-        {:else}
-            {@const canReject =
-                allowPairs &&
-                (standalone ||
-                    compatible("dpo").length > 0 ||
-                    compatible("reward").length > 0)}
-            <fieldset
-                disabled={busy}
-                class={[
-                    "mt-4 grid min-w-0 grid-cols-2 items-end gap-x-3 gap-y-2",
-                    canReject
-                        ? "@min-[48rem]:grid-cols-4"
-                        : "@min-[36rem]:grid-cols-3",
-                ]}
-            >
-                <legend class="sr-only">File columns</legend>
-                {#each roles as role (role)}
-                    <label class="min-w-0 text-sm font-medium">
-                        {labels[role]}
-                        <select
-                            class="mt-1 block h-10 w-full min-w-0 truncate rounded-lg border bg-muted/50 px-2 text-sm font-normal focus-visible:ring-2 focus-visible:ring-ring sm:h-9"
-                            value={mapping[role]}
-                            onchange={(e) => {
-                                mapping[role] = e.currentTarget.value;
-                                resetFields();
-                            }}
-                        >
-                            <option value="">Select column</option>
-                            {#if role === "group"}<option value={independent}>
-                                    Each question is independent
-                                </option>{/if}
-                            {#each parsed.columns as column (column)}<option
-                                    value={column}
-                                    disabled={privateHeader(column)}
-                                >
-                                    {column}
-                                </option>{/each}
-                        </select>
-                    </label>
-                {/each}
-                {#if canReject}
-                    <label class="min-w-0 text-sm font-medium">
-                        Rejected answer · optional
-                        <select
-                            class="mt-1 block h-10 w-full min-w-0 truncate rounded-lg border bg-muted/50 px-2 text-sm font-normal focus-visible:ring-2 focus-visible:ring-ring sm:h-9"
-                            disabled={busy}
-                            value={mapping.rejected ?? ""}
-                            onchange={(e) => {
-                                mapping.rejected = e.currentTarget.value;
-                                selected = "";
-                                choice = "";
-                                resetFields();
-                            }}
-                        >
-                            <option value="">Use approved answers only</option>
-                            {#each parsed.columns as col (col)}<option
-                                    value={col}
-                                    disabled={privateHeader(col)}
-                                >
-                                    {col}
-                                </option>{/each}
-                        </select>
-                    </label>
-                {/if}
-            </fieldset>
-            {#if canReject}
-                {#if coverage && coverage.pairs < coverage.examples}
-                    <p class="mt-1 text-xs text-muted-foreground">
-                        {coverage.examples} approved answers · {coverage.pairs} usable
-                        pairs.
-                        {#if coverage.preferAnswers}
-                            SFT keeps more of your examples. Choose the rejected
-                            answer column to use pairs instead.
-                        {:else}
-                            Choose approved answers only to keep examples
-                            without a usable pair.
-                        {/if}
-                    </p>
-                {/if}
-            {:else if catalog?.customer_sft_only && origin === "customer"}
-                <p class="mt-2 text-sm text-muted-foreground">
-                    This workspace permits supervised training only for company
-                    data. Rejected answers stay local.
-                </p>
-            {/if}
-            <InputColumns
-                available={extraColumns(parsed, mapping)}
-                selected={extras}
-                disabled={busy || !!editing}
-                change={(values) => {
-                    extras = values;
-                    invalidate();
-                }}
-            />
-        {/if}
-        {#if !review}<p class="mt-3 text-sm">
-                Use one ID per order, ticket or case. If each question stands
-                alone, select “Each question is independent”.
-            </p>
-        {:else}
-            {#if review.copies.length}
-                <div
-                    class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm"
-                    role="alert"
-                >
-                    <p class="min-w-0 flex-1 basis-64 wrap-anywhere">
-                        <strong>{review.copies.join(", ")}</strong> repeats the approved
-                        answer on every retained row. Remove it from the inputs so
-                        the model can’t copy the answer.
-                    </p>
-                    <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={busy || !!editing}
-                        onclick={() => {
-                            if (!review) return;
-                            const copied = review.copies;
-                            extras = extras.filter(
-                                (column) => !copied.includes(column),
-                            );
-                            invalidate();
-                        }}
-                    >
-                        Remove copied answers
-                    </Button>
-                </div>
-            {/if}
+        <div
+            class={!generated
+                ? "mt-5 grid min-w-0 gap-6 @min-[66rem]:grid-cols-[minmax(0,1fr)_19.5rem] @min-[66rem]:items-start @min-[66rem]:gap-8"
+                : ""}
+        >
             <div
-                class="mt-5 flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t pt-4 text-sm tabular-nums"
+                class={generated
+                    ? ""
+                    : "min-w-0 border-y py-4 @min-[66rem]:col-start-2 @min-[66rem]:row-start-1 @min-[66rem]:rounded-2xl @min-[66rem]:border @min-[66rem]:bg-muted/65 @min-[66rem]:p-5"}
             >
-                {#if extras.length}
-                    <Button
-                        size="sm"
-                        variant="link"
-                        onclick={() => (showInput = !showInput)}
-                    >
-                        {showInput ? "Show fields" : "Show JSON"}
-                    </Button>
-                {/if}
-                <strong class="text-emerald-800 dark:text-emerald-300">
-                    {review.rows.length} ready
-                </strong><span>
-                    {review.groups} groups
-                </span><span class="font-medium">
-                    {review.skipped.length} excluded
-                </span>
-                {#if !generated}<span
-                        class="text-xs text-muted-foreground @min-[36rem]:ml-auto"
-                    >
-                        {parsed.columns.length - usedColumns.length} unused columns
-                        stay local
-                    </span>{/if}
-            </div>
-            {#if !generated}<p class="mt-1 text-xs text-muted-foreground">
-                    Group IDs are hashed. Check for private details before
-                    continuing.
-                </p>{/if}
-            {#if review.contacts}
-                <div class="mt-2 flex flex-wrap items-center gap-2 text-sm">
-                    <Button
-                        variant="outline"
-                        size="sm"
-                        aria-pressed={mask}
-                        disabled={busy || !!editing}
-                        onclick={() => {
-                            mask = !mask;
-                            invalidate();
-                        }}
-                    >
-                        {mask ? "Undo contact masking" : "Mask contact details"}
-                    </Button>
-                    <span
-                        class="min-w-0 flex-1 basis-44 text-xs text-muted-foreground"
-                    >
-                        {mask
-                            ? review.masked + " ready with masked inputs"
-                            : "Emails or phone numbers in " +
-                              review.contacts +
-                              (review.contacts === 1
-                                  ? " input row"
-                                  : " input rows")}. Answers stay unchanged.
-                    </span>
-                </div>
-            {/if}
-            {#if review.skipped.length}
-                <CleanupIssues
-                    skipped={review.skipped}
-                    disabled={busy || !!editing}
-                    fix={editRow}
-                    restore={(row) => {
-                        excluded = new Set(
-                            [...excluded].filter((n) => n !== row),
-                        );
-                        invalidate();
-                    }}
-                />
-            {/if}
-            {#if edits.length}
-                <Button
-                    variant="link"
-                    size="sm"
-                    disabled={busy || !!editing}
-                    onclick={undoEdit}
-                >
-                    Undo edit to row {edits.at(-1)?.row}
-                </Button>
-            {/if}
-            {#if editing}
-                <RowRepair
-                    row={editing}
-                    columns={generated
-                        ? usedColumns.filter((c) => c !== mapping.group)
-                        : usedColumns}
-                    apply={applyEdit}
-                    cancel={() => (editing = null)}
-                />
-            {/if}
-            {#if review.rows.length}
-                <div class="mt-3 overflow-auto rounded-lg border">
-                    <table class="w-full text-left text-sm max-sm:block">
-                        <thead class="bg-muted/60 max-sm:sr-only">
-                            <tr>
-                                <th class="p-2">Row</th><th>
-                                    {extras.length ? "Model input" : "Question"}
-                                </th><th> Expected </th>{#if paired}<th>
-                                        Rejected
-                                    </th>{/if}<th>
-                                    <span class="sr-only">Action</span>
-                                </th>
-                            </tr>
-                        </thead>
-                        <tbody class="max-sm:block">
-                            {#each review.rows.slice(offset, offset + pageSize) as r (r.row)}
-                                <tr
-                                    class="border-t max-sm:grid max-sm:gap-2 max-sm:p-3"
-                                >
-                                    <td
-                                        class="p-2 text-muted-foreground max-sm:p-0 max-sm:text-xs"
-                                    >
-                                        <span class="sm:hidden">Row </span>
-                                        {r.row}
-                                    </td><td
-                                        class="max-w-80 py-2 pr-3 wrap-anywhere whitespace-pre-wrap max-sm:max-w-none max-sm:p-0"
-                                    >
-                                        {#if extras.length && !showInput}
-                                            <RecordFields input={r.prompt} />
-                                        {:else}
-                                            {r.prompt}
-                                        {/if}
-                                    </td><td
-                                        class="max-w-52 py-2 pr-3 wrap-anywhere whitespace-pre-wrap max-sm:max-w-none max-sm:rounded max-sm:bg-muted max-sm:p-2"
-                                    >
-                                        <span
-                                            class="mb-1 block text-xs text-muted-foreground sm:hidden"
-                                        >
-                                            Expected answer
-                                        </span>{r.answer}
-                                    </td>{#if paired}<td
-                                            class="max-w-52 py-2 pr-3 wrap-anywhere whitespace-pre-wrap max-sm:max-w-none max-sm:p-0"
-                                        >
-                                            <span
-                                                class="mb-1 block text-xs text-muted-foreground sm:hidden"
-                                            >
-                                                Rejected answer
-                                            </span>{r.rejected}
-                                        </td>{/if}<td class="text-right">
-                                        <Button
-                                            variant="ghost"
-                                            size="sm"
-                                            aria-label={"Edit row " + r.row}
-                                            disabled={busy || !!editing}
-                                            onclick={() => editRow(r.row)}
-                                        >
-                                            Edit
-                                        </Button>
-                                        <Button
-                                            variant="ghost"
-                                            size="sm"
-                                            aria-label={"Exclude row " + r.row}
-                                            disabled={busy || !!editing}
-                                            onclick={() => remove(r.row)}
-                                        >
-                                            Exclude
-                                        </Button>
-                                    </td>
-                                </tr>
-                            {/each}
-                        </tbody>
-                    </table>
-                </div>
-            {/if}
-            <div class="flex flex-wrap items-center gap-2 pt-1 text-xs">
-                {#if excluded.size}<Button
-                        size="sm"
-                        variant="link"
-                        disabled={busy}
-                        onclick={() => {
-                            excluded = new Set();
-                            invalidate();
-                        }}
-                    >
-                        Undo exclusions
-                    </Button>{/if}
-                {#if review.rows.length > pageSize}<span class="ml-auto">
-                        {offset + 1}–{Math.min(
-                            offset + pageSize,
-                            review.rows.length,
-                        )} of {review.rows.length}
-                    </span>
-                    <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={!offset}
-                        onclick={() => (offset -= pageSize)}
-                    >
-                        Previous
-                    </Button><Button
-                        variant="outline"
-                        size="sm"
-                        disabled={offset + pageSize >= review.rows.length}
-                        onclick={() => (offset += pageSize)}
-                    >
-                        Next
-                    </Button>{/if}
-            </div>
-            {#if review.groups < 3}<p class="my-3 text-sm">
-                    Add at least three independent groups to separate training,
-                    development and test examples.
-                </p>{/if}
-            {#if !practice}
-                <fieldset
-                    class="mt-4 grid min-w-0 gap-3 sm:grid-cols-3"
-                    disabled={busy}
-                >
-                    <label class="text-sm">
-                        Dataset name<Input
-                            class="mt-1"
-                            bind:value={name}
-                            maxlength={20}
-                            oninput={() => (approved = false)}
+                {#if generated}
+                    <div class="my-3">
+                        <MoreExamples
+                            count={parsed.inputs.length}
+                            disabled={busy || !!editing}
+                            append={appendExamples}
                         />
-                    </label>
-                    <label class="text-sm">
-                        Reviewer<Input
-                            class="mt-1"
-                            bind:value={approver}
-                            placeholder="Name or work email"
-                            maxlength={160}
-                            oninput={() => (approved = false)}
-                        />
-                    </label>
-                    <label class="text-sm">
-                        Approval reference<Input
-                            class="mt-1"
-                            bind:value={rights}
-                            maxlength={300}
-                            placeholder="Policy or ticket"
-                            oninput={() => (approved = false)}
-                        />
-                    </label>
-                </fieldset>
-            {/if}
-            {#if !practice && !blocked && !permission}
-                <div
-                    class="mt-4 flex flex-wrap items-center gap-3 rounded-lg bg-muted/40 p-3 text-sm"
-                    aria-label="Suggested training"
-                >
-                    <div class="mr-auto">
-                        <strong class="font-medium">
-                            Auto · {methodLabel[recommended]}
-                        </strong>
-                        <p class="text-xs text-muted-foreground">{reason}</p>
                     </div>
-                    {#if paired && origin === "customer" && compatible("reward").length}
-                        <label class="flex items-center gap-2">
-                            <Switch
-                                disabled={busy || !!editing}
-                                checked={humanReviewed}
-                                onCheckedChange={(v) => {
-                                    approved = false;
-                                    humanReviewed = v;
-                                }}
-                            />
-                            A human reviewed each pair for RLHF
-                        </label>
-                    {/if}
-                </div>
-                <BenchmarkSetupControl
-                    bind:setup
-                    disabled={busy || !!editing}
-                />
-            {/if}
-            <label class="mt-4 flex items-start gap-2 text-sm">
-                <input
-                    class="mt-0.5 size-4 shrink-0 accent-primary"
-                    type="checkbox"
-                    checked={approved && approvalScope === scope}
-                    onchange={(e) => {
-                        approved = e.currentTarget.checked;
-                        approvalScope = scope;
-                    }}
-                    disabled={busy ||
-                        !!review.copies.length ||
-                        permission ||
-                        (blocked && !practice && !evalOnly) ||
-                        !!editing}
-                />
-                {#if practice}
-                    I approve sending these synthetic rows to this workspace for
-                    a temporary evaluation check.
-                {:else if evalOnly}
-                    I reviewed these examples and approve saving the dataset and
-                    a separate evaluation copy in this workspace for training
-                    and evaluation.
                 {:else}
-                    I reviewed the retained rows and approve storage in this
-                    workspace, training and evaluation in {catalog?.project ??
-                        "this project"}. Workspace operators can see the saved
-                    examples.
+                    {@const canReject =
+                        allowPairs &&
+                        (standalone ||
+                            compatible("dpo").length > 0 ||
+                            compatible("reward").length > 0)}
+                    <h3 class="mb-4 hidden font-medium @min-[66rem]:block">
+                        Columns
+                    </h3>
+                    <fieldset
+                        disabled={busy}
+                        class={[
+                            "grid min-w-0 grid-cols-2 items-end gap-x-3 gap-y-2 @min-[66rem]:!grid-cols-1 @min-[66rem]:gap-y-4 @min-[66rem]:[&_select]:bg-background",
+                            canReject
+                                ? "@min-[48rem]:grid-cols-4"
+                                : "@min-[36rem]:grid-cols-3",
+                        ]}
+                    >
+                        <legend class="sr-only">File columns</legend>
+                        {#each roles as role (role)}
+                            <label class="min-w-0 text-sm font-medium">
+                                {labels[role]}
+                                <select
+                                    class="mt-1 block h-10 w-full min-w-0 truncate rounded-lg border bg-muted/50 px-2 text-sm font-normal focus-visible:ring-2 focus-visible:ring-ring sm:h-9"
+                                    value={mapping[role]}
+                                    onchange={(e) => {
+                                        mapping[role] = e.currentTarget.value;
+                                        resetFields();
+                                    }}
+                                >
+                                    <option value="">Select column</option>
+                                    {#if role === "group"}<option
+                                            value={independent}
+                                        >
+                                            Each question is independent
+                                        </option>{/if}
+                                    {#each parsed.columns as column (column)}<option
+                                            value={column}
+                                            disabled={privateHeader(column)}
+                                        >
+                                            {column}
+                                        </option>{/each}
+                                </select>
+                            </label>
+                        {/each}
+                        {#if canReject}
+                            <label class="min-w-0 text-sm font-medium">
+                                Rejected answer · optional
+                                <select
+                                    class="mt-1 block h-10 w-full min-w-0 truncate rounded-lg border bg-muted/50 px-2 text-sm font-normal focus-visible:ring-2 focus-visible:ring-ring sm:h-9"
+                                    disabled={busy}
+                                    value={mapping.rejected ?? ""}
+                                    onchange={(e) => {
+                                        mapping.rejected =
+                                            e.currentTarget.value;
+                                        selected = "";
+                                        choice = "";
+                                        resetFields();
+                                    }}
+                                >
+                                    <option value="">
+                                        Use approved answers only
+                                    </option>
+                                    {#each parsed.columns as col (col)}<option
+                                            value={col}
+                                            disabled={privateHeader(col)}
+                                        >
+                                            {col}
+                                        </option>{/each}
+                                </select>
+                            </label>
+                        {/if}
+                    </fieldset>
+                    {#if canReject}
+                        {#if coverage && coverage.pairs < coverage.examples}
+                            <p class="mt-1 text-xs text-muted-foreground">
+                                {coverage.examples} approved answers · {coverage.pairs}
+                                usable pairs.
+                                {#if coverage.preferAnswers}
+                                    SFT keeps more of your examples. Choose the
+                                    rejected answer column to use pairs instead.
+                                {:else}
+                                    Choose approved answers only to keep
+                                    examples without a usable pair.
+                                {/if}
+                            </p>
+                        {/if}
+                    {:else if catalog?.customer_sft_only && origin === "customer"}
+                        <p class="mt-2 text-sm text-muted-foreground">
+                            This workspace permits supervised training only for
+                            company data. Rejected answers stay local.
+                        </p>
+                    {/if}
+                    <InputColumns
+                        available={extraColumns(parsed, mapping)}
+                        selected={extras}
+                        disabled={busy || !!editing}
+                        change={(values) => {
+                            extras = values;
+                            invalidate();
+                        }}
+                    />
                 {/if}
-            </label>
-            <div class="mt-4 flex flex-wrap items-center gap-3">
-                <Button disabled={!canSave || !validName} onclick={save}>
-                    {#if busy}<LoaderIcon
-                            class="size-4 motion-safe:animate-spin"
-                        />{/if}
-                    {busy
-                        ? "Checking…"
-                        : practice
-                          ? "Check sample evals"
-                          : setup || evalOnly
-                            ? "Save and build evals"
-                            : "Save and check evals"}
-                </Button>
-                <span class="text-sm text-muted-foreground">
-                    {validName
-                        ? "No model calls or GPU charges."
-                        : "Start with a lowercase letter. Use up to 20 letters, digits and single hyphens."}
-                </span>
             </div>
-        {/if}
+            <div class="min-w-0">
+                {#if !review}<p class="mt-3 text-sm">
+                        Use one ID per order, ticket or case. If each question
+                        stands alone, select “Each question is independent”.
+                    </p>
+                {:else}
+                    {#if review.copies.length}
+                        <div
+                            class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm"
+                            role="alert"
+                        >
+                            <p class="min-w-0 flex-1 basis-64 wrap-anywhere">
+                                <strong>{review.copies.join(", ")}</strong> repeats
+                                the approved answer on every retained row. Remove
+                                it from the inputs so the model can’t copy the answer.
+                            </p>
+                            <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={busy || !!editing}
+                                onclick={() => {
+                                    if (!review) return;
+                                    const copied = review.copies;
+                                    extras = extras.filter(
+                                        (column) => !copied.includes(column),
+                                    );
+                                    invalidate();
+                                }}
+                            >
+                                Remove copied answers
+                            </Button>
+                        </div>
+                    {/if}
+                    <div
+                        class="flex flex-wrap items-baseline gap-x-4 gap-y-1 pb-1 text-sm tabular-nums"
+                    >
+                        {#if extras.length}
+                            <Button
+                                size="sm"
+                                variant="link"
+                                onclick={() => (showInput = !showInput)}
+                            >
+                                {showInput ? "Show fields" : "Show JSON"}
+                            </Button>
+                        {/if}
+                        <strong class="text-emerald-800 dark:text-emerald-300">
+                            {review.rows.length} ready
+                        </strong><span>
+                            {review.groups} groups
+                        </span><span class="font-medium">
+                            {review.skipped.length} excluded
+                        </span>
+                        {#if !generated}<span
+                                class="text-xs text-muted-foreground @min-[36rem]:ml-auto"
+                            >
+                                {parsed.columns.length - usedColumns.length} unused
+                                columns stay local
+                            </span>{/if}
+                    </div>
+                    {#if !generated}<p
+                            class="mt-1 text-xs text-muted-foreground"
+                        >
+                            Group IDs are hashed. Check for private details
+                            before continuing.
+                        </p>{/if}
+                    {#if review.contacts}
+                        <div
+                            class="mt-2 flex flex-wrap items-center gap-2 text-sm"
+                        >
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                aria-pressed={mask}
+                                disabled={busy || !!editing}
+                                onclick={() => {
+                                    mask = !mask;
+                                    invalidate();
+                                }}
+                            >
+                                {mask
+                                    ? "Undo contact masking"
+                                    : "Mask contact details"}
+                            </Button>
+                            <span
+                                class="min-w-0 flex-1 basis-44 text-xs text-muted-foreground"
+                            >
+                                {mask
+                                    ? review.masked +
+                                      " ready with masked inputs"
+                                    : "Emails or phone numbers in " +
+                                      review.contacts +
+                                      (review.contacts === 1
+                                          ? " input row"
+                                          : " input rows")}. Answers stay
+                                unchanged.
+                            </span>
+                        </div>
+                    {/if}
+                    {#if review.skipped.length}
+                        <CleanupIssues
+                            skipped={review.skipped}
+                            disabled={busy || !!editing}
+                            fix={editRow}
+                            restore={(row) => {
+                                excluded = new Set(
+                                    [...excluded].filter((n) => n !== row),
+                                );
+                                invalidate();
+                            }}
+                        />
+                    {/if}
+                    {#if edits.length}
+                        <Button
+                            variant="link"
+                            size="sm"
+                            disabled={busy || !!editing}
+                            onclick={undoEdit}
+                        >
+                            Undo edit to row {edits.at(-1)?.row}
+                        </Button>
+                    {/if}
+                    {#if editing}
+                        <RowRepair
+                            row={editing}
+                            columns={generated
+                                ? usedColumns.filter((c) => c !== mapping.group)
+                                : usedColumns}
+                            apply={applyEdit}
+                            cancel={() => (editing = null)}
+                        />
+                    {/if}
+                    {#if review.rows.length}
+                        <div class="mt-3 overflow-auto rounded-lg border">
+                            <table
+                                class="w-full text-left text-sm max-sm:block"
+                            >
+                                <thead class="bg-muted/60 max-sm:sr-only">
+                                    <tr>
+                                        <th class="p-2">Row</th><th>
+                                            {extras.length
+                                                ? "Model input"
+                                                : "Question"}
+                                        </th><th> Expected </th>{#if paired}<th>
+                                                Rejected
+                                            </th>{/if}<th>
+                                            <span class="sr-only">Action</span>
+                                        </th>
+                                    </tr>
+                                </thead>
+                                <tbody class="max-sm:block">
+                                    {#each review.rows.slice(offset, offset + pageSize) as r (r.row)}
+                                        <tr
+                                            class="border-t max-sm:grid max-sm:gap-2 max-sm:p-3"
+                                        >
+                                            <td
+                                                class="p-2 text-muted-foreground max-sm:p-0 max-sm:text-xs"
+                                            >
+                                                <span class="sm:hidden">
+                                                    Row
+                                                </span>
+                                                {r.row}
+                                            </td><td
+                                                class="max-w-80 py-2 pr-3 wrap-anywhere whitespace-pre-wrap max-sm:max-w-none max-sm:p-0"
+                                            >
+                                                {#if extras.length && !showInput}
+                                                    <RecordFields
+                                                        input={r.prompt}
+                                                    />
+                                                {:else}
+                                                    {r.prompt}
+                                                {/if}
+                                            </td><td
+                                                class="max-w-52 py-2 pr-3 wrap-anywhere whitespace-pre-wrap max-sm:max-w-none max-sm:rounded max-sm:bg-muted max-sm:p-2"
+                                            >
+                                                <span
+                                                    class="mb-1 block text-xs text-muted-foreground sm:hidden"
+                                                >
+                                                    Expected answer
+                                                </span>{r.answer}
+                                            </td>{#if paired}<td
+                                                    class="max-w-52 py-2 pr-3 wrap-anywhere whitespace-pre-wrap max-sm:max-w-none max-sm:p-0"
+                                                >
+                                                    <span
+                                                        class="mb-1 block text-xs text-muted-foreground sm:hidden"
+                                                    >
+                                                        Rejected answer
+                                                    </span>{r.rejected}
+                                                </td>{/if}<td
+                                                class="text-right"
+                                            >
+                                                <Button
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    aria-label={"Edit row " +
+                                                        r.row}
+                                                    disabled={busy || !!editing}
+                                                    onclick={() =>
+                                                        editRow(r.row)}
+                                                >
+                                                    Edit
+                                                </Button>
+                                                <Button
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    aria-label={"Exclude row " +
+                                                        r.row}
+                                                    disabled={busy || !!editing}
+                                                    onclick={() =>
+                                                        remove(r.row)}
+                                                >
+                                                    Exclude
+                                                </Button>
+                                            </td>
+                                        </tr>
+                                    {/each}
+                                </tbody>
+                            </table>
+                        </div>
+                    {/if}
+                    <div class="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                        {#if excluded.size}<Button
+                                size="sm"
+                                variant="link"
+                                disabled={busy}
+                                onclick={() => {
+                                    excluded = new Set();
+                                    invalidate();
+                                }}
+                            >
+                                Undo exclusions
+                            </Button>{/if}
+                        {#if review.rows.length > pageSize}<span
+                                class="ml-auto"
+                            >
+                                {offset + 1}–{Math.min(
+                                    offset + pageSize,
+                                    review.rows.length,
+                                )} of {review.rows.length}
+                            </span>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={!offset}
+                                onclick={() => (offset -= pageSize)}
+                            >
+                                Previous
+                            </Button><Button
+                                variant="outline"
+                                size="sm"
+                                disabled={offset + pageSize >=
+                                    review.rows.length}
+                                onclick={() => (offset += pageSize)}
+                            >
+                                Next
+                            </Button>{/if}
+                    </div>
+                    {#if review.groups < 3}<p class="my-3 text-sm">
+                            Add at least three independent groups to separate
+                            training, development and test examples.
+                        </p>{/if}
+                    {#if !practice}
+                        <fieldset
+                            class="mt-4 grid min-w-0 gap-3 sm:grid-cols-3"
+                            disabled={busy}
+                        >
+                            <label class="text-sm">
+                                Dataset name<Input
+                                    class="mt-1"
+                                    bind:value={name}
+                                    maxlength={20}
+                                    oninput={() => (approved = false)}
+                                />
+                            </label>
+                            <label class="text-sm">
+                                Reviewer<Input
+                                    class="mt-1"
+                                    bind:value={approver}
+                                    placeholder="Name or work email"
+                                    maxlength={160}
+                                    oninput={() => (approved = false)}
+                                />
+                            </label>
+                            <label class="text-sm">
+                                Approval reference<Input
+                                    class="mt-1"
+                                    bind:value={rights}
+                                    maxlength={300}
+                                    placeholder="Policy or ticket"
+                                    oninput={() => (approved = false)}
+                                />
+                            </label>
+                        </fieldset>
+                    {/if}
+                    {#if !practice && !blocked && !permission}
+                        <div
+                            class="mt-4 flex flex-wrap items-center gap-3 rounded-lg bg-muted/40 p-3 text-sm"
+                            aria-label="Suggested training"
+                        >
+                            <div class="mr-auto">
+                                <strong class="font-medium">
+                                    Auto · {methodLabel[recommended]}
+                                </strong>
+                                <p class="text-xs text-muted-foreground">
+                                    {reason}
+                                </p>
+                            </div>
+                            {#if paired && origin === "customer" && compatible("reward").length}
+                                <label class="flex items-center gap-2">
+                                    <Switch
+                                        disabled={busy || !!editing}
+                                        checked={humanReviewed}
+                                        onCheckedChange={(v) => {
+                                            approved = false;
+                                            humanReviewed = v;
+                                        }}
+                                    />
+                                    A human reviewed each pair for RLHF
+                                </label>
+                            {/if}
+                        </div>
+                        <BenchmarkSetupControl
+                            bind:setup
+                            disabled={busy || !!editing}
+                        />
+                    {/if}
+                    <label class="mt-4 flex items-start gap-2 text-sm">
+                        <input
+                            class="mt-0.5 size-4 shrink-0 accent-primary"
+                            type="checkbox"
+                            checked={approved && approvalScope === scope}
+                            onchange={(e) => {
+                                approved = e.currentTarget.checked;
+                                approvalScope = scope;
+                            }}
+                            disabled={busy ||
+                                !!review.copies.length ||
+                                permission ||
+                                (blocked && !practice && !evalOnly) ||
+                                !!editing}
+                        />
+                        {#if practice}
+                            I approve sending these synthetic rows to this
+                            workspace for a temporary evaluation check.
+                        {:else if evalOnly}
+                            I reviewed these examples and approve saving the
+                            dataset and a separate evaluation copy in this
+                            workspace for training and evaluation.
+                        {:else}
+                            I reviewed the retained rows and approve storage in
+                            this workspace, training and evaluation in {catalog?.project ??
+                                "this project"}. Workspace operators can see the
+                            saved examples.
+                        {/if}
+                    </label>
+                    <div class="mt-4 flex flex-wrap items-center gap-3">
+                        <Button
+                            disabled={!canSave || !validName}
+                            onclick={save}
+                        >
+                            {#if busy}<LoaderIcon
+                                    class="size-4 motion-safe:animate-spin"
+                                />{/if}
+                            {busy
+                                ? "Checking…"
+                                : practice
+                                  ? "Check sample evals"
+                                  : setup || evalOnly
+                                    ? "Save and build evals"
+                                    : "Save and check evals"}
+                        </Button>
+                        <span class="text-sm text-muted-foreground">
+                            {validName
+                                ? "No model calls or GPU charges."
+                                : "Start with a lowercase letter. Use up to 20 letters, digits and single hyphens."}
+                        </span>
+                    </div>
+                {/if}
+            </div>
+        </div>
     {:else if dataset && (!checked || !report)}
         <p class="mt-2 text-sm text-muted-foreground">
             {dataset.name} · Dataset saved

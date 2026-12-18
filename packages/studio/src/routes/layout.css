@@ -78,20 +78,20 @@
     --card-foreground: #232422;
     --popover: #ffffff;
     --popover-foreground: #232422;
-    --primary: #324bc4;
+    --primary: #293fc5;
     --primary-foreground: #ffffff;
-    --primary-hover: #253ba7;
+    --primary-hover: #1c2f9e;
     --secondary: #f1f0ed;
     --secondary-foreground: #4c4b47;
     --muted: #f8f8f6;
     --muted-foreground: #696964;
     --accent: #edf1fc;
-    --accent-foreground: #324bc4;
+    --accent-foreground: #293fc5;
     --destructive: #b33443;
     --destructive-soft: #fff4f4;
     --border: #e6e5e0;
     --input: #dad9d4;
-    --ring: #324bc4;
+    --ring: #293fc5;
     /* Status colours are darkened from the original badges to meet WCAG AA on their tints. */
     --success: #2f7a56;
     --success-soft: #f0faf5;
@@ -99,19 +99,19 @@
     --warning-soft: #fff9ee;
     --info: #6a5bb5;
     --info-soft: #f4f2ff;
-    --chart-1: #324bc4;
+    --chart-1: #293fc5;
     --chart-2: #2f7a56;
     --chart-3: #86651f;
     --chart-4: #6a5bb5;
     --chart-5: #b33443;
-    --sidebar: #f6f7f8;
+    --sidebar: #f6f6f4;
     --sidebar-foreground: #434440;
-    --sidebar-primary: #324bc4;
+    --sidebar-primary: #293fc5;
     --sidebar-primary-foreground: #ffffff;
-    --sidebar-accent: #eaeae8;
+    --sidebar-accent: #eaeae7;
     --sidebar-accent-foreground: #20211f;
     --sidebar-border: #e6e5e0;
-    --sidebar-ring: #324bc4;
+    --sidebar-ring: #293fc5;
     color-scheme: light;
 }
 
@@ -186,7 +186,7 @@
     }
     /* Sidebar widths, set here because the CSP blocks the registry's inline styles. */
     [data-slot="sidebar-wrapper"] {
-        --sidebar-width: 15.5rem;
+        --sidebar-width: 16.5rem;
         --sidebar-width-icon: 3rem;
     }
     [data-slot="sidebar"][data-mobile="true"] {
