@@ -72,7 +72,9 @@ describe("api requests", () => {
         const h = createHarness();
         h.session.method = "cognito";
         h.route = async (path) =>
-            path === "/cloud/snapshot" ? response(401, {}) : h.normal(path);
+            path === "/cloud/snapshot"
+                ? Response.json({}, { status: 401 })
+                : h.normal(path);
         await h.studio.start();
         expect(h.studio.session).toBeNull();
         expect(h.studio.workspace).toBeNull();
