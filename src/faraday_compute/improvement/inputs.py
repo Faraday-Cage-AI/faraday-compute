@@ -1,6 +1,7 @@
 """Resolve an exact saved draft and split only development groups. No test examples."""
 
 import os
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from ..connectors import strict_json
 from ..source_data import encode, sha
 from ..source_models import DatasetSpec
 from ..store import Conflict
-from .contracts import Plan, Profile, Request
+from .contracts import OrderCoverage, Plan, Profile, Request
 
 
 @dataclass
@@ -22,6 +23,7 @@ class Inputs:
     preference_sha256: str | None
     search: list[dict]
     confirmation: list[dict]
+    order_coverage: OrderCoverage | None = None
 
 
 def profiles(tenant):
@@ -167,11 +169,11 @@ def resolve(drafts, request: Request) -> Inputs:
             raise Conflict("Order balance requires a supervised dataset with exact match scoring")
         # Different spellings (JSON, worksheet and instruction) can encode the same order.
         # Reject such duplicates before a paid start, including across development groups.
-        grades = set()
+        grades = Counter()
         seen = set()
         for example in _rows(folder, manifest, source["file"]):
             order = require_order(example["prompt"])
-            grades.add(order.qa)
+            grades[order.qa] += 1
             seen.add(order.format_v1())
         covered = "".join(sorted(grades))
         for row in rows:
@@ -210,8 +212,15 @@ def resolve(drafts, request: Request) -> Inputs:
             raise Conflict("Use required cases with the same evidence kind as the dataset")
         _check_required(profile, folder, manifest, source["file"], rows, covered)
         fields["required_count"] = len(profile.required_cases)
+    coverage = None
     if covered:
         fields["order_grades"] = covered
+        # Describe only the existing split. Do not touch targets, required checks or final tests.
+        represented = {require_order(row["input"]).qa for row in confirmation}
+        coverage = OrderCoverage(
+            single_example_grades="".join(g for g in covered if grades[g] == 1),
+            missing_confirmation_grades="".join(g for g in covered if g not in represented),
+        )
     if profile.aws:
         fields["aws"] = profile.aws.job.model_dump(mode="json")
     plan = Plan(run_id=sha(encode(["improvement-v1", fields])), **fields)
@@ -223,4 +232,5 @@ def resolve(drafts, request: Request) -> Inputs:
         manifest["files"].get("train.dpo.jsonl"),
         search,
         confirmation,
+        coverage,
     )

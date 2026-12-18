@@ -62,6 +62,19 @@ Old order receipts without coverage remain inspectable but require rebuilding
 to use that server. Even a perfect confirmation score says nothing about grades
 missing from the confirmation set.
 
+For order plans, add `?coverage=true` to `POST /v1/improvements/preview` or
+`GET /v1/improvements/{run_id}`. Studio and MCP show the same `order_coverage`
+summary on preview and after a completed decision. `single_example_grades`
+lists grades seen exactly once in training. `missing_confirmation_grades`
+lists trained grades absent from the separate confirmation split. For example,
+`"DQ"` means grades D and Q. Empty strings mean no gaps of that kind.
+These checks describe the split even if the run stopped before confirmation.
+They exclude required cases and the final test. A missing summary means coverage
+could not be verified. The run ID and saved approval stay unchanged.
+
+Add reviewed examples for rare grades and check them on independent orders
+before use. Keep final test orders out of training.
+
 ## Prepare the operator
 
 Start from a clean, reviewed checkout. Use a private staging directory outside

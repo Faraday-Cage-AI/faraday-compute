@@ -339,6 +339,10 @@ it.each([
             search_count: 32,
             confirmation_count: 16,
         };
+        const order_coverage = {
+            single_example_grades: "C",
+            missing_confirmation_grades: "BC",
+        };
         const writes: unknown[] = [];
         const phases = [
             "pending",
@@ -352,7 +356,14 @@ it.each([
                 return h.response(200, { items: [option] });
             if (options.method === "POST") {
                 writes.push(JSON.parse(String(options.body)));
-                if (path === root + "/preview") return h.response(200, plan);
+                if (
+                    path ===
+                    root + "/preview" + (balance ? "?coverage=true" : "")
+                )
+                    return h.response(
+                        200,
+                        balance ? { ...plan, order_coverage } : plan,
+                    );
                 return h.response(202, {
                     plan,
                     state: "running",
@@ -384,7 +395,9 @@ it.each([
                     phase: "finished",
                     stop: "below_target",
                     billable_seconds: 390,
-                    ...(balance ? { estimated_compute_usd: "0.132383" } : {}),
+                    ...(balance
+                        ? { estimated_compute_usd: "0.132383", order_coverage }
+                        : {}),
                     accuracy_gap: {
                         stage: "search",
                         trial: 1,
@@ -419,6 +432,13 @@ it.each([
             )
             .toBeVisible();
         if (balance) {
+            const warning = page.getByRole("note", { name: "QA coverage" });
+            await expect
+                .element(warning)
+                .toHaveTextContent(/Only one training example per grade · C/);
+            await expect
+                .element(warning)
+                .toHaveTextContent(/Missing from confirmation · B, C/);
             await expect
                 .element(page.getByText(/Training covers QA A, B, C/))
                 .toBeVisible();

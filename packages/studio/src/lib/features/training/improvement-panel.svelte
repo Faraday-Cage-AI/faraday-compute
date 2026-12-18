@@ -28,8 +28,21 @@
             max_p95_ms: number | null;
         };
     }
+    interface OrderCoverage {
+        single_example_grades: string;
+        missing_confirmation_grades: string;
+    }
+    function grades(letters: string) {
+        if (
+            letters.length > 4 &&
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ".includes(letters)
+        )
+            return letters[0] + "–" + letters.at(-1);
+        return letters.split("").join(", ");
+    }
     interface Plan {
         order_balance?: "v1";
+        order_coverage?: OrderCoverage;
         order_grades?: string;
         required_count?: number;
         draft_digest: string;
@@ -63,6 +76,7 @@
         p95_ms: number;
     }
     interface Run {
+        order_coverage?: OrderCoverage;
         plan: Plan;
         state: "running" | "failed" | "timed_out" | "recommended" | "kept";
         stop: string | null;
@@ -125,6 +139,9 @@
     let preview = $state<Plan>();
     let run = $state<Run>();
     const reviewed = $derived(preview ?? run?.plan);
+    const coverage = $derived(
+        preview ? preview.order_coverage : run?.order_coverage,
+    );
     let orderBalance = $state(false);
     let trials = $state(3);
     let minimum = $state<number | undefined>();
@@ -218,7 +235,9 @@
         if (viewer || !current()) return;
         reviewing = true;
         try {
-            const plan = await studio.post<Plan>(root + "/preview", request());
+            const url =
+                root + "/preview" + (orderBalance ? "?coverage=true" : "");
+            const plan = await studio.post<Plan>(url, request());
             if (!current()) return;
             preview = plan;
             problem = "";
@@ -322,9 +341,7 @@
         {#if reviewed?.order_balance}
             <p class="text-xs font-medium">
                 {#if reviewed.order_grades}
-                    Training covers QA {reviewed.order_grades
-                        .split("")
-                        .join(", ")}.
+                    Training covers QA {grades(reviewed.order_grades)}.
                     {#if reviewed.order_grades.length < 26}
                         Other grades require manual review.
                     {/if}
@@ -332,6 +349,36 @@
                     QA coverage was not recorded. Rebuild before serving.
                 {/if}
             </p>
+            {#if coverage && (coverage.single_example_grades || coverage.missing_confirmation_grades)}
+                <div
+                    class="rounded-md border bg-muted/40 px-3 py-2 text-xs"
+                    role="note"
+                    aria-label="QA coverage"
+                >
+                    {#if coverage.single_example_grades}
+                        <p>
+                            Only one training example per grade · {grades(
+                                coverage.single_example_grades,
+                            )}
+                        </p>
+                    {/if}
+                    {#if coverage.missing_confirmation_grades}
+                        <p class="font-medium">
+                            Missing from confirmation · {grades(
+                                coverage.missing_confirmation_grades,
+                            )}
+                        </p>
+                        <p class="mt-1 text-muted-foreground">
+                            Check these grades on separate orders before use.
+                        </p>
+                    {/if}
+                </div>
+            {:else if !coverage && reviewed.order_grades && (preview || run?.phase === "finished")}
+                <p class="text-xs">
+                    QA coverage for confirmation is unavailable. Check grades
+                    before use.
+                </p>
+            {/if}
         {/if}
         {#if run && !preview}
             {#if run.plan.required_count && !run.confirmation?.required}

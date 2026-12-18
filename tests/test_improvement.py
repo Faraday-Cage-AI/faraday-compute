@@ -795,7 +795,7 @@ def test_aws_mcp_requires_exact_cents_and_server_limit(settings, aws_workspace, 
     asyncio.run(exercise())
 
 
-def order_request(drafts, root, *, duplicate=False):
+def order_request(drafts, root, *, duplicate=False, rare=False):
     from faraday_compute.environment_demo import example
     from faraday_compute.source_data import jsonl
     from faraday_compute.source_models import DatasetSpec, SourceSpec
@@ -809,6 +809,9 @@ def order_request(drafts, root, *, duplicate=False):
         )
         for n in range(96)
     ]
+    if rare:
+        # With the fixed split seed group 1 is in training.
+        rows[1]["prompt"] = "Stock 1 | Reserved 1 | Order 2 | QA Q"
     if duplicate:
         rows.extend(
             dict(
@@ -989,6 +992,76 @@ def test_order_recipe_is_explicit_and_preflight_validates_raw_inputs(workspace):
     )
     assert all("Balance" not in r["input"] for r in data.search + data.confirmation)
     assert "Balance" not in data.training.read_text()
+
+
+def test_order_coverage_explains_the_exact_split_without_changing_approval(workspace, settings):
+    import asyncio
+
+    import httpx
+
+    from faraday_compute.mcp.operator import Operator
+    from faraday_compute.mcp.server import call
+
+    drafts, _, profile, path = workspace
+    req = order_request(drafts, path.parent, rare=True)
+    args = req.model_dump(mode="json")
+    inputs = resolve(drafts, req)
+    assert inputs.plan.order_grades == "BQ"
+    gaps = {"single_example_grades": "Q", "missing_confirmation_grades": "Q"}
+    assert inputs.order_coverage.model_dump() == gaps
+    run = Run(plan=inputs.plan, state="kept", phase="finished")
+    key = inputs.plan.run_id
+    root = Improvements(drafts).root / key
+    root.mkdir(parents=True, exist_ok=True)
+    write(root, run)
+    receipt = (root / "progress.json").read_bytes()
+    app = create_app(settings)
+
+    async def exercise():
+        op = Operator(
+            "http://127.0.0.1",
+            settings.token,
+            "home",
+            transport=httpx.ASGITransport(app=app),
+        )
+        async with op.http:
+            preview = (await call(op, "preview_improvement", args)).structured_content
+            assert preview["order_coverage"] == gaps
+            assert preview["plan"] == inputs.plan.model_dump(mode="json")
+            status = (await call(op, "improvement_status", {"run_id": key})).structured_content
+            assert status["order_coverage"] == gaps
+
+    asyncio.run(exercise())
+    endpoint = "/v1/improvements"
+    with TestClient(app) as client:
+        client.headers["Authorization"] = "Bearer " + settings.token
+        plain = client.post(endpoint + "/preview", json=args).json()
+        assert plain == inputs.plan.model_dump(mode="json")
+        preview = client.post(endpoint + "/preview?coverage=true", json=args).json()
+        assert preview == {**plain, "order_coverage": gaps}
+        url = endpoint + "/" + key
+        assert client.get(url).json() == run.model_dump(mode="json")
+        explained = client.get(url + "?explain=true").json()
+        assert explained == {**report(run), "order_coverage": gaps}
+        # A changed profile must not explain a previous run with today's inputs.
+        profile["step_limit"] += 1
+        path.write_text(json.dumps([profile]))
+        assert client.get(url + "?explain=true").json() == report(run)
+        path.unlink()
+        assert client.get(url + "?coverage=true").json() == run.model_dump(mode="json")
+    assert (root / "progress.json").read_bytes() == receipt
+
+
+@pytest.mark.parametrize("bad", ["QA", "Z", "AA", "a", "A B"])
+def test_coverage_requires_canonical_subsets_of_trained_grades(bad):
+    from faraday_compute.improvement.contracts import ReviewPlan, RunStatus
+
+    order = plan(order_balance="v1", order_grades="AQ")
+    invalid = {"single_example_grades": bad, "missing_confirmation_grades": ""}
+    with pytest.raises(ValueError):
+        ReviewPlan(**order.model_dump(), order_coverage=invalid)
+    with pytest.raises(ValueError):
+        RunStatus(plan=order, order_coverage=invalid)
 
 
 def test_order_recipe_rejects_canonical_duplicates(workspace):

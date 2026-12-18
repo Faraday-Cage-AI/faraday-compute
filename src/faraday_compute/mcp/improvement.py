@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import Field, StrictBool
 
-from ..improvement.contracts import Plan, Request, RunStatus, Start
+from ..improvement.contracts import Plan, Request, ReviewPlan, RunStatus, Start
 from ..improvement.final import TestPlan, TestReport
 from ..improvement.predict import REVIEW_SECONDS, PredictionPlan, PredictionRequest, Predictions
 from ..improvement.report import report
@@ -57,13 +57,20 @@ async def preview_improvement(op, args: Request):
     Optional order_balance="v1" adds Stock minus Reserved minus Order to structured
     order inputs for supervised exact match trials and subsequent inference.
     Show order_grades as the QA grades covered by training. Others require human review.
+    Call out single_example_grades and missing_confirmation_grades in order_coverage.
+    A passing score says nothing about missing grades.
     """
     data = args.model_dump(mode="json")
-    plan = Plan.model_validate(await op.request("improvements/preview", data))
+    route = "improvements/preview" + ("?coverage=true" if args.order_balance else "")
+    preview = ReviewPlan.model_validate(await op.request(route, data))
+    plan = Plan.model_validate(preview.model_dump(exclude={"order_coverage"}))
     if plan.model_dump(include=set(Request.model_fields)) != args.model_dump():
         raise Problem("Draft or limits changed. Check the workspace.")
     review = op.remember("improve", (args, plan))
-    return {"plan": plan.model_dump(mode="json"), "review_id": review}
+    result = {"plan": plan.model_dump(mode="json"), "review_id": review}
+    if preview.order_coverage:
+        result["order_coverage"] = preview.order_coverage.model_dump(mode="json")
+    return result
 
 
 async def start_improvement(op, args):
@@ -82,9 +89,8 @@ async def start_improvement(op, args):
     body = Start(
         request=request, approved_run_id=plan.run_id, approved_hold_cents=args.approved_hold_cents
     )
-    result = RunStatus.model_validate(
-        await op.request("improvements", body.model_dump(mode="json"))
-    )
+    route = "improvements?coverage=true" if plan.order_balance else "improvements"
+    result = RunStatus.model_validate(await op.request(route, body.model_dump(mode="json")))
     if result.plan != plan:
         raise Problem("Unexpected improvement plan. Check Studio.")
     return report(result)
@@ -92,10 +98,11 @@ async def start_improvement(op, args):
 
 async def improvement_status(op, args):
     """Read scores, RL evidence, regressions, confirmation, required checks and accuracy gaps.
+    Show order_coverage on finished order runs. Missing coverage means it could not be verified.
     With status_issue="aws_access_required", the displayed phase is the last known phase.
     Restore AWS access on the operator host and recheck this run. Never start another job.
     """
-    run = RunStatus.model_validate(await op.request(f"improvements/{args.run_id}"))
+    run = RunStatus.model_validate(await op.request(f"improvements/{args.run_id}?coverage=true"))
     if run.plan.run_id != args.run_id:
         raise Problem("Unexpected improvement run.")
     return report(run)
