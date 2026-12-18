@@ -63,15 +63,16 @@ it("reviews limits, starts only the reviewed run and polls for a confirmation ve
     };
     const writes: unknown[] = [];
     h.route = async (path, options) => {
-        if (path.startsWith(root + "?"))
+        if (path.startsWith(root + "?draft_id="))
             return h.response(200, { items: [option] });
         if (options.method === "POST") {
             writes.push(JSON.parse(String(options.body)));
-            return path === root
+            return path === root + "?explain=true"
                 ? h.response(202, started)
                 : h.response(200, plan);
         }
-        if (path === root + "/" + plan.run_id) return h.response(200, result);
+        if (path === root + "/" + plan.run_id + "?explain=true")
+            return h.response(200, result);
         return h.normal(path);
     };
     await render(ImprovementPanel, {
@@ -84,6 +85,9 @@ it("reviews limits, starts only the reviewed run and polls for a confirmation ve
     await button("Review trials").click();
     await expect
         .element(page.getByText(/10\s+separate confirmation cases/))
+        .toBeVisible();
+    await expect
+        .element(page.getByText(/19\/25 in search,\s+8\/10 in confirmation/))
         .toBeVisible();
     expect(writes).toHaveLength(1);
     await button("Start trials").click();
@@ -105,6 +109,85 @@ it("reviews limits, starts only the reviewed run and polls for a confirmation ve
     await expect.element(page.getByText("Lost cases")).toBeVisible();
     expect(h.studio.polls.has("training.improvement")).toBe(false);
 });
+
+it.each(["search", "confirmation"])(
+    "explains the %s shortfall on reopening without a new trial",
+    async (stage) => {
+        const h = connectHarness(createHarness(), { workspace_role: "viewer" });
+        const draft = savedDraft();
+        const id = "a".repeat(64);
+        const search = stage === "search";
+        const result = {
+            plan: {
+                draft_digest: draft.digest,
+                min_accuracy_pct: 80,
+                run_id: id,
+                metric: "exact_match",
+            },
+            state: "kept",
+            phase: "finished",
+            stop: search ? "below_target" : "trial_limit",
+            confirmation: search
+                ? null
+                : {
+                      baseline: { correct: 6, total: 16 },
+                      candidate: { correct: 12, total: 16 },
+                      decision: "below_target",
+                      regressions: 0,
+                  },
+            accuracy_gap: {
+                stage,
+                trial: 1,
+                correct: search ? 20 : 12,
+                total: search ? 32 : 16,
+                required: search ? 26 : 13,
+                short_by: search ? 6 : 1,
+                unused_confirmation_cases: search ? 16 : 0,
+            },
+            history: [],
+        };
+        h.route = async (path) => {
+            if (path.startsWith("/v1/improvements?draft_id="))
+                return h.response(200, {
+                    items: [
+                        {
+                            draft_digest: draft.digest,
+                            step_limit: 100,
+                            trial_limit: 3,
+                            latest_run_id: id,
+                        },
+                    ],
+                });
+            expect(path).toBe("/v1/improvements/" + id + "?explain=true");
+            return h.response(200, result);
+        };
+        await render(ImprovementPanel, {
+            props: { draft },
+            context: studioContext(h.studio),
+        });
+        const section = page.getByRole("region", { name: "Auto improve" });
+        if (search) {
+            await expect
+                .element(section)
+                .toHaveTextContent(
+                    "Trial 1 got 20/32 correct in search. It needed 6 more to reach 80% (26/32).",
+                );
+            await expect
+                .element(section)
+                .toHaveTextContent("Confirmation skipped · 16 cases reserved.");
+        } else {
+            await expect
+                .element(section)
+                .toHaveTextContent(
+                    "Trial 1 got 12/16 correct in confirmation. It needed 1 more to reach 80% (13/16).",
+                );
+            await expect
+                .element(section)
+                .not.toHaveTextContent("Confirmation skipped");
+        }
+        expect(h.calls.every((c) => c.options.method !== "POST")).toBe(true);
+    },
+);
 
 it("hides the control without a matching operator profile", async () => {
     const h = connectHarness(createHarness());

@@ -50,6 +50,15 @@
         active_trial: number | null;
         recommended_trial: number | null;
         artifact_sha256: string | null;
+        accuracy_gap?: {
+            stage: "search" | "confirmation";
+            trial: number;
+            correct: number;
+            total: number;
+            required: number;
+            short_by: number;
+            unused_confirmation_cases: number;
+        };
         history: {
             number: number;
             score: Score | null;
@@ -75,6 +84,9 @@
     const studio = useStudio();
     const root = "/v1/improvements";
     const poll = "training.improvement";
+    const statusUrl = (id: string) => root + "/" + id + "?explain=true";
+    const needed = (count: number, percent: number) =>
+        Math.ceil((count * percent) / 100);
     const epoch = studio.epoch;
     const viewer = $derived(studio.workspace?.workspace_role === "viewer");
     let mounted = false;
@@ -102,7 +114,7 @@
                 if (!current() || !tick.active) return null;
                 try {
                     const next = await studio.api<Run>(
-                        root + "/" + result.plan.run_id,
+                        statusUrl(result.plan.run_id),
                     );
                     if (!current() || !tick.active) return null;
                     run = next;
@@ -132,7 +144,7 @@
             option = item;
             trials = Math.min(3, item.trial_limit);
             if (item.latest_run_id)
-                follow(await studio.api<Run>(root + "/" + item.latest_run_id));
+                follow(await studio.api<Run>(statusUrl(item.latest_run_id)));
         } catch {
             if (current())
                 loadError = option
@@ -185,7 +197,7 @@
         )
             return;
         follow(
-            await studio.post<Run>(root, {
+            await studio.post<Run>(root + "?explain=true", {
                 request: request(),
                 approved_run_id: preview.run_id,
             }),
@@ -205,7 +217,8 @@
                     ceiling >= 1 &&
                     ceiling <= 3600000)),
     );
-    const fraction = (s: Score) => s.correct + "/" + s.total;
+    const fraction = (s: Pick<Score, "correct" | "total">) =>
+        s.correct + "/" + s.total;
     const labels: Record<string, string> = {
         no_reward_signal: "No reward signal",
         regression: "Lost cases",
@@ -262,9 +275,29 @@
                     </p>
                 {:else if run.state === "kept"}
                     <strong>Kept the baseline</strong>
-                    <p class="text-xs text-muted-foreground">
-                        {labels[run.confirmation?.decision ?? run.stop ?? ""]}
-                    </p>
+                    {#if run.accuracy_gap}
+                        {@const gap = run.accuracy_gap}
+                        <p class="mt-1">
+                            Trial {gap.trial} got {fraction(gap)} correct in {gap.stage}.
+                            It needed <strong>{gap.short_by} more</strong> to
+                            reach
+                            {run.plan.min_accuracy_pct}% ({gap.required}/{gap.total}).
+                        </p>
+                        {#if gap.stage === "search"}
+                            <p class="text-xs text-muted-foreground">
+                                Confirmation skipped · {gap.unused_confirmation_cases}
+                                {gap.unused_confirmation_cases === 1
+                                    ? "case"
+                                    : "cases"} reserved.
+                            </p>
+                        {/if}
+                    {:else}
+                        <p class="text-xs text-muted-foreground">
+                            {labels[
+                                run.confirmation?.decision ?? run.stop ?? ""
+                            ]}
+                        </p>
+                    {/if}
                 {:else}
                     Run stopped. {labels[run.stop ?? ""]}
                 {/if}
@@ -371,7 +404,14 @@
                     {#if preview.num_generations}
                         · {preview.num_generations} rollouts per group{/if}
                     {#if preview.min_accuracy_pct}
-                        · Accuracy ≥ {preview.min_accuracy_pct}%{/if}
+                        · Accuracy ≥ {preview.min_accuracy_pct}% ({needed(
+                            preview.search_count,
+                            preview.min_accuracy_pct,
+                        )}/{preview.search_count} in search,
+                        {needed(
+                            preview.confirmation_count,
+                            preview.min_accuracy_pct,
+                        )}/{preview.confirmation_count} in confirmation){/if}
                     {#if preview.max_p95_ms}
                         · p95 ≤ {preview.max_p95_ms} ms{/if}
                 </p>

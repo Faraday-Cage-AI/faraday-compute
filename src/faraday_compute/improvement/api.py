@@ -17,6 +17,7 @@ from ..source_data import encode
 from ..store import Conflict, now
 from .contracts import Request, Run, Start
 from .inputs import profiles, resolve
+from .report import report
 from .worker import fail, write
 
 
@@ -227,15 +228,17 @@ def improvement_router(drafts):
         return service.plan(body, request.app.state.synthetic_only)
 
     @router.post("", status_code=202)
-    def start(body: Start, request: HTTPRequest):
-        return service.start(
+    def start(body: Start, request: HTTPRequest, explain: bool = False):
+        run = service.start(
             body,
             request.app.state.synthetic_only,
             request.state.principal.get("email") or "operator-token",
         )
+        return report(run) if explain else run
 
     @router.get("/{run_id}")
-    def status(run_id: Digest):
-        return service.status(run_id)
+    def status(run_id: Digest, explain: bool = False):
+        run = service.status(run_id)
+        return report(run) if explain else run
 
     return router
