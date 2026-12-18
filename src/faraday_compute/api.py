@@ -130,6 +130,8 @@ def create_app(
         await run_in_threadpool(comparisons.start)
         try:
             await run_in_threadpool(controller.start)
+            if lab:
+                await run_in_threadpool(lab.recover)
             retention.start()
             async with children or nullcontext():
                 yield

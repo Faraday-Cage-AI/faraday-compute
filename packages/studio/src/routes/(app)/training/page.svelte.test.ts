@@ -67,6 +67,52 @@ async function show({ catalog = offline, runs = [], setup }: Options = {}) {
     return h;
 }
 
+it("keeps local reports readable without offering viewers upload or training", async () => {
+    const h = await show({
+        catalog: {
+            available: true,
+            models: [],
+            execution: "local-qualification",
+            local_lora: true,
+        },
+        setup: (h) => {
+            if (h.studio.workspace)
+                h.studio.workspace.workspace_role = "viewer";
+            const regular = h.route;
+            h.route = async (url, options) =>
+                url === "/v1/local-lora"
+                    ? h.response(200, {
+                          ready: true,
+                          recipe: {
+                              train: 150,
+                              cases: 48,
+                              rank: 8,
+                              epochs: 2,
+                              steps: 100,
+                              max_seconds: 600,
+                          },
+                          sample: [],
+                      })
+                    : regular(url, options);
+        },
+    });
+    await expect.element(page.getByText("No CPU runs yet.")).toBeVisible();
+    await expect
+        .element(page.getByText(/Train on 150 synthetic/))
+        .toBeVisible();
+    for (const name of [
+        "Try Orders.csv",
+        "Upload and train",
+        "New run",
+        "Train and compare",
+    ]) {
+        await expect
+            .element(page.getByRole("button", { name }))
+            .not.toBeInTheDocument();
+    }
+    expect(writesOf(h.calls)).toEqual([]);
+});
+
 const tab = (name: RegExp) => page.getByRole("tab", { name });
 const panel = () => page.getByRole("tabpanel");
 const managedReads = (h: Harness) =>

@@ -1,6 +1,5 @@
 """Private subprocess for the optional Apple GPU example. Requires the MLX environment."""
 
-import fcntl
 import gc
 import math
 import os
@@ -205,6 +204,8 @@ if __name__ == "__main__":
     # A hard operator crash must not allow an overlapping optimizer after restart.
     if os.environ.get("LOCAL_LORA_RECIPE") != PIN:
         raise RuntimeError("Update the worker to match the operator")
-    with Path("../gpu.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        run()
+    lease = int(os.environ["LOCAL_LORA_LEASE"])
+    if not os.path.samestat(os.fstat(lease), Path("../gpu.lock").stat()):
+        raise RuntimeError("Missing operator GPU lease")
+    os.set_inheritable(lease, False)
+    run()

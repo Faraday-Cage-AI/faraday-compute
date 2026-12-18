@@ -8,7 +8,9 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -78,7 +80,7 @@ def lab(settings, monkeypatch):
     path.write_text(profile(settings).model_dump_json())
     children = []
 
-    def spawn(python, folder):
+    def spawn(python, folder, lease):
         assert python == Path(sys.executable)
         worker = Process(folder)
         children.append(worker)
@@ -112,6 +114,7 @@ def test_worker_isolated(monkeypatch, tmp_path):
 
     def spawn(args, **kwargs):
         assert args == [sys.executable, "-I", "-m", "faraday_compute.local_lora.worker"]
+        assert kwargs["pass_fds"] == (int(kwargs["env"]["LOCAL_LORA_LEASE"]),)
         assert kwargs["cwd"] == tmp_path
         assert "private-canary" not in str(kwargs)
         assert kwargs["env"]["HF_HUB_OFFLINE"] == "1"
@@ -119,7 +122,8 @@ def test_worker_isolated(monkeypatch, tmp_path):
         assert kwargs["umask"] == 0o077
 
     monkeypatch.setattr(runs.subprocess, "Popen", spawn)
-    runs.start_worker(Settings.from_env().local_lora_python, tmp_path)
+    with runs.gpu_lease(tmp_path) as fd:
+        runs.start_worker(Settings.from_env().local_lora_python, tmp_path, fd)
 
 
 def test_not_exposed_without_explicit_local_profile_and_runtime(lab):
@@ -185,6 +189,39 @@ def test_one_launch_no_implicit_retries_and_preserve_last_verified_adapter(lab):
         (children[0].folder / "adapter.safetensors").write_bytes(b"canary")
         reply = api.get(url)
         assert reply.status_code == 503 and "canary" not in reply.text
+
+
+def test_restart_does_not_reap_a_live_child_or_forget_its_files(lab):
+    settings, children = lab
+    service = runs.LocalRuns(settings, SimpleNamespace(accepting=lambda: True))
+    interrupted = uuid4()
+    folder = service.root / interrupted.hex
+    folder.mkdir(parents=True)
+    (folder / "adapter.safetensors").write_bytes(WEIGHTS)
+    service._save(
+        runs.History(
+            attempt=runs.Attempt(run_id=interrupted, started_at=datetime.now(UTC), status="running")
+        )
+    )
+    with runs.gpu_lease(service.root) as lease:
+        child = subprocess.Popen(
+            [sys.executable, "-I", "-c", "import sys; sys.stdin.buffer.read()"],
+            stdin=subprocess.PIPE,
+            pass_fds=(lease,),
+        )
+    try:
+        with authorized(settings) as api:
+            assert api.get(ROUTE).json()["attempt"]["status"] == "interrupted"
+            body = request(str(interrupted))
+            assert api.post(ROUTE, json=body).status_code == 409
+            assert folder.is_dir() and not children
+            child.communicate(timeout=10)
+            assert api.post(ROUTE, json=body).status_code == 202
+            assert not folder.exists() and len(children) == 1
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
 
 
 def test_stdio_approval_stop_and_no_duplicate_submission(lab):

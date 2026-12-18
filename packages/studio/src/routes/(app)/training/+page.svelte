@@ -119,25 +119,30 @@
 
 {#snippet actions()}
     <McpLauncher goal={managed.items.length ? "runs" : "train"} />
-    <Button
-        variant={createRun ? "outline" : "default"}
-        onclick={(event) => void openUpload(event.currentTarget)}
-    >
-        Upload and train
-    </Button>
-    {#if createRun}
-        <ActionButton
-            disabled={Boolean(managed.pending)}
-            action={() => openManagedRunForm(studio)}
+    {#if studio.workspace?.workspace_role !== "viewer"}
+        <Button
+            variant={createRun ? "outline" : "default"}
+            onclick={(event) => void openUpload(event.currentTarget)}
         >
-            <PlusIcon data-icon="inline-start" />
-            New run
-        </ActionButton>
-    {:else}
-        <Button variant="outline" onclick={() => openNewLearningDraft(studio)}>
-            <PlusIcon data-icon="inline-start" />
-            New draft
+            Upload and train
         </Button>
+        {#if createRun}
+            <ActionButton
+                disabled={Boolean(managed.pending)}
+                action={() => openManagedRunForm(studio)}
+            >
+                <PlusIcon data-icon="inline-start" />
+                New run
+            </ActionButton>
+        {:else}
+            <Button
+                variant="outline"
+                onclick={() => openNewLearningDraft(studio)}
+            >
+                <PlusIcon data-icon="inline-start" />
+                New draft
+            </Button>
+        {/if}
     {/if}
 {/snippet}
 
@@ -336,15 +341,19 @@
                     <div
                         class="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-4 text-sm"
                     >
-                        <p>Try the small CPU model with a sample CSV.</p>
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            onclick={(event) =>
-                                void openUpload(event.currentTarget, true)}
-                        >
-                            Try Orders.csv
-                        </Button>
+                        {#if studio.workspace?.workspace_role === "viewer"}
+                            <p>No CPU runs yet.</p>
+                        {:else}
+                            <p>Try the small CPU model with a sample CSV.</p>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onclick={(event) =>
+                                    void openUpload(event.currentTarget, true)}
+                            >
+                                Try Orders.csv
+                            </Button>
+                        {/if}
                     </div>
                 {:else if !managed.error && !pending}
                     <section

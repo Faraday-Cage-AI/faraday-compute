@@ -1,10 +1,12 @@
 """One local GPU job per home operator. The managed controller owns the installation lock."""
 
+import fcntl
 import os
 import shutil
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -51,12 +53,30 @@ class History(Contract):
     result_id: UUID | None = None
 
 
-def start_worker(python: Path, directory: Path):
+@contextmanager
+def gpu_lease(root):
+    # The worker inherits this open description. Closing the parent's copy must not
+    # unlock it while a worker is importing MLX or outliving an operator crash.
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(root / "gpu.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Conflict("A previous local worker is still shutting down.") from None
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def start_worker(python: Path, directory: Path, lease: int):
     # Never pass the operator environment, API keys, model paths or request payloads.
     return subprocess.Popen(
         [str(python), "-I", "-m", "faraday_compute.local_lora.worker"],
         cwd=directory,
+        pass_fds=(lease,),
         env={
+            "LOCAL_LORA_LEASE": str(lease),
             "HOME": str(Path.home()),
             "LOCAL_LORA_RECIPE": PIN,
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
@@ -108,6 +128,27 @@ class LocalRuns:
             # No PID-based adoption or automatic retry after an operator restart.
             history.attempt.status = "interrupted"
         return history
+
+    def _discard_interrupted(self, history):
+        previous = history.attempt
+        if previous and previous.status == "interrupted" and previous.run_id != history.result_id:
+            path = plain_path(self.root / previous.run_id.hex)
+            if path.exists():
+                shutil.rmtree(path)
+
+    def recover(self):
+        # A worker may still own the lease. Admission checks again before replacing
+        # the old receipt, even if it had to defer cleanup at startup.
+        with self.lock:
+            try:
+                history = self._history()
+                if history.attempt and history.attempt.status == "interrupted":
+                    with gpu_lease(self.root):
+                        self._discard_interrupted(history)
+            except (OSError, ValueError):
+                # A busy lease or damaged optional lab must not block other workspace
+                # services. Reads and new admissions still verify the receipt.
+                return
 
     def _save(self, history):
         tmp = self.root / (uuid4().hex + ".tmp")
@@ -183,29 +224,31 @@ class LocalRuns:
             # hide a successful dispatch behind an error response.
             if history.result_id:
                 self._verified(history.result_id)
-            folder = self.root / body.run_id.hex
-            folder.mkdir(mode=0o700, parents=True)
-            self.started = time.monotonic()
-            history.attempt = Attempt(
-                run_id=body.run_id, started_at=datetime.now(UTC), status="running"
-            )
-            self._save(history)
-            try:
-                self.process = start_worker(self.python, folder)
-                self.thread = threading.Thread(
-                    target=self._watch, args=(self.process, history), daemon=True
+            with gpu_lease(self.root) as lease:
+                self._discard_interrupted(history)
+                folder = self.root / body.run_id.hex
+                folder.mkdir(mode=0o700, parents=True)
+                self.started = time.monotonic()
+                history.attempt = Attempt(
+                    run_id=body.run_id, started_at=datetime.now(UTC), status="running"
                 )
-                self.thread.start()
-            except (OSError, RuntimeError):
-                if self.process:
-                    stop_worker(self.process)
-                self.process = self.thread = None
-                history.attempt.status = "failed"
                 self._save(history)
-                shutil.rmtree(folder, ignore_errors=True)
-                raise Conflict(
-                    "The local worker could not start. Check the MLX installation."
-                ) from None
+                try:
+                    self.process = start_worker(self.python, folder, lease)
+                    self.thread = threading.Thread(
+                        target=self._watch, args=(self.process, history), daemon=True
+                    )
+                    self.thread.start()
+                except (OSError, RuntimeError):
+                    if self.process:
+                        stop_worker(self.process)
+                    self.process = self.thread = None
+                    history.attempt.status = "failed"
+                    self._save(history)
+                    shutil.rmtree(folder, ignore_errors=True)
+                    raise Conflict(
+                        "The local worker could not start. Check the MLX installation."
+                    ) from None
             return self.status()
 
     def _watch(self, process, history):
