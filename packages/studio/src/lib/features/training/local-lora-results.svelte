@@ -1,9 +1,23 @@
 <script lang="ts">
+    import type { EvaluationComparison } from "./local-evaluation.ts";
     import { Button } from "#lib/components/ui/button/index.js";
-    import { breakdown, type Comparison } from "./local-lora.ts";
+    import {
+        breakdown,
+        type Comparison,
+        type LabelName,
+    } from "./local-lora.ts";
 
-    let { result, named = false }: { result: Comparison; named?: boolean } =
-        $props();
+    let {
+        result,
+        named = false,
+        names,
+    }: {
+        result: Comparison | EvaluationComparison;
+        named?: boolean;
+        names?: LabelName[];
+    } = $props();
+    const fresh = $derived("evaluation_seconds" in result);
+    const referenceName = $derived(fresh ? "Saved scores" : "Previous run");
     let compareBase = $state(false);
     const previous = $derived(compareBase ? undefined : result.previous);
     const first = $derived(previous?.tuned ?? result.base);
@@ -16,7 +30,20 @@
               }))
             : result.rows,
     );
-    const groups = $derived(breakdown(rows));
+    const all = $derived(breakdown(rows));
+    const visibleLabels = $derived(
+        result.labels?.filter((label) =>
+            rows.some((row) => row.expected === label),
+        ) ?? [],
+    );
+    const display = (label: string) => {
+        const name = names?.find((item) => item.label === label)?.name;
+        return name ? label + " · " + name : label;
+    };
+    let filter = $state("");
+    const groups = $derived(
+        filter ? breakdown(rows.filter((row) => row.expected === filter)) : all,
+    );
     type Filter = keyof typeof groups;
     const orders = $derived(
         !result.labels ||
@@ -41,7 +68,7 @@
     const scores = $derived([first, result.tuned]);
     const percent = (n: number) => ((100 * n) / total).toFixed(1) + "%";
     const summary = $derived(
-        `${groups.Fixed.length} fixed · ${groups.Regressions.length} ${groups.Regressions.length === 1 ? "regression" : "regressions"}`,
+        `${all.Fixed.length} fixed · ${all.Regressions.length} ${all.Regressions.length === 1 ? "regression" : "regressions"}`,
     );
     const gain = $derived(result.tuned.correct - first.correct);
     const change = $derived(
@@ -54,7 +81,9 @@
                       : " correct answers"),
     );
     const ms = (value: number) =>
-        (value < 1 ? "<1" : Math.round(value)) + " ms";
+        value >= 1000
+            ? (value / 1000).toFixed(2) + " s"
+            : (value < 1 ? "<1" : Math.round(value)) + " ms";
 </script>
 
 <div class="studio-appear @container grid gap-4 border-t pt-5">
@@ -66,7 +95,7 @@
                 aria-label="Compare with"
                 class="inline-flex rounded-lg bg-muted p-1"
             >
-                {#each ["Previous run", "Base model"] as label, i (label)}
+                {#each [referenceName, "Base model"] as label, i (label)}
                     <Button
                         size="sm"
                         class="h-7 px-2 text-xs"
@@ -87,15 +116,23 @@
         <div>
             <h3 class="text-2xl font-semibold tracking-tight">{change}</h3>
             <p class="mt-1 text-sm text-muted-foreground">
-                {result.labels
-                    ? "Development set · " +
-                      total +
-                      (total === 1 ? " check" : " checks")
-                    : "Same " + total + " orders"} · {summary}
+                {fresh
+                    ? total + (total === 1 ? " new case" : " new cases")
+                    : result.labels
+                      ? "Development set · " +
+                        total +
+                        (total === 1 ? " check" : " checks")
+                      : "Same " + total + " orders"} · {summary}
             </p>
         </div>
         <span class="text-sm text-muted-foreground">
-            Training took {result.train_seconds.toFixed(1)}s
+            {#if "evaluation_seconds" in result}
+                {result.evaluation_seconds.toFixed(1)}s total · {ms(
+                    (1000 * result.evaluation_seconds) / total,
+                )} per case
+            {:else}
+                Training took {result.train_seconds.toFixed(1)}s
+            {/if}
         </span>
     </div>
     <div
@@ -110,12 +147,12 @@
                         {previous
                             ? i
                                 ? "Latest run"
-                                : "Previous run"
+                                : referenceName
                             : i
                               ? "With LoRA"
                               : "Base"}
                     </h4>
-                    {#if previous}
+                    {#if previous && "named" in previous}
                         <p class="text-xs text-muted-foreground">
                             {(i ? named : previous.named)
                                 ? "Label names"
@@ -160,11 +197,15 @@
                         </dd>
                     </div>
                     <div>
-                        <dt class="text-muted-foreground">P50</dt>
+                        <dt class="text-muted-foreground">
+                            P50{fresh ? " finish" : ""}
+                        </dt>
                         <dd class="font-medium">{ms(score.p50_ms)}</dd>
                     </div>
                     <div>
-                        <dt class="text-muted-foreground">P95</dt>
+                        <dt class="text-muted-foreground">
+                            P95{fresh ? " finish" : ""}
+                        </dt>
                         <dd class="font-medium">{ms(score.p95_ms)}</dd>
                     </div>
                 </dl>
@@ -172,7 +213,10 @@
         {/each}
     </div>
     <p class="text-xs text-muted-foreground">
-        {#if result.labels}
+        {#if fresh}
+            Total includes startup and both models. P50 and P95 measure time
+            from the start of each pass until 50% and 95% of answers finish.
+        {:else if result.labels}
             Both runs use the same {result.labels.length} output labels. Latency covers
             one input at a time after loading.
         {:else}
@@ -180,6 +224,46 @@
             answer counts as a miss.
         {/if}
     </p>
+    {#if fresh && result.labels}
+        <details class="rounded-lg border text-xs">
+            <summary class="cursor-pointer px-3 py-2 font-medium">
+                Accuracy by label
+            </summary>
+            <table class="w-full text-right tabular-nums">
+                <thead>
+                    <tr class="[&>*]:p-2">
+                        <th class="text-left">Expected</th><th>
+                            {previous ? "Saved" : "Base"}
+                        </th><th>LoRA</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {#each result.labels as label (label)}
+                        {@const group = rows.filter(
+                            (row) => row.expected === label,
+                        )}
+                        {#if group.length}
+                            <tr class="border-t [&>*]:p-2">
+                                <th
+                                    class="text-left font-mono font-normal wrap-anywhere"
+                                >
+                                    {display(label)}
+                                </th>
+                                <td>
+                                    {group.filter((row) => row.base === label)
+                                        .length}/{group.length}
+                                </td>
+                                <td>
+                                    {group.filter((row) => row.tuned === label)
+                                        .length}/{group.length}
+                                </td>
+                            </tr>
+                        {/if}
+                    {/each}
+                </tbody>
+            </table>
+        </details>
+    {/if}
     {#if result.unseen}
         <p
             class="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-100"
@@ -188,17 +272,34 @@
             They count as misses for both models.
         </p>
     {/if}
-    {#if orders && groups["False releases"].length}
+    {#if orders && all["False releases"].length}
         <p
             class="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-100"
         >
-            LoRA released {groups["False releases"].length === 1
+            LoRA released {all["False releases"].length === 1
                 ? "one order"
-                : groups["False releases"].length + " orders"} that should have stayed
+                : all["False releases"].length + " orders"} that should have stayed
             on hold.
         </p>
     {/if}
     <div>
+        {#if visibleLabels.length > 1}
+            <label
+                class="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+            >
+                Filter decisions
+                <select
+                    class="max-w-full rounded-md border bg-background px-2 py-1 text-foreground"
+                    bind:value={filter}
+                    onchange={() => (choice = undefined)}
+                >
+                    <option value="">All labels</option>
+                    {#each visibleLabels as label (label)}
+                        <option value={label}>{display(label)}</option>
+                    {/each}
+                </select>
+            </label>
+        {/if}
         <div
             role="group"
             aria-label={result.labels ? "Review decisions" : "Review orders"}
@@ -244,7 +345,11 @@
                             </div>
                             <div>
                                 <dt class="text-muted-foreground">
-                                    {previous ? "Previous" : "Base"}
+                                    {previous
+                                        ? fresh
+                                            ? "Saved"
+                                            : "Previous"
+                                        : "Base"}
                                 </dt>
                                 <dd
                                     class={row.base !== row.expected

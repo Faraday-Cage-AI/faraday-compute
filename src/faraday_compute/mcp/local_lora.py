@@ -5,7 +5,14 @@ from uuid import UUID, uuid4
 from pydantic import Field, StrictBool, TypeAdapter
 
 from ..learning_models import Contract, Digest
-from ..local_lora.prediction import BatchReceipt, PredictionReceipt, Probe
+from ..local_lora.prediction import (
+    BatchReceipt,
+    Evaluation,
+    EvaluationReceipt,
+    PredictionReceipt,
+    Probe,
+    grade,
+)
 from ..local_lora.recipe import RECIPE, Progress
 from ..local_lora.reviewed import MAX_DEV, Description, LabelNames, names_digest
 from ..local_lora.runs import Attempt
@@ -226,3 +233,43 @@ async def predict_local_lora(op, args):
     ):
         raise Problem("Unexpected prediction receipt. Reopen the dataset.")
     return receipt.model_dump(mode="json")
+
+
+class Evaluate(Evaluation):
+    dataset_id: Digest
+    run_id: UUID
+    confirm_workspace: str
+
+
+async def evaluate_local_lora(op, args):
+    """Grade 1–64 approved prompt/expected pairs. Returns one-based case numbers."""
+    if not args.approved or args.confirm_workspace != op.workspace or op.max_hold is None:
+        raise Problem("Confirm the workspace, run and all cases before evaluation.")
+    route_url = f"local-lora/datasets/{args.dataset_id}/{args.run_id}/evaluate"
+    payload = args.model_dump(include={"approved", "cases", "adapter_sha256"})
+    result = await op.request(route_url, payload)
+    receipt = EvaluationReceipt.model_validate(result)
+    pairs = receipt.predictions
+    if (
+        result.get("retained") is not False
+        or result.get("provider_requests") != 0
+        or (receipt.run_id, receipt.dataset_id, receipt.adapter_sha256)
+        != (args.run_id, args.dataset_id, args.adapter_sha256)
+        or receipt.cases_sha256 != args.case_digest
+        or len(pairs) != len(args.cases)
+        or grade(args.cases, pairs) != receipt.scores
+    ):
+        raise Problem("Could not verify the evaluation against the approved cases.")
+    changes = {"fixed": [], "regressions": [], "both_missed": []}
+    for i, (case, pair) in enumerate(zip(args.cases, pairs, strict=True), 1):
+        before = case.expected == pair.base.label
+        after = case.expected == pair.tuned.label
+        if not after:
+            changes["regressions" if before else "both_missed"].append(i)
+        elif not before:
+            changes["fixed"].append(i)
+    return {
+        **receipt.model_dump(mode="json", exclude={"predictions"}),
+        "count": len(pairs),
+        "case_numbers": changes,
+    }

@@ -59,7 +59,7 @@ not reduce the token's privileges outside this process.
   Previewing, saving approved data and reading results do not require this setting.
 - Require human confirmation in your client for `save_data`, `retain_evaluation`,
   `build_trace_environment`, `train_table_model`, `train_cpu_trial`, `start_training`, `start_serving`,
-  `start_local_lora`, `stop_local_lora`, `predict_local_lora`, `start_inference`, `start_benchmark`, `stop_training` and `stop_benchmark`.
+  `start_local_lora`, `stop_local_lora`, `predict_local_lora`, `evaluate_local_lora`, `start_inference`, `start_benchmark`, `stop_training` and `stop_benchmark`.
   Approval fields record the caller's
   assertion. The MCP server cannot authenticate a person sitting at the client.
 
@@ -89,6 +89,19 @@ list of 2–8 strings for one shared model load. The list returns `predictions`
 in input order with a base and tuned label for each. Approve the entire list
 before submitting. The client and model calling the tool can see each prompt
 and both predicted labels. Use Studio for private inputs.
+
+Use `evaluate_local_lora` to grade 1–64 approved new cases. Keep the same
+compute target, workspace confirmation, dataset, run, adapter and approval
+fields as `predict_local_lora`. Replace `prompt` with the
+[`cases` array](local-lora.md#score-a-file-of-new-cases). Show the exact
+inputs and expected codes for approval first. Your MCP client can see those
+records. Studio can perform the same check without giving the MCP client the file.
+
+The tool returns the score totals, one-based case numbers for fixes, regressions
+and remaining errors, the ordered case digest and the overall elapsed time.
+It omits request text, answer values and predictions. Results are temporary.
+Changing a case, answer or their order changes the digest. Use the same cases
+and dataset to compare successive runs.
 
 Call `workspace` to check the ID, tenant, name, available datasets and environments.
 Call [`find_open_models`](open-models.md) with a family like `Inkling` or an exact

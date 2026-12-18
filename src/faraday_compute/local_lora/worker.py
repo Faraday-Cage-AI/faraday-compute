@@ -153,6 +153,33 @@ def generate(model, tokenizer, prompt, labels, max_tokens, *, indexed=True):
     return Prediction(label=item.text if valid else "invalid", ms=ms)
 
 
+def evaluate_batch(model, tokenizer, batch):
+    # Completion times include waiting within a pass. They are not single-request latencies.
+    labels = batch.labels
+    # Bound the largest padded prefill on longer inputs. Each evaluation is isolated.
+    longest = max(len(prompt.encode()) for prompt in batch.prompts)
+    width = 32 if longest <= 128 else 16 if longest <= 256 else 8
+    result = generate_local(
+        model,
+        tokenizer,
+        [[{"role": "user", "content": prompt}] for prompt in batch.prompts],
+        allowed_answers=[labels] * len(batch.prompts),
+        max_tokens=MAX_LABEL + 1,
+        batch_size=width,
+        prefill_size=width,
+        cache_step=32,
+    )
+    return [
+        Choice(
+            index=labels.index(item.text)
+            if item.finish == "stop" and item.text in labels
+            else None,
+            ms=round(seconds * 1000, 2),
+        )
+        for item, seconds in zip(result.rows, result.completion_seconds, strict=True)
+    ]
+
+
 def measure(phase, model, tokenizer, batch):
     progress(phase)
     model.eval()
@@ -201,6 +228,8 @@ def run(batch, recipe, output=None):
         # Generate all base answers before mutating the model in place.
         # Each prompt has a separate decoding context and the same order in both passes.
         def compare():
+            if batch.evaluate:
+                return evaluate_batch(model, tokenizer, batch)
             return [
                 generate(model, tokenizer, prompt, batch.labels, MAX_LABEL + 1)
                 for prompt in batch.prompts
