@@ -372,9 +372,30 @@ def changes(cases, latest, earlier=None):
     return result
 
 
+def prediction_warnings(cases, latest, earlier):
+    """Flag a constant output across verified cases without disclosing its value."""
+    if len(cases) < 2:
+        return {}
+    mixed = len({case.expected for case in cases}) > 1
+    sides = (
+        {"earlier": (earlier, "tuned"), "latest": (latest, "tuned")}
+        if earlier
+        else {"base": (latest, "base"), "tuned": (latest, "tuned")}
+    )
+    warnings = {}
+    for key, (receipt, side) in sides.items():
+        answers = {getattr(pair, side).label for pair in receipt.predictions}
+        if answers == {None}:
+            warnings[key] = "no_valid_answers"
+        elif mixed and len(answers) == 1:
+            warnings[key] = "single_label"
+    return {"prediction_warnings": warnings} if warnings else {}
+
+
 async def evaluate_local_lora(op, args):
     """Grade 1–64 approved cases. With last_completed and compare_to=review.sha256,
-    compare both adapters in one load. Case numbers are one-based, earlier to latest."""
+    compare both adapters in one load. Case numbers are one-based, earlier to latest.
+    Check prediction_warnings for repeated labels or invalid answers across every case."""
     if not args.approved or args.confirm_workspace != op.workspace or op.max_hold is None:
         raise Problem("Confirm the workspace, run and all cases before evaluation.")
     route_url = f"local-lora/datasets/{args.dataset_id}/{args.run_id}/evaluate"
@@ -387,6 +408,7 @@ async def evaluate_local_lora(op, args):
             **receipt.model_dump(mode="json", exclude={"predictions"}),
             "count": len(args.cases),
             "case_numbers": changes(args.cases, receipt),
+            **prediction_warnings(args.cases, receipt, None),
         }
 
     status = await local_lora_status(op, Source(dataset_id=args.dataset_id))
@@ -423,4 +445,5 @@ async def evaluate_local_lora(op, args):
             for key, receipt in (("earlier", pair.earlier), ("latest", pair.latest))
         },
         "case_numbers": changes(args.cases, pair.latest, pair.earlier),
+        **prediction_warnings(args.cases, pair.latest, pair.earlier),
     }

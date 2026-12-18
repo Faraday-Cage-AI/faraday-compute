@@ -137,6 +137,11 @@ def test_mcp_pair_reports_changes_from_earlier_to_latest_even_after_switch(enabl
 
     def invoke(*args):
         calls.append(args[-1])
+        if len(calls) == 3:
+            return p.PairedOutput(
+                earlier=[answer(0, None)] * len(CASES),
+                predictions=[answer(0, 1)] * len(CASES),
+            )
         return replies()
 
     monkeypatch.setattr(p, "invoke", invoke)
@@ -164,6 +169,7 @@ def test_mcp_pair_reports_changes_from_earlier_to_latest_even_after_switch(enabl
                 args["compare_to"] = current["review"]["sha256"]
                 result = await tool(client, "evaluate_local_lora", **args)
                 assert result["active_id"] == current["review"]["active_id"]
+                assert "prediction_warnings" not in result
                 assert result["case_numbers"] == {
                     "fixed": [2],
                     "regressions": [1],
@@ -177,6 +183,12 @@ def test_mcp_pair_reports_changes_from_earlier_to_latest_even_after_switch(enabl
                 if not i:
                     target = state["result_id"]
                     assert api.post(f"{url}/{target}/select", json=choice(state)).status_code == 200
+            result = await tool(client, "evaluate_local_lora", **args)
+            assert result["prediction_warnings"] == {
+                "earlier": "no_valid_answers",
+                "latest": "single_label",
+            }
+            assert "desk-" not in str(result) and len(calls) == 3
 
     with operator(settings) as api:
         url, state = pair(api, workers)

@@ -171,6 +171,8 @@ def test_mcp_reports_case_numbers_only_after_approval(enabled, monkeypatch):
 
     def invoke(*args):
         calls.append(1)
+        if len(calls) > 1:
+            return [answer(0, 2)] * len(args[-1].prompts)
         return [answer(0, 2), answer(0, 1), answer(2, None)]
 
     monkeypatch.setattr(prediction, "invoke", invoke)
@@ -192,6 +194,17 @@ def test_mcp_reports_case_numbers_only_after_approval(enabled, monkeypatch):
             assert "predictions" not in result and "desk-" not in str(result)
             assert all(r["prompt"] not in str(result) for r in CASES)
             assert len(calls) == 1
+            assert "prediction_warnings" not in result
+            result = await tool(client, "evaluate_local_lora", **args)
+            assert result["prediction_warnings"] == {
+                "base": "single_label",
+                "tuned": "single_label",
+            }
+            assert "desk-" not in str(result)
+            same = [{**case, "expected": "desk-a"} for case in CASES]
+            result = await tool(client, "evaluate_local_lora", **{**args, "cases": same})
+            assert "prediction_warnings" not in result
+            assert len(calls) == 3
 
     with operator(settings) as api:
         _, original, _ = completed(api, workers)
