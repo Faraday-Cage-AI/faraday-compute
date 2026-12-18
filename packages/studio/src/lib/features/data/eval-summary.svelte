@@ -102,6 +102,13 @@
                 outcomes.
             </p>
         {/if}
+        {#if c.new_wording === 0}
+            <p class="font-medium text-amber-800 dark:text-amber-300">
+                All {c.checked} development examples repeat training wording after
+                ignoring numbers, spaces and capitalization. Try different phrasing
+                before relying on the score.
+            </p>
+        {/if}
         {#if report.group_counts.dev < 10 || report.group_counts.test < 10}
             <p class="text-muted-foreground">
                 Small sample. Add more independent groups before relying on this
@@ -117,6 +124,10 @@
                 together and inputs are unique. The grader accepted all {c.checked}
                 approved development answers and rejected all {c.checked}
                 wrong answers.
+                {#if c.new_wording !== undefined}
+                    {c.new_wording} of {c.checked} development examples have new wording
+                    after normalizing numbers, whitespace and case.
+                {/if}
                 {#if report.harbor}
                     Harbor {report.harbor.version} replayed {report.harbor
                         .checked} reference {report.harbor.checked === 1

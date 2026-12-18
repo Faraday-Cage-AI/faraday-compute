@@ -58,6 +58,7 @@ def test_practice_is_temporary_cannot_score_test_or_upload_company_rows(settings
             "constant_hits": n,
             "distinct_train_answers": 1,
             "distinct_dev_answers": 1,
+            "new_wording": 0,
         }
         assert sum(check["group_counts"].values()) == 30
         assert not any(s in response.text for s in ("same answer", "Review order", "reviewer"))
@@ -178,3 +179,15 @@ def test_failed_harbor_reference_is_not_a_success(settings, monkeypatch):
         response = client.post(PRACTICE, json=practice())
         assert response.status_code == 409 and "Harbor failed" in response.text
         assert not client.get("/v1/environments").json()["items"]
+
+
+def test_checks_only_count_unseen_wording_after_folding_identifiers(monkeypatch):
+    monkeypatch.setattr(
+        dataset_checks, "grade", lambda task, answer: float(task["expected"] == answer)
+    )
+    training = [{"input": "Ship order 100", "expected": "yes"}]
+    dev = [
+        {"input": " SHIP   order 101", "expected": "yes"},
+        {"input": "Dispatch the load", "expected": "yes"},
+    ]
+    assert dataset_checks.controls(training, dev)["new_wording"] == 1

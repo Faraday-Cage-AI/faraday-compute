@@ -37,6 +37,27 @@ Drafts and advanced job plans remain accessible below the run list. If managed
 compute is unavailable, Studio offers data preparation and learning drafts without
 claiming a run can start. A local CPU profile is explicitly labeled synthetic-only.
 
+### Review a run from an upload
+
+In **Upload and train**, check the development examples before starting a run.
+If all of them repeat the training wording after folding case, whitespace and
+digit runs, add a separate set of differently worded requests. This diagnostic
+uses only training and development data. It does not inspect the reserved tests.
+
+For supervised or preference LoRA, open **LoRA settings** to change the step
+count, batch size, gradient accumulation or adapter rank. Turn off **Short
+answers** first if that preset is selected. Each edit discards the estimate.
+**Review run** checks the saved dataset again without reserving compute.
+Check the new estimate before starting. **Reset to defaults** restores the
+workspace recipe.
+
+An incomplete reply counts as an error even if the returned text looks correct.
+When available, the run details and MCP `training_status` separate incorrect
+answers from errors using aggregate `evaluation.failure_counts`. For example,
+`length_limit` means generation reached the output limit. Check whether training
+taught the model to finish its answer before raising that limit. Any evaluation
+error keeps inference off. Older runs can show only a total error count.
+
 ## Choose a GPU
 
 Studio shows **GPU** in the upload review and the training form when SageMaker

@@ -597,3 +597,31 @@ def test_stopping_requires_exact_workspace_and_boolean_approval_without_retries(
             ]
 
     asyncio.run(exercise())
+
+
+def test_evaluation_projections_keep_only_verified_counts():
+    from faraday_compute.mcp.serving import model_info
+    from faraday_compute.mcp.training import status
+
+    report = {
+        "errors": 2,
+        "latency_ms": {"p50": 1},
+        "failure_counts": {"timeout": 1, "invalid_usage": 1},
+    }
+
+    def exposed():
+        return [
+            status({"request": {"recipe": {"method": "sft"}}, "progress": {"evaluation": report}})[
+                "evaluation"
+            ],
+            model_info(
+                {"access": {}, "serving": {}, "source": {}, "training": {}, "evaluation": report}
+            )["evaluation"],
+        ]
+
+    training, model = exposed()
+    assert training == report
+    assert model == {"errors": 2, "failure_counts": report["failure_counts"]}
+    for invalid in ({"private": 2}, {"timeout": 2.0}, {"timeout": 1}, ["private"]):
+        report["failure_counts"] = invalid
+        assert all("failure_counts" not in projection for projection in exposed())

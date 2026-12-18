@@ -2,6 +2,12 @@
     import CheckIcon from "@lucide/svelte/icons/check";
     import LoaderIcon from "@lucide/svelte/icons/loader-circle";
     import MoreExamples from "./more-examples.svelte";
+    import LoRAControls from "./lora-settings.svelte";
+    import {
+        matchesSettings,
+        validateSettings,
+        type LoRASettings,
+    } from "./lora-settings.ts";
     import {
         requestExamples,
         stockRecipe,
@@ -64,7 +70,11 @@
             source: { id: string; kind: string };
             model: string;
             instance_type?: string;
-            recipe: { method: string; max_steps: number; max_length?: number };
+            recipe: LoRASettings & {
+                method: string;
+                max_steps: number;
+                max_length?: number;
+            };
             evaluation: {
                 max_tokens?: number;
                 min_score: number;
@@ -137,6 +147,12 @@
     let dataset = $state<DataArtifact | null>(null);
     let quote = $state<Quote | null>(null);
     let quick = $state(false);
+    let loraEdits = $state<LoRASettings>({});
+    function editLoRA(values: LoRASettings) {
+        loraEdits = values;
+        quote = null;
+        problem = "";
+    }
     let requests = $state<number | undefined>();
     const allowPairs = $derived(
         !catalog?.customer_sft_only || origin === "synthetic",
@@ -197,6 +213,11 @@
                   models[0] ||
                   "",
     );
+    const adjustable = $derived(
+        !compact && (method === "sft" || method === "dpo"),
+    );
+    const overrides = $derived(adjustable ? loraEdits : {});
+    const settingsIssue = $derived(validateSettings(overrides));
     const review = $derived(
         parsed && cleanUpload(parsed, mapping, excluded, { extras, mask }),
     );
@@ -267,6 +288,7 @@
             evalOnly && !updated.training_review
                 ? { model: "", improve: false }
                 : null;
+        editLoRA({});
         dataset = updated;
         reviewingVariants = false;
         await checkAndQuote();
@@ -414,6 +436,7 @@
         sample = practice;
         saveSample = false;
         humanReviewed = false;
+        loraEdits = {};
         quick = practice && file === "orders.csv";
         requests = undefined;
         selected = "";
@@ -627,6 +650,7 @@
     }
     async function prepare() {
         if (
+            settingsIssue ||
             !dataset ||
             !checked ||
             blocked ||
@@ -662,6 +686,7 @@
                     ...(gpu ? { instance_type: gpu } : {}),
                     metric: dataset.metric ?? "exact_match",
                     lora_rank: 16,
+                    ...overrides,
                     ...(method !== "reward" && requests !== undefined
                         ? { serving_requests: requests }
                         : {}),
@@ -682,6 +707,7 @@
                     requests !== undefined &&
                     req.serving_requests !== requests) ||
                 useQuick !== compact ||
+                !matchesSettings(overrides, req.recipe) ||
                 (useQuick &&
                     (req.recipe.max_steps !== 64 ||
                         req.recipe.max_length !== 512 ||
@@ -712,6 +738,8 @@
             permission ||
             studio.managed.pending ||
             dataset?.project !== catalog?.project ||
+            settingsIssue ||
+            !matchesSettings(overrides, quote.request.recipe) ||
             quote.request.recipe.method !== method ||
             quote.request.model !== model ||
             (quote.request.instance_type ?? "") !== gpu
@@ -1426,7 +1454,7 @@
                             choice = e.currentTarget.value as
                                 "dpo" | "reward" | "sft" | "";
                             selected = "";
-                            quote = null;
+                            editLoRA({});
                             void prepare();
                         }}
                     >
@@ -1473,7 +1501,7 @@
                         disabled={busy}
                         onchange={(event) => {
                             quick = event.currentTarget.checked;
-                            quote = null;
+                            editLoRA({});
                             void prepare();
                         }}
                     />
@@ -1494,8 +1522,7 @@
                     disabled={busy || compact}
                     onchange={(e) => {
                         selected = e.currentTarget.value;
-                        quote = null;
-                        problem = "";
+                        editLoRA({});
                     }}
                 >
                     {#each models as m (m)}<option value={m}>
@@ -1526,6 +1553,18 @@
                             is limited.
                         </span>{/if}
                 </label>
+            {/if}
+            {#if adjustable}
+                <LoRAControls
+                    edits={loraEdits}
+                    defaultSteps={method === "sft" &&
+                    catalog?.session_defaults?.sft_model === model
+                        ? catalog.session_defaults.sft_steps
+                        : 64}
+                    disabled={busy}
+                    issue={settingsIssue}
+                    change={editLoRA}
+                />
             {/if}
             {#if method !== "reward" && catalog?.save_after_evaluation}
                 <AfterEvaluation
@@ -1565,9 +1604,10 @@
                                     : "Exact answers"} on up to {Math.min(
                                     dataset.counts?.test ?? 0,
                                     quote.request.evaluation.max_samples,
-                                )} unseen examples. Inference starts only at {Math.round(
+                                )} held-out examples. Inference requires at least
+                                {Math.round(
                                     quote.request.evaluation.min_score * 100,
-                                )}% or better.
+                                )}% with no test errors.
                             </p>
                         {/if}
                     </div>
@@ -1624,6 +1664,7 @@
                             origin === "customer" &&
                             !humanReviewed) ||
                         !!studio.managed.pending ||
+                        !!settingsIssue ||
                         permission}
                     onclick={prepare}
                 >

@@ -23,8 +23,11 @@ def controls(training, dev):
     frequencies = Counter(task["expected"] for task in training)
     ranked = sorted(frequencies, key=lambda answer: (-frequencies[answer], answer))
     guess = ranked[0]
-    accepted = rejected = hits = 0
+    # Inspect wording on development only. No labels or text leave this check.
+    patterns = {cpu_trial.wording_pattern(t["input"]) for t in training}
+    accepted = rejected = hits = novel = 0
     for task in dev:
+        novel += cpu_trial.wording_pattern(task["input"]) not in patterns
         expected = task["expected"]
         # Prefer a plausible, different training label. Single-label data needs a sentinel.
         wrong = next(
@@ -40,6 +43,7 @@ def controls(training, dev):
         "correct_accepted": accepted,
         "wrong_rejected": rejected,
         "constant_hits": hits,
+        "new_wording": novel,
         "distinct_train_answers": len(frequencies),
         "distinct_dev_answers": len({task["expected"] for task in dev}),
     }
