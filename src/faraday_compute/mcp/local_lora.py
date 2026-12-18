@@ -4,24 +4,60 @@ from uuid import UUID, uuid4
 
 from pydantic import Field, TypeAdapter
 
-from ..learning_models import Contract
-from ..local_lora.recipe import PIN, RECIPE, Progress
+from ..learning_models import Contract, Digest
+from ..local_lora.prediction import PredictionReceipt, Probe
+from ..local_lora.recipe import RECIPE, Progress
+from ..local_lora.reviewed import MAX_DEV, Description
 from ..local_lora.runs import Attempt
 from ..source_data import encode, sha
-from .operator import Problem
+from .operator import Problem, Stop
 
 
 class Score(Contract):
-    correct: int = Field(strict=True, ge=0, le=48)
-    false_releases: int = Field(strict=True, ge=0, le=48)
+    correct: int = Field(strict=True, ge=0, le=MAX_DEV)
+    false_releases: int = Field(strict=True, ge=0, le=MAX_DEV)
     p50_ms: float = Field(strict=True, ge=0, le=600000)
     p95_ms: float = Field(strict=True, ge=0, le=600000)
 
 
-def summary(record):
-    if record["recipe_sha256"] != PIN or record["recipe"] != RECIPE:
+class Source(Contract):
+    dataset_id: Digest | None = None
+
+
+class StopTrial(Stop):
+    dataset_id: Digest | None = None
+
+
+def route(dataset_id, suffix=""):
+    if dataset_id:
+        return "local-lora/datasets/" + dataset_id + suffix + "?summary_only=true"
+    return "local-lora" + suffix
+
+
+def validate_recipe(record, dataset_id):
+    recipe = RECIPE
+    if dataset_id:
+        value = record["recipe"]
+        recipe = Description(
+            dataset_id=dataset_id,
+            dev_sha256=value["audit_sha256"],
+            evidence_kind=value["evidence_kind"],
+            test_reserved=value["test_reserved"],
+            training_sha256=value["training_sha256"],
+            inputs_sha256=value["inputs_sha256"],
+            train=value["train"],
+            cases=value["cases"],
+            label_count=value["label_count"],
+        ).recipe()
+    if record["recipe_sha256"] != sha(encode(recipe)) or encode(record["recipe"]) != encode(recipe):
         raise Problem("Local recipe changed. Update the MCP server.")
+    return recipe
+
+
+def summary(record, dataset_id):
+    recipe = validate_recipe(record, dataset_id)
     status = {
+        **({"dataset_id": dataset_id, "dev_sha256": recipe["audit_sha256"]} if dataset_id else {}),
         "ready": record["ready"] is True,
         "attempt": Attempt.model_validate(record["attempt"]).model_dump(mode="json")
         if record["attempt"]
@@ -30,24 +66,46 @@ def summary(record):
         if record["progress"]
         else None,
     }
+    if dataset_id:
+        status["can_predict"] = record["can_predict"] is True
+        for key, limit in (
+            ("labels_without_dev", recipe["label_count"]),
+            ("unseen_dev_rows", recipe["cases"]),
+        ):
+            if type(record[key]) is not int or not 0 <= record[key] <= limit:
+                raise Problem("Unexpected label coverage. Check the saved dataset.")
+            status[key] = record[key]
     if result := record["result"]:
         status["last_completed"] = {
             "run_id": str(TypeAdapter(UUID).validate_python(record["result_id"])),
             "base": Score.model_validate(result["base"]).model_dump(),
             "tuned": Score.model_validate(result["tuned"]).model_dump(),
-            "cases": RECIPE["cases"],
+            "cases": recipe["cases"],
+            **(
+                {"adapter_sha256": TypeAdapter(Digest).validate_python(result["adapter_sha256"])}
+                if dataset_id
+                else {}
+            ),
         }
+        for key in ("base", "tuned"):
+            score = status["last_completed"][key]
+            if (
+                score["correct"] + score["false_releases"] > recipe["cases"]
+                or score["p95_ms"] < score["p50_ms"]
+            ):
+                raise Problem("Invalid local results. Check Studio.")
     return status
 
 
 async def local_lora_status(op, args):
-    """Read the latest local Qwen3-4B trial and last verified results. No model calls."""
-    return summary(await op.request("local-lora"))
+    """Read the local 4B trial for a saved dataset or the built-in demo. No raw rows."""
+    return summary(await op.request(route(args.dataset_id)), args.dataset_id)
 
 
 async def quote_local_lora(op, args):
-    """Preview a synthetic-only, offline Apple GPU trial. A success replaces the last export."""
-    status = await local_lora_status(op, args)
+    """Preview 4B LoRA for a dataset or omit dataset_id for the demo. Replaces its export."""
+    record = await op.request(route(args.dataset_id))
+    status = summary(record, args.dataset_id)
     last = status["attempt"]
     if not status["ready"] or (last and last["status"] == "running"):
         raise Problem("Check local_lora_status and the local MLX installation in Studio.")
@@ -55,13 +113,18 @@ async def quote_local_lora(op, args):
     body = {
         "run_id": str(identifier),
         "previous_id": last["run_id"] if last else None,
-        "recipe_sha256": PIN,
+        "recipe_sha256": record["recipe_sha256"],
     }
     preview = {
         **body,
-        "recipe": RECIPE,
+        "recipe": record["recipe"],
         "total_hold_usd": "0.00",
         "replaces_export": "last_completed" in status,
+        **(
+            {key: status[key] for key in ("labels_without_dev", "unseen_dev_rows")}
+            if args.dataset_id
+            else {}
+        ),
     }
     preview["approval_digest"] = sha(encode(preview))
     op.remember("local_lora", {"request": body, **preview}, identifier)
@@ -71,7 +134,11 @@ async def quote_local_lora(op, args):
 async def start_local_lora(op, args):
     """After explicit approval of quote_local_lora, train and grade on the operator's Mac."""
     quote = op.approve("local_lora", args)
-    status = summary(await op.request("local-lora", {**quote["request"], "approved": True}))
+    dataset_id = quote["recipe"].get("dataset_id")
+    record = await op.request(route(dataset_id), {**quote["request"], "approved": True})
+    status = summary(record, dataset_id)
+    if record["recipe_sha256"] != quote["recipe_sha256"]:
+        raise Problem("The recipe changed. Check the run in Studio.")
     if status["attempt"]["run_id"] != str(args.run_id):
         raise Problem("Unexpected training receipt. Check Studio.")
     return status
@@ -80,7 +147,31 @@ async def start_local_lora(op, args):
 async def stop_local_lora(op, args):
     """Stop only the confirmed local trial. The previous verified export is retained."""
     args.check(op)
-    status = summary(await op.request(f"local-lora/{args.run_id}/stop", {}))
+    status = summary(
+        await op.request(route(args.dataset_id, f"/{args.run_id}/stop"), {}), args.dataset_id
+    )
     if status["attempt"]["run_id"] != str(args.run_id) or status["attempt"]["status"] != "stopped":
         raise Problem("Could not confirm the stop. Check Studio.")
     return status
+
+
+class Predict(Probe):
+    dataset_id: Digest
+    run_id: UUID
+    confirm_workspace: str
+
+
+async def predict_local_lora(op, args):
+    """After approval, compare a new sanitized input on the saved local adapter and base."""
+    if not args.approved or args.confirm_workspace != op.workspace or op.max_hold is None:
+        raise Problem("Confirm this workspace, input and local run before prediction.")
+    route_url = f"local-lora/datasets/{args.dataset_id}/{args.run_id}/predict"
+    payload = args.model_dump(include={"approved", "prompt", "adapter_sha256"})
+    receipt = PredictionReceipt.model_validate(await op.request(route_url, payload))
+    if (receipt.run_id, receipt.dataset_id, receipt.adapter_sha256) != (
+        args.run_id,
+        args.dataset_id,
+        args.adapter_sha256,
+    ):
+        raise Problem("Unexpected prediction receipt. Reopen the dataset.")
+    return receipt.model_dump(mode="json")

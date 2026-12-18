@@ -58,7 +58,7 @@ async def training_catalog(op, args):
             "available reason profile execution project synthetic_only customer_sft_only "
             "customer_uploads training_options reward_models time_limits compute_allowance "
             "inference_allowance short_answers auto_recipe session_defaults idle_limit_seconds "
-            "save_after_evaluation local_lora",
+            "save_after_evaluation local_lora local_dataset_lora",
         ),
         "models": [fields(m, "name sha256 kind methods repository") for m in catalog["models"]],
         "compute_rate": rate,

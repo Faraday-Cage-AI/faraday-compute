@@ -4,14 +4,26 @@
     import { Badge } from "#lib/components/ui/badge/index.js";
     import { Button } from "#lib/components/ui/button/index.js";
     import { Progress } from "#lib/components/ui/progress/index.js";
+    import { ApiError } from "#lib/api/errors.ts";
     import { useStudio } from "#lib/state/context.ts";
+    import LabelCoverage from "./local-labels.svelte";
+    import Prediction from "./local-prediction.svelte";
     import Results from "./local-lora-results.svelte";
     import { trialProgress, type Trial } from "./local-lora.ts";
 
     const studio = useStudio();
-    const route = "/v1/local-lora";
+    // The parent keys each instance to a single dataset.
+    let {
+        dataset,
+        dev,
+        disabled = false,
+    }: { dataset?: string; dev?: string; disabled?: boolean } = $props();
+    const route = $derived(
+        dataset ? "/v1/local-lora/datasets/" + dataset : "/v1/local-lora",
+    );
     let trial = $state<Trial>();
     let writing = $state(false);
+    let predicting = $state(false);
     let downloading = $state(false);
     let issue = $state("");
     let expanded = $state(false);
@@ -44,12 +56,20 @@
 
     async function update(action: "start" | "stop" | "read" = "read") {
         if (writing || !alive || !studio.connected) return;
-        if (action === "start" && (!trial?.ready || running || issue)) return;
+        if (
+            action === "start" &&
+            (!trial?.ready || running || issue || disabled || predicting)
+        )
+            return;
         if (action === "stop" && !running) return;
+        const source = dataset;
         const current = ++version;
         const epoch = studio.epoch;
         const valid = () =>
-            alive && epoch === studio.epoch && current === version;
+            alive &&
+            epoch === studio.epoch &&
+            current === version &&
+            source === dataset;
         writing = action !== "read";
         timers.clearTimeout(timer);
         issue = "";
@@ -70,6 +90,23 @@
                         });
             if (!valid()) return;
             if (
+                source &&
+                (next.recipe.dataset_id !== source ||
+                    next.recipe.split !== "dev" ||
+                    (dev && next.recipe.audit_sha256 !== dev) ||
+                    !next.recipe.test_reserved ||
+                    !next.recipe.label_count ||
+                    (next.result &&
+                        (next.result.rows.length !== next.recipe.cases ||
+                            next.result.labels?.length !==
+                                next.recipe.label_count)))
+            ) {
+                trial = undefined;
+                issue =
+                    "Dataset changed. Reopen the saved dataset before training.";
+                return;
+            }
+            if (
                 next.attempt?.status === "completed" &&
                 (running || action === "start")
             )
@@ -77,10 +114,14 @@
             trial = next;
             if (next.attempt?.status === "running")
                 timer = timers.setTimeout(() => void update(), 1000);
-        } catch {
-            if (valid())
+        } catch (error) {
+            if (valid()) {
+                if (source) trial = undefined;
                 issue =
-                    "Couldn’t confirm the run. Refresh before trying again.";
+                    source && error instanceof ApiError && error.status === 409
+                        ? error.message
+                        : "Couldn’t confirm the run. Refresh before trying again.";
+            }
         } finally {
             if (valid()) writing = false;
         }
@@ -128,8 +169,14 @@
             </div>
             {#if trial}
                 <p class="text-sm text-muted-foreground">
-                    Train on {trial.recipe.train} synthetic orders. Test both models
-                    on {trial.recipe.cases} others.
+                    {#if dataset}
+                        {trial.recipe.train} training rows · {trial.recipe
+                            .cases} development checks · {trial.recipe
+                            .test_reserved} saved for final testing
+                    {:else}
+                        Train on {trial.recipe.train} synthetic orders. Compare both
+                        models on {trial.recipe.cases} others.
+                    {/if}
                 </p>
             {/if}
         </div>
@@ -164,7 +211,7 @@
                     size="sm"
                     class="h-10 rounded-full px-4"
                     variant={trial.result ? "outline" : "default"}
-                    disabled={writing || downloading}
+                    disabled={writing || downloading || disabled || predicting}
                     onclick={() => update("start")}
                 >
                     {writing
@@ -205,15 +252,29 @@
     {/if}
 
     {#if trial}
+        {#if dataset && trial.coverage}
+            <LabelCoverage coverage={trial.coverage} result={trial.result} />
+        {/if}
+        {#if dataset && trial.recipe.evidence_kind === "customer" && !running}
+            <p class="text-xs text-muted-foreground">
+                The adapter stays on this Mac. Exported reports include
+                development inputs and answers.
+            </p>
+        {/if}
         <details class="text-xs text-muted-foreground">
             <summary class="cursor-pointer py-1">
                 <span class="font-medium text-foreground">
                     View training examples
-                </span> · Apple GPU · No provider charges
+                </span>
+                {#if dataset}
+                    · {trial.recipe.label_count} labels{/if} · Apple GPU · No provider
+                charges
             </summary>
             <div class="mt-3 grid gap-2 rounded-lg bg-muted/50 p-3">
                 {#each trial.sample as [prompt, label] (prompt)}
-                    <p class="flex justify-between gap-3">
+                    <p
+                        class="flex flex-wrap justify-between gap-3 wrap-anywhere"
+                    >
                         <span>{prompt}</span><strong class="text-foreground">
                             {label}
                         </strong>
@@ -251,6 +312,8 @@
                                 {
                                     run_id: id,
                                     recipe: trial?.recipe,
+                                    recipe_sha256: trial?.recipe_sha256,
+                                    coverage: trial?.coverage,
                                     ...result,
                                 },
                                 "qwen3-" + id + ".json",
@@ -272,8 +335,21 @@
                 {#if attempt?.run_id === id}Completed in {attempt.seconds.toFixed(
                         1,
                     )}s.{:else}Last completed run.{/if}
-                Save both files before the next successful run replaces them.
+                {dataset
+                    ? "A successful run replaces this dataset’s report and adapter."
+                    : "Save both files before the next successful run replaces them."}
             </p>
+            {#if dataset && trial.can_predict && !running && trial.ready && !issue}
+                {#key id}
+                    <Prediction
+                        {dataset}
+                        run={id}
+                        adapter={result.adapter_sha256}
+                        disabled={disabled || writing}
+                        bind:pending={predicting}
+                    />
+                {/key}
+            {/if}
             {#if expanded}
                 {#key id}<Results {result} />{/key}
             {/if}

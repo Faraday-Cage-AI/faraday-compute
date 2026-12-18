@@ -21,6 +21,7 @@
     import { Skeleton } from "#lib/components/ui/skeleton/index.js";
     import SourcePermissionNote from "#lib/features/environments/source-permission-note.svelte";
     import TrainingVariants from "./training-variants.svelte";
+    import LocalLora from "../training/local-lora.svelte";
     import DatasetComparison from "./dataset-comparison.svelte";
     import {
         sourceBlockedReason,
@@ -192,6 +193,9 @@
                         }}
                     />
                 {/key}
+            {/if}
+            {#if studio.managed.catalog?.local_dataset_lora && manifest.reviewed_upload && manifest.spec?.metric === "exact_match" && !manifest.files["train.dpo.jsonl"] && !manifest.trace_source && studio.workspace?.workspace_role !== "viewer" && !blocked && !reviewing}
+                {#key manifest.id}<LocalLora dataset={manifest.id} />{/key}
             {/if}
             <DatasetComparison dataset={ref.id} disabled={blocked} />
             <div class="flex flex-col gap-2">
