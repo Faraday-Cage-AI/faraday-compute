@@ -145,7 +145,7 @@ def start(job):
             StoppingCondition=dict(MaxRuntimeInSeconds=job["runtime_s"]),
             EnableNetworkIsolation=True,
             EnableManagedSpotTraining=False,
-            RetryStrategy={"MaximumRetryAttempts": 0},
+            # Omit RetryStrategy. Specifying it opts into at least one paid retry.
             Environment={"FARADAY_OPERATION": job["operation"], "FARADAY_PROFILE": job["profile"]},
         )
         if not result["TrainingJobArn"].endswith("/" + run):

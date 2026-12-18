@@ -210,7 +210,7 @@ def test_aws_contract_stop_and_reconcile(env, monkeypatch):
     def create(**kwargs):
         validate_parameters(kwargs, model.input_shape)
         assert kwargs["EnableNetworkIsolation"] and kwargs["ResourceConfig"]["InstanceCount"] == 1
-        assert kwargs["RetryStrategy"]["MaximumRetryAttempts"] == 0
+        assert "RetryStrategy" not in kwargs
         assert kwargs["StoppingCondition"] == dict(MaxRuntimeInSeconds=180)
         rows.append(dict(kwargs, TrainingJobStatus="InProgress"))
         return dict(TrainingJobArn="arn:test/" + kwargs["TrainingJobName"])
