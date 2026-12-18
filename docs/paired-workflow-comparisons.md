@@ -16,6 +16,26 @@ unknown. Recorded charges include warm-ups when present and exclude shared
 infrastructure. Prompt searches show the original prompt only. Opening the
 history makes no model calls.
 
+## Check what changed between two saved models
+
+Under **Model results**, open **Compare task outcomes**. Pick a baseline
+and a candidate, then choose **Show changes**. Both can come from one report
+or from separate runs on the same tasks. Two models can each pass 36 of 37
+orders and miss different orders. That comparison shows one fix, one regression
+and 35 orders both got right. Swapping the selections reverses the direction.
+
+Open a count to see task IDs and grader outcomes. Each measured repeat counts
+once. Warm-ups are excluded. The view is descriptive and makes no deployment
+decision. For training examples, investigate development misses. Keep final
+test inputs and labels out of training.
+
+Use `GET /v1/environments/datasets/{dataset_id}/benchmarks/changes` with
+`run_id`, `baseline`, `candidate_run_id` and `candidate` as query parameters.
+Both endpoint names come from the saved reports. The server verifies the dataset
+and original approvals, matches task IDs and repeat numbers, and rejects
+incomplete, incompatible or prompt-search results. All four counts are included.
+Individual entries omit shared passes, task text and model output.
+
 ## Cover the whole split
 
 In **Compare models**, select up to four endpoints, then select **Use every

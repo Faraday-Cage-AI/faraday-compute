@@ -458,3 +458,74 @@ it("keeps repeated group hashes out of the preview but makes exact values recove
     expect(container.textContent).not.toContain(group);
     expect(props.sample[0].entity).toBe(group);
 });
+it("compares saves in the same group, resets on swap and hides stale deltas", async () => {
+    const h = await show({
+        scores: [
+            run,
+            {
+                ...run,
+                id: "run-two",
+                rows: [
+                    { ...run.rows[0], endpoint: "endpoint-2", revision: "v2" },
+                ],
+            },
+        ],
+    });
+    const seen: string[] = [];
+    const base =
+        "/v1/environments/datasets/" + datasetId + "/benchmarks/changes?";
+    const original = h.route;
+    h.route = async (path, ...args) => {
+        if (!path.startsWith(base)) return original!(path, ...args);
+        seen.push(path);
+        const params = new URLSearchParams(path.slice(base.length));
+        return h.response(200, {
+            dataset_id: datasetId,
+            comparison_group: "abc",
+            model_requests_made: 0,
+            ...Object.fromEntries(params),
+            unique_tasks: 37,
+            trials: 37,
+            counts: { regressed: 1, fixed: 1, both_missed: 0, both_passed: 35 },
+            items: [
+                {
+                    category: "regressed",
+                    task_id: "case-4",
+                    repetition: 1,
+                    before: "passed",
+                    after: "incorrect",
+                },
+                {
+                    category: "fixed",
+                    task_id: "case-7",
+                    repetition: 1,
+                    before: "incorrect",
+                    after: "passed",
+                },
+            ],
+        });
+    };
+    await page.getByText("Compare task outcomes").click();
+    expect(seen).toEqual([]);
+    const compare = () =>
+        page.getByRole("button", { name: "Show changes" }).click();
+    await compare();
+    const view = () => page.getByRole("region", { name: "Task changes" });
+    await expect.element(view()).toHaveTextContent("1 fixed · 1 regressed");
+    expect(seen).toEqual([
+        base +
+            "run_id=run-one&baseline=endpoint-1&candidate_run_id=run-two&candidate=endpoint-2",
+    ]);
+    await view().getByText("Regressed (1)").click();
+    await expect.element(view().getByText("case-4")).toBeVisible();
+    await page.getByRole("button", { name: "Swap models" }).click();
+    await expect.element(view()).not.toBeInTheDocument();
+    await compare();
+    await expect.element(view()).toBeVisible();
+    expect(seen[1]).toBe(
+        base +
+            "run_id=run-two&baseline=endpoint-2&candidate_run_id=run-one&candidate=endpoint-1",
+    );
+    h.studio.disconnect(false);
+    await expect.element(view()).not.toBeInTheDocument();
+});
