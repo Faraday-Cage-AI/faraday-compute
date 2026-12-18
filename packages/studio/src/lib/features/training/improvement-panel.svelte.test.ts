@@ -306,7 +306,7 @@ it("shows the AWS hold before sending a paid approval and resumes the same job",
     };
     const writes: unknown[] = [];
     h.route = async (path, options) => {
-        if (path.startsWith(root + "?"))
+        if (path.startsWith(root + "?draft_id="))
             return h.response(200, { items: [option] });
         if (options.method === "POST") {
             writes.push(JSON.parse(String(options.body)));
@@ -318,13 +318,22 @@ it("shows the AWS hold before sending a paid approval and resumes the same job",
                 history: [],
             });
         }
-        if (path === root + "/" + plan.run_id)
+        if (path === root + "/" + plan.run_id + "?explain=true")
             return h.response(200, {
                 plan,
                 state: "kept",
                 phase: "finished",
                 stop: "below_target",
-                billable_seconds: 339,
+                billable_seconds: 390,
+                accuracy_gap: {
+                    stage: "search",
+                    trial: 1,
+                    correct: 20,
+                    total: 32,
+                    required: 26,
+                    short_by: 6,
+                    unused_confirmation_cases: 16,
+                },
                 history: [],
             });
         return h.normal(path);
@@ -335,6 +344,9 @@ it("shows the AWS hold before sending a paid approval and resumes the same job",
     });
     await page.getByRole("button", { name: "Review trials" }).click();
     await expect.element(page.getByText(/\$0.73 budget hold/)).toBeVisible();
+    await expect
+        .element(page.getByText(/26\/32 in search,\s+13\/16 in confirmation/))
+        .toBeVisible();
     expect(writes).toEqual([expect.objectContaining(preset)]);
     await page.getByRole("button", { name: "Start paid AWS trials" }).click();
     await expect
@@ -346,6 +358,9 @@ it("shows the AWS hold before sending a paid approval and resumes the same job",
         approved_hold_cents: 73,
     });
     await h.tick();
-    await expect.element(page.getByText(/339 billable seconds/)).toBeVisible();
+    await expect.element(page.getByText(/390 billable seconds/)).toBeVisible();
+    await expect
+        .element(page.getByText("6 more", { exact: true }))
+        .toBeVisible();
     expect(writes).toHaveLength(2);
 });

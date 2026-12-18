@@ -305,6 +305,34 @@ def test_shortfall_uses_last_accepted_score_not_higher_regressing_score():
     assert "accuracy_gap" not in report(run)
 
 
+def test_explained_replay_returns_prior_result_without_starting_training(
+    settings, workspace, monkeypatch
+):
+    drafts, req, _, _ = workspace
+    req = req.model_copy(update={"min_accuracy_pct": 100, "trials": 2})
+    checked = resolve(drafts, req).plan
+    assert checked.search_count >= 2
+    hit = "1" * (checked.search_count - 1) + "0"
+    run = optimize(
+        Run(plan=checked), Candidates(["0" * checked.search_count, hit, hit]), lambda _: None
+    )
+    path = Improvements(drafts).root / checked.run_id
+    path.mkdir(parents=True)
+    write(path, run)
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kw: pytest.fail("unexpected start"))
+    body = Start(request=req, approved_run_id=checked.run_id).model_dump(mode="json")
+    with TestClient(create_app(settings)) as client:
+        client.headers["Authorization"] = "Bearer " + settings.token
+        plain = client.post("/v1/improvements", json=body)
+        assert plain.status_code == 202 and plain.json() == run.model_dump(mode="json")
+        explained = client.post("/v1/improvements?explain=true", json=body)
+        assert explained.status_code == 202 and explained.json()["accuracy_gap"]["short_by"] == 1
+        denied = client.post(
+            "/v1/improvements?explain=true", json={**body, "approved_run_id": "a" * 64}
+        )
+        assert denied.status_code == 409
+
+
 def test_accuracy_gap_for_existing_runs_through_api_and_mcp(settings, workspace):
     import asyncio
 
