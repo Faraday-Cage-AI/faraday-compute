@@ -9,6 +9,13 @@
     import LabelNames from "./local-label-names.svelte";
     import LabelCoverage from "./local-labels.svelte";
     import Evaluation from "./local-evaluation.svelte";
+    import Additions from "./local-additions.svelte";
+    import {
+        trainingDigest,
+        overlap,
+        type TrainingExample,
+        type Checkpoint,
+    } from "./local-additions.ts";
     import Prediction from "./local-prediction.svelte";
     import Results from "./local-lora-results.svelte";
     import {
@@ -31,6 +38,25 @@
     );
     let trial = $state<Trial>();
     let writing = $state(false);
+    let additions: ReturnType<typeof Additions> | undefined = $state();
+    let rows = $state<TrainingExample[]>([]);
+    let reviewed = $state(false);
+    let editing = $state(false);
+    let extraIssue = $state("");
+    let recent = $state<Checkpoint>();
+    const original = $derived(
+        (trial?.recipe.train ?? 0) - (trial?.recipe.added_examples?.count ?? 0),
+    );
+    const limit = $derived(Math.min(64, 300 - original));
+    const active = $derived(
+        recent?.epoch === studio.epoch && recent.receipt.dataset_id === dataset
+            ? recent
+            : undefined,
+    );
+    const requiresReview = $derived(
+        editing ||
+            !!(rows.length && (!reviewed || overlap(rows, active?.cases))),
+    );
     let predicting = $state(false);
     let scoring = $state(false);
     let downloading = $state(false);
@@ -75,6 +101,8 @@
                 disabled ||
                 predicting ||
                 scoring ||
+                downloading ||
+                requiresReview ||
                 warning)
         )
             return;
@@ -90,6 +118,7 @@
         writing = action !== "read";
         timers.clearTimeout(timer);
         issue = "";
+        let previewing = false;
         try {
             const names =
                 draft === undefined
@@ -99,15 +128,29 @@
                           name: pair.name.trim(),
                       }));
             let pin = trial?.recipe_sha256;
+            const examples = rows.length
+                ? rows.map((r) => ({ ...r }))
+                : undefined;
             if (
                 action === "start" &&
                 trial &&
-                !sameLabels(trial.label_names, names)
+                (examples ||
+                    trial.recipe.added_examples ||
+                    !sameLabels(trial.label_names, names))
             ) {
+                previewing = true;
+                extraIssue = "";
+                const hash = examples
+                    ? await trainingDigest(examples, names)
+                    : undefined;
+                if (!valid() || disabled || !studio.connected || requiresReview)
+                    return;
                 const preview = await studio.post<Trial>(route + "/preview", {
                     label_names: names ?? null,
+                    ...(examples ? { examples } : {}),
                 });
-                if (!valid() || disabled || !studio.connected) return;
+                if (!valid() || disabled || !studio.connected || requiresReview)
+                    return;
                 if (
                     !preview.ready ||
                     !preview.can_predict ||
@@ -115,13 +158,20 @@
                     preview.recipe.audit_sha256 !== trial.recipe.audit_sha256 ||
                     preview.attempt?.run_id !== attempt?.run_id ||
                     !!preview.recipe.label_names_sha256 !== !!names ||
-                    !sameLabels(preview.label_names, names)
+                    !sameLabels(preview.label_names, names) ||
+                    preview.recipe.added_examples?.count !== examples?.length ||
+                    preview.recipe.added_examples?.examples_sha256 !== hash ||
+                    preview.recipe.train !==
+                        original + (examples?.length ?? 0) ||
+                    preview.recipe.cases !== trial.recipe.cases ||
+                    preview.recipe.test_reserved !== trial.recipe.test_reserved
                 ) {
                     issue =
-                        "The label preview changed. Refresh before training.";
+                        "The training preview changed. Refresh before training.";
                     return;
                 }
                 pin = preview.recipe_sha256;
+                previewing = false;
             }
             const next =
                 action === "read"
@@ -134,6 +184,7 @@
                       : await studio.post<Trial>(route, {
                             recipe_sha256: pin,
                             ...(names ? { label_names: names } : {}),
+                            ...(examples ? { examples } : {}),
                             previous_id: attempt?.run_id ?? null,
                             run_id: crypto.randomUUID(),
                             approved: true,
@@ -143,6 +194,7 @@
                 source &&
                 (next.recipe.dataset_id !== source ||
                     next.recipe.split !== "dev" ||
+                    (action === "start" && next.recipe_sha256 !== pin) ||
                     !!next.recipe.label_names_sha256 !== !!next.label_names ||
                     (dev && next.recipe.audit_sha256 !== dev) ||
                     !next.recipe.test_reserved ||
@@ -162,13 +214,31 @@
                 (running || action === "start")
             )
                 expanded = true;
-            if (action === "start" || next.attempt?.run_id !== attempt?.run_id)
+            if (
+                action === "start" ||
+                next.attempt?.run_id !== attempt?.run_id
+            ) {
                 draft = undefined;
+                rows = [];
+                reviewed = false;
+                editing = false;
+                extraIssue = "";
+            }
             trial = next;
             if (next.attempt?.status === "running")
                 timer = timers.setTimeout(() => void update(), 1000);
         } catch (error) {
             if (valid()) {
+                if (
+                    previewing &&
+                    rows.length &&
+                    error instanceof ApiError &&
+                    error.status === 409
+                ) {
+                    extraIssue = error.message;
+                    reviewed = false;
+                    return;
+                }
                 if (source) trial = undefined;
                 issue =
                     source && error instanceof ApiError && error.status === 409
@@ -260,24 +330,37 @@
                     Stop run
                 </Button>
             {:else if trial?.ready && !issue && studio.workspace?.workspace_role !== "viewer"}
-                <Button
-                    size="sm"
-                    class="h-10 rounded-full px-4"
-                    variant={trial.result ? "outline" : "default"}
-                    disabled={writing ||
-                        downloading ||
-                        disabled ||
-                        predicting ||
-                        scoring ||
-                        !!warning}
-                    onclick={() => update("start")}
-                >
-                    {writing
-                        ? "Starting…"
-                        : trial.result
-                          ? "Train again"
-                          : "Train and compare"}
-                </Button>
+                {#if rows.length}
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={writing}
+                        onclick={() => additions?.review()}
+                    >
+                        Review {rows.length}
+                        {rows.length === 1 ? "example" : "examples"}
+                    </Button>
+                {:else}
+                    <Button
+                        size="sm"
+                        class="h-10 rounded-full px-4"
+                        variant={trial.result ? "outline" : "default"}
+                        disabled={writing ||
+                            downloading ||
+                            disabled ||
+                            predicting ||
+                            scoring ||
+                            requiresReview ||
+                            !!warning}
+                        onclick={() => update("start")}
+                    >
+                        {writing
+                            ? "Starting…"
+                            : trial.result
+                              ? "Train again"
+                              : "Train and compare"}
+                    </Button>
+                {/if}
             {/if}
         </div>
     </div>
@@ -318,6 +401,37 @@
                         bind:draft
                         {warning}
                         disabled={writing || disabled || predicting || scoring}
+                    />
+                {/key}
+            {/if}
+            {#if trial.recipe.added_examples && !running}
+                <p class="text-xs text-muted-foreground">
+                    {trial.recipe.added_examples.count} examples were added for this
+                    run only. The next run starts with {original} rows. Import the
+                    examples again to reuse them.
+                </p>
+            {/if}
+            {#if trial.result && trial.can_predict && trial.ready && !running && limit > 0 && studio.workspace?.workspace_role !== "viewer"}
+                {#key attempt?.run_id}
+                    <Additions
+                        bind:this={additions}
+                        bind:rows
+                        bind:approved={reviewed}
+                        bind:editing
+                        {limit}
+                        held={active}
+                        labels={trial.coverage
+                            .filter((row) => row.train > 0)
+                            .map((row) => row.label)}
+                        names={trial.label_names}
+                        submit={() => update("start")}
+                        bind:issue={extraIssue}
+                        disabled={writing ||
+                            disabled ||
+                            predicting ||
+                            scoring ||
+                            downloading}
+                        canStart={!warning && !issue && studio.connected}
                     />
                 {/key}
             {/if}
@@ -433,6 +547,10 @@
                             }}
                             disabled={disabled || writing || predicting}
                             bind:pending={scoring}
+                            bind:recent
+                            improve={limit > 0
+                                ? (code) => additions?.suggest(code)
+                                : undefined}
                         />
                     {/if}
                 {/key}

@@ -74,6 +74,11 @@ export type Trial = {
         test_reserved?: number;
         label_count?: number;
         label_names_sha256?: string;
+        added_examples?: {
+            count: number;
+            examples_sha256: string;
+            index_sha256: string;
+        };
         train: number;
         cases: number;
         steps: number;

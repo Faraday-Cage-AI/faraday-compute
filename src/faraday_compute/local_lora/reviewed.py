@@ -35,7 +35,36 @@ def names_digest(names):
     return digest(encode([pair.model_dump() for pair in ordered]))
 
 
+MAX_EXTRA = 64
+
+
+class TrainingExample(Contract):
+    prompt: str = Field(min_length=1, max_length=MAX_PROMPT)
+    label: ShortName
+
+
+TrainingExamples = Annotated[list[TrainingExample], Field(min_length=1, max_length=MAX_EXTRA)]
+
+
+class AddedRows(Contract):
+    """Enough to verify a saved adapter and reject training inputs without saving their text."""
+
+    training_sha256: Digest
+    examples_sha256: Digest
+    identities: list[Digest] = Field(min_length=1, max_length=MAX_EXTRA)
+    labels: list[Annotated[int, Field(strict=True, ge=0, le=31)]] = Field(
+        min_length=1, max_length=MAX_EXTRA
+    )
+
+
+class ExtraInfo(Contract):
+    count: int = Field(strict=True, ge=1, le=MAX_EXTRA)
+    examples_sha256: Digest
+    index_sha256: Digest
+
+
 class Batch(Contract):
+    added: int | None = Field(default=None, strict=True, ge=1, le=MAX_EXTRA)
     label_names_sha256: Digest | None = None
     dataset_id: Digest
     dev_sha256: Digest
@@ -48,23 +77,50 @@ class Batch(Contract):
     def labels(self):
         return tuple(sorted({answer for _, answer in self.training}))
 
-    def recipe(self):
+    @property
+    def additions(self) -> AddedRows | None:
+        if not self.added:
+            return None
+        tail = self.training[-self.added :]
+        labels = self.labels
+        return AddedRows(
+            training_sha256=digest(encode(self.training)),
+            examples_sha256=digest(encode(tail)),
+            identities=[digest(normalize(prompt).encode()) for prompt, _ in tail],
+            labels=[labels.index(label) for _, label in tail],
+        )
+
+    def recipe(self, saved: AddedRows | None = None):
+        # On replay only the original training rows are available. Bind these and
+        # every non-text field to the original worker's recipe.
+        extra = saved or self.additions
+        info = None
+        if extra is not None:
+            base = self.training if saved else self.training[: -self.added]
+            info = ExtraInfo(
+                count=len(extra.identities),
+                examples_sha256=extra.examples_sha256,
+                index_sha256=digest(encode([digest(encode(base)), extra.model_dump()])),
+            )
         return Description(
+            added_examples=info,
             label_names_sha256=self.label_names_sha256,
             dataset_id=self.dataset_id,
             dev_sha256=self.dev_sha256,
             evidence_kind=self.evidence_kind,
             test_reserved=self.test_reserved,
-            training_sha256=digest(encode(self.training)),
+            training_sha256=extra.training_sha256 if extra else digest(encode(self.training)),
             inputs_sha256=digest(encode(self.prompts)),
             label_count=len(self.labels),
-            train=len(self.training),
+            train=len(self.training) + (len(saved.identities) if saved else 0),
             cases=len(self.prompts),
         ).recipe()
 
 
 class Description(Contract):
     """Only this bounded data varies in a local recipe. No free text from an operator."""
+
+    added_examples: ExtraInfo | None = None
 
     label_names_sha256: Digest | None = None
     dataset_id: Digest
@@ -80,10 +136,13 @@ class Description(Contract):
     def recipe(self):
         # Match the demo's optimizer budget on smaller uploads. Bound repetition
         # and use training size alone, never development labels or performance.
+        if self.added_examples and self.train - self.added_examples.count < 2 * self.label_count:
+            raise ValueError("Additional examples cannot replace original training rows.")
         batches = math.ceil(self.train / RECIPE["batch"])
         epochs = min(6, max(2, round(RECIPE["steps"] / batches)))
         return {
             **RECIPE,
+            **({"added_examples": self.added_examples.model_dump()} if self.added_examples else {}),
             **({"label_names_sha256": self.label_names_sha256} if self.label_names_sha256 else {}),
             "epochs": epochs,
             "recipe": "qwen3-reviewed-labels-v1",
@@ -125,6 +184,47 @@ class Plan:
     known_inputs: set[str]
 
     label_names: list[LabelName] | None = None
+    replay: AddedRows | None = None
+
+    def recipe(self):
+        return self.batch.recipe(self.replay)
+
+    def with_examples(self, examples: TrainingExamples | None):
+        from ..reviewed_uploads import CONTACT, CONTROL, MARKER, redact
+
+        if not examples:
+            return self
+        if self.label_names or self.replay or self.batch.added:
+            raise ValueError("Add examples only to the original training split.")
+        if len(examples) + len(self.batch.training) > MAX_TRAIN:
+            raise Conflict(f"Use at most {MAX_TRAIN} training rows including additional examples.")
+        seen = set(self.known_inputs)
+        rows = list(self.batch.training)
+        codes = set(self.batch.labels)
+        for i, example in enumerate(examples, 1):
+            prompt = example.prompt
+            if (
+                not valid_prompt(prompt)
+                or CONTACT.search(prompt)
+                or CONTROL.search(prompt)
+                or MARKER in prompt
+                or redact(prompt)[1]
+            ):
+                raise Conflict(
+                    f"Check training example {i} for length, private data or special tokens."
+                )
+            if example.label not in codes:
+                raise Conflict(f"Use an original training label for example {i}.")
+            identity = digest(normalize(prompt).encode())
+            if identity in seen:
+                raise Conflict(f"Training example {i} repeats another example or a saved input.")
+            seen.add(identity)
+            rows.append((prompt, example.label))
+        return replace(
+            self,
+            known_inputs=seen,
+            batch=self.batch.model_copy(update={"training": rows, "added": len(examples)}),
+        )
 
     @property
     def codes(self):
@@ -138,15 +238,27 @@ class Plan:
     def stored_names(self):
         return [p.name for p in self.label_names] if self.label_names else None
 
-    def restore(self, values: list[str] | None):
-        if values is None:
-            return self
-        return self.with_names(
-            [
-                LabelName(label=code, name=name)
-                for code, name in zip(self.batch.labels, values, strict=True)
-            ]
-        )
+    def restore(self, values: list[str] | None, extra: AddedRows | None = None):
+        plan = self
+        if values is not None:
+            plan = self.with_names(
+                [
+                    LabelName(label=code, name=name)
+                    for code, name in zip(self.batch.labels, values, strict=True)
+                ]
+            )
+        if extra is not None:
+            if (
+                len(extra.labels) != len(extra.identities)
+                or len(set(extra.identities)) != len(extra.identities)
+                or set(extra.identities) & plan.known_inputs
+                or max(extra.labels) >= len(plan.codes)
+            ):
+                raise ValueError("Invalid extra training examples")
+            plan = replace(
+                plan, replay=extra, known_inputs=plan.known_inputs.union(extra.identities)
+            )
+        return plan
 
     def with_names(self, names: list[LabelName] | None):
         from ..reviewed_uploads import CONTACT, CONTROL, MARKER, redact
@@ -183,7 +295,11 @@ class Plan:
     def coverage(self):
         from collections import Counter
 
-        train = Counter(label for _, label in self.batch.training)
+        mapping = {pair.name: pair.label for pair in self.label_names or []}
+        train = Counter(mapping.get(label, label) for _, label in self.batch.training)
+        if self.replay:
+            codes = self.codes
+            train.update(codes[i] for i in self.replay.labels)
         dev = Counter(self.expected)
         return [
             {"label": label, "train": train[label], "dev": dev[label]}
@@ -241,7 +357,7 @@ class PreviousTrial(Contract):
         return cls(
             run_id=identifier,
             adapter_sha256=result["adapter_sha256"],
-            recipe_sha256=digest(encode(plan.batch.recipe())),
+            recipe_sha256=digest(encode(plan.recipe())),
             dataset_id=plan.batch.dataset_id,
             dev_sha256=plan.batch.dev_sha256,
             named=bool(plan.label_names),
