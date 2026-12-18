@@ -184,6 +184,12 @@ def test_monitor_to_fresh_grader_check_over_mcp(settings, wire):
             await refused(c, "preview_record_practice", **SPEC, source=QUESTION)
             page = await tool(c, "preview_record_practice", **SPEC)
             assert page["groups"] == 120 and page["model_requests"] == 0
+            assert len(page["rows"]) == page["next_offset"] == 8
+            key = page["preview_id"]
+            await refused(c, "review_data", preview_id=key, offset=10)
+            await refused(c, "review_data", preview_id=key, offset=8, limit=3)
+            partial = await tool(c, "review_data", preview_id=key, offset=8, limit=7)
+            assert len(partial["rows"]) == 4 and partial["next_offset"] == 12
             rows = page["rows"][:]
             while page["next_offset"] is not None:
                 page = await tool(
@@ -193,6 +199,8 @@ def test_monitor_to_fresh_grader_check_over_mcp(settings, wire):
                     offset=page["next_offset"],
                     limit=20,
                 )
+                assert len(page["rows"]) % 4 == 0
+                assert page["rows"][0]["group"] != rows[-1]["group"]
                 rows.extend(page["rows"])
             assert rows == api.post(PATH, json=SPEC).json()["rows"]
             assert all("97642" not in row["prompt"] for row in rows)

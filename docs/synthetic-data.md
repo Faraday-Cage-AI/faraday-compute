@@ -42,7 +42,11 @@ Use MCP `preview_record_practice` or `POST /v1/data/record-practice`.
 ```
 
 Start with at least 12 examples. Extend the preview in groups of four with
-the same seed, up to 1,000 rows. Half the cases are at the threshold or one
+the same seed, up to 1,000 rows. For MCP review, pass each `next_offset` to
+`review_data`. The default page shows eight rows. Use a limit of 20 to
+review five complete orders at once.
+
+Half the cases are at the threshold or one
 unit short. The generator uses no source orders or model calls. Review the
 rows before saving, then [try a CPU comparison](cpu-trials.md#what-gets-trained).
 Use the original single-order generator for preference pairs or a custom
