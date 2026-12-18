@@ -225,6 +225,13 @@ it("compares several inputs only on request and refuses a partial reply", async 
     const input = view.getByRole("textbox", { name: "Try several inputs" });
     await input.fill("repair\n  REPAIR  ");
     await expect.element(view.getByText(/Remove the duplicate/)).toBeVisible();
+    await input.fill("Straße reparieren\nSTRASSE   REPARIEREN");
+    await expect
+        .element(view.getByText(/Remove the duplicate at input 2/))
+        .toBeVisible();
+    await expect
+        .element(view.getByRole("button", { name: "Compare predictions" }))
+        .toBeDisabled();
     await input.fill("repair\n" + "é".repeat(193));
     await expect
         .element(view.getByText(/Shorten input 2 by 2 bytes/))

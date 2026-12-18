@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onDestroy } from "svelte";
+    import { caseFold } from "unicode-case-folding";
     import { useStudio } from "#lib/state/context.ts";
     import { ApiError } from "#lib/api/errors.ts";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -53,7 +54,7 @@
                     (bytes - 384) +
                     " bytes."
                 );
-            const key = value.toLowerCase().replace(/\s+/g, " ");
+            const key = caseFold(value.replace(/\s+/g, " "));
             if (seen.includes(key))
                 return "Remove the duplicate at input " + (i + 1) + ".";
             seen.push(key);
