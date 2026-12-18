@@ -197,7 +197,9 @@ disables local GPU and CPU training, including examples and qualification profil
 The account setting still applies when a launcher clears the environment. Data preparation
 and review stay available. Training requires an approved AWS SageMaker profile and the
 usual budget checks. The policy never uploads data or launches an AWS job on its own.
-It applies to updated Faraday processes. Existing jobs and third-party tools are unaffected.
+It applies to updated Faraday processes. The managed controller stops pending and active
+training on a restricted profile and keeps its cleanup path. Existing serving sessions
+and independent tools are unaffected.
 
 ## Start locally
 

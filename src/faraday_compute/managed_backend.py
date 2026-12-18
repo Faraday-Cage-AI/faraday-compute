@@ -174,6 +174,8 @@ class KubernetesBackend(ManagedKubernetes):
             if sha(encode(resource)) != annotation[CONTRACT]:
                 raise Conflict("Candidate credential no longer matches its operation")
             resource["metadata"]["annotations"] = annotation
+        if allow_create:
+            require_local_compute()
         return super().ensure(resource, allow_create=allow_create, uid=uid)
 
     def discover(self, contract, identifier, role):

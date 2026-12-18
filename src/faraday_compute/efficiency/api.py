@@ -150,13 +150,14 @@ def study_router(tenant):
 
     @router.get("")
     def read(request: Request, run_id: UUID | None = None):
+        admin = getattr(request.state, "workspace_role", "admin") == "admin"
         try:
             return {
                 **overview(folder, tenant, run_id),
                 **({"student_capacity": True} if student_path else {}),
                 "offers": offers(folder, tenant) if run_id is None else [],
-                "can_run": not cloud_only()
-                and getattr(request.state, "workspace_role", "admin") == "admin",
+                "can_run": admin and not cloud_only(),
+                "can_approve_sagemaker": admin,
             }
         except (ValueError, OSError, KeyError, TypeError):
             raise HTTPException(409, "Check the study manifest and synthetic cases.") from None

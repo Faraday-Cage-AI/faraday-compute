@@ -148,7 +148,13 @@
         }
     });
     async function queue(item: Offer) {
-        if (!study?.can_run || sending || reading || item.state !== "ready")
+        if (
+            !study ||
+            !(study.can_approve_sagemaker ?? study.can_run) ||
+            sending ||
+            reading ||
+            item.state !== "ready"
+        )
             return;
         if (confirmJob !== item.plan) {
             confirmJob = item.plan;
@@ -636,7 +642,7 @@
                                 · ${(item.reserved_cents / 100).toFixed(2)} reserved
                             </p>
                         </div>
-                        {#if item.state === "ready" && study.can_run}
+                        {#if item.state === "ready" && (study.can_approve_sagemaker ?? study.can_run)}
                             <div class="flex gap-2">
                                 {#if confirmJob === item.plan}<Button
                                         variant="ghost"

@@ -6,9 +6,14 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from test_inference_offers import API, JOB
+from test_inference_offers import plan as plan
+from test_inference_study import study as study
+from test_managed_runs import managed as managed
 from test_managed_runs import profile
 
 from faraday_compute import compute_policy, cpu_trial, training
@@ -16,6 +21,8 @@ from faraday_compute.api import create_app
 from faraday_compute.compute_policy import CLOUD_REQUIRED, cloud_only
 from faraday_compute.efficiency import runs as studies
 from faraday_compute.local_lora import runs
+from faraday_compute.managed_controller import ManagedController
+from faraday_compute.managed_runs import ManagedRuns
 from faraday_compute.store import Conflict
 
 
@@ -126,3 +133,46 @@ def test_mcp_requires_explicit_aws_placement(restricted, backend):
     assert catalog["available"] is (backend == "aws-sagemaker")
     assert not catalog.get("local_dataset_lora")
     op.request.assert_awaited_once_with("managed-runs/catalog")
+
+
+@pytest.mark.parametrize("manual_stop", [True, False])
+def test_restricted_restart_drains_old_runs_without_relaunch(managed, restricted, manual_stop):
+    runs, request = managed
+    # The fixture has no background dispatcher. Seed only a journal entry.
+    restricted.unlink()
+    old = runs.submit(request, "tester")
+    restricted.touch()
+    restored = ManagedRuns(runs.settings, runs.profile, runs.inference)
+    controller = ManagedController(restored)
+    assert not restored.catalog()["available"]
+    with pytest.raises(Conflict, match="disabled"):
+        restored.prepare(request)
+    controller.accepting = lambda: True
+    with pytest.raises(Conflict, match="disabled"):
+        restored.submit(request.model_copy(update={"id": uuid4()}), "tester")
+    if manual_stop:
+        restored.stop(old["id"], "tester")
+    controller.tick(old["id"])
+    assert restored.get(old["id"])["phase"] == "stopped"
+    assert not controller.backend.children
+
+
+def test_aws_study_remains_quotable_without_local_studies(plan, restricted):
+    pytest.importorskip("mcp")
+    from faraday_compute.mcp import study as mcp_study
+    from faraday_compute.mcp.operator import Problem
+
+    _, cfg, target, _ = plan
+    with TestClient(create_app(cfg)) as api:
+        api.headers["Authorization"] = "Bearer " + cfg.token
+        info = api.get(API).json()
+    assert info["can_run"] is False
+    assert info["can_approve_sagemaker"] is True
+    op = SimpleNamespace(
+        workspace="home", tenant=cfg.tenant, target="aws", request=AsyncMock(return_value=info)
+    )
+    assert asyncio.run(mcp_study.preview(op, JOB))["job"] == JOB
+    info.update(can_run=True, can_approve_sagemaker=False)
+    with pytest.raises(Problem, match="permission"):
+        asyncio.run(mcp_study.preview(op, JOB))
+    assert not (target / "approval").exists()
