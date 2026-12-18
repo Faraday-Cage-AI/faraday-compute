@@ -62,8 +62,12 @@
     let problem = $state("");
     let drafted = $state(false);
     let preview = $state.raw<{ key: string; data: Generated } | null>(null);
+    const orderRelease = $derived(rule.task === "order_release");
     const config = $derived({
         ...rule,
+        ...(orderRelease
+            ? { left: "Stock", right: "Order", yes: "ship", no: "hold" }
+            : {}),
         count,
         seed,
         edge_percent: edge,
@@ -111,7 +115,7 @@
             const labels =
                 part.labels &&
                 Object.fromEntries(
-                    [rule.yes.trim(), rule.no.trim()].map((label) => [
+                    [config.yes.trim(), config.no.trim()].map((label) => [
                         label,
                         rows.filter((r) => r.answer === label).length,
                     ]),
@@ -268,6 +272,9 @@
                         bind:value={rule.task}
                     >
                         <option value="compare">Compare two numbers</option>
+                        <option value="order_release">
+                            Release an order · stock and QA
+                        </option>
                         <option value="difference">
                             Subtract the second number from the first
                         </option>
@@ -276,38 +283,55 @@
                         </option>
                     </select>
                 </label>
-                <div class="grid gap-3 sm:grid-cols-2">
-                    <label>
-                        First field<Input
-                            class="mt-1"
-                            maxlength={40}
-                            bind:value={rule.left}
-                        />
-                    </label>
-                    <label>
-                        Second field<Input
-                            class="mt-1"
-                            maxlength={40}
-                            bind:value={rule.right}
-                        />
-                    </label>
-                    {#if rule.task === "compare"}
-                        <label class="min-w-0 break-words">
-                            If {rule.left} ≥ {rule.right}<Input
+                {#if orderRelease}
+                    <p class="rounded-md border p-3 text-sm">
+                        <strong>Ship</strong> if QA is A or B and unreserved
+                        stock covers the order.
+                        <strong>Hold</strong> otherwise.
+                        <span class="mt-1 block text-xs text-muted-foreground">
+                            {#if count >= 48}
+                                Includes all 26 grades. Check coverage after
+                                splitting the data.
+                            {:else}
+                                Choose at least 48 examples to include all 26
+                                grades.
+                            {/if}
+                        </span>
+                    </p>
+                {:else}
+                    <div class="grid gap-3 sm:grid-cols-2">
+                        <label>
+                            First field<Input
                                 class="mt-1"
                                 maxlength={40}
-                                bind:value={rule.yes}
+                                bind:value={rule.left}
                             />
                         </label>
                         <label>
-                            Otherwise<Input
+                            Second field<Input
                                 class="mt-1"
                                 maxlength={40}
-                                bind:value={rule.no}
+                                bind:value={rule.right}
                             />
                         </label>
-                    {/if}
-                </div>
+                        {#if rule.task === "compare"}
+                            <label class="min-w-0 break-words">
+                                If {rule.left} ≥ {rule.right}<Input
+                                    class="mt-1"
+                                    maxlength={40}
+                                    bind:value={rule.yes}
+                                />
+                            </label>
+                            <label>
+                                Otherwise<Input
+                                    class="mt-1"
+                                    maxlength={40}
+                                    bind:value={rule.no}
+                                />
+                            </label>
+                        {/if}
+                    </div>
+                {/if}
                 <div
                     class="grid grid-cols-2 gap-3 border-t pt-4 sm:grid-cols-3"
                 >
@@ -343,8 +367,11 @@
                     </label>
                 </div>
                 <p class="text-xs text-muted-foreground" aria-live="polite">
-                    {#if valid}{near} of {count} examples have numbers equal or one
-                        apart. Change the seed for a new set.
+                    {#if valid && orderRelease}
+                        {near} of {count} examples are at the stock limit or one unit
+                        away.
+                    {:else if valid}{near} of {count} examples have numbers equal
+                        or one apart. Change the seed for a new set.
                     {:else}Use 3–1,000 examples, 0–100% edge cases and a seed
                         from 0 to 2147483647. Whole numbers only.{/if}
                 </p>

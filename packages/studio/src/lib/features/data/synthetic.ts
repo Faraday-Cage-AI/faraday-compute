@@ -2,7 +2,7 @@ import type { Studio } from "#lib/state/studio.svelte.ts";
 
 export const generationPath = "/v1/data/synthetic-examples";
 export type Rule = {
-    task: "compare" | "difference" | "extract";
+    task: "compare" | "difference" | "extract" | "order_release";
     left: string;
     right: string;
     yes: string;
@@ -81,6 +81,7 @@ export async function requestExamples(
         data.edge_cases !== edges(offset + count) - edges(offset) ||
         data.metric !==
             (practice || task === "extract" ? "json_match" : "exact_match") ||
+        (task === "order_release" && data.version !== "order-release-v1") ||
         (practice &&
             (data.version !== "record-practice-v1" ||
                 data.recipe?.task !== task ||

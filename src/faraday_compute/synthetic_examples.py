@@ -5,7 +5,7 @@ from random import Random
 from typing import Literal
 from uuid import UUID
 
-from pydantic import Field, StrictBool, model_validator
+from pydantic import ConfigDict, Field, StrictBool, model_validator
 
 from .connectors import strict_json
 from .inference_models import ChatRequest, InferenceError
@@ -48,6 +48,33 @@ class Recipe(Contract):
 
 
 class SyntheticExamples(Recipe):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "if": {"properties": {"task": {"const": "order_release"}}},
+            "then": {
+                "properties": {
+                    "left": {"const": "Stock"},
+                    "right": {"const": "Order"},
+                    "yes": {"const": "ship"},
+                    "no": {"const": "hold"},
+                }
+            },
+            "else": {"required": ["left", "right"]},
+        }
+    )
+    task: Literal["compare", "difference", "extract", "order_release"]
+    left: str = Field(
+        default_factory=lambda: "Stock",
+        min_length=1,
+        max_length=40,
+        description="Required for compare, difference and extract. Order release uses Stock.",
+    )
+    right: str = Field(
+        default_factory=lambda: "Order",
+        min_length=1,
+        max_length=40,
+        description="Required for compare, difference and extract. Order release uses Order.",
+    )
     count: int = Field(default=60, strict=True, ge=1, le=1000)
     offset: int = Field(default=0, strict=True, ge=0, le=9999)
     seed: int = Field(default=42, strict=True, ge=0, le=2147483647)
@@ -56,6 +83,11 @@ class SyntheticExamples(Recipe):
 
     @model_validator(mode="after")
     def check_page(self):
+        if self.task == "order_release":
+            if (self.left, self.right, self.yes, self.no) != ("Stock", "Order", "ship", "hold"):
+                raise ValueError("Order release uses Stock, Order and the labels ship and hold")
+        elif not {"left", "right"} <= self.model_fields_set:
+            raise ValueError("Provide both numeric fields")
         if (not self.offset and self.count < 3) or self.offset + self.count > 10000:
             raise ValueError("Start with at least 3 examples and keep offset + count within 10,000")
         return self
@@ -88,21 +120,60 @@ def _example(spec, x, y, i, style):
     )
 
 
-def synthetic_examples(spec: SyntheticExamples):
-    """No source data, model invocation, or persistent objects."""
-    rng = Random(spec.seed)
-    # A fixed permutation and count-independent random draws keep every prefix stable.
-    # Paging never needs to send completed rows back or cache a customer's examples.
-    anchors = list(range(100, 10100))
-    rng.shuffle(anchors)
+def _order_examples(spec, rng, anchors, edges_at):
+    """Cover every QA grade per 48 orders. Vary position independently of the decision."""
+    from .local_lora.orders import HEADER, identity
+
     rows = []
-    stop = spec.offset + spec.count
+    blocked = []
+    # Each group of four includes an eligible order, a shortage and two QA holds with
+    # sufficient stock. Rotate both approved grades through each inventory outcome.
+    for i, order in enumerate(anchors[: spec.offset + spec.count]):
+        if i % 4 == 0:
+            if i % 48 == 0:
+                blocked = list("CDEFGHIJKLMNOPQRSTUVWXYZ")
+                rng.shuffle(blocked)
+            if i % 8 == 0:
+                first = rng.choice("AB")
+            else:
+                first = "A" if first == "B" else "B"
+            choices = [
+                (first, True),
+                ("A" if first == "B" else "B", False),
+                (blocked.pop(), True),
+                (blocked.pop(), True),
+            ]
+            rng.shuffle(choices)
+            if i == 0 and choices[-1][0] == first:
+                choices.reverse()  # Even the minimum three-row preview includes both labels.
+        grade, enough = choices[i % 4]
+        reserved = rng.randrange(5001)
+        if edges_at(i + 1) != edges_at(i):
+            delta = rng.choice((0, 1)) if enough else -1
+        else:
+            delta = rng.randint(2, min(order, 500)) * (1 if enough else -1)
+        stock = reserved + order + delta
+        fields = [f"Stock {stock}", f"Reserved {reserved}", f"Order {order}", f"QA {grade}"]
+        rng.shuffle(fields)
+        if i < spec.offset:
+            continue
+        prompt = HEADER + " | ".join(fields)
+        ship = grade in ("A", "B") and stock - reserved >= order
+        rows.append(
+            Example(
+                row=i + 1,
+                group=identity(prompt),
+                prompt=prompt,
+                answer="ship" if ship else "hold",
+                rejected=("hold" if ship else "ship") if spec.pairs else None,
+            )
+        )
+    return rows
 
-    def edges_at(n):
-        return (n * spec.edge_percent + 50) // 100
 
-    edges = edges_at(stop) - edges_at(spec.offset)
-    for i, y in enumerate(anchors[:stop]):
+def _numeric_examples(spec, rng, anchors, edges_at):
+    rows = []
+    for i, y in enumerate(anchors[: spec.offset + spec.count]):
         # Randomize which answer comes first in each pair, independently of formatting.
         if i % 2 == 0:
             positive = rng.choice((True, False))
@@ -115,15 +186,37 @@ def synthetic_examples(spec: SyntheticExamples):
         style = rng.randrange(6)
         if i >= spec.offset:
             rows.append(_example(spec, y + delta, y, i, style))
+    return rows
+
+
+def synthetic_examples(spec: SyntheticExamples):
+    """No source data, model invocation, or persistent objects."""
+    rng = Random(spec.seed)
+    # A fixed permutation and count-independent random draws keep every prefix stable.
+    # Paging never needs to send completed rows back or cache a customer's examples.
+    anchors = list(range(100, 10100))
+    rng.shuffle(anchors)
+    stop = spec.offset + spec.count
+
+    def edges_at(n):
+        return (n * spec.edge_percent + 50) // 100
+
+    edges = edges_at(stop) - edges_at(spec.offset)
+    if spec.task == "order_release":
+        rows = _order_examples(spec, rng, anchors, edges_at)
+    else:
+        rows = _numeric_examples(spec, rng, anchors, edges_at)
     if len({normalize(row.prompt) for row in rows}) != spec.count:
         raise Conflict("Repeated examples detected. Change the seed.")
     return {
         "recipe": spec.model_dump(),
-        "version": "numeric-v1",
+        "version": "order-release-v1" if spec.task == "order_release" else "numeric-v1",
         "evidence_kind": "synthetic",
         "count": len(rows),
         "edge_cases": edges,
-        "labels": dict(Counter(r.answer for r in rows)) if spec.task == "compare" else None,
+        "labels": dict(Counter(r.answer for r in rows))
+        if spec.task in ("compare", "order_release")
+        else None,
         "metric": "json_match" if spec.task == "extract" else "exact_match",
         "rows": [r.model_dump(exclude_none=True) for r in rows],
         "model_requests": 0,
