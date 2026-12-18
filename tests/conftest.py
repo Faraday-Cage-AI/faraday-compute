@@ -1,5 +1,7 @@
+import ipaddress
 import os
 import queue
+import socket
 import threading
 import time
 import uuid
@@ -16,7 +18,26 @@ from faraday_compute.models import spec_adapter
 from faraday_compute.service import Service
 
 ROOT = Path(__file__).resolve().parents[1]
-ADMIN_URL = os.getenv("FARADAY_TEST_DATABASE_URL", "").strip()
+
+
+def _pinned(url):
+    """Resolve the server once, so tests that fake DNS cannot redirect harness connections."""
+    parts = urlsplit(url)
+    host = parts.hostname
+    if not host or "hostaddr=" in parts.query:
+        return url
+    try:
+        ipaddress.ip_address(host)
+        return url
+    except ValueError:
+        pass
+    address = socket.getaddrinfo(host, parts.port or 5432, type=socket.SOCK_STREAM)[0][4][0]
+    # libpq still uses the host name for TLS verification and SNI.
+    query = "&".join(filter(None, [parts.query, "hostaddr=" + address]))
+    return urlunsplit(parts._replace(query=query))
+
+
+ADMIN_URL = _pinned(os.getenv("FARADAY_TEST_DATABASE_URL", "").strip())
 _PREFIX = f"faraday_test_{os.getpid()}_"
 _TEMPLATE = _PREFIX + "template"
 _pending: set[str] = set()
@@ -74,12 +95,13 @@ class _Databases:
 
     def _copy_template(self, name):
         # Through a proxy (Neon), a closed session can outlive its client for a few
-        # seconds and block copying the template it used.
+        # seconds and block copying the template it used, and remote connections can
+        # drop briefly.
         for attempt in range(60):
             try:
                 _admin(f"CREATE DATABASE {name} TEMPLATE {_TEMPLATE} STRATEGY FILE_COPY")
                 return
-            except psycopg.errors.ObjectInUse:
+            except (psycopg.errors.ObjectInUse, psycopg.OperationalError):
                 if attempt == 59 or self.stop.is_set():
                     raise
                 time.sleep(0.5)
