@@ -48,6 +48,7 @@ def release(settings):
         operator_image=REGISTRY + "d" * 64,
         serving_digest="sha256:" + "e" * 64,
         https_cidrs=["10.0.1.0/24"],
+        database_cidrs=["10.0.2.0/24"],
     )
     rates = eks.SageMakerRates(
         region="us-east-1",
@@ -78,6 +79,14 @@ def test_private_native_operator(release):
     env = {item["name"]: item for item in container["env"]}
     assert env["FARADAY_APPLY_ENABLED"]["value"] == "true"
     assert env["FARADAY_API_TOKEN"]["valueFrom"]["secretKeyRef"]["name"] == "studio-signin"
+    assert env["FARADAY_DATABASE_URL"]["valueFrom"]["secretKeyRef"] == {
+        "name": "studio-signin",
+        "key": "FARADAY_DATABASE_URL",
+    }
+    assert policy["spec"]["egress"][-1] == {
+        "to": [{"ipBlock": {"cidr": "10.0.2.0/24"}}],
+        "ports": [{"protocol": "TCP", "port": 5432}],
+    }
     assert "AWS_ACCESS_KEY_ID" not in env and "envFrom" not in container
     assert "porter" not in json.dumps(deployment).lower()
 
@@ -89,6 +98,8 @@ def test_private_native_operator(release):
         {"operator_image": REGISTRY.replace(ACCOUNT, "111111111111") + "f" * 64},
         {"https_cidrs": ["0.0.0.0/0"]},
         {"https_cidrs": ["169.254.169.254/32"]},
+        {"database_cidrs": ["0.0.0.0/0"]},
+        {"database_cidrs": []},
         {"data_claim": "artifacts"},
         {"namespace": "../elsewhere"},
     ],

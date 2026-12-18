@@ -19,14 +19,15 @@ Verify the target cluster, private gateway, isolation and recovery before switch
   registered model files and inference budget per the [managed setup](managed-aws.md).
   Keep the profile, approved rate table and access configuration in a private directory.
 * Provision the named Kubernetes Secret from the workspace secret store.
-  Include `FARADAY_API_TOKEN`, `FARADAY_ACCESS_TEAM`, `FARADAY_ACCESS_AUDIENCE`,
-  `FARADAY_ACCESS_EMAILS` and `FARADAY_STUDIO_ORIGIN`. See the
+  Include `FARADAY_API_TOKEN`, `FARADAY_DATABASE_URL`, `FARADAY_ACCESS_TEAM`,
+  `FARADAY_ACCESS_AUDIENCE`, `FARADAY_ACCESS_EMAILS` and `FARADAY_STUDIO_ORIGIN`. See the
   [hosting guide](hosting.md). The installer references those keys by name.
 * Confirm the cluster enforces [network policies](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html).
   Check for overlapping policies. Only the authenticated gateway in the same
   namespace should carry the label `faraday.compute/gateway=faraday-aws`.
   Allow HTTPS only to reviewed network ranges for AWS endpoints and company
-  sign-in. The operator also needs cluster DNS and the IPv4 Pod Identity agent.
+  sign-in, and TCP 5432 only to the Postgres database's ranges (`database_cidrs`).
+  The operator also needs cluster DNS and the IPv4 Pod Identity agent.
   Check that node metadata remains inaccessible.
 * Build the operator using `deploy/operator.Dockerfile` from the tested commit.
   Push to the account's regional ECR registry and record the image digest.
@@ -35,7 +36,7 @@ Verify the target cluster, private gateway, isolation and recovery before switch
 ## Review and install
 
 Save the following shape as `install.json`. Replace the example values,
-including the example network range and both digests. Use an existing SageMaker
+including the example network ranges and both digests. Use an existing SageMaker
 profile in `managed.json` and the [reviewed rate table](managed-aws.md) in
 `rates.json`. The rendered file contains deployment details. Keep it private.
 
@@ -49,7 +50,8 @@ profile in `managed.json` and the [reviewed rate table](managed-aws.md) in
   "artifacts_claim": "faraday-artifacts",
   "operator_image": "123456789012.dkr.ecr.us-east-1.amazonaws.com/faraday-compute@sha256:REPLACE",
   "serving_digest": "sha256:REPLACE",
-  "https_cidrs": ["192.0.2.0/24"]
+  "https_cidrs": ["192.0.2.0/24"],
+  "database_cidrs": ["198.51.100.0/24"]
 }
 ```
 
