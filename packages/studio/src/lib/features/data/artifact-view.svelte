@@ -23,6 +23,7 @@
     import TrainingVariants from "./training-variants.svelte";
     import LocalLora from "../training/local-lora.svelte";
     import DatasetComparison from "./dataset-comparison.svelte";
+    import DatasetHistory from "./dataset-history.svelte";
     import {
         sourceBlockedReason,
         sourceUseBlocked,
@@ -178,6 +179,9 @@
             {/if}
         </KeyValues>
         {#if isDataset}
+            {#if !blocked}
+                {#key manifest.id}<DatasetHistory dataset={manifest.id} />{/key}
+            {/if}
             {#if manifest.reviewed_upload && !manifest.training_variants && !manifest.files["train.dpo.jsonl"] && !manifest.trace_source && studio.workspace?.workspace_role !== "viewer"}
                 {#key manifest.id}
                     <TrainingVariants

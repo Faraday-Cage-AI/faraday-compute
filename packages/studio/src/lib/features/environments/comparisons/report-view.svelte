@@ -131,6 +131,32 @@
     {@const current = (r.cases ?? []).find((c) => casePending(c.status))}
     {@const accounting = r.request_accounting ?? {}}
     <div class="flex flex-col gap-4 text-sm">
+        {#if detail.params?.missed}
+            {@const endpoint = detail.params.missed}
+            {@const missed = (r.cases ?? []).filter(
+                (c) =>
+                    c.model === endpoint &&
+                    (c.phase ?? "measured") === "measured" &&
+                    c.passed === false &&
+                    !casePending(c.status),
+            )}
+            <section aria-label="Missed tasks" class="flex flex-col gap-2">
+                <h3 class="font-medium break-all">
+                    {missed.length} missed · {endpoint}
+                </h3>
+                <ul class="max-h-48 divide-y overflow-auto text-xs">
+                    {#each missed as task, index (index)}
+                        <li class="flex justify-between gap-3 py-2">
+                            <span class="font-mono" title={task.task_id}>
+                                {short(task.task_id)}{#if load}
+                                    · Round {task.repetition}{/if}
+                            </span>
+                            {labelStatus(task.status)}
+                        </li>
+                    {/each}
+                </ul>
+            </section>
+        {/if}
         {#if plan.environment_id}
             {@const environmentId = plan.environment_id}
             <div>

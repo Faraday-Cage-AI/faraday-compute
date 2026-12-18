@@ -308,6 +308,14 @@ def test_stdio_bounded_comparison_reports_only_saved_aggregates(settings, wire):
             assert "canary" not in str(report) and "task_id" not in str(report)
             recent = await tool(client, "list_runs", kind="benchmark")
             assert recent["items"][0]["id"] == run["id"]
+            page = await tool(
+                client, "list_runs", kind="benchmark", dataset_id=saved["dataset"]["id"]
+            )
+            assert page["items"][0]["id"] == run["id"] and page["model_requests_made"] == 0
+            assert page["items"][0]["comparison_group"]
+            assert {r["model"] for r in page["items"][0]["rows"]} == set(models)
+            assert "canary" not in str(page) and "task_id" not in str(page)
+            assert len(wire["requests"]) == 2
             paired = await tool(client, "compare_results", run_id=run["id"], baseline="reference")
             assert paired["state"] == "analysed" and paired["models"] == models
             economics = await tool(

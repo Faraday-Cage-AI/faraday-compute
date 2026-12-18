@@ -41,6 +41,7 @@ const evalRows = '{"id":"1","input":"Where?","expected":"Shipped"}\n';
 
 interface Options {
     kind?: "datasets" | "snapshots";
+    scores?: unknown[];
     manifest?: ArtifactManifest;
     files?: Record<string, string>;
 }
@@ -49,6 +50,7 @@ async function show({
     kind = "datasets",
     manifest = datasetManifest(),
     files = {},
+    scores = [],
 }: Options = {}) {
     const h = connectHarness(createHarness(), {
         artifacts: [snapshot(), dataset()],
@@ -57,6 +59,16 @@ async function show({
     const id = manifest.id;
     const base = `/v1/data/artifacts/${kind}/${id}`;
     h.route = async (url) => {
+        if (
+            url ===
+            `/v1/environments/datasets/${id}/benchmarks?offset=0&limit=10`
+        )
+            return h.response(200, {
+                dataset_id: id,
+                items: scores,
+                model_requests_made: 0,
+                next_offset: null,
+            });
         if (url === base) return h.response(200, manifest);
         if (url.startsWith(`${base}/files/`)) {
             const name = decodeURIComponent(url.slice(base.length + 7));
@@ -329,4 +341,96 @@ it("renders untrusted names, approvals and files as text", async () => {
         .element(page.getByText("<script>x</script>", { exact: true }))
         .toBeVisible();
     expect(document.querySelector("img, b, i")).toBeNull();
+});
+
+const run = {
+    id: "run-one",
+    split: "test",
+    split_size: 37,
+    unique_tasks: 37,
+    comparison_group: "abc",
+    metric: "exact_match",
+    grader: "grader-one",
+    status: "completed",
+    repetitions: 1,
+    created_at: "2026-12-18T09:30:00Z",
+    rows: [
+        {
+            endpoint: "endpoint-1",
+            model: "Order checker",
+            revision: "v1",
+            complete: true,
+            passed: 36,
+            planned_cases: 37,
+            completed_cases: 37,
+            pass_rate: 36 / 37,
+            p50_ms: 101,
+            p95_ms: 202,
+            tokens: 900,
+            recorded_usd: "0.18",
+            usd_per_correct: "0.005",
+            warmup_trials: 0,
+        },
+    ],
+};
+
+it("groups matching runs, keeps partial scores separate and opens the exact missed tasks", async () => {
+    const h = await show({
+        scores: [
+            run,
+            {
+                ...run,
+                id: "run-two",
+                rows: [
+                    {
+                        ...run.rows[0],
+                        model: "Reference",
+                        passed: 37,
+                        pass_rate: 1,
+                    },
+                ],
+            },
+            {
+                ...run,
+                id: "run-three",
+                comparison_group: "def",
+                status: "stopped",
+                unique_tasks: 10,
+                rows: [
+                    {
+                        ...run.rows[0],
+                        model: "Interrupted",
+                        complete: false,
+                        passed: 1,
+                        completed_cases: 2,
+                        planned_cases: 10,
+                        pass_rate: null,
+                        recorded_usd: null,
+                        estimated_tokens_usd: null,
+                        usd_per_correct: null,
+                    },
+                ],
+            },
+        ],
+    });
+    await expect.element(page.getByText("97.3%")).toBeVisible();
+    expect(
+        page.getByRole("table", { name: "Saved scores" }).elements(),
+    ).toHaveLength(2);
+    await expect
+        .element(page.getByText("Incomplete · 2 finished"))
+        .toBeVisible();
+    await expect.element(page.getByText("Unconfirmed")).toBeVisible();
+    await page.getByRole("button", { name: "1 missed" }).click();
+    expect(h.studio.detail).toMatchObject({
+        view: "environment-report",
+        params: { id: run.id, missed: "endpoint-1" },
+    });
+});
+
+it("removes saved scores when the workspace changes", async () => {
+    const h = await show({ scores: [run] });
+    await expect.element(page.getByText("97.3%")).toBeVisible();
+    h.studio.disconnect(false);
+    await expect.element(page.getByText("97.3%")).not.toBeInTheDocument();
 });

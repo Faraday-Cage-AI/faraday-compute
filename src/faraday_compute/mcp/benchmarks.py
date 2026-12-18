@@ -23,6 +23,7 @@ class Benchmark(EnvironmentBenchmark):
 
 class History(Page):
     kind: Literal["training", "benchmark"]
+    dataset_id: Digest | None = None
 
 
 class Compare(training.Run):
@@ -178,7 +179,19 @@ async def compare_results(op, args):
 
 
 async def list_runs(op, args):
-    """Find the latest training jobs or benchmark reports in this workspace by ID."""
+    """Find saved training jobs or benchmarks. For benchmarks pass dataset_id for all pages
+    of model scores, latency, tokens and reviewed charges. Compare only matching non-null
+    comparison_group values. No model calls.
+    """
+    if args.dataset_id:
+        if args.kind != "benchmark":
+            raise Problem("Use the dataset filter with benchmark history.")
+        page = await op.request(
+            f"environments/datasets/{args.dataset_id}/benchmarks?offset={args.offset}&limit={args.limit}"
+        )
+        if page["dataset_id"] != args.dataset_id or page["model_requests_made"] != 0:
+            raise Problem("Check the dataset history in Studio.")
+        return page
     if args.kind == "training":
         records = await op.request("managed-runs")
         rows = [training.summary(r) for r in records["items"]]

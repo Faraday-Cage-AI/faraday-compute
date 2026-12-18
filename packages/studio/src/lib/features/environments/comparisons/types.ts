@@ -101,6 +101,7 @@ export interface ComparisonSummary {
 }
 
 export interface ComparisonCase {
+    passed?: boolean;
     batch_id?: number;
     model?: string;
     task_id?: string;

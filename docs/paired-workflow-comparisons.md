@@ -1,5 +1,23 @@
 # Compare with a baseline
 
+Open **Data → select a dataset → Model results** for the saved scores on that
+version. Choose a model name to open the original report or a missed count to
+inspect its failed tasks. A renamed or disconnected endpoint still shows the
+model and revision in the original approval. The history includes comparisons
+made from that dataset's evaluation package. A separate upload with the same
+name has its own history.
+
+`GET /v1/environments/datasets/{dataset_id}/benchmarks?offset=0&limit=10`
+returns newest reports first. Follow `next_offset` until null. Only compare
+matching, non-null `comparison_group` values. These bind the dataset version,
+partition, task IDs, trials, grading runtime and evaluation settings. Each
+model keeps its own row. A missing rate, percentile or recorded cost is
+unknown. Recorded charges include warm-ups when present and exclude shared
+infrastructure. Prompt searches show the original prompt only. Opening the
+history makes no model calls.
+
+## Paired comparisons
+
 Per Datta's Compute build requests and FC3 acceptance criteria, compare models on
 the same reviewed tasks and keep uncertain results visible. In a saved workflow
 comparison, choose **Compare with baseline**. Select the baseline, inspect the
