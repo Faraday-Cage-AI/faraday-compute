@@ -1138,3 +1138,28 @@ def test_order_development_cannot_grant_grade_coverage(workspace, monkeypatch):
     monkeypatch.setattr(inputs, "_rows", extra_grade)
     with pytest.raises(Conflict, match="grade"):
         resolve(drafts, req)
+
+
+def test_persist_intent_before_aws_and_block_dispatch_on_conflict(aws_workspace, monkeypatch):
+    from faraday_compute.improvement import dispatch
+
+    drafts, req, _, _ = aws_workspace
+    service = Improvements(drafts)
+    plan = resolve(drafts, req).plan
+    start = Start(request=req, approved_run_id=plan.run_id, approved_hold_cents=plan.aws.hold_cents)
+    calls = []
+
+    def invoke(route, plan, action):
+        calls.append(action)
+        return {"state": "ready"}
+
+    def conflict():
+        record = service.root / plan.run_id
+        assert read(record).phase == "checking"
+        assert (record / "approval.json").is_file() and (record / "route.json").is_file()
+        raise Conflict("Newer snapshot")
+
+    monkeypatch.setattr(dispatch, "invoke", invoke)
+    with pytest.raises(Conflict, match="Newer snapshot"):
+        service.start(start, True, "tester", persist_intent=conflict)
+    assert calls == ["preview"]
