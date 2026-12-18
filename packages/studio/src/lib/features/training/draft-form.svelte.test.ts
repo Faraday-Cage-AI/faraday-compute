@@ -282,3 +282,47 @@ it("opens nothing and asks to connect while disconnected", async () => {
     expect(h.studio.form).toBe(null);
     expect(h.studio.connectDialogOpen).toBe(true);
 });
+
+it("finds compatible local models for the selected source without changing explicit limits", async () => {
+    const h = await host(() => Response.json(offline));
+    const normal = h.route;
+    h.route = async (url, options) => {
+        if (url.startsWith("/v1/improvements/draft-options?")) {
+            const query = new URL(url, "http://localhost").searchParams;
+            return h.response(200, {
+                ...Object.fromEntries(query),
+                dev_groups: 2,
+                choices: [
+                    {
+                        model_choice: "tiny-local",
+                        step_limit: 4,
+                        trial_limit: 2,
+                    },
+                ],
+            });
+        }
+        return normal(url, options);
+    };
+    openNewLearningDraft(h.studio, { datasetId: "da7a5e70001" });
+    await expect
+        .element(form().getByText(/Choose a local model/))
+        .toBeVisible();
+    await select("Base model").selectOptions("tiny-local");
+    await expect
+        .element(form().getByText(/Up to 2 trials, 4 steps each/))
+        .toBeVisible();
+    await form().getByText("Advanced settings").click();
+    const steps = form().getByRole("spinbutton", {
+        name: "Maximum training steps",
+    });
+    await expect.element(steps).toHaveValue(4);
+    await steps.fill("3");
+    await select("Base model").selectOptions("base");
+    await select("Base model").selectOptions("tiny-local");
+    await expect.element(steps).toHaveValue(3);
+    await select("Reviewed data").selectOptions("");
+    await expect
+        .element(form().getByText(/Up to 2 trials/))
+        .not.toBeInTheDocument();
+    expect(sent(h, "POST")).toBeNull();
+});

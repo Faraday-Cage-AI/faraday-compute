@@ -7,9 +7,10 @@ import subprocess
 import sys
 from pathlib import Path
 from threading import Thread
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from fastapi import Request as HTTPRequest
 
 from ..learning_models import Digest
@@ -19,7 +20,7 @@ from . import dispatch
 from .contracts import Request, Run, Start
 from .final import FinalTests, TestApproval
 from .inputs import profiles, resolve
-from .options import SourceQuery, options
+from .options import SourceQuery, options, selected_profile
 from .report import report
 from .worker import fail, write
 
@@ -197,37 +198,17 @@ class Improvements:
         if not choices:
             return {"items": [], "truncated": False}
         result = (
-            self.drafts.list()
+            self.drafts.list(include_source=True)
             if draft_id is None
             else {"items": [self.drafts.get(draft_id)], "truncated": False}
         )
         items = []
         for draft in result["items"]:
-            spec = draft["spec"]
-            if not draft["ready_for_setup"]:
+            profile = selected_profile(choices, draft, synthetic_only)
+            if not profile:
                 continue
-            options = [
-                p
-                for p in choices
-                if p.method == spec["method"]
-                and p.model_choice == spec["model_choice"]
-                and p.source_id in (None, spec["source"]["id"])
-            ]
-            if not options:
-                continue
-            source = draft.get("source") or self.drafts.get(draft["id"])["source"]
-            if synthetic_only and source["evidence_kind"] != "synthetic":
-                continue
-            options = [p for p in options if p.project == source["policies"][0]["project"]]
-            if len(options) != 1:
-                continue
-            route = options[0].aws
-            if route and (
-                str(route.preset.draft_id) != str(draft["id"])
-                or route.preset.draft_digest != draft["digest"]
-                or source["evidence_kind"] != "synthetic"
-            ):
-                continue
+            spec, source = draft["spec"], draft["source"]
+            route = profile.aws
             path = self.root / f"{draft['id']}.latest"
             items.append(
                 dict(
@@ -237,9 +218,9 @@ class Improvements:
                     method=spec["method"],
                     source_id=source["id"],
                     evidence_kind=source["evidence_kind"],
-                    base_model_sha256=options[0].base_model_sha256,
-                    step_limit=options[0].step_limit,
-                    trial_limit=options[0].trial_limit,
+                    base_model_sha256=profile.base_model_sha256,
+                    step_limit=profile.step_limit,
+                    trial_limit=profile.trial_limit,
                     latest_run_id=path.read_text() if path.exists() else None,
                     **({"aws_preset": route.preset.model_dump(mode="json")} if route else {}),
                 )
@@ -255,9 +236,9 @@ def improvement_router(drafts):
     def catalog(request: HTTPRequest, draft_id: UUID | None = None):
         return service.catalog(request.app.state.synthetic_only, draft_id)
 
-    @router.post("/draft-options")
-    def draft_options(body: SourceQuery, request: HTTPRequest):
-        return options(drafts, body, request.app.state.synthetic_only)
+    @router.get("/draft-options")
+    def draft_options(query: Annotated[SourceQuery, Query()], request: HTTPRequest):
+        return options(drafts, query, request.app.state.synthetic_only)
 
     @router.post("/preview")
     def preview(body: Request, request: HTTPRequest):

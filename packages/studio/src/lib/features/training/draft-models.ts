@@ -18,16 +18,24 @@ export function learningDraftModelChoices(
     catalog: Pick<ManagedCatalog, "models"> | null | undefined,
     method: string,
     selected = "",
+    local: LocalDraftModel[] = [],
 ): DraftModelOption[] {
     const models = ((catalog?.models ?? []) as ManagedCatalogModel[]).filter(
         (m) => m.kind === "causal-lm" && m.methods?.includes(method),
     );
     return [
         { value: "", label: "Choose later" },
-        ...models.map((m) => ({ value: m.name, label: m.name })),
+        ...local.map((m) => ({
+            value: m.model_choice,
+            label: m.model_choice + " · Local trials",
+        })),
+        ...models
+            .filter((m) => !local.some((c) => c.model_choice === m.name))
+            .map((m) => ({ value: m.name, label: m.name })),
         ...(selected &&
         selected !== manualDraftModel &&
-        !models.some((m) => m.name === selected)
+        !models.some((m) => m.name === selected) &&
+        !local.some((c) => c.model_choice === selected)
             ? [{ value: selected, label: `${selected} · Saved choice` }]
             : []),
         { value: manualDraftModel, label: "Enter a model manually…" },
@@ -49,7 +57,14 @@ export function learningDraftModelValue(values: {
 }
 
 /** The model catalog a draft form reads, kept for the connection. */
+export interface LocalDraftModel {
+    model_choice: string;
+    step_limit: number;
+    trial_limit: number;
+}
+
 export interface DraftModels {
+    local?: LocalDraftModel[];
     catalog: ManagedCatalog | null;
     loading: boolean;
     failed: boolean;
@@ -72,10 +87,15 @@ export function draftModels(studio: Studio): DraftModels {
  * failed to load or are offline, and when the selection needs attention.
  */
 export function learningDraftModelHint(
-    models: Pick<DraftModels, "catalog" | "loading" | "failed">,
+    models: Pick<DraftModels, "catalog" | "loading" | "failed" | "local">,
     method: string,
     selected: string,
 ): string {
+    const local = models.local?.find((m) => m.model_choice === selected);
+    if (local)
+        return `Local worker · Up to ${local.trial_limit} trials, ${local.step_limit} steps each.`;
+    if (models.local?.length && !selected)
+        return "Choose a local model to try this data without setting up cloud compute.";
     const choices = learningDraftModelChoices(models.catalog, method, selected);
     const model = (
         (models.catalog?.models ?? []) as ManagedCatalogModel[]

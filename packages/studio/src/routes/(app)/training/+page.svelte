@@ -78,6 +78,13 @@
     const summary = $derived(managedListSummary(managed, studio.filter));
     const showFilters = $derived(managed.items.length > 0 || summary.filtered);
     const availability = $derived(managedAvailability(managed));
+    const hasTrialDrafts = $derived(
+        studio.trainingDrafts.items.some(
+            (item) =>
+                item.improvement_target === "local" ||
+                item.improvement_target === "aws",
+        ),
+    );
     const pending = $derived(managedPendingNotice(managed));
     const models = $derived(managedModelChoices(managed));
     const trainingPlans = $derived(plansOf(studio.plans, "training"));
@@ -501,7 +508,9 @@
         </Tabs.Content>
 
         <Tabs.Content value="drafts" class="flex flex-col gap-3">
-            {@render availabilityNotice()}
+            {#if !hasTrialDrafts || availability.kind !== "setup"}
+                {@render availabilityNotice()}
+            {/if}
             {@render pendingNotice()}
             <div class="w-full sm:w-64">
                 <FilterInput placeholder="Search drafts" />

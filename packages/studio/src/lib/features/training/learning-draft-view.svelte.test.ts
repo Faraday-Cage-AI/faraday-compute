@@ -45,16 +45,29 @@ interface Setup {
     draft?: DraftRecord;
     readiness?: () => DraftReadiness | Promise<DraftReadiness>;
     cluster?: boolean;
+    trialDigest?: string;
 }
 
 async function show({
     draft = savedDraft(),
     readiness = () => readyFor(draft),
     cluster = true,
+    trialDigest,
 }: Setup = {}) {
     const h = connectHarness(createHarness(), { cluster_configured: cluster });
     h.route = async (url) => {
         if (url === draftPath) return h.response(200, draft);
+        if (trialDigest && url.startsWith("/v1/improvements?draft_id="))
+            return h.response(200, {
+                items: [
+                    {
+                        draft_digest: trialDigest,
+                        step_limit: 100,
+                        trial_limit: 3,
+                        latest_run_id: null,
+                    },
+                ],
+            });
         if (url === readinessPath) return h.response(200, await readiness());
         if (url === `${draftPath}/events`)
             return h.response(200, [
@@ -308,4 +321,38 @@ it("compares models on the draft's workflow before training", async () => {
     expect(
         page.getByRole("button", { name: "Compare models first" }).query(),
     ).toBeNull();
+});
+
+it("separates available local trials from disabled managed training", async () => {
+    const d = savedDraft();
+    await show({
+        draft: d,
+        cluster: false,
+        trialDigest: d.digest,
+        readiness: () =>
+            readyFor(d, { ready: false, blockers: ["No managed worker yet"] }),
+    });
+    await expect
+        .element(page.getByText("Local worker", { exact: true }))
+        .toBeVisible();
+    await expect.element(start()).not.toBeInTheDocument();
+    await expect
+        .element(page.getByRole("button", { name: "Edit choices" }))
+        .toBeVisible();
+    await expect
+        .element(page.getByText("No managed worker yet"))
+        .not.toBeVisible();
+    await page
+        .getByRole("button", { name: "Managed training requirements" })
+        .click();
+    await expect.element(page.getByText("No managed worker yet")).toBeVisible();
+});
+
+it("keeps the managed run path open for a mismatched trial revision", async () => {
+    const d = savedDraft();
+    await show({ draft: d, trialDigest: "a".repeat(64) });
+    await expect.element(start()).toBeEnabled();
+    await expect
+        .element(page.getByText("Local worker", { exact: true }))
+        .not.toBeInTheDocument();
 });

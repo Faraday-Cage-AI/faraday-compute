@@ -242,7 +242,7 @@ class TrainingDrafts:
             "status": "job_planned" if link else "learning_draft",
         }
 
-    def list(self):
+    def list(self, *, include_source=False):
         with self.store.connection() as db:
             rows = db.execute(
                 "SELECT id FROM training_drafts WHERE tenant=? ORDER BY rowid DESC LIMIT 201",
@@ -253,7 +253,11 @@ class TrainingDrafts:
             try:
                 draft = self.get(row["id"], source_cache=source_cache)
                 # Large approval/lineage snapshots belong in the detail response.
-                items.append({key: value for key, value in draft.items() if key != "source"})
+                items.append(
+                    draft
+                    if include_source
+                    else {key: value for key, value in draft.items() if key != "source"}
+                )
             except (ValueError, KeyError):
                 errors.append({"id": row["id"], "error": "Learning draft integrity check failed"})
         return {"items": items, "errors": errors, "truncated": len(rows) > 200}

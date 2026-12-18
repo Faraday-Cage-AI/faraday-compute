@@ -13,6 +13,7 @@ import {
     loadLearningDraftModels,
     manualDraftModel,
     type DraftModels,
+    type LocalDraftModel,
 } from "./draft-models.ts";
 import {
     preparedFits,
@@ -125,6 +126,7 @@ export function learningDraftFields(
             label: "Maximum training steps",
             type: "number",
             value: spec.max_steps ?? 100,
+            notifyOnInput: true,
             min: 1,
             max: 10000,
             step: 1,
@@ -147,7 +149,7 @@ export function learningDraftFields(
  */
 export function learningDraftFieldUpdate(
     sources: readonly PreparedSource[],
-    models: Pick<DraftModels, "catalog" | "loading" | "failed">,
+    models: Pick<DraftModels, "catalog" | "loading" | "failed" | "local">,
 ) {
     return (values: FormValues) => {
         const method = String(values.method ?? "sft");
@@ -171,6 +173,7 @@ export function learningDraftFieldUpdate(
                     models.catalog,
                     method,
                     selected,
+                    models.local,
                 ),
                 hint: learningDraftModelHint(models, method, selected),
             },
@@ -218,6 +221,43 @@ export function openNewLearningDraft(
     );
     const models = draftModels(studio);
     const state = new FormState();
+    const current = () =>
+        studio.epoch === epoch && studio.connected && studio.form === request;
+    let sequence = 0;
+    let stepsEdited = Boolean(previous);
+
+    async function refreshLocal(source: string, method: string) {
+        const version = ++sequence;
+        models.local = [];
+        const selected = sources.find((s) => sourceValue(s) === source);
+        if (!selected || !preparedFits(selected, method)) return;
+        const query = new URLSearchParams({
+            source_kind: selected.kind,
+            source_id: selected.id,
+            method,
+        });
+        try {
+            const result = await studio.api<{
+                choices: LocalDraftModel[];
+                dev_groups: number;
+                source_id: string;
+                source_kind: string;
+                method: string;
+            }>("/v1/improvements/draft-options?" + query.toString());
+            if (
+                current() &&
+                sequence === version &&
+                result.source_kind === selected.kind &&
+                result.source_id === selected.id &&
+                result.method === method &&
+                result.dev_groups >= 2 &&
+                Array.isArray(result.choices)
+            )
+                models.local = result.choices;
+        } catch {
+            // Managed and manual model selection work without local profiles.
+        }
+    }
 
     async function save(values: Record<string, unknown>): Promise<void> {
         if (epoch !== studio.epoch)
@@ -261,17 +301,28 @@ export function openNewLearningDraft(
         fields: learningDraftFields(spec, sources, models),
         state,
         update: learningDraftFieldUpdate(sources, models),
+        onChange(name, values) {
+            if (!current()) return;
+            if (name === "method" || name === "source") {
+                void refreshLocal(
+                    String(values.source ?? ""),
+                    String(values.method),
+                );
+            }
+            if (name === "max_steps") stepsEdited = true;
+            if (name === "model_choice" && !stepsEdited) {
+                const local = models.local?.find(
+                    (m) => m.model_choice === values.model_choice,
+                );
+                if (local)
+                    state.values.max_steps = Math.min(100, local.step_limit);
+            }
+        },
         submitLabel: "Save learning draft",
         onSubmit: (values) => save(values),
     };
     if (!studio.openForm(request)) return false;
-    void loadLearningDraftModels(
-        studio,
-        models,
-        () =>
-            studio.epoch === epoch &&
-            studio.connected &&
-            studio.form === request,
-    );
+    void refreshLocal(spec.source ? sourceValue(spec.source) : "", spec.method);
+    void loadLearningDraftModels(studio, models, current);
     return true;
 }

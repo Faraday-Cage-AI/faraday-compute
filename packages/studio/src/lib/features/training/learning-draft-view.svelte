@@ -54,6 +54,7 @@
 
     let draft = $state<DraftRecord | null>(null);
     let readiness = $state<DraftReadiness | null>(null);
+    let trialDigest = $state("");
     let failure = $state("");
     let events = $state<DraftEvent[] | null>(null);
     let noCluster = $state(false);
@@ -187,6 +188,7 @@
 {:else}
     {@const d = draft}
     {@const data = d.source ?? null}
+    {@const hasTrials = d.ready_for_setup && trialDigest === d.digest}
     <div class="flex flex-col gap-4">
         <div class="flex flex-wrap items-center gap-2">
             {#if data?.kind === "environments"}
@@ -241,14 +243,35 @@
 
         {#if d.ready_for_setup}
             {#key d.digest}
-                <ImprovementPanel draft={d} />
+                <ImprovementPanel
+                    draft={d}
+                    onAvailable={(digest) => (trialDigest = digest)}
+                />
             {/key}
         {/if}
 
-        {#if runs}
+        {#if hasTrials && runs && !runs.canStart && !runs.runs.length}
+            <div class="flex flex-wrap gap-2">
+                {@render editButton()}
+                {#if !studio.managed.catalog?.available}
+                    <Button variant="link" href={resolve("/(app)/deployment")}>
+                        Set up managed compute
+                    </Button>
+                {/if}
+            </div>
+            {#if runs.blockers.length}
+                <DraftDisclosure title="Managed training requirements">
+                    <ul class="list-disc pl-4 text-sm text-muted-foreground">
+                        {#each runs.blockers as blocker, index (index)}
+                            <li>{blocker}</li>
+                        {/each}
+                    </ul>
+                </DraftDisclosure>
+            {/if}
+        {:else if runs}
             <section class="flex flex-col gap-3" aria-labelledby="{d.id}-runs">
                 <h3 id="{d.id}-runs" class="text-sm font-medium">
-                    Training runs
+                    {hasTrials ? "Managed training runs" : "Training runs"}
                 </h3>
                 {#if runs.runs.length}
                     <Table.Root>

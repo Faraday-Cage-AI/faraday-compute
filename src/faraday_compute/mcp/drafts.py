@@ -1,5 +1,6 @@
 """Turn an approved data version into the same training draft Studio opens."""
 
+from urllib.parse import urlencode
 from uuid import UUID
 
 from pydantic import Field, StrictBool
@@ -26,13 +27,21 @@ class Approval(Contract):
 
 async def inspect_options(op, query):
     body = query.model_dump(mode="json", include=set(SourceQuery.model_fields))
-    raw = await op.request("improvements/draft-options", body)
+    raw = await op.request("improvements/draft-options?" + urlencode(body))
     options = Options.model_validate(raw)
     if options.model_dump(mode="json", include=set(SourceQuery.model_fields)) != body:
         raise Problem("The data or training method changed. Reopen the source in Studio.")
     if options.dev_groups < 2:
         raise Problem("Use data with at least two independent development groups for Auto improve.")
     return options
+
+
+def review_details(create, options, model):
+    return {
+        **create.model_dump(mode="json"),
+        "source": options.model_dump(mode="json", exclude={"choices"}),
+        "model": model.model_dump(mode="json"),
+    }
 
 
 async def preview_improvement_draft(op, args: Preview):
@@ -63,11 +72,7 @@ async def preview_improvement_draft(op, args: Preview):
             source=TrainingSource(kind=args.source_kind, id=args.source_id),
         )
     )
-    preview = {
-        **create.model_dump(mode="json"),
-        "source": options.model_dump(mode="json", exclude={"choices"}),
-        "model": model.model_dump(mode="json"),
-    }
+    preview = review_details(create, options, model)
     digest = sha(encode(preview))
     review = op.remember("improvement-draft", (digest, create, model, args))
     return {"draft": preview, "review_id": review, "digest": digest}
@@ -84,16 +89,34 @@ async def save_improvement_draft(op, args: Approval):
     options = await inspect_options(op, request)
     if [c for c in options.choices if c.model_choice == model.model_choice] != [model]:
         raise Problem("The selected model changed. Review a new draft.")
+    if sha(encode(review_details(create, options, model))) != digest:
+        raise Problem("The source summary changed. Review a new draft.")
     if op.pending.pop(args.review_id, None) is None:
         raise Problem("Expired or consumed review. Check Studio before saving.")
     payload = create.model_dump(mode="json")
     saved = await op.request("training-drafts", payload)
+    fields = (
+        "id",
+        "tenant",
+        "revision",
+        "created_at",
+        "updated_at",
+        "spec",
+        "source",
+        "previous_digest",
+    )
     if (
-        saved.get("tenant") != op.tenant
+        not set(fields) <= saved.keys()
+        or saved.get("digest") != sha(encode({key: saved[key] for key in fields}))
+        or saved.get("tenant") != op.tenant
         or saved.get("spec") != payload["spec"]
         or saved.get("id") != payload["id"]
         or saved.get("ready_for_setup") is not True
         or saved.get("revision") != 1
+        or saved.get("previous_digest") is not None
+        or not isinstance(saved.get("source"), dict)
+        or saved["source"].get("id") != request.source_id
+        or saved["source"].get("kind") != request.source_kind
     ):
         raise Problem("Could not verify this draft. Check Studio before saving again.")
     return Saved(draft_id=create.id, draft_digest=saved["digest"]).model_dump(mode="json")

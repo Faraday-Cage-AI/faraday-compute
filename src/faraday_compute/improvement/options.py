@@ -18,6 +18,36 @@ ModelLabel = Annotated[
 ]
 
 
+label = TypeAdapter(ModelLabel)
+
+
+def selected_profile(choices, draft, synthetic_only):
+    if not draft["ready_for_setup"]:
+        return None
+    source, spec = draft["source"], draft["spec"]
+    if synthetic_only and source["evidence_kind"] != "synthetic":
+        return None
+    matches = [
+        p
+        for p in choices
+        if p.method == spec["method"]
+        and p.model_choice == spec["model_choice"]
+        and p.source_id in (None, source["id"])
+        and p.project == source["policies"][0]["project"]
+    ]
+    if len(matches) != 1:
+        return None
+    profile = matches[0]
+    route = profile.aws
+    if route and (
+        str(route.preset.draft_id) != str(draft["id"])
+        or route.preset.draft_digest != draft["digest"]
+        or source["evidence_kind"] != "synthetic"
+    ):
+        return None
+    return profile
+
+
 class SourceQuery(StrictModel):
     source_id: Digest
     source_kind: Literal["datasets", "environments"] = "datasets"
@@ -75,7 +105,7 @@ def options(drafts, query: SourceQuery, synthetic_only: bool) -> Options:
         ):
             continue
         try:
-            TypeAdapter(ModelLabel).validate_python(name)
+            label.validate_python(name)
         except ValidationError:
             continue
         choices.append(

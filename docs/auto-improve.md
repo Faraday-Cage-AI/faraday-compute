@@ -246,6 +246,26 @@ The following is a template. Replace the path and digest before use.
   Install training dependencies and isolate the host at the OS/network layer.
   Offline library flags and a limited child environment are not a network boundary.
 
+## Start with reviewed data
+
+After saving an evaluation set in Studio, choose **Create training draft** to
+carry the same data version into training. You can also open **Training → New
+draft** and select the learning method and reviewed data. Models marked **Local trials** match this project's data and
+method. Select one to see the worker's limits. A new draft starts with up to
+100 steps, capped at the selected worker's limit. Use **Advanced settings** to
+change the step count. Saving creates a draft, with no compute reservation.
+
+Open **Training → Drafts** and resume the draft. In **Auto improve**, review
+the trials before starting them. Managed training has its own setup and run
+history. If no local worker is configured, you can still save your choices.
+
+The authenticated read-only endpoint
+`GET /v1/improvements/draft-options?source_kind=datasets&source_id=<id>&method=sft`
+returns split sizes and compatible local models. It omits file paths,
+duplicate model mappings and AWS presets. Training still validates the exact
+draft and current profile. For a complete tool sequence, see
+[the MCP example](workspace-mcp.md#go-from-saved-data-to-a-training-draft).
+
 ## MCP and HTTP
 
 Call `improvement_drafts` on the chosen compute target, then `preview_improvement`

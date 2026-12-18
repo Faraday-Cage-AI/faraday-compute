@@ -625,6 +625,44 @@ Use `compare_results` with `run_id` and a `baseline` endpoint name for paired
 differences. Inspect or stop runs in the same Studio workspace. On any timeout
 or unclear response, look up the original ID or saved dataset before retrying.
 
+## Go from saved data to a training draft
+
+Use a full workspace operator with a [local training profile](auto-improve.md#register-your-model).
+Keep the same `compute_target` from `list_compute_targets` through the last
+test. The Mac dataset-only connection does not expose the training tools.
+
+1. Review the cleaned examples and excluded rows. After approval, save the data
+   with training and evaluation rights. If the workspace requires a separate
+   retained copy, ask before setting `approve_retained_copy`. Use `dataset.id`
+   from `save_data`, or choose an approved workflow environment.
+2. Call `preview_improvement_draft`. Here is an example for supervised learning.
+
+   ```json
+   {
+     "compute_target": "default",
+     "name": "stock-decisions",
+     "source_kind": "datasets",
+     "source_id": "<dataset.id>",
+     "method": "sft",
+     "max_steps": 40
+   }
+   ```
+
+   For workflow RL, use `source_kind` of `environments`, the environment ID and
+   `grpo_env`. A single eligible model gives a draft preview. For `choose_model`,
+   show the options and call the preview again with the chosen `model_choice`.
+   For `configure_local_profile`, check the project, method, data version and model
+   with the operator. Cloud jobs still require an existing approved AWS preset.
+3. Show the exact draft, model, limits, data version and split counts. Only
+   after approval, pass `review_id`, `approved_digest` equal to the preview's
+   `digest`, and `approved: true` to `save_improvement_draft`. Saving starts no
+   training. If the connection breaks, look up the preview's draft ID in Studio
+   or `improvement_drafts` before trying again.
+4. Pass the saved `draft_id` and `draft_digest` to `preview_improvement`.
+   Review and approve the training plan separately. Track the run with
+   `improvement_status`. Leave the final test untouched until a checkpoint is
+   ready and the user approves the comparison.
+
 ## Test a recommended checkpoint
 
 On a configured [Auto improve](auto-improve.md) operator, use the same
