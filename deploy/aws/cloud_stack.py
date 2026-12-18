@@ -24,6 +24,67 @@ def allow(action, resource):
     return dict(Effect="Allow", Action=action, Resource=resource)
 
 
+def lora_role(add, config, bucket, region, account, grants):
+    """Separate input-only SageMaker access from the controller and credential checks."""
+    image, worker, model = config["image"], config["worker_sha"], config["model_prefix"]
+    if (
+        not re.fullmatch(
+            rf"{account}\.dkr\.ecr\.{region}\.amazonaws\.com/faraday-training@sha256:[a-f0-9]{{64}}",
+            image,
+        )
+        or not re.fullmatch("[a-f0-9]{64}", worker)
+        or not re.fullmatch(r"[a-zA-Z0-9_-]+/inputs/qwen4b/[a-f0-9]{40}/", model)
+    ):
+        raise ValueError("Pin the reviewed LoRA inputs")
+    code = f"studio-cloud/workers/{worker}/"
+    store = "arn:aws:s3:::" + bucket
+    output = store + "/studio-cloud/results/fc-batch-*/output/"
+    logs = f"arn:aws:logs:{region}:{account}:log-group:/aws/sagemaker/TrainingJobs"
+    jobs = f"arn:aws:sagemaker:{region}:{account}:training-job/fc-batch-*"
+    policies = [
+        allow("s3:GetBucketLocation", store),
+        dict(
+            allow("s3:ListBucket", store),
+            Condition={"StringLike": {"s3:prefix": [model + "*", code + "*"]}},
+        ),
+        allow("s3:GetObject", [store + "/" + model + "*", store + "/" + code + "*"]),
+        allow(["s3:PutObject", "s3:AbortMultipartUpload"], output + "*"),
+        allow("ecr:GetAuthorizationToken", "*"),
+        allow(
+            ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"],
+            f"arn:aws:ecr:{region}:{account}:repository/faraday-training",
+        ),
+        allow(["logs:CreateLogStream", "logs:PutLogEvents"], logs + ":log-stream:fc-batch-*"),
+        allow("logs:DescribeLogStreams", logs + ":*"),
+    ]
+    add(
+        "BatchWorker",
+        "IAM::Role",
+        AssumeRolePolicyDocument=dict(
+            Version="2012-10-17",
+            Statement=[
+                dict(
+                    Effect="Allow",
+                    Principal={"Service": "sagemaker.amazonaws.com"},
+                    Action="sts:AssumeRole",
+                    Condition={
+                        "StringEquals": {"aws:SourceAccount": account},
+                        "ArnLike": {"aws:SourceArn": jobs},
+                    },
+                )
+            ],
+        ),
+        Policies=[
+            dict(
+                PolicyName="SyntheticLoRA",
+                PolicyDocument=dict(Version="2012-10-17", Statement=policies),
+            )
+        ],
+    )
+    grants.append(allow("s3:GetObject", output + "model.tar.gz"))
+    return dict(LORA_IMAGE=image, LORA_WORKER=worker, LORA_MODEL=model)
+
+
 def template(plan, identity, operators, tenant, operator_role, digest, study=None, execution=None):
     arn = plan["arn"]
     if not re.fullmatch(
@@ -190,6 +251,7 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
         raise ValueError("Review the size of the benchmark catalog")
     policy_sha = ""
     job_role = ""
+    worker_env = {}
     ledger_arn = sub("arn:aws:s3:::${Recovery}/execution/ledger.json")
     grants = [allow("s3:GetObject", ledger_arn)]
     if execution is not None:
@@ -213,11 +275,19 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
                     )
                 )
             elif provider == "aws":
-                job_role = execution["role"]
-                if not re.fullmatch(
-                    f"arn:aws:iam::{account}:role/faraday-batch-[a-z0-9-]+", job_role
-                ):
-                    raise ValueError("Expected dedicated SageMaker role")
+                if "lora" in execution:
+                    if "role" in execution:
+                        raise ValueError("The LoRA recipe uses a dedicated stack role")
+                    worker_env = lora_role(
+                        add, execution["lora"], plan["bucket"], region, account, grants
+                    )
+                    job_role = attr("BatchWorker")
+                else:
+                    job_role = execution["role"]
+                    if not re.fullmatch(
+                        f"arn:aws:iam::{account}:role/faraday-batch-[a-z0-9-]+", job_role
+                    ):
+                        raise ValueError("Expected dedicated SageMaker role")
                 jobs = f"arn:aws:sagemaker:{region}:{account}:training-job/fc-batch-*"
                 grants.extend(
                     [
@@ -245,6 +315,7 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
             STUDY=encoded,
             RECOVERY=ref("Recovery"),
             JOB_ROLE=job_role,
+            **worker_env,
             ECR_PREFIX=f"{account}.dkr.ecr.{region}.amazonaws.com/faraday-batch/",
             OUTPUT_PREFIX="s3://" + plan["bucket"] + "/studio-cloud/results/",
         ),
@@ -464,6 +535,15 @@ def deploy(config, release):
                 if stream.read(len(raw) + 1) != raw:
                     raise ValueError("Conflicting release artifact") from None
 
+    if "lora" in (config.get("execution") or {}):
+        from zipfile import ZipFile
+
+        with ZipFile(release) as bundle:
+            worker = bundle.read("deploy/qualification/gpu.py")
+        sha = hashlib.sha256(worker).hexdigest()
+        if sha != config["execution"]["lora"]["worker_sha"]:
+            raise ValueError("Worker does not match the reviewed release")
+        publish(f"studio-cloud/workers/{sha}/gpu.py", worker)
     publish("studio-cloud/code/" + digest + ".zip", raw)
     if config.get("execution") is not None:
         data = release_policy(config["execution"])
