@@ -9,7 +9,8 @@ import select
 import socket
 import stat
 import sys
-from contextlib import asynccontextmanager, closing
+import tempfile
+from contextlib import asynccontextmanager, closing, contextmanager
 from pathlib import Path
 
 SOCKET_NAME = "mcp.sock"
@@ -58,19 +59,42 @@ def address(folder: Path) -> Path:
     return path
 
 
+@contextmanager
+def _socket_name(path: Path):
+    """Shorten only the OS call. Ownership checks and cleanup use the real path."""
+    # The macOS Unix socket address has 104 bytes including the terminator.
+    if len(os.fsencode(path)) < 104:
+        yield str(path)
+        return
+
+    # Never change the process working directory in the threaded operator.
+    # A private, short-lived directory alias keeps the socket in the workspace
+    # and works even if the user's default temporary directory is very long.
+    parent = Path("/tmp").stat()
+    if parent.st_uid not in (0, os.getuid()) or (
+        parent.st_mode & 0o022 and not parent.st_mode & stat.S_ISVTX
+    ):
+        raise ValueError("A trusted temporary directory is required for a long socket path.")
+    with tempfile.TemporaryDirectory(prefix="fc-", dir="/tmp") as short:
+        alias = Path(short) / "w"
+        alias.symlink_to(path.parent, target_is_directory=True)
+        yield str(alias / path.name)
+
+
 def bind(folder):
     path = address(folder)
     if path.exists():
         # Studio already holds the exclusive dataset controller lock. A crash
         # can leave its socket behind. Never unlink a live or unknown listener.
-        with closing(socket.socket(socket.AF_UNIX)) as probe:
+        with closing(socket.socket(socket.AF_UNIX)) as probe, _socket_name(path) as name:
             probe.settimeout(1)
-            if probe.connect_ex(str(path)) != errno.ECONNREFUSED:
+            if probe.connect_ex(name) != errno.ECONNREFUSED:
                 raise ValueError("The Studio socket is in use.")
         path.unlink()
     sock = socket.socket(socket.AF_UNIX)
     try:
-        sock.bind(str(path))
+        with _socket_name(path) as name:
+            sock.bind(name)
         path.chmod(0o600)
         return sock, path, path.lstat()
     except BaseException:
@@ -184,7 +208,8 @@ def main():
     args = parser.parse_args()
     try:
         with closing(socket.socket(socket.AF_UNIX)) as conn:
-            conn.connect(str(address(args.directory)))
+            with _socket_name(address(args.directory)) as name:
+                conn.connect(name)
             relay(conn)
     except (OSError, ValueError):
         raise SystemExit(

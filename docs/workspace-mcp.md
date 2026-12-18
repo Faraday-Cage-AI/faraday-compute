@@ -25,6 +25,10 @@ the run again. Closing Studio stops the link and can interrupt a running trial.
    Copy JSON or Codex TOML to a trusted client on this Mac and restart the client.
    For a source installation put `faraday-private-mcp` on the client's PATH.
    It accepts exactly one argument, the absolute Studio data directory.
+   Long paths work without moving your workspace. For a path that exceeds
+   the macOS socket limit, the launcher uses a temporary owner-only directory
+   under `/tmp` to reach the same socket in your private directory. It removes
+   the temporary link immediately after opening the connection.
    Studio copies an absolute executable path only when the desktop app confirms
    that its fixed, owner-controlled launcher is installed and executable.
 3. Copy **Ask your agent** to check the selected dataset. The prompt includes
@@ -624,6 +628,34 @@ estimates, holds and recorded charges. Missing charges remain unknown.
 Use `compare_results` with `run_id` and a `baseline` endpoint name for paired
 differences. Inspect or stop runs in the same Studio workspace. On any timeout
 or unclear response, look up the original ID or saved dataset before retrying.
+
+## Run the complete local check
+
+From the repository root, with uv and Python 3.12 installed, run
+
+```bash
+uv run --frozen --python 3.12 --extra training --extra mcp --group dev \
+  python -m pytest -q -s tests/test_mcp_posttraining.py
+```
+
+The first environment setup can download Python packages. The test uses a tiny
+model built on disk, a temporary workspace, a real stdio client and local HTTP
+servers. It needs no cloud account, downloaded weights or provider keys.
+
+1. The client generates 196 synthetic CSV rows. It checks all 192 retained
+   rows against the expected projection, including their lot grouping.
+2. It saves the approved data, reviews a draft, trains LoRA adapters and tests
+   a confirmed checkpoint once on 32 reserved cases.
+3. The test host verifies the recorded checkpoint, starts its model server
+   on loopback and registers the private route. In a regular workspace this is
+   an operator step. A passing evaluation never deploys a model.
+4. The client quotes two prompts, submits them through MCP and checks the
+   outputs and usage receipts. The private server stops at the end.
+
+The two-cent hold belongs to the temporary test ledger. No billable API is
+called. The only approvals in this check cover its hardcoded synthetic examples.
+The tokenizer maps every lot ID to the same unknown token. This exercise checks
+the workflow and two labels. Measure customer quality on independent tasks.
 
 ## Go from saved data to a training draft
 
