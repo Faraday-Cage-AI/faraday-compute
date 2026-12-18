@@ -87,6 +87,28 @@ def test_requires_distinct_orders_from_every_split_before_launch(enabled):
         assert not workers
 
 
+@pytest.mark.parametrize("structured_input", [False, True])
+def test_raw_extras_remain_excluded_after_case_or_whitespace_changes(enabled, structured_input):
+    settings, workers = enabled
+    q = structured(89) if structured_input else orders.HEADER + order(89)
+    alias = "  ".join(q.lower().split())
+    opts = {"examples": [{"prompt": q, "label": "ship"}]}
+    with authorized(settings) as api:
+        url = BASE + save(api, sheet())["dataset_id"]
+        duplicate = {"examples": [*opts["examples"], {"prompt": alias, "label": "ship"}]}
+        assert api.post(url + "/preview", json=duplicate).status_code == 409
+        preview = api.post(url + "/preview", json=opts).json()
+        assert "order_balance" not in preview["recipe"]
+        assert api.post(url, json=start(preview, **opts)).status_code == 202
+        finish(workers[0])
+        run = wait(api, url, "completed")["result_id"]
+    with authorized(settings) as api:
+        for prompt in [q, alias, order(89), structured(89).lower()]:
+            body = example([{"prompt": prompt, "expected": "ship"}])
+            response = api.post(f"{url}/{run}/evaluate", json=body)
+            assert response.status_code == 409 and "outside the saved dataset" in response.text
+
+
 def test_saved_formats_are_independent_and_worker_gets_no_grades(enabled, monkeypatch):
     settings, workers = enabled
     calls = []

@@ -34,6 +34,10 @@ class Order:
 
 
 def parse(text: str) -> Order | None:
+    return _parse(text, matching=False)
+
+
+def _parse(text: str, *, matching: bool) -> Order | None:
     if len(text) > 384 or not text.isascii():
         return None
     try:
@@ -43,7 +47,8 @@ def parse(text: str) -> Order | None:
                 return None
             pairs = list(obj.items())
         else:
-            line = text.removeprefix(HEADER)
+            header = normalize(HEADER) + " " if matching else HEADER
+            line = text.removeprefix(header)
             if not line.isprintable():
                 return None
             pairs = [item.split() for item in line.split("|")]
@@ -53,6 +58,8 @@ def parse(text: str) -> Order | None:
         if fields.keys() != KEYS:
             return None
         qa = fields.pop("qa")
+        if matching and isinstance(qa, str) and qa.isascii():
+            qa = qa.upper()
         if not isinstance(qa, str) or not re.fullmatch("[A-Z]", qa):
             return None
         if not all(
@@ -75,8 +82,12 @@ def format_order(text: str) -> str:
 
 
 def identity(text: str) -> str:
-    # Match reordered fields, padded quantities and equivalent JSON exports.
-    order = parse(text)
+    # Derive the key *only* from normalized text. Case and whitespace edits
+    # must never move an extra between the order and free-text hash domains,
+    # even on replay when the original training text is no longer available.
+    # Admission and formatting still require the exact schema and uppercase QA.
+    normalized = normalize(text)
+    order = _parse(normalized, matching=True)
     if order is not None:
         return digest(b"order-v1\0" + order.format_v1().encode())
-    return digest(normalize(text).encode())
+    return digest(normalized.encode())
