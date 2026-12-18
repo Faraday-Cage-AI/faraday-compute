@@ -250,6 +250,7 @@ def test_real_model_rollouts_keep_costs_scope_and_correctness(
         assert "ENV_TEST_KEY" not in kwargs["env"] and "OPENAI_API_KEY" not in kwargs["env"]
         assert "FARADAY_API_TOKEN" not in kwargs["env"]
         assert kwargs["env"]["HARBOR_TELEMETRY"] == "off" and not kwargs.get("shell")
+        assert kwargs["env"]["LITELLM_LOCAL_MODEL_COST_MAP"] == "True"
         return original(args, **kwargs)
 
     monkeypatch.setattr(subprocess, "Popen", inspect_worker)
