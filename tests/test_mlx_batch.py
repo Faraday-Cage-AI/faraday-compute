@@ -124,6 +124,7 @@ def test_limits(chats):
     "bad",
     [
         dict(reuse_prefix=1),
+        dict(direct_labels=1),
         dict(prefill_order="invalid"),
         dict(prefill_order=False),
         dict(batch_size=65),
@@ -221,6 +222,136 @@ def test_mixed_batch_preserves_order_lifetime_and_counts(monkeypatch):
     assert caches[0] is caches[1] is created[-1] and caches[2] is None
     assert [r.text for r in result.rows] == ["2", "", "3"]
     assert [r.input_tokens for r in result.rows] == [451, 3, 451]
+
+
+def test_direct_label_menu_requires_one_shared_single_token_choice_set():
+    from faraday_compute.mlx_batch import _single_token_menu
+
+    tok = Tokenizer()
+    assert _single_token_menu(tok, [("8", "2")] * 2) == [(2, "2"), (8, "8")]
+    for menus in (
+        [None],
+        ["integer"],
+        [("8", "2"), None],
+        [("8", "2"), ("8", "3")],
+        [("2", "23")],
+        [("10", "20")],
+    ):
+        assert _single_token_menu(tok, menus) is None
+
+
+def _label_model(tied):
+    mx = pytest.importorskip("mlx.core")
+    qwen = pytest.importorskip("mlx_lm.models.qwen3")
+
+    mx.random.seed(317)
+    model = qwen.Model(
+        qwen.ModelArgs(
+            model_type="qwen3",
+            hidden_size=64,
+            num_hidden_layers=2,
+            intermediate_size=128,
+            num_attention_heads=2,
+            rms_norm_eps=1e-6,
+            vocab_size=96,
+            num_key_value_heads=1,
+            max_position_embeddings=1024,
+            head_dim=32,
+            tie_word_embeddings=tied,
+            rope_theta=10000.0,
+        )
+    )
+    model.eval()
+    return model
+
+
+def _worker_model(monkeypatch, tied):
+    model = _label_model(tied)
+    from faraday_compute.local_lora import worker
+
+    # Supply only the tiny weights. Exercise the actual worker precision and layer selection.
+    monkeypatch.setattr(worker, "snapshot", lambda: None)
+    monkeypatch.setattr(worker, "load_model", lambda *args, **kwargs: (model, None))
+    result = worker.load()
+    assert result.model.embed_tokens.weight.dtype == worker.mx.float16
+    assert isinstance(result.layers[0].self_attn.q_proj, worker.nn.QuantizedLinear)
+    return result
+
+
+def test_direct_labels_use_worker_precision_for_ties_and_close_scores(monkeypatch):
+    mx = pytest.importorskip("mlx.core")
+    model = _worker_model(monkeypatch, tied=False)
+    tok = Tokenizer()
+    tok.pad_token_id = 20
+    data = [_chat("14")]
+    opts = dict(max_tokens=4, allowed_answers=[("9", "3")])
+    prompt = mx.array([[1, 4]])
+    last = model.model(prompt)[0, -1]
+    # Only token 9 has a nonzero weight. A tiny lead disappears when normalizing
+    # the half-precision logits. The decoder then picks the smaller token ID.
+    for lead, answer in [(0.0, "3"), (2**-14, "3"), (2**-7, "9")]:
+        weight = mx.zeros_like(model.lm_head.weight)
+        weight[9] = last * (lead / last.size)
+        model.lm_head.weight = weight
+        logits = model(prompt)[0, -1]
+        assert logits.dtype == mx.float16
+        assert (logits[9] > logits[3]).item() == bool(lead)
+        normalized = logits - mx.logsumexp(logits)
+        assert (normalized[9] == normalized[3]).item() == (answer == "3")
+        reference = generate_local(model, tok, data, **opts)
+        actual = generate_local(model, tok, data, direct_labels=True, **opts)
+        assert reference.rows[0].text == answer
+        assert actual.rows == reference.rows
+
+
+@pytest.mark.parametrize("quantized", [True, False])
+@pytest.mark.parametrize("tied", [True, False])
+def test_direct_scores_match_qwen3_with_padding_and_a_partial_batch(tied, quantized, monkeypatch):
+    from faraday_compute import mlx_batch
+
+    model = _worker_model(monkeypatch, tied) if quantized else _label_model(tied)
+    tok = Tokenizer()
+    tok.pad_token_id = 20
+    data = [_chat(s) for s in ("111111", "2", "143", "87912", "01")]
+    opts = dict(max_tokens=4, prefill_size=2, batch_size=4, cache_step=32)
+    calls = []
+    score = mlx_batch._score_labels
+
+    def observe(*args):
+        calls.append(True)
+        return score(*args)
+
+    monkeypatch.setattr(mlx_batch, "_score_labels", observe)
+    for labels, direct in [
+        ([("9", "3", "2")] * len(data), True),
+        ([("1", "19")] * len(data), False),
+        ([("2", "3"), ("8", "9")] + [None] * 3, False),
+    ]:
+        calls.clear()
+        expected = generate_local(model, tok, data, allowed_answers=labels, **opts)
+        actual = generate_local(
+            model, tok, data, allowed_answers=labels, direct_labels=True, **opts
+        )
+        assert len(calls) == int(direct)
+        assert actual.rows == expected.rows
+        assert actual.prefill_tokens == expected.prefill_tokens
+        assert all(0 <= t <= actual.elapsed_seconds for t in actual.completion_seconds)
+    with pytest.raises(ValueError, match="distinct"):
+        generate_local(
+            model, tok, data, allowed_answers=[("1", "1")] * len(data), direct_labels=True, **opts
+        )
+    # Request prefix sharing to force the decoder even with a one-token menu.
+    calls.clear()
+    generate_local(
+        model,
+        tok,
+        data,
+        allowed_answers=[("8", "1")] * len(data),
+        direct_labels=True,
+        reuse_prefix=True,
+        **opts,
+    )
+    assert not calls
 
 
 def test_real_qwen3_cache_matches_independent_decoding():

@@ -395,6 +395,14 @@ identity. It makes a base pass, applies LoRA and repeats the batch in the
 same worker. Both passes share the 60-second limit. Use a smaller file if
 long inputs time out. No partial results or automatic retries are returned.
 
+For file evaluations on the local Qwen3 worker, when all labels use one token,
+the model can score the choices directly at the last prompt position. Only
+a stop token is legal afterward. The worker uses the same allowed labels and
+tie order as constrained decoding. Longer labels, shared label prefixes and
+unsupported model configurations keep the existing decoder. Timing includes
+the wait for other examples in the same group. Small numerical differences
+between batch shapes can affect very close scores.
+
 The response contains the dataset, run and adapter IDs, `seconds`, `retained`,
 `provider_requests`, `cases_sha256`, ordered `predictions` and `scores`
 (`base_correct`, `tuned_correct`, `fixed`, `regressions`). The digest covers
