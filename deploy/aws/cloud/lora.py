@@ -140,17 +140,19 @@ def receipt(job, row, device):
     response = aws("s3").get_object(Bucket=bucket, Key=key)
     with closing(response["Body"]) as stream:
         raw = stream.read(verify.MAX_BYTES + 1)
+    if response.get("ServerSideEncryption") not in ("AES256", "aws:kms"):
+        raise ValueError("Unencrypted receipt")
+    return verified_result(job, raw, DEVICES[device])
+
+
+def verified_result(job, raw, expected_gpu):
     result = verify.verify(raw, "balance")
-    if (
-        result["gpu"] != DEVICES[device]
-        or result["worker_sha256"] != job["worker_sha"]
-        or response.get("ServerSideEncryption") not in ("AES256", "aws:kms")
-    ):
+    if result["gpu"] != expected_gpu or result["worker_sha256"] != job["worker_sha"]:
         raise ValueError("Unverified result")
     test = result["lora"]
     return dict(
         model=gpu.MODEL,
-        gpu=DEVICES[device],
+        gpu=expected_gpu,
         steps=result["steps"],
         training_seconds=round(result["train_and_validate_s"], 3),
         correct=test["correct"],
