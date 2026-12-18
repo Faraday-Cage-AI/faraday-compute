@@ -70,7 +70,11 @@ def test_real_harbor_lifecycle_and_partitions(source, monkeypatch):
         assert "OPENAI_API_KEY" not in kwargs["env"]
         assert "FARADAY_API_TOKEN" not in kwargs["env"]
         assert kwargs["timeout"] == 75 and not kwargs.get("shell")
-        return original(args, **kwargs)
+        if len(temporary) != 1:
+            return original(args, **kwargs)
+        assert args[1:3] == ["-m", "faraday_compute.harbor_worker"]
+        probe = Path(__file__).with_name("harbor_network_probe.py")
+        return original([args[0], str(probe), args[-1]], **kwargs)
 
     monkeypatch.setattr(subprocess, "run", inspect_worker)
     for split in ("train", "dev", "test"):
