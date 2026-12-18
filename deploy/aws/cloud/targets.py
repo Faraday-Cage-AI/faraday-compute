@@ -50,6 +50,24 @@ def credential(key):
 
 
 def modal(config):
+    if "host" not in config:
+        region = config["region"]
+        if region not in ("us-west", "eu-west"):
+            raise ValueError("Unsupported region")
+        key = credential(config["key"])
+        secret = credential(config["secret"])
+        status, data = read(
+            f"inference.{region}.modal.direct",
+            "/v1/models",
+            {"Authorization": f"Bearer {key}.{secret}"},
+        )
+        if status != 200 or not isinstance(data.get("data"), list):
+            raise ValueError("Model catalog unavailable")
+        count = len(data["data"])
+        return dict(
+            status="catalog",
+            detail=f"{count} accessible models in {region}. Inference test pending.",
+        )
     host = config["host"]
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,37}--faraday-probe-check\.modal\.run", host):
         raise ValueError("Unknown Modal host")
@@ -90,13 +108,33 @@ def shadeform(config):
 
 def check(provider, probe=False):
     try:
+        if not probe:
+            metadata = aws("ssm").get_parameter(Name=PARAMS[provider], WithDecryption=False)[
+                "Parameter"
+            ]
+            if metadata["Type"] != "SecureString":
+                raise ValueError("Invalid credential storage")
+            return dict(status="configured", detail="Credentials stored. Check access before use.")
         config = parameter(provider)
         if config is None:
             return dict(status="missing", detail="Add a private connection in AWS.")
-        if not probe:
-            return dict(status="configured", detail="Credentials stored. Check access before use.")
         return {"modal": modal, "shadeform": shadeform}[provider](config)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] == "ParameterNotFound":
+            return dict(status="missing", detail="Add a private connection in AWS.")
+        return dict(status="unverified", detail="Cannot read the connection in AWS.")
     except Exception:
         return dict(
             status="unverified", detail="Check the stored configuration and provider permissions."
         )
+
+
+def handler(event, context):
+    """Run checks in a private function. The API and MCP roles cannot read SSM."""
+    if (
+        not isinstance(event, dict)
+        or set(event) != {"probe"}
+        or event["probe"] not in (None, *PARAMS)
+    ):
+        return {"error": "Unsupported check"}
+    return {provider: check(provider, provider == event["probe"]) for provider in PARAMS}

@@ -8,7 +8,9 @@ from .gateway import error, response, roster
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 TOOLS = {
+    "recommend_compute": "Compare measured training and inference costs by workload.",
     "list_compute_targets": "Read cloud connections and the launch gate for this workspace.",
+    "check_compute_target": "Check Modal or Shadeform access without starting a GPU.",
     "list_training_history": "List synthetic training presets and their run status.",
 }
 
@@ -73,7 +75,12 @@ def serve(context, headers, body):
                         description=v,
                         inputSchema={
                             "type": "object",
-                            "properties": {},
+                            "properties": {
+                                "provider": {"type": "string", "enum": ["modal", "shadeform"]}
+                            }
+                            if k == "check_compute_target"
+                            else {},
+                            "required": ["provider"] if k == "check_compute_target" else [],
                             "additionalProperties": False,
                         },
                         annotations={"readOnlyHint": True, "destructiveHint": False},
@@ -84,14 +91,22 @@ def serve(context, headers, body):
         )
     if method == "tools/call":
         name = params.get("name")
-        if not isinstance(name, str) or name not in TOOLS or params.get("arguments", {}) != {}:
+        args = params.get("arguments", {})
+        if not isinstance(name, str) or name not in TOOLS or not isinstance(args, dict):
             return reject(-32602, "Unknown tool or arguments")
-        report = roster()
+        if name == "check_compute_target":
+            if set(args) != {"provider"} or args["provider"] not in ("modal", "shadeform"):
+                return reject(-32602, "Choose a provider")
+        elif args:
+            return reject(-32602, "Unexpected arguments")
+        report = roster(args.get("provider"))
         fields = (
             ("providers", "launch_enabled", "synthetic_only")
-            if name == "list_compute_targets"
+            if name != "list_training_history"
             else ("training", "synthetic_only")
         )
+        if name == "recommend_compute":
+            fields = ("routes", "launch_enabled", "synthetic_only")
         output = {k: report[k] for k in fields}
         return send(
             {"structuredContent": output, "content": [{"type": "text", "text": json.dumps(output)}]}

@@ -1,0 +1,148 @@
+"""Choose the cheapest compatible measured route within each approved workload.
+
+Input is an operator-pinned, versioned study. Never accept prices, availability,
+correctness or model identities from the browser. No sub-batch extrapolation.
+"""
+
+import base64
+import json
+import math
+import os
+import zlib
+from datetime import UTC, date, datetime
+from decimal import Decimal
+
+DAY_LIMIT = 7
+
+
+def number(value):
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        raise ValueError("Invalid measured value")
+    return Decimal(str(value))
+
+
+def price(workload, option, windows, idle):
+    train = workload["operation"] == "train"
+    rate = number(option["hourly_usd"])
+    if not rate:
+        raise ValueError("Missing hourly rate")
+    # Always charge a cold allocation unless residency has been independently proven.
+    seconds = number(option["seconds"]) * windows + number(option["overhead_s"]) + idle
+    quantum = number(option["billing_increment_s"])
+    if quantum <= 0 or not seconds or (train and windows != 1):
+        raise ValueError("Invalid workload window")
+    billable = max(number(option["minimum_s"]), quantum * math.ceil(seconds / quantum))
+    total = billable * rate / 3600 + number(option["transfer_usd"]) + number(option["other_usd"])
+    if train:
+        return total, total
+    correct = number(option["correct"])
+    if correct <= 0 or correct > number(workload["samples"]):
+        raise ValueError("Invalid quality measurement")
+    return total, total * 1000 / (correct * windows)
+
+
+def reason(workload, option, connected, today):
+    if option["provider"] not in connected:
+        return "Connection unverified"
+    age = (today - date.fromisoformat(option["measured_on"])).days
+    if not 0 <= age <= DAY_LIMIT:
+        return "Refresh benchmark"
+    if (
+        option["workload_id"] != workload["id"]
+        or option["region"] not in workload["regions"]
+        or option["isolated"] is not True
+        or option["qualified"] is not True
+    ):
+        return "Incompatible or unqualified"
+    if option["failures"] != 0:
+        return "Observed failures"
+    if workload["operation"] == "train":
+        if option["seconds"] > workload["deadline_s"]:
+            return "Over training deadline"
+    else:
+        if number(option["correct"]) < number(workload["min_correct"]):
+            return "Below accuracy floor"
+        if number(option["unsafe"]) > number(workload["max_unsafe"]):
+            return "More false releases"
+        if not 0 < number(option["p95_ms"]) <= number(workload["max_p95_ms"]):
+            return "Outside latency limit"
+    return None
+
+
+def select(workload, connected, *, windows=1, idle=0, today=None):
+    if (
+        type(windows) is not int
+        or not 1 <= windows <= 1000
+        or type(idle) is not int
+        or not 0 <= idle <= 86400
+    ):
+        raise ValueError("Invalid usage")
+    if workload["operation"] not in ("train", "inference"):
+        raise ValueError("Unknown operation")
+    today = today or datetime.now(UTC).date()
+    accepted = []
+    rejected = []
+    for option in workload["options"]:
+        try:
+            rejected_for = reason(workload, option, connected, today)
+            if not rejected_for:
+                total, metric = price(workload, option, windows, idle)
+                accepted.append((metric, total, option["id"], option))
+                continue
+        except (KeyError, ValueError, TypeError, ArithmeticError):
+            rejected_for = "Incomplete evidence"
+        rejected.append({"id": option.get("id"), "reason": rejected_for})
+    result = dict(
+        workload=workload["id"],
+        label=workload["label"],
+        operation=workload["operation"],
+        eligible=len(accepted),
+        rejected=rejected,
+        choice=None,
+    )
+    if not accepted:
+        return result
+    metric, total, _, selected = min(accepted, key=lambda x: x[:3])
+    training = workload["operation"] == "train"
+    choice = dict(
+        profile=selected["id"],
+        provider=selected["provider"],
+        sku=selected["sku"],
+        region=selected["region"],
+        measured_on=selected["measured_on"],
+        total_usd=round(float(total), 8),
+        billing_basis="cold",
+        idle_seconds=idle,
+    )
+    if training:
+        choice.update(
+            billable_seconds=selected["seconds"],
+            best_correct=selected["best_correct"],
+            samples=workload["samples"],
+            passed_eval=selected["best_correct"] >= workload["min_correct"],
+        )
+    else:
+        warm = number(selected["seconds"]) * number(selected["hourly_usd"]) / 3600
+        choice.update(
+            windows=windows,
+            samples=workload["samples"],
+            correct=selected["correct"],
+            p95_ms=selected["p95_ms"],
+            unsafe=selected["unsafe"],
+            batching=selected["batching"],
+            warm_usd_per_1k_correct=round(float(warm * 1000 / selected["correct"]), 8),
+            cold_usd_per_1k_correct=round(float(metric), 8),
+        )
+    result["choice"] = choice
+    return result
+
+
+def routes(providers):
+    raw = os.environ.get("STUDY", "")
+    if not raw:
+        return []
+    data = json.loads(zlib.decompress(base64.b64decode(raw, validate=True)))
+    # Keys alone never qualify a GPU profile. Only a successful independent
+    # cloud qualification may add a provider to the serving allowlist.
+    connected = {p for p, status in providers.items() if status["status"] == "connected"}
+    return [select(row, connected) for row in data]

@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import re
+import zlib
 from pathlib import Path
 
 
@@ -23,7 +24,7 @@ def allow(action, resource):
     return dict(Effect="Allow", Action=action, Resource=resource)
 
 
-def template(plan, identity, operators, tenant, operator_role, digest):
+def template(plan, identity, operators, tenant, operator_role, digest, study=None):
     arn = plan["arn"]
     if not re.fullmatch(
         r"arn:aws:lambda:[a-z0-9-]+:[0-9]{12}:function:faraday-studio-[a-f0-9]{12}:[1-9][0-9]*", arn
@@ -155,14 +156,9 @@ def template(plan, identity, operators, tenant, operator_role, digest):
         ],
         dict(SOURCE=plan["bucket"], WORKSPACE=plan["key"], RECOVERY=ref("Recovery")),
     )
-    gateway = function(
-        "Gateway",
+    targets = function(
+        "Targets",
         [
-            allow("lambda:InvokeFunction", [arn, backup]),
-            allow(
-                "cognito-idp:DescribeUserPoolClient",
-                f"arn:aws:cognito-idp:{region}:{account}:userpool/" + identity["Pool"],
-            ),
             allow(
                 "ssm:GetParameter",
                 [
@@ -171,8 +167,26 @@ def template(plan, identity, operators, tenant, operator_role, digest):
                 ],
             ),
         ],
+        dict(PURPOSE="provider-checks"),
+    )
+    encoded = base64.b64encode(
+        zlib.compress(json.dumps(study or [], sort_keys=True).encode())
+    ).decode()
+    if len(encoded) > 2400:
+        raise ValueError("Review the size of the benchmark catalog")
+    gateway = function(
+        "Gateway",
+        [
+            allow("lambda:InvokeFunction", [arn, backup, targets]),
+            allow(
+                "cognito-idp:DescribeUserPoolClient",
+                f"arn:aws:cognito-idp:{region}:{account}:userpool/" + identity["Pool"],
+            ),
+        ],
         dict(
             STUDIO=arn,
+            TARGETS=targets,
+            STUDY=encoded,
             BACKUP=backup,
             ASSET=plan["asset"],
             OPERATORS=json.dumps(operators),
@@ -262,7 +276,13 @@ def deploy(config, release):
     if config["sha256"] != digest:
         raise ValueError("Wrong GitHub artifact")
     stack = template(
-        plan, config["identity"], config["operators"], config["tenant"], config["role"], digest
+        plan,
+        config["identity"],
+        config["operators"],
+        config["tenant"],
+        config["role"],
+        digest,
+        config.get("study"),
     )
     storage = session.client("s3")
     key = dict(

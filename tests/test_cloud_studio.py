@@ -60,7 +60,11 @@ def decoded(response):
 
 
 def actor(monkeypatch, cloud):
-    monkeypatch.setattr(cloud.access, "identify", lambda _: dict(email=USER, role="operator"))
+    monkeypatch.setattr(
+        cloud.access,
+        "identify",
+        lambda _: dict(email=USER, role="operator", expires_at=1 + int(time.time())),
+    )
 
 
 def test_login_and_session_binding(cloud, monkeypatch):
@@ -88,7 +92,7 @@ def test_login_and_session_binding(cloud, monkeypatch):
         def respond_to_auth_challenge(self, **args):
             calls.append("verify")
             assert args["Session"] == "opaque"
-            return {"AuthenticationResult": {"AccessToken": token()}}
+            return {"AuthenticationResult": {"AccessToken": token(), "RefreshToken": "refresh"}}
 
         def get_user(self, AccessToken):
             assert AccessToken == token()
@@ -106,7 +110,8 @@ def test_login_and_session_binding(cloud, monkeypatch):
     cookie = auth.begin(USER)
     challenge = auth.cookies([cookie])[auth.CHALLENGE]
     assert auth.finish(challenge + "x", "123456") is None
-    session = auth.finish(challenge, "123456")
+    session, renewal = auth.finish(challenge, "123456")
+    assert "HttpOnly" in renewal and "Secure" in renewal
     assert all(s in session for s in ("HttpOnly", "Secure", "Path=/", "SameSite=Lax"))
     assert auth.cookies([session, session]) == {}
     assert calls == ["start", "verify", "verify-token"]
@@ -220,7 +225,7 @@ def test_mcp_requires_exact_iam_role_even_on_default_route(cloud, monkeypatch):
     ctx["authorizer"] = {"iam": {"userArn": ROLE + "/session"}}
     assert call()["statusCode"] == 403
     ctx["routeKey"] = "POST /mcp"
-    assert len(json.loads(decoded(call()))["result"]["tools"]) == 2
+    assert len(json.loads(decoded(call()))["result"]["tools"]) == 4
     payload.update(method="tools/call", params={"name": "start_training"})
     assert json.loads(decoded(call()))["error"]["code"] == -32602
     ctx["authorizer"]["iam"]["userArn"] = ROLE + "Other/session"
@@ -294,3 +299,115 @@ def test_gateway_roles_and_api_routes(cloud):
     plan["arn"] = arn[:-1] + "$LATEST"
     with pytest.raises(ValueError):
         build()
+
+
+def test_cloud_refresh_revalidates_identity_with_rotation(cloud, monkeypatch):
+    auth = cloud.access
+    actor = dict(email=USER, expires_at=int(time.time()) + 3600)
+    monkeypatch.setattr(auth, "identify", lambda token: actor if token == "renewed" else None)
+    monkeypatch.setattr(auth, "secret", lambda: b"test-only")
+    calls = []
+
+    def rotate(**args):
+        calls.append(args["RefreshToken"])
+        return dict(AuthenticationResult=dict(AccessToken="renewed", RefreshToken="new-token"))
+
+    monkeypatch.setattr(
+        auth, "aws", lambda _: SimpleNamespace(get_tokens_from_refresh_token=rotate)
+    )
+    cookies = [auth.cookie(auth.REFRESH, "before")]
+    request = event("/v1/session")
+    request["cookies"] = cookies
+    result = cloud.dispatch(request)
+    assert result["statusCode"] == 200
+    assert auth.cookies(result["cookies"]) == {auth.SESSION: "renewed", auth.REFRESH: "new-token"}
+    assert b"new-token" not in decoded(result)
+    submit = event("/v1/data/demo", "POST")
+    submit["cookies"] = cookies
+    assert cloud.dispatch(submit)["statusCode"] == 401
+    assert calls == ["before"]
+    assert auth.renew("before", {"email": "someone-else@example.invalid"}) == (None, [])
+
+
+def test_measured_route_respects_cost_quality_and_expiry(cloud):
+    from datetime import date
+
+    from deploy.aws.cloud.routing import select
+
+    day = date(2026, 12, 18)
+    baseline = dict(
+        id="fixed",
+        region="us-east-1",
+        measured_on="2026-12-17",
+        workload_id="qwen",
+        provider="aws",
+        sku="one",
+        qualified=True,
+        isolated=True,
+        failures=0,
+        hourly_usd=2,
+        seconds=20,
+        billing_increment_s=1,
+        minimum_s=60,
+        transfer_usd=0,
+        other_usd=0,
+        overhead_s=120,
+        batching="fixed",
+        p95_ms=500,
+        correct=90,
+        unsafe=1,
+    )
+    option = dict(
+        baseline,
+        id="continuous",
+        provider="modal",
+        seconds=10,
+        hourly_usd=1,
+        overhead_s=300,
+        batching="continuous",
+    )
+    work = dict(
+        id="qwen",
+        label="test",
+        operation="inference",
+        samples=100,
+        regions=["us-east-1"],
+        min_correct=90,
+        max_unsafe=1,
+        max_p95_ms=500,
+        options=[baseline, option],
+    )
+
+    def choose(**kw):
+        return select(work, {"aws", "modal"}, today=day, **kw)["choice"]
+
+    assert choose()["profile"] == "fixed"
+    assert choose(windows=10)["profile"] == "continuous"
+    assert choose(idle=60)["profile"] == "continuous"
+    assert select(work, {"aws"}, today=day, windows=10)["choice"]["profile"] == "fixed"
+    assert select(work, {"aws", "modal"}, today=date(2026, 12, 25))["choice"] is None
+    for changes in [
+        dict(correct=89),
+        dict(unsafe=2),
+        dict(p95_ms=501),
+        dict(isolated=False),
+        dict(qualified=False),
+        dict(region="other"),
+        dict(workload_id="other"),
+        dict(failures=1),
+        dict(transfer_usd=1),
+        dict(hourly_usd=-1),
+        dict(seconds=float("nan")),
+    ]:
+        work["options"] = [baseline, dict(option, **changes)]
+        assert choose(windows=10)["profile"] == "fixed"
+    training = dict(
+        work,
+        operation="train",
+        deadline_s=300,
+        options=[dict(baseline, best_correct=79), dict(option, best_correct=89, overhead_s=0)],
+    )
+    choice = select(training, {"aws", "modal"}, today=day)["choice"]
+    assert choice["provider"] == "modal" and not choice["passed_eval"]
+    with pytest.raises(ValueError):
+        select(training, {"aws"}, today=day, idle=-1)

@@ -25,7 +25,7 @@ def login(challenge=False, failed=False):
         action = "finish"
     else:
         heading = "Sign in to Studio"
-        lead = "Use the email on your workspace invitation."
+        lead = "Use your company email. This browser stays signed in for up to 30 days."
         field = '<label for="email">Work email</label><input type="email" id="email" name="email" autocomplete="email" maxlength="254" required autofocus>'
         label = "Email me a code"
         action = "start"
@@ -38,22 +38,58 @@ def login(challenge=False, failed=False):
     )
 
 
-def cloud(actor, providers, history):
+def recommendations(routes):
+    if not routes:
+        return ""
+    lines = []
+    for row in routes:
+        option = row["choice"]
+        if not option:
+            summary = "Needs a fresh, qualified benchmark"
+        elif row["operation"] == "train":
+            score = f"{option['best_correct']}/{option['samples']}"
+            outcome = "passed" if option["passed_eval"] else "below target"
+            summary = f"{option['sku']} · ${option['total_usd']:.3f} per run · {score} {outcome}"
+        else:
+            summary = (
+                f"{option['sku']} · {option['batching']} · {option['correct']}/{option['samples']} · "
+                f"${option['warm_usd_per_1k_correct']:.4f} warm · ${option['cold_usd_per_1k_correct']:.4f} cold"
+            )
+        lines.append(
+            f"<li><strong>{escape(row['label'])}</strong><span>{escape(summary)}</span></li>"
+        )
+    return f"""<h2>Lowest measured cost</h2>
+    <p>Inference shows GPU cost per 1,000 correct answers. Cold includes time outside the measured request windows. Training shows the full billed job.</p>
+    <ul>{"".join(lines)}</ul><details><summary>How Studio chooses</summary>
+    <p>Each workload keeps its model and traffic level. Studio checks accuracy, false releases and p95 latency before comparing cost. It uses the conservative end of repeated measurements and excludes results over seven days old. Each training recipe is separate. These synthetic tests exclude storage and network charges.</p></details>"""
+
+
+def cloud(actor, providers, history, routes):
     cards = []
     for key, display in [("aws", "AWS"), ("modal", "Modal"), ("shadeform", "Shadeform")]:
         row = providers[key]
         controls = ""
         if key in PARAMS:
+            config = (
+                '{"region":"us-west","key":"TOKEN_ID","secret":"TOKEN_SECRET"}'
+                if key == "modal"
+                else '{"key":"API_KEY"}'
+            )
             controls = f"""<form action="/check/{key}" method="post"><button class="secondary">Check access</button></form>
                 <details><summary>Connection settings</summary><p>Ask an AWS administrator to save a SecureString at <code>{PARAMS[key]}</code>.</p>
-                <a href="https://console.aws.amazon.com/systems-manager/parameters/?region=us-east-1" rel="noreferrer">AWS Parameter Store ↗</a></details>"""
+                <p><code>{escape(config)}</code></p><a href="https://console.aws.amazon.com/systems-manager/parameters/?region=us-east-1" rel="noreferrer">AWS Parameter Store ↗</a></details>"""
         cards.append(
             f"""<article><h3>{display}</h3><p>{escape(row["detail"])}</p>{controls}</article>"""
         )
-    rows = "".join(
-        f"""<li><a href="/studio/training">{escape(name)}</a><span>{escape(state)}</span></li>"""
-        for name, state in history
-    )
+    rows = ""
+    for run in history:
+        duration = run["billable_seconds"]
+        label = escape(run["state"])
+        if type(duration) is int:
+            label += f" · {duration:,} s billed"
+        rows += (
+            f"""<li><a href="/studio/training">{escape(run["name"])}</a><span>{label}</span></li>"""
+        )
     return page(
         "Cloud",
         f"""<nav><span>{escape(actor["email"])}</span> <a href="/sign-out">Sign out</a></nav>
@@ -61,6 +97,7 @@ def cloud(actor, providers, history):
     <a class="button" href="/studio/training">Open Studio →</a></div>
     <div class="notice"><strong>GPU launches paused</strong><br>Review runs, prepare synthetic data and save drafts. New compute requires a funded run.</div>
     <h2>Connections</h2><section class="grid">{"".join(cards)}</section>
+    {recommendations(routes)}
     <div class="line"><h2>Training</h2><a href="/reports/benchmark">Benchmark report ↗</a></div>
     <ul>{rows or "<li>No saved runs</li>"}</ul><footer><a href="/studio/data">Data</a> <a href="/studio/training">Training</a> <a href="/studio/evals">Evaluations</a></footer>""",
     )

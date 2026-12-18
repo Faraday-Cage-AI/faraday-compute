@@ -15,6 +15,7 @@ from botocore.exceptions import ClientError
 
 CHALLENGE = "__Host-fc-challenge"
 SESSION = "__Host-fc-session"
+REFRESH = "__Host-fc-renew"
 
 
 @cache
@@ -40,7 +41,7 @@ def cookies(items):
     for header in items:
         for item in header.split(";"):
             key, _, value = item.strip().partition("=")
-            if key in (SESSION, CHALLENGE):
+            if key in (SESSION, CHALLENGE, REFRESH):
                 if key in result or len(value) > 4096:
                     return {}
                 result[key] = value
@@ -121,11 +122,48 @@ def finish(value, code):
         }:
             return None
         raise
-    token = answer.get("AuthenticationResult", {}).get("AccessToken", "")
-    actor = identify(token)
+    result = answer.get("AuthenticationResult", {})
+    actor = identify(result.get("AccessToken", ""))
     if actor and actor["email"] == email:
-        return cookie(SESSION, token, max(0, actor["expires_at"] - int(time.time())))
+        return issue(result, actor)
     return None
+
+
+def issue(tokens, actor):
+    return [
+        cookie(SESSION, tokens["AccessToken"], max(0, actor["expires_at"] - int(time.time()))),
+        cookie(REFRESH, tokens["RefreshToken"], 30 * 86400),
+    ]
+
+
+def renew(value, previous=None):
+    if not value:
+        return None, []
+    try:
+        answer = aws("cognito-idp").get_tokens_from_refresh_token(
+            ClientId=os.environ["CLIENT"], ClientSecret=secret().decode(), RefreshToken=value
+        )
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] in {
+            "NotAuthorizedException",
+            "RevokedTokenException",
+            "RefreshTokenReuseException",
+            "InvalidParameterException",
+            "UserNotFoundException",
+        }:
+            return None, []
+        raise
+    result = answer["AuthenticationResult"]
+    actor = identify(result["AccessToken"])
+    if not actor or (previous and previous["email"] != actor["email"]):
+        return None, []
+    return actor, issue(result, actor)
+
+
+def revoke(value):
+    aws("cognito-idp").revoke_token(
+        Token=value, ClientId=os.environ["CLIENT"], ClientSecret=secret().decode()
+    )
 
 
 def identify(token):

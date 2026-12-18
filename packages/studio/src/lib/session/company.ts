@@ -202,9 +202,13 @@ export class CompanySessionMachine {
             }
             host.session = session;
             this.clearSessionTimer();
+            const renew = session.method === "cognito" && remaining > 300000;
             this.#sessionTimer = this.#env.timers.setTimeout(
-                () => this.expire(undefined, true),
-                Math.min(remaining, maxTimerDelay),
+                () => {
+                    if (renew) void this.connect();
+                    else this.expire(undefined, true);
+                },
+                Math.min(renew ? remaining - 240000 : remaining, maxTimerDelay),
             );
             host.connectionIssue = "";
             if (session.role !== "chooser") await host.refresh();

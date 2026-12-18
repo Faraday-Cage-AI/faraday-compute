@@ -34,9 +34,14 @@ Resources:
       ExplicitAuthFlows: [ALLOW_USER_AUTH]
       EnableTokenRevocation: true
       AuthSessionValidity: 5
+      RefreshTokenValidity: 30
+      RefreshTokenRotation:
+        Feature: ENABLED
+        RetryGracePeriodSeconds: 20
       AccessTokenValidity: 60
       IdTokenValidity: 60
       TokenValidityUnits:
+        RefreshToken: days
         AccessToken: minutes
         IdToken: minutes
       PreventUserExistenceErrors: ENABLED

@@ -8,13 +8,14 @@ import mimetypes
 import os
 import re
 import secrets
+import time
 import zipfile
 from contextlib import closing
 from functools import cache
 from pathlib import Path
 from urllib.parse import parse_qs
 
-from . import access, targets, views
+from . import access, routing, targets, views
 
 STATIC = Path(__file__).parent / "static"
 WRITE = {"/v1/data/demo", "/v1/data/synthetic-examples", "/v1/data/datasets", "/v1/training-drafts"}
@@ -124,7 +125,7 @@ def login(path, headers, body, cookies):
         token = access.finish(cookies.get(access.CHALLENGE, ""), form["code"][0].strip())
         clear = access.cookie(access.CHALLENGE)
         if token:
-            return response(303, location="/", cookies=[token, clear])
+            return response(303, location="/", cookies=[*token, clear])
         return response(400, views.login(failed=True), HTML, cookies=[clear])
     return error(400)
 
@@ -161,13 +162,37 @@ def roster(probe=None):
     records = json.loads(base64.b64decode(saved["body"]))["items"]
     if any(r["evidence_kind"] != "synthetic" for r in records):
         raise ValueError("Unexpected data")
-    rows = [(r["name"], "Run recorded" if r["latest_run_id"] else "Draft") for r in records]
+    rows = []
+    for record in records[:10]:
+        run_id = record["latest_run_id"]
+        state = "Draft"
+        seconds = None
+        if run_id:
+            state = "Status unavailable"
+            if re.fullmatch("[0-9a-f]{64}", run_id):
+                saved_run = api("/v1/improvements/" + run_id)
+                if saved_run["statusCode"] == 200:
+                    report = json.loads(base64.b64decode(saved_run["body"]))
+                    state = {
+                        "kept": "Kept baseline",
+                        "recommended": "Candidate recommended",
+                        "failed": "Failed",
+                        "running": "Running",
+                        "timed_out": "Timed out",
+                    }.get(report["state"], state)
+                    seconds = report.get("billable_seconds")
+        rows.append(dict(name=record["name"], run_id=run_id, state=state, billable_seconds=seconds))
     resources = {
         "aws": dict(status="connected", detail="Studio connected. SageMaker history available.")
     }
-    for provider in targets.PARAMS:
-        resources[provider] = targets.check(provider, provider == probe)
-    return dict(providers=resources, training=rows, launch_enabled=False, synthetic_only=True)
+    resources.update(invoke("TARGETS", {"probe": probe}))
+    return dict(
+        providers=resources,
+        training=rows,
+        routes=routing.routes(resources),
+        launch_enabled=False,
+        synthetic_only=True,
+    )
 
 
 def dispatch(event):
@@ -218,27 +243,54 @@ def dispatch(event):
     if path == "/sign-out" and method == "GET":
         if headers.get("sec-fetch-site") not in ("same-origin", "none"):
             return error(403)
-        if actor:
+        if cookies.get(access.REFRESH):
+            access.revoke(cookies[access.REFRESH])
+        elif actor:
             access.aws("cognito-idp").global_sign_out(AccessToken=token)
         result = response(
             303,
             location="/",
-            cookies=[access.cookie(access.SESSION), access.cookie(access.CHALLENGE)],
+            cookies=[
+                access.cookie(access.SESSION),
+                access.cookie(access.CHALLENGE),
+                access.cookie(access.REFRESH),
+            ],
         )
         result["headers"]["clear-site-data"] = '"cache", "storage"'
         return result
+    # Only refresh on safe navigations and explicit checks. A write is never replayed.
+    renewed = []
+    if (
+        method == "GET"
+        and (
+            path in ("/", "/v1/session", "/reports/benchmark", "/studio")
+            or path.startswith("/studio/")
+        )
+        and (not actor or actor["expires_at"] <= time.time() + 300)
+    ):
+        updated, renewed = access.renew(cookies.get(access.REFRESH), actor)
+        if updated:
+            actor = updated
     if not actor:
         if method == "GET" and (
             path == "/" or path.startswith("/studio") or path == "/reports/benchmark"
         ):
             return response(200, views.login(), HTML)
         return error(401)
+    result = authorized(path, method, actor, headers, event, body)
+    result["cookies"].extend(renewed)
+    return result
+
+
+def authorized(path, method, actor, headers, event, body):
     probe = (
         path.removeprefix("/check/") if path.startswith("/check/") and method == "POST" else None
     )
     if (path == "/" and method == "GET") or probe in targets.PARAMS:
         state = roster(probe)
-        return response(200, views.cloud(actor, state["providers"], state["training"]), HTML)
+        return response(
+            200, views.cloud(actor, state["providers"], state["training"], state["routes"]), HTML
+        )
     if method == "GET":
         if path == "/v1/session":
             return response(200, actor)
