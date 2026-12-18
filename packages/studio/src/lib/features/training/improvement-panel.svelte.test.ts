@@ -117,3 +117,34 @@ it("hides the control without a matching operator profile", async () => {
         .element(page.getByText("Auto improve"))
         .not.toBeInTheDocument();
 });
+
+it("offers a retry when the catalog fails and recovers without starting a run", async () => {
+    const h = connectHarness(createHarness());
+    const draft = savedDraft();
+    let failed = true;
+    h.route = async () =>
+        failed
+            ? h.response(409, { detail: "Check operator profiles" })
+            : h.response(200, {
+                  items: [
+                      {
+                          draft_digest: draft.digest,
+                          step_limit: 100,
+                          trial_limit: 3,
+                      },
+                  ],
+              });
+    await render(ImprovementPanel, {
+        props: { draft },
+        context: studioContext(h.studio),
+    });
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Could not check Auto improve availability.");
+    failed = false;
+    await page.getByRole("button", { name: "Retry Auto improve" }).click();
+    await expect
+        .element(page.getByRole("button", { name: "Review trials" }))
+        .toBeVisible();
+    expect(h.calls.every((c) => c.options.method !== "POST")).toBe(true);
+});

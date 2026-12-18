@@ -85,6 +85,7 @@
     let minimum = $state<number | undefined>();
     let ceiling = $state<number | undefined>();
     let problem = $state("");
+    let loadError = $state("");
     let loading = $state(true);
     let reviewing = $state(false);
 
@@ -116,6 +117,9 @@
     }
 
     async function load() {
+        loading = true;
+        option = undefined;
+        loadError = "";
         try {
             const catalog = await studio.api<{ items: Option[] }>(
                 root + "?draft_id=" + encodeURIComponent(draft.id),
@@ -129,8 +133,10 @@
             if (item.latest_run_id)
                 follow(await studio.api<Run>(root + "/" + item.latest_run_id));
         } catch {
-            if (current() && option)
-                problem = "Could not load the last run. Reopen this draft.";
+            if (current())
+                loadError = option
+                    ? "Could not load the last Auto improve run."
+                    : "Could not check Auto improve availability.";
         } finally {
             if (current()) loading = false;
         }
@@ -212,7 +218,17 @@
     };
 </script>
 
-{#if option && !loading}
+{#if loadError}
+    <div
+        role="alert"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm"
+    >
+        {loadError}
+        <ActionButton action={load} size="sm" variant="outline">
+            Retry Auto improve
+        </ActionButton>
+    </div>
+{:else if option && !loading}
     <section
         class="flex flex-col gap-3 rounded-lg border p-4 text-sm"
         aria-label="Auto improve"
