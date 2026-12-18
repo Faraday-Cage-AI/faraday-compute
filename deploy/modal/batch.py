@@ -112,7 +112,6 @@ def handle(data):
     min_containers=0,
     max_containers=1,
     scaledown_window=5,
-    retries=0,
     timeout=15,
 )
 @modal.fastapi_endpoint(method="POST", requires_proxy_auth=True)

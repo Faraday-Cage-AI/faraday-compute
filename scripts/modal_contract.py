@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 
 def main():
+    runpy.run_path("deploy/modal/probe.py", run_name="probe_contract")
     now = int(time.time())
     cfg = dict(
         job_id="e" * 32,
