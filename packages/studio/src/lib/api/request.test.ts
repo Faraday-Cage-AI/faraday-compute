@@ -68,6 +68,17 @@ describe("api requests", () => {
         expect(h.calls.filter((c) => c.path === "/v1/plans")).toHaveLength(1);
     });
 
+    it("clears a session revoked between sign-in and a cloud snapshot", async () => {
+        const h = createHarness();
+        h.session.method = "cognito";
+        h.route = async (path) =>
+            path === "/cloud/snapshot" ? response(401, {}) : h.normal(path);
+        await h.studio.start();
+        expect(h.studio.session).toBeNull();
+        expect(h.studio.workspace).toBeNull();
+        expect(h.sessionTimers()).toHaveLength(0);
+    });
+
     it("sends the CSRF header and no token in session mode", async () => {
         const h = createHarness();
         h.studio.session = h.session;

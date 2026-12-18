@@ -4,7 +4,7 @@ type Snapshot = Record<string, { status: number; body: unknown }>;
 
 // Only calls made synchronously by one refresh share this read. No response
 // cache survives the turn or crosses a write, workspace, or identity boundary.
-const snapshots = new WeakMap<ApiClient, Promise<Snapshot>>();
+const snapshots = new WeakMap<ApiClient, Promise<Snapshot | Response>>();
 
 export function startSnapshot(client: ApiClient) {
     const pending = client.env
@@ -16,7 +16,7 @@ export function startSnapshot(client: ApiClient) {
             signal: AbortSignal.timeout(25000),
         })
         .then(async (result) => {
-            if (!result.ok) throw new Error("Could not open workspace.");
+            if (!result.ok) return result;
             return (await result.json()) as Snapshot;
         });
     snapshots.set(client, pending);
@@ -35,6 +35,7 @@ export async function workspaceFetch(
     else if (snapshot && !client.token && client.session) {
         const entries = await snapshot;
         init.signal?.throwIfAborted();
+        if (entries instanceof Response) return entries.clone();
         if (Object.hasOwn(entries, path)) {
             const item = entries[path];
             return Response.json(item.body, { status: item.status });

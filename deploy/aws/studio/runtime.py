@@ -183,7 +183,7 @@ async def initial(app, token):
 def api(event, s3, key, tenant):
     bootstrap = event == {"studio": "initial"}
     if not bootstrap:
-        if set(event) != {"method", "path", "query", "body"} or not all(
+        if set(event) - {"if_match"} != {"method", "path", "query", "body"} or not all(
             isinstance(x, str) for x in event.values()
         ):
             return error(400)
@@ -204,6 +204,11 @@ def api(event, s3, key, tenant):
         if method == "GET" and body:
             return error(400)
     state = s3.get_object(**key)
+    # A hosted edit must be based on the exact revision that has a verified
+    # backup. The IfMatch in persist() handles a race after this read.
+    if "if_match" in event and event["if_match"] != state["ETag"]:
+        state["Body"].close()
+        return error(409)
     with closing(state["Body"]) as stream:
         raw = stream.read(MAX_STATE + 1)
     if len(raw) > MAX_STATE or state.get("ServerSideEncryption") != "AES256":

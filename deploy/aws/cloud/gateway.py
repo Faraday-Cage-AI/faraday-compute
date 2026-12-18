@@ -131,16 +131,17 @@ def login(path, headers, body, cookies):
 
 
 def api(path, method="GET", query="", body=b""):
+    request = dict(path=path, method=method, query=query, body=base64.b64encode(body).decode())
     if method != "GET" and not (method == "POST" and path == PREVIEW):
         if not (
             (method == "POST" and path in WRITE) or (method == "PATCH" and EDIT.fullmatch(path))
         ):
             return error(403)
-        if not invoke("BACKUP", {"action": "snapshot"}).get("verified"):
+        backup = invoke("BACKUP", {"action": "snapshot"})
+        if backup.get("verified") is not True or not backup.get("source_etag"):
             return error(503)
-    result = invoke(
-        "STUDIO", dict(path=path, method=method, query=query, body=base64.b64encode(body).decode())
-    )
+        request["if_match"] = backup["source_etag"]
+    result = invoke("STUDIO", request)
     return response(result["status"], base64.b64decode(result["body"], validate=True))
 
 

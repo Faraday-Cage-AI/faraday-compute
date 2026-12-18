@@ -41,7 +41,7 @@ def price(workload, option, windows, idle):
     return total, total * 1000 / (correct * windows)
 
 
-def reason(workload, option, connected, today):
+def reason(workload, option, connected, today, idle):
     if option["provider"] not in connected:
         return "Connection unverified"
     age = (today - date.fromisoformat(option["measured_on"])).days
@@ -57,7 +57,9 @@ def reason(workload, option, connected, today):
     if option["failures"] != 0:
         return "Observed failures"
     if workload["operation"] == "train":
-        if option["seconds"] > workload["deadline_s"]:
+        if number(option["seconds"]) + number(option["overhead_s"]) + idle > number(
+            workload["deadline_s"]
+        ):
             return "Over training deadline"
     else:
         if number(option["correct"]) < number(workload["min_correct"]):
@@ -84,7 +86,7 @@ def select(workload, connected, *, windows=1, idle=0, today=None):
     rejected = []
     for option in workload["options"]:
         try:
-            rejected_for = reason(workload, option, connected, today)
+            rejected_for = reason(workload, option, connected, today, idle)
             if not rejected_for:
                 total, metric = price(workload, option, windows, idle)
                 accepted.append((metric, total, option["id"], option))

@@ -161,7 +161,8 @@ def test_writes_require_recoverable_state_and_never_retry(cloud, monkeypatch):
     def invoke(target, payload):
         calls.append(target)
         if target == "BACKUP":
-            return {"verified": len(calls) > 1}
+            return {"verified": len(calls) > 1, "source_etag": '"old"'}
+        assert payload["if_match"] == '"old"'
         return dict(status=409, body="e30=")
 
     monkeypatch.setattr(cloud, "invoke", invoke)
@@ -409,6 +410,10 @@ def test_measured_route_respects_cost_quality_and_expiry(cloud):
     )
     choice = select(training, {"aws", "modal"}, today=day)["choice"]
     assert choice["provider"] == "modal" and not choice["passed_eval"]
+    training["options"] = [dict(baseline, best_correct=79, seconds=290)]
+    assert select(training, {"aws"}, today=day)["choice"] is None
+    training["options"] = [dict(baseline, best_correct=79, seconds=170)]
+    assert select(training, {"aws"}, today=day, idle=20)["choice"] is None
     with pytest.raises(ValueError):
         select(training, {"aws"}, today=day, idle=-1)
 
