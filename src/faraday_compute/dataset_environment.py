@@ -12,6 +12,12 @@ def from_dataset(service, identifier, *, destination=None):
     destination = destination or service
     if destination.tenant != service.tenant:
         raise Conflict("Keep dataset checks in the source workspace")
+    metadata, files = prepare_dataset(service, identifier)
+    return destination.summary(destination.artifacts._write("environments", metadata, files))
+
+
+def prepare_dataset(service, identifier):
+    """Verify permissions, group membership and lineage without retaining another copy."""
     store = service.artifacts
     dataset = store.load("datasets", identifier)
     service.eligibility.require(dataset)
@@ -113,4 +119,4 @@ def from_dataset(service, identifier, *, destination=None):
                     raise Conflict("A generated task cannot be used for evaluation")
                 task.update(synthetic=True, parent_id=row["parent_id"], recipe=row["recipe"])
         files["lineage.jsonl"] = jsonl(task_lineage)
-    return destination.summary(destination.artifacts._write("environments", metadata, files))
+    return metadata, files

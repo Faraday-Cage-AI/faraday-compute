@@ -21,7 +21,7 @@ from .managed_serving import SavedServing
 from .model_snapshot import plain_path
 
 
-def managed_router(runs, *, local_lora=False):
+def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     saved = SavedServing(runs)
     router = APIRouter(prefix="/v1/managed-runs", tags=["Managed training"])
 
@@ -39,6 +39,8 @@ def managed_router(runs, *, local_lora=False):
     @router.get("/catalog")
     def catalog():
         result = call(runs.catalog)
+        if local_dataset_lora:
+            result["local_dataset_lora"] = True
         if local_lora:
             result["local_lora"] = True
         return result

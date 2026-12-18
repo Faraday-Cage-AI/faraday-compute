@@ -52,6 +52,7 @@
     } from "./upload.ts";
 
     import EvalSummary from "./eval-summary.svelte";
+    import LocalLora from "../training/local-lora.svelte";
     import CpuTrial from "./cpu-trial.svelte";
     import BenchmarkSetupControl from "./benchmark-setup.svelte";
     import BenchmarkReady from "./benchmark-ready.svelte";
@@ -312,6 +313,13 @@
         !!(parsed || dataset) &&
             origin === "customer" &&
             !!(catalog?.synthetic_only || studio.workspace?.synthetic_only),
+    );
+    const localLabels = $derived(
+        !!catalog?.local_dataset_lora &&
+            report?.cpu_trial === "labels" &&
+            !paired &&
+            !permission &&
+            studio.workspace?.workspace_role !== "viewer",
     );
     const local = $derived(catalog?.execution === "local-qualification");
     const blocked = $derived(
@@ -802,7 +810,7 @@
             class="flex items-center gap-2 text-xs font-medium sm:gap-3 sm:text-sm"
             aria-label="Training steps"
         >
-            {#each [generate ? "Generate" : pasting ? "Paste" : "Upload", "Clean", practice || evalOnly || standalone ? "Evals" : "Evals & cost"] as label, i (i)}
+            {#each [generate ? "Generate" : pasting ? "Paste" : "Upload", "Clean", localLabels || (catalog?.local_dataset_lora && !paired && standalone) ? "Compare" : practice || evalOnly || standalone ? "Evals" : "Evals & cost"] as label, i (i)}
                 <li
                     class={[
                         "flex items-center gap-1.5 sm:gap-2",
@@ -848,11 +856,13 @@
               ? reviewingVariants
                   ? "Review synthetic examples"
                   : checked
-                    ? evalOnly
-                        ? "Evaluation ready"
-                        : local
-                          ? "Review local CPU training"
-                          : "Review training on AWS"
+                    ? localLabels
+                        ? "Train and compare"
+                        : evalOnly
+                          ? "Evaluation ready"
+                          : local
+                            ? "Review local CPU training"
+                            : "Review training on AWS"
                     : "Check your evals"
               : parsed
                 ? "Check your examples"
@@ -860,7 +870,7 @@
                   ? "Generate synthetic data"
                   : pasting
                     ? "Paste your examples"
-                    : standalone
+                    : standalone && !catalog?.local_dataset_lora
                       ? "Build an evaluation"
                       : "Train on your own examples"}
     </h2>
@@ -1102,11 +1112,15 @@
                         </span><span class="font-medium">
                             {review.skipped.length} excluded
                         </span>
-                        {#if !generated}<span
+                        {#if !generated}
+                            {@const unused =
+                                parsed.columns.length - usedColumns.length}
+                            <span
                                 class="text-xs text-muted-foreground @min-[36rem]:ml-auto"
                             >
-                                {parsed.columns.length - usedColumns.length} unused
-                                columns stay local
+                                {unused} unused {unused === 1
+                                    ? "column stays"
+                                    : "columns stay"} local
                             </span>{/if}
                     </div>
                     {#if !generated}<p
@@ -1463,18 +1477,41 @@
         <p class="mt-2 text-sm text-muted-foreground">
             {dataset.name} · Dataset saved
         </p>
+        {#if localLabels && !reviewingVariants}
+            <div class="my-4">
+                {#key dataset.id}
+                    <LocalLora
+                        dataset={dataset.id}
+                        dev={report.dev_sha256}
+                        disabled={busy || !!studio.managed.pending}
+                    />
+                {/key}
+            </div>
+        {/if}
         <EvalSummary {report} />
-        {#key report}
-            <CpuTrial
-                {report}
-                disabled={busy ||
-                    reviewingVariants ||
-                    permission ||
-                    !!studio.managed.pending}
-                onadopt={blocked && !evalOnly ? undefined : useVariants}
-            />
-        {/key}
-        <BenchmarkReady {report} disabled={busy} />
+        {#snippet otherComparisons(checkedReport: EvalCheck)}
+            {#key checkedReport}
+                <CpuTrial
+                    report={checkedReport}
+                    disabled={busy ||
+                        reviewingVariants ||
+                        permission ||
+                        !!studio.managed.pending}
+                    onadopt={blocked && !evalOnly ? undefined : useVariants}
+                />
+            {/key}
+            <BenchmarkReady report={checkedReport} disabled={busy} />
+        {/snippet}
+        {#if localLabels}
+            <details class="my-3 rounded-lg border bg-card px-4 py-3">
+                <summary class="cursor-pointer text-sm font-medium">
+                    Compare with a CPU model or another endpoint
+                </summary>
+                {@render otherComparisons(report)}
+            </details>
+        {:else}
+            {@render otherComparisons(report)}
+        {/if}
         {#if dataset.training_review}
             <p class="mt-1 text-xs text-muted-foreground">
                 Version {dataset.training_review.version} · {dataset

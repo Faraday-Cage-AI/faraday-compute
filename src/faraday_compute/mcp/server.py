@@ -106,6 +106,7 @@ async def capabilities(op, args):
                 "quote_local_lora",
                 "start_local_lora",
                 "stop_local_lora",
+                "predict_local_lora",
             ],
             "train": [
                 "training_catalog",
@@ -161,8 +162,8 @@ async def capabilities(op, args):
 
 
 READS = {
-    "local_lora_status": (Contract, local_lora.local_lora_status),
-    "quote_local_lora": (Contract, local_lora.quote_local_lora),
+    "local_lora_status": (local_lora.Source, local_lora.local_lora_status),
+    "quote_local_lora": (local_lora.Source, local_lora.quote_local_lora),
     "next_step": (guide.Guide, guide.next_step),
     "quote_checkpoint_transfer": (checkpoints.Route, checkpoints.quote_checkpoint_transfer),
     "checkpoint_status": (checkpoints.Route, checkpoints.checkpoint_status),
@@ -223,7 +224,8 @@ READS = {
 }
 WRITES = {
     "start_local_lora": (Start, local_lora.start_local_lora),
-    "stop_local_lora": (Stop, local_lora.stop_local_lora),
+    "stop_local_lora": (local_lora.StopTrial, local_lora.stop_local_lora),
+    "predict_local_lora": (local_lora.Predict, local_lora.predict_local_lora),
     "save_answer_checks": (checks.Approval, checks.save),
     "transfer_checkpoint": (checkpoints.Approval, checkpoints.transfer_checkpoint),
     "start_local_documents": (Start, study.start_local_documents),

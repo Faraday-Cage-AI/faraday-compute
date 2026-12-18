@@ -14,6 +14,7 @@ class InferenceBodyLimit:
             or not (
                 scope.get("path") in {"/v1/chat/completions", "/invocations"}
                 or scope.get("path", "").startswith("/v1/inference/")
+                or scope.get("path", "").startswith("/v1/local-lora")
                 or scope.get("path", "").startswith("/v1/operator/inference-study/predict")
                 or scope.get("path", "").startswith("/v1/environments/")
                 or scope.get("path", "").startswith("/v1/traces")
@@ -31,6 +32,7 @@ class InferenceBodyLimit:
             65_536
             if scope.get("path", "").startswith(
                 (
+                    "/v1/local-lora",
                     "/v1/trace",
                     "/v1/training-drafts",
                     "/v1/improvements",

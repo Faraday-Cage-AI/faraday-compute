@@ -1,4 +1,3 @@
-type Label = "hold" | "release";
 type Score = {
     correct: number;
     false_releases: number;
@@ -7,9 +6,9 @@ type Score = {
 };
 type Order = {
     order: string;
-    expected: Label;
-    base: Label | "invalid";
-    tuned: Label | "invalid";
+    expected: string;
+    base: string | null;
+    tuned: string | null;
     base_ms: number;
     tuned_ms: number;
 };
@@ -19,10 +18,20 @@ export type Comparison = {
     train_seconds: number;
     adapter_sha256: string;
     rows: Order[];
+    labels?: string[];
+    unseen?: number;
 };
 export type Trial = {
     ready: boolean;
+    can_predict?: boolean;
+    coverage?: { label: string; train: number; dev: number }[];
     recipe: {
+        dataset_id?: string;
+        evidence_kind?: "customer" | "synthetic";
+        audit_sha256?: string;
+        split?: "dev";
+        test_reserved?: number;
+        label_count?: number;
         train: number;
         cases: number;
         steps: number;
