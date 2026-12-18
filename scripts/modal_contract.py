@@ -1,0 +1,65 @@
+"""Import the cloud release with the real SDK. Never deploy, authenticate or spawn."""
+
+import json
+import os
+import runpy
+import time
+from types import SimpleNamespace
+
+
+def main():
+    runpy.run_path("deploy/modal/probe.py", run_name="probe_contract")
+    now = int(time.time())
+    cfg = dict(
+        job_id="e" * 32,
+        profile="synthetic",
+        operation="inference",
+        sku="A10G",
+        region="us-east",
+        timeout=180,
+        expires=now + 300,
+        image="ghcr.io/example/check@sha256:" + "a" * 64,
+    )
+    os.environ["FARADAY_BATCH"] = json.dumps(cfg)
+    worker = runpy.run_path("deploy/modal/batch.py", run_name="batch_contract")
+    handle = worker["handle"]
+    assert handle({"action": "health"}) == dict(service="faraday-batch", **cfg)
+    attempted = []
+
+    class Claims(dict):
+        def put(self, k, v, *, skip_if_exists):
+            assert skip_if_exists
+            if k in self:
+                return False
+            self[k] = v
+            return True
+
+    def record(deadline):
+        attempted.append(deadline)
+        return SimpleNamespace(object_id="fc-example")
+
+    handle.__globals__.update(calls=Claims(), execute=SimpleNamespace(spawn=record))
+    request = dict(
+        action="start",
+        deadline=now + 160,
+        **{k: cfg[k] for k in ("job_id", "profile", "operation", "image", "timeout")},
+    )
+    for update in (
+        dict(job_id="a" * 32),
+        dict(image="latest"),
+        dict(deadline=now - 1),
+        dict(timeout=181),
+        dict(profile="different"),
+    ):
+        try:
+            handle(dict(request, **update))
+        except ValueError:
+            continue
+        raise AssertionError("Unexpected dispatch")
+    assert not attempted
+    assert handle(request) == handle(request) == {"id": "fc-example"}
+    assert attempted == [now + 160]
+
+
+if __name__ == "__main__":
+    main()

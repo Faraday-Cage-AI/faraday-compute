@@ -139,11 +139,15 @@ def select(workload, connected, *, windows=1, idle=0, today=None):
     return result
 
 
-def routes(providers, windows=1, idle=0):
+def study():
     raw = os.environ.get("STUDY", "")
     if not raw:
         return []
-    data = json.loads(zlib.decompress(base64.b64decode(raw, validate=True)))
+    return json.loads(zlib.decompress(base64.b64decode(raw, validate=True)))
+
+
+def routes(providers, windows=1, idle=0):
+    data = study()
     # Keys alone never qualify a GPU profile. Only a successful independent
     # cloud qualification may add a provider to the serving allowlist.
     connected = {p for p, status in providers.items() if status["status"] == "connected"}

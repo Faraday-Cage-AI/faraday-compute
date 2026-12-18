@@ -24,7 +24,7 @@ def allow(action, resource):
     return dict(Effect="Allow", Action=action, Resource=resource)
 
 
-def template(plan, identity, operators, tenant, operator_role, digest, study=None):
+def template(plan, identity, operators, tenant, operator_role, digest, study=None, execution=None):
     arn = plan["arn"]
     if not re.fullmatch(
         r"arn:aws:lambda:[a-z0-9-]+:[0-9]{12}:function:faraday-studio-[a-f0-9]{12}:[1-9][0-9]*", arn
@@ -174,6 +174,90 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
     ).decode()
     if len(encoded) > 2400:
         raise ValueError("Review the size of the benchmark catalog")
+    policy_sha = ""
+    job_role = ""
+    ledger_arn = sub("arn:aws:s3:::${Recovery}/execution/ledger.json")
+    grants = [allow("s3:GetObject", ledger_arn)]
+    if execution is not None:
+        data = release_policy(execution)
+        policy_sha = hashlib.sha256(data).hexdigest()
+        grants.append(
+            allow(
+                "s3:GetObject",
+                f"arn:aws:s3:::{plan['bucket']}/studio-cloud/policies/{policy_sha}.json",
+            )
+        )
+        grants.append(
+            dict(allow("s3:PutObject", ledger_arn), Condition={"Null": {"s3:if-match": "false"}})
+        )
+        for provider in execution["providers"]:
+            if provider in ("modal", "shadeform"):
+                grants.append(
+                    allow(
+                        "ssm:GetParameter",
+                        f"arn:aws:ssm:{region}:{account}:parameter/faraday/studio/{provider}",
+                    )
+                )
+            elif provider == "aws":
+                job_role = execution["role"]
+                if not re.fullmatch(
+                    f"arn:aws:iam::{account}:role/faraday-batch-[a-z0-9-]+", job_role
+                ):
+                    raise ValueError("Expected dedicated SageMaker role")
+                jobs = f"arn:aws:sagemaker:{region}:{account}:training-job/fc-batch-*"
+                grants.extend(
+                    [
+                        allow(["sagemaker:DescribeTrainingJob", "sagemaker:StopTrainingJob"], jobs),
+                        dict(
+                            allow("sagemaker:CreateTrainingJob", jobs),
+                            Condition={"Bool": {"sagemaker:NetworkIsolation": "true"}},
+                        ),
+                        dict(
+                            allow("iam:PassRole", job_role),
+                            Condition={
+                                "StringEquals": {"iam:PassedToService": "sagemaker.amazonaws.com"}
+                            },
+                        ),
+                    ]
+                )
+            else:
+                raise ValueError("Unknown provider")
+    executor = function(
+        "Execution",
+        grants,
+        dict(
+            POLICY_SHA=policy_sha,
+            POLICY_BUCKET=plan["bucket"],
+            STUDY=encoded,
+            RECOVERY=ref("Recovery"),
+            JOB_ROLE=job_role,
+            ECR_PREFIX=f"{account}.dkr.ecr.{region}.amazonaws.com/faraday-batch/",
+            OUTPUT_PREFIX="s3://" + plan["bucket"] + "/studio-cloud/results/",
+        ),
+    )
+    if execution is not None:
+        add(
+            "PollJobs",
+            "Events::Rule",
+            State="ENABLED",
+            ScheduleExpression="rate(2 minutes)",
+            Targets=[
+                dict(
+                    Id="Execution",
+                    Arn=executor,
+                    Input='{"action":"sweep","arguments":{}}',
+                    RetryPolicy=dict(MaximumEventAgeInSeconds=120, MaximumRetryAttempts=0),
+                )
+            ],
+        )
+        add(
+            "PollAccess",
+            "Lambda::Permission",
+            FunctionName=executor,
+            Action="lambda:InvokeFunction",
+            Principal="events.amazonaws.com",
+            SourceArn=attr("PollJobs"),
+        )
     recheck = function(
         "Recheck",
         [
@@ -192,7 +276,7 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
     gateway = function(
         "Gateway",
         [
-            allow("lambda:InvokeFunction", [arn, backup, targets]),
+            allow("lambda:InvokeFunction", [arn, backup, targets, executor]),
             allow(
                 "cognito-idp:DescribeUserPoolClient",
                 f"arn:aws:cognito-idp:{region}:{account}:userpool/" + identity["Pool"],
@@ -200,6 +284,7 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
         ],
         dict(
             STUDIO=arn,
+            EXECUTION=executor,
             TARGETS=targets,
             STUDY=encoded,
             BACKUP=backup,
@@ -303,11 +388,26 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
         Outputs={
             "Url": dict(Value=attr("Http", "ApiEndpoint")),
             "Gateway": dict(Value=gateway),
+            "Execution": dict(Value=executor),
             "Backup": dict(Value=backup),
             "Recovery": dict(Value=ref("Recovery")),
             "Recheck": dict(Value=recheck),
         },
     )
+
+
+def release_policy(policy):
+    raw = json.dumps(policy, sort_keys=True, allow_nan=False).encode()
+    if (
+        len(raw) > 131072
+        or policy["synthetic_only"] is not True
+        or type(policy["limit_cents"]) is not int
+        or policy["limit_cents"] < 0
+        or not isinstance(policy["tickets"], dict)
+        or not isinstance(policy["providers"], list)
+    ):
+        raise ValueError("Invalid private release policy")
+    return raw
 
 
 def deploy(config, release):
@@ -331,32 +431,42 @@ def deploy(config, release):
         config["role"],
         digest,
         config.get("study"),
+        config.get("execution"),
     )
     storage = session.client("s3")
-    key = dict(
-        Bucket=plan["bucket"],
-        Key="studio-cloud/code/" + digest + ".zip",
-        ExpectedBucketOwner=account,
-    )
-    try:
-        storage.put_object(**key, Body=raw, ServerSideEncryption="AES256", IfNoneMatch="*")
-    except ClientError as exc:
-        if exc.response["ResponseMetadata"]["HTTPStatusCode"] != 412:
-            raise
-        with storage.get_object(**key)["Body"] as stream:
-            if stream.read(len(raw) + 1) != raw:
-                raise ValueError("Conflicting code package") from None
+
+    def publish(path, raw):
+        key = dict(
+            Bucket=plan["bucket"],
+            Key=path,
+            ExpectedBucketOwner=account,
+        )
+        try:
+            storage.put_object(**key, Body=raw, ServerSideEncryption="AES256", IfNoneMatch="*")
+        except ClientError as exc:
+            if exc.response["ResponseMetadata"]["HTTPStatusCode"] != 412:
+                raise
+            with storage.get_object(**key)["Body"] as stream:
+                if stream.read(len(raw) + 1) != raw:
+                    raise ValueError("Conflicting release artifact") from None
+
+    publish("studio-cloud/code/" + digest + ".zip", raw)
+    if config.get("execution") is not None:
+        data = release_policy(config["execution"])
+        publish("studio-cloud/policies/" + hashlib.sha256(data).hexdigest() + ".json", data)
     cf = session.client("cloudformation")
     args = dict(
         StackName=config["stack"], TemplateBody=json.dumps(stack), Capabilities=["CAPABILITY_IAM"]
     )
     try:
-        cf.describe_stacks(StackName=config["stack"])
+        prior = cf.describe_stacks(StackName=config["stack"])["Stacks"][0]
+        initialize = not any(o["OutputKey"] == "Execution" for o in prior["Outputs"])
     except ClientError as exc:
         if "does not exist" not in exc.response["Error"]["Message"]:
             raise
         cf.create_stack(**args)
         mode = "create"
+        initialize = True
     else:
         try:
             cf.update_stack(**args)
@@ -368,6 +478,23 @@ def deploy(config, release):
     cf.get_waiter("stack_" + mode + "_complete").wait(
         StackName=config["stack"], WaiterConfig={"Delay": 5, "MaxAttempts": 140}
     )
+
+    if initialize:
+        outputs = cf.describe_stacks(StackName=config["stack"])["Stacks"][0]["Outputs"]
+        bucket = next(o["OutputValue"] for o in outputs if o["OutputKey"] == "Recovery")
+        key = "execution/ledger.json"
+        prior = storage.list_object_versions(Bucket=bucket, Prefix=key, ExpectedBucketOwner=account)
+        if prior.get("Versions") or prior.get("DeleteMarkers"):
+            raise RuntimeError("Existing ledger requires review")
+        storage.put_object(
+            Bucket=bucket,
+            Key=key,
+            ExpectedBucketOwner=account,
+            ServerSideEncryption="AES256",
+            IfNoneMatch="*",
+            Body=b'{"version":1,"jobs":{}}',
+            ContentType="application/json",
+        )
 
 
 if __name__ == "__main__":
