@@ -6,6 +6,7 @@ import os
 import subprocess
 from uuid import uuid4
 
+import httpx
 import pytest
 from test_cpu_trial import save
 from test_local_label_names import PAIRS
@@ -15,6 +16,7 @@ from test_reviewed_lora import enabled as enabled
 from test_workspace_mcp import operator, refused, stdio, tool
 
 from faraday_compute.local_lora import prediction
+from faraday_compute.mcp.operator import Operator, OperatorConflict
 from faraday_compute.source_data import encode, sha
 
 CASES = [
@@ -160,9 +162,75 @@ def test_full_set_uses_one_worker_and_times_out_without_a_partial_result(enabled
         assert result.json()["scores"]["tuned_correct"] == 64
         result = api.post(endpoint, json=example(cases))
         assert result.status_code == 409 and "predictions" not in result.text
+        assert result.headers["X-Faraday-Local-Worker"] == "prediction_timeout"
         assert len(launched) == 2 and launched[-1].code == -1
         assert api.get(url).json() == original
         assert api.get(url + "/" + original["result_id"] + "/adapter").content == WEIGHTS
+
+
+def test_mcp_distinguishes_busy_gpu_and_stopped_prediction_without_retry(enabled, monkeypatch):
+    settings, workers = enabled
+    launched = []
+
+    def spawn(python, directory, lease, **kwargs):
+        child = Process(directory)
+        launched.append(child)
+
+        def wait(*, timeout):
+            if child.done.is_set():
+                return child.code
+            raise subprocess.TimeoutExpired("MLX", timeout)
+
+        child.wait = wait
+        return child
+
+    monkeypatch.setattr(prediction, "start_worker", spawn)
+
+    async def exercise():
+        async with stdio(api, settings) as client:
+            args = {
+                **example(),
+                "confirm_workspace": "home",
+                "run_id": current["result_id"],
+                "dataset_id": current["recipe"]["dataset_id"],
+            }
+            with prediction.gpu_lease(workers[0].folder.parents[2]):
+                busy = await client.call_tool("evaluate_local_lora", args)
+                assert busy.is_error and "GPU is busy" in busy.content[0].text
+                assert not launched
+            stopped = await client.call_tool("evaluate_local_lora", args)
+            assert stopped.is_error and "smaller batch" in stopped.content[0].text
+            assert "timed out" in stopped.content[0].text
+            assert len(launched) == 1 and launched[0].code == -1
+            assert all(c["prompt"] not in str(stopped) for c in CASES)
+
+    with operator(settings) as api:
+        url, current, _ = completed(api, workers)
+        asyncio.run(exercise())
+        assert api.get(url).json() == current
+
+
+@pytest.mark.parametrize(
+    ("route", "header"), [("local-lora/datasets/example", "private-header"), ("datasets", "busy")]
+)
+def test_worker_hints_do_not_forward_errors_or_apply_to_other_routes(route, header):
+    def respond(request):
+        return httpx.Response(
+            409,
+            headers={"X-Faraday-Local-Worker": header},
+            json={"detail": "private-body"},
+        )
+
+    async def exercise():
+        op = Operator(
+            "https://example.com", "x" * 36, "home", transport=httpx.MockTransport(respond)
+        )
+        async with op.http:
+            with pytest.raises(OperatorConflict, match="Check existing records") as exc:
+                await op.request(route)
+            assert "private" not in str(exc.value)
+
+    asyncio.run(exercise())
 
 
 def test_mcp_reports_case_numbers_only_after_approval(enabled, monkeypatch):

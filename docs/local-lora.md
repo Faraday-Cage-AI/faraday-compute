@@ -374,6 +374,13 @@ The shared `seconds` covers the whole comparison. All inputs must pass the same
 duplicates and incomplete results fail the full request. All inputs share the
 same 60-second worker deadline.
 
+On HTTP 409, `X-Faraday-Local-Worker: busy` means another worker holds the
+local GPU. Wait for it to finish. A `prediction_timeout` means the worker
+hit its deadline and stopped. Check `local_lora_status`, keep the same
+adapter and review a smaller batch before trying again. Neither condition
+automatically repeats a request. MCP recognizes only these fixed hints on
+local LoRA routes and never forwards the operator error body.
+
 #### Score a file of new cases
 
 With `can_predict` true, POST `/{run_id}/evaluate` under the dataset prefix.
