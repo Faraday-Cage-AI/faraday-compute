@@ -13,7 +13,7 @@ def main():
     try:
         from .server import serve
     except ModuleNotFoundError as exc:
-        if exc.name not in {"mcp", "httpx"}:
+        if exc.name not in {"mcp", "httpx", "asyncssh"}:
             raise
         raise SystemExit("Install faraday-compute[mcp] to use faraday-mcp.") from None
     asyncio.run(serve())
