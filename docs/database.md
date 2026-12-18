@@ -117,6 +117,10 @@ Releases before this change stored records in `state.sqlite3` and
   installation tables (workspaces, membership, workspace events) to `control`.
 - It compares the row count and a SHA-256 checksum of every table against the
   source, and rolls back on any difference.
+- For files that predate the comparison provenance or dataset history indexes,
+  it rebuilds those indexes from the saved reports and environment manifests.
+  Run it with the operator's `FARADAY_TENANT` (or pass `--tenant`) so the home
+  workspace's manifests are found.
 
 ### Cutover runbook
 
