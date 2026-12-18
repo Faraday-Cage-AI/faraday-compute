@@ -132,6 +132,7 @@ it("projects the selected columns on approval, scores the file and downloads no 
         .getByRole("combobox", { name: "Filter decisions" })
         .selectOptions("B04");
     await expect.element(button(/Regressions · 0/)).toBeVisible();
+    expect(view.getByText(/All 3 answers were/).query()).toBeNull();
     await expect.element(view.getByText("1 more correct answer")).toBeVisible();
     await button("Remove saved scores").click();
     await button("Clear file").click();
@@ -292,6 +293,79 @@ it("compares both adapters on one upload, inspects changes and saves reusable sc
     expect(requests).toHaveLength(1);
     await button("Clear file").click();
     expect(button("Save earlier scores").query()).toBeNull();
+});
+
+it("flags a misleading gain and takes the user to all misses without scoring again", async () => {
+    const data = await joint();
+    data.earlier.predictions.forEach((p) => (p.tuned = guess("B04", 60)));
+    data.latest.predictions.forEach((p) => (p.tuned = guess("S08", 70)));
+    data.earlier.scores = {
+        base_correct: 1,
+        tuned_correct: 1,
+        fixed: 1,
+        regressions: 1,
+    };
+    data.latest.scores = {
+        base_correct: 1,
+        tuned_correct: 2,
+        fixed: 1,
+        regressions: 0,
+    };
+    const { view, requests } = await show(data, pair);
+    await upload(csv);
+    await button("Compare on 3 cases").click();
+    await expect.element(view.getByText("1 more correct answer")).toBeVisible();
+    await expect
+        .element(view.getByText(/All 3 answers were “B04”/))
+        .toBeVisible();
+    await button("Base model").click();
+    expect(view.getByText(/All 3 answers were “B04”/).query()).toBeNull();
+    const filter = page.getByRole("combobox", { name: "Filter decisions" });
+    await filter.selectOptions("S08");
+    await button(/All · 2/).click();
+    await expect
+        .element(
+            view.getByText(
+                "All 3 answers were “S08”. These cases need 2 labels.",
+            ),
+        )
+        .toBeVisible();
+    await button("Review misses").click();
+    await expect.element(filter).toHaveValue("");
+    await expect
+        .element(button(/Misses · 1/))
+        .toHaveAttribute("aria-pressed", "true");
+    await expect
+        .element(view.getByRole("list", { name: "Development results" }))
+        .toHaveFocus();
+    await expect.element(view.getByText(cases[0].prompt)).toBeVisible();
+    expect(requests).toHaveLength(1);
+});
+
+it("distinguishes invalid predictions from correct repeated answers on a one-label file", async () => {
+    const data = await scores();
+    const single = cases.slice(1);
+    data.cases_sha256 = await caseDigest(single);
+    data.predictions = single.map(() => ({
+        base: guess("S08", 60),
+        tuned: guess(null, 70),
+    }));
+    data.scores = {
+        base_correct: 2,
+        tuned_correct: 0,
+        fixed: 0,
+        regressions: 2,
+    };
+    const { view } = await show(data);
+    await upload(
+        "prompt,expected\n" +
+            single.map((c) => c.prompt + "," + c.expected).join("\n"),
+    );
+    await button("Score 2 cases").click();
+    await expect
+        .element(view.getByText("No valid answers in 2 cases."))
+        .toBeVisible();
+    expect(view.getByText(/All 2 answers were/).query()).toBeNull();
 });
 
 it("can score just the latest when both models exist", async () => {

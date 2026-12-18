@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { tick } from "svelte";
     import type { EvaluationComparison } from "./local-evaluation.ts";
     import { Button } from "#lib/components/ui/button/index.js";
     import {
@@ -70,6 +71,29 @@
     );
     const total = $derived(result.rows.length);
     const scores = $derived([first, result.tuned]);
+    // A label filter must never turn a varied set of predictions into a warning.
+    const required = $derived(new Set(rows.map((row) => row.expected)).size);
+    const warnings = $derived(
+        (["base", "tuned"] as const).map((side) => {
+            if (total < 2) return "";
+            const label = rows[0][side];
+            if (!rows.every((row) => row[side] === label)) return "";
+            if (label === null) return `No valid answers in ${total} cases.`;
+            return required > 1
+                ? `All ${total} answers were “${label}”. These cases need ${required} labels.`
+                : "";
+        }),
+    );
+    let decisions = $state<HTMLUListElement>();
+    async function reviewMisses() {
+        filter = "";
+        choice = "Misses";
+        await tick();
+        if (!decisions) return;
+        decisions.scrollTop = 0;
+        decisions.focus();
+        decisions.scrollIntoView({ block: "nearest" });
+    }
     const percent = (n: number) => ((100 * n) / total).toFixed(1) + "%";
     const summary = $derived(
         `${all.Fixed.length} fixed · ${all.Regressions.length} ${all.Regressions.length === 1 ? "regression" : "regressions"}`,
@@ -217,6 +241,22 @@
                         <dd class="font-medium">{ms(score.p95_ms)}</dd>
                     </div>
                 </dl>
+                {#if warnings[i]}
+                    <div
+                        role="note"
+                        class="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-950 @min-[44rem]:col-span-3 dark:bg-amber-950 dark:text-amber-100"
+                    >
+                        <span class="wrap-anywhere">{warnings[i]}</span>
+                        {#if i && all.Misses.length}
+                            <button
+                                class="cursor-pointer font-medium underline underline-offset-4"
+                                onclick={reviewMisses}
+                            >
+                                Review misses
+                            </button>
+                        {/if}
+                    </div>
+                {/if}
             </div>
         {/each}
     </div>
@@ -332,7 +372,9 @@
         </div>
         {#key selected}
             <ul
-                class="max-h-80 divide-y overflow-auto rounded-xl border"
+                bind:this={decisions}
+                tabindex="-1"
+                class="max-h-80 scroll-mt-4 divide-y overflow-auto rounded-xl border"
                 aria-label={result.labels
                     ? "Development results"
                     : "Order results"}

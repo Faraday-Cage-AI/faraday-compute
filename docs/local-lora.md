@@ -135,6 +135,11 @@ faraday serve --host 127.0.0.1
    version’s scores separately. Both files show the same total time.
    Predictions keep using the current model until you approve a switch.
 
+   When cases need different labels, Studio flags a model that gives the same
+   answer every time. It also flags a set with no valid answers. **Review misses**
+   clears any label filter and shows the latest model’s mistakes across the
+   full set. This check uses the existing predictions and runs no inference.
+
    With a single model, or if you uncheck the comparison, use **Score** and
    **Save scores**. You can load a different run’s JSON in **Compare with saved
    scores**. The browser checks the dataset, ordered input/answer digest, run IDs,

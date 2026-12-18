@@ -125,6 +125,13 @@ It omits request text, answer values and predictions. Results are temporary.
 Changing a case, answer or their order changes the digest. Use the same cases
 and dataset to compare successive runs.
 
+For two or more cases, the optional `prediction_warnings` object flags each
+affected model. Its keys are `base` and `tuned` for one adapter or `earlier`
+and `latest` for a pair. A `single_label` result means every answer was the
+same valid label on a set that required multiple labels. A `no_valid_answers`
+result means every prediction was invalid. The warnings describe this file
+only. Check them before interpreting a score increase.
+
 To compare both saved versions on a new file, check that `local_lora_status`
 returns `review.alternative_id`. Use `last_completed.run_id` and its adapter
 hash in `evaluate_local_lora` and add `compare_to` set to `review.sha256`.
