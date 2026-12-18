@@ -177,8 +177,7 @@ def finalize(directory: Path, binding: TrainingBinding, report: dict) -> dict:
     return manifest
 
 
-def verify_adapter(directory: Path, binding: TrainingBinding, expected_sha256: str) -> dict:
-    """Verify the bound receipt and LoRA files. Merged weights are outside this check."""
+def _receipt(directory: Path, expected_sha256: str) -> dict:
     if not re.fullmatch(DIGEST, expected_sha256):
         raise ValueError("Use the exact recorded training artifact SHA-256")
     directory = plain_path(directory)
@@ -197,6 +196,18 @@ def verify_adapter(directory: Path, binding: TrainingBinding, expected_sha256: s
     body = {key: value for key, value in manifest.items() if key != "sha256"}
     if manifest["sha256"] != expected_sha256 or sha(encode(body)) != expected_sha256:
         raise ValueError("Training artifact identity mismatch")
+    return manifest
+
+
+def verify_recommendation(directory: Path, expected_sha256: str) -> dict:
+    """Restore a binding from a retained receipt pinned by the recorded recommendation."""
+    binding = TrainingBinding.model_validate(_receipt(directory, expected_sha256)["binding"])
+    return verify(directory, binding, expected_sha256)
+
+
+def verify_adapter(directory: Path, binding: TrainingBinding, expected_sha256: str) -> dict:
+    """Verify the bound receipt and LoRA files. Merged weights are outside this check."""
+    manifest = _receipt(directory, expected_sha256)
     training = TrainingEvidence.model_validate(manifest["training"])
     _matches(binding, training.model_dump(mode="json"))
     if (

@@ -11,6 +11,7 @@
     import * as Table from "#lib/components/ui/table/index.js";
     import { labelStatus, short } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
+    import FinalTestPanel from "./final-test-panel.svelte";
     import { acceleratorLabel } from "./gpu.ts";
     import type { DraftRecord } from "./drafts.ts";
 
@@ -126,6 +127,7 @@
     let loadError = $state("");
     let loading = $state(true);
     let reviewing = $state(false);
+    let testing = $state(false);
 
     function follow(result: Run) {
         if (!current() || result.plan.draft_digest !== draft.digest) return;
@@ -516,6 +518,16 @@
                     </p>
                 {/if}
             {/if}
+            {#if run.state === "recommended" && run.artifact_sha256 && !run.plan.aws && run.plan.method !== "reward"}
+                {#key run.plan.run_id}
+                    <FinalTestPanel
+                        runId={run.plan.run_id}
+                        artifact={run.artifact_sha256}
+                        {viewer}
+                        bind:locked={testing}
+                    />
+                {/key}
+            {/if}
             <details class="text-xs text-muted-foreground">
                 <summary class="cursor-pointer">Settings and evidence</summary>
                 <div class="mt-2 space-y-1 break-words">
@@ -688,7 +700,7 @@
                         size="sm"
                         variant="outline"
                         action={review}
-                        disabled={!valid}
+                        disabled={!valid || testing}
                     >
                         Review trials
                     </ActionButton>

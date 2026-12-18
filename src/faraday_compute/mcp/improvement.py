@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import Field, StrictBool
 
 from ..improvement.contracts import Plan, Request, RunStatus, Start
+from ..improvement.final import TestPlan, TestReport
 from ..improvement.report import report
 from ..learning_models import Contract, Digest
 from ..models import Slug, TrainingMethod
@@ -97,3 +98,62 @@ async def improvement_status(op, args):
     if run.plan.run_id != args.run_id:
         raise Problem("Unexpected improvement run.")
     return report(run)
+
+
+class FinalApproval(Contract):
+    review_id: UUID
+    approved_test_id: Digest
+    approved: StrictBool
+
+
+async def preview_final_test(op, args: Status):
+    """Review the one-time local test of a recommended policy against its base model.
+    Show the source, checkpoint, case count and limits. After approval the test
+    set is spent, even on failure. No AWS jobs, live tools or deployment.
+    """
+    raw = await op.request(f"improvements/{args.run_id}/final-test/preview", {})
+    plan = TestPlan.model_validate(raw["plan"])
+    if plan.run_id != args.run_id or raw["test_id"] != plan.digest():
+        raise Problem("Unexpected final test preview.")
+    review = op.remember("final-test", plan)
+    return {"plan": plan.model_dump(mode="json"), "test_id": plan.digest(), "review_id": review}
+
+
+async def start_final_test(op, args: FinalApproval):
+    """Use this test set once after explicit approval of the exact preview.
+    Use final_test_status with the original run_id to resume. No automatic release.
+    """
+    plan = op.review("final-test", args.review_id)
+    if op.max_hold is None or not args.approved or args.approved_test_id != plan.digest():
+        raise Problem("Enable starts and approve this exact final test.")
+    op.pending.pop(args.review_id)
+    result = TestReport.model_validate(
+        await op.request(
+            f"improvements/{plan.run_id}/final-test", {"approved_test_id": plan.digest()}
+        )
+    )
+    if result.plan != plan:
+        raise Problem("Unexpected final test. Check Studio.")
+    return result.model_dump(mode="json")
+
+
+async def final_test_status(op, args: Status):
+    """Read paired final scores, p50, p95 and regressions for this improvement run.
+    A null test means no admission for this run. If test_used, previous_test is for another run.
+    A completed report does not authorize deployment.
+    """
+    data = await op.request(f"improvements/{args.run_id}/final-test")
+    if data["test"] is None:
+        if data.get("test_used") is True:
+            previous = data.get("previous_test")
+            if previous is None:
+                return {"test": None, "test_used": True}
+            prior = TestReport.model_validate(previous)
+            if prior.plan.run_id == args.run_id:
+                raise Problem("Unexpected previous test.")
+            return {"test": None, "test_used": True, "previous_test": prior.model_dump(mode="json")}
+        return {"test": None}
+    report = TestReport.model_validate(data["test"])
+    if report.plan.run_id != args.run_id:
+        raise Problem("Unexpected final test.")
+    return {"test": report.model_dump(mode="json")}

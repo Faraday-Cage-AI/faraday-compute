@@ -32,6 +32,11 @@ class Store:
                     seq INTEGER PRIMARY KEY AUTOINCREMENT, plan_id TEXT NOT NULL,
                     at TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS improvement_final_tests (
+                    tenant TEXT NOT NULL, source_id TEXT PRIMARY KEY, test_sha256 TEXT NOT NULL,
+                    run_id TEXT NOT NULL UNIQUE, test_id TEXT NOT NULL, actor TEXT NOT NULL,
+                    started TEXT NOT NULL, body TEXT NOT NULL, UNIQUE (tenant, test_sha256)
+                );
                 CREATE TABLE IF NOT EXISTS reports (
                     plan_id TEXT PRIMARY KEY, body TEXT NOT NULL
                 );
