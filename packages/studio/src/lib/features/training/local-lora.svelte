@@ -634,7 +634,7 @@
                         1,
                     )}s.{:else}Last completed run.{/if}
                 {choice
-                    ? "The report and file checks use the new model."
+                    ? "The report shows the latest training run. You can test both models below."
                     : trial.review
                       ? "Retraining keeps this model for predictions until you switch."
                       : dataset
@@ -659,7 +659,17 @@
                 {#key id}
                     {#if result.labels}
                         <Evaluation
-                            candidate={!!choice}
+                            pair={choice && trial.review && result.previous
+                                ? {
+                                      pin: trial.review.sha256,
+                                      active: trial.review.active_id,
+                                      earlier: {
+                                          run: result.previous.run_id,
+                                          adapter:
+                                              result.previous.adapter_sha256,
+                                      },
+                                  }
+                                : undefined}
                             run={{
                                 dataset,
                                 run: id,

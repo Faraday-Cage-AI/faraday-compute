@@ -5,6 +5,7 @@ import math
 import os
 import random
 import signal
+from io import BytesIO
 from pathlib import Path
 from time import perf_counter
 
@@ -15,11 +16,13 @@ from mlx.utils import tree_flatten
 from mlx_lm.tuner.trainer import default_loss
 from mlx_lm.tuner.utils import linear_to_lora_layers
 from mlx_lm.utils import load_model
+from pydantic import TypeAdapter
 from transformers import AutoTokenizer
 
+from ..managed_files import read_file
 from ..mlx_batch import generate_local
 from ..source_data import encode as canonical
-from .prediction import DEADLINE, Answers, InferenceInput, WorkerOutput
+from .prediction import DEADLINE, Answers, InferenceInput, PairedInput, PairedOutput, WorkerOutput
 from .recipe import (
     LIMIT_SECONDS,
     RECIPE,
@@ -31,6 +34,7 @@ from .recipe import (
     snapshot,
 )
 from .reviewed import MAX_LABEL, Batch, Choice, ReviewedReport
+from .runs import MAX_ADAPTER
 
 ADAPTER = Path("adapter.safetensors")
 
@@ -195,10 +199,15 @@ def measure(phase, model, tokenizer, batch):
     return answers
 
 
-def reload_adapter(model):
-    params = attach(model)
-    weights = mx.load(str(ADAPTER))
-    if weights.keys() != params.keys():
+def reload_adapter(model, *, data=None, params=None):
+    if params is None:
+        params = attach(model)
+    weights = (
+        mx.load(BytesIO(data), format="safetensors") if data is not None else mx.load(str(ADAPTER))
+    )
+    if weights.keys() != params.keys() or any(
+        weights[k].shape != v.shape or weights[k].dtype != v.dtype for k, v in params.items()
+    ):
         raise ValueError("Incomplete adapter")
     model.load_weights(list(weights.items()), strict=False)
     mx.eval(model.parameters())
@@ -207,6 +216,53 @@ def reload_adapter(model):
     ):
         raise ValueError("Adapter failed to reload")
     model.eval()
+    return params
+
+
+def checked_adapter(path, expected):
+    data = read_file(path, MAX_ADAPTER)
+    if digest(data) != expected:
+        raise RuntimeError("Adapter mismatch")
+    return data
+
+
+def infer(model, tokenizer, batch):
+    data = checked_adapter(ADAPTER, batch.adapter_sha256)
+    prior = None
+    if isinstance(batch, PairedInput):
+        # Open only the verified sibling of this run and load the exact bytes we checked.
+        path = Path.cwd().parent / batch.earlier.run_id.hex / ADAPTER
+        prior_data = checked_adapter(path, batch.earlier.adapter_sha256)
+        prior = InferenceInput(
+            evaluate=True,
+            adapter_sha256=batch.earlier.adapter_sha256,
+            labels=batch.earlier.labels,
+            prompts=batch.prompts,
+        )
+
+    def compare(inputs):
+        if inputs.evaluate:
+            return evaluate_batch(model, tokenizer, inputs)
+        return [
+            generate(model, tokenizer, prompt, inputs.labels, MAX_LABEL + 1)
+            for prompt in inputs.prompts
+        ]
+
+    def pairs(base, tuned):
+        return [Answers(base=x, tuned=y) for x, y in zip(base, tuned, strict=True)]
+
+    # Finish every base pass before attaching LoRA. Each vocabulary may constrain
+    # decoding differently. Only identical ordered choices can share the base pass.
+    base = compare(batch)
+    if prior:
+        prior_base = base if prior.labels == batch.labels else compare(prior)
+    params = reload_adapter(model, data=data)
+    latest = pairs(base, compare(batch))
+    if not prior:
+        return WorkerOutput(predictions=latest)
+    # Replace every LoRA tensor on the same frozen model, never stack adapters.
+    reload_adapter(model, data=prior_data, params=params)
+    return PairedOutput(predictions=latest, earlier=pairs(prior_base, compare(prior)))
 
 
 def run(batch, recipe, output=None):
@@ -222,25 +278,7 @@ def run(batch, recipe, output=None):
     mx.random.seed(RECIPE["seed"])
     model = load()
     if output is not None:
-        if digest(ADAPTER.read_bytes()) != batch.adapter_sha256:
-            raise RuntimeError("Adapter mismatch")
-
-        # Generate all base answers before mutating the model in place.
-        # Each prompt has a separate decoding context and the same order in both passes.
-        def compare():
-            if batch.evaluate:
-                return evaluate_batch(model, tokenizer, batch)
-            return [
-                generate(model, tokenizer, prompt, batch.labels, MAX_LABEL + 1)
-                for prompt in batch.prompts
-            ]
-
-        base = compare()
-        reload_adapter(model)
-        tuned = compare()
-        answers = WorkerOutput(
-            predictions=[Answers(base=x, tuned=y) for x, y in zip(base, tuned, strict=True)]
-        )
+        answers = infer(model, tokenizer, batch)
         with os.fdopen(int(output), "w") as target:
             target.write(answers.model_dump_json())
         return
@@ -271,9 +309,9 @@ if __name__ == "__main__":
     output = os.environ.get("LOCAL_LORA_OUTPUT_FD")
     if fd := os.environ.get("LOCAL_LORA_BATCH_FD"):
         with os.fdopen(int(fd), "rb") as stream:
-            cls = InferenceInput if output else Batch
-            payload = cls.model_validate_json(stream.read(1024 * 1024))
-    recipe = payload.model_dump() if output else payload.recipe() if payload else RECIPE
+            schema = TypeAdapter(PairedInput | InferenceInput) if output else TypeAdapter(Batch)
+            payload = schema.validate_json(stream.read(1024 * 1024))
+    recipe = payload.model_dump(mode="json") if output else payload.recipe() if payload else RECIPE
     if os.environ.get("LOCAL_LORA_RECIPE") != digest(canonical(recipe)):
         raise RuntimeError("Update the worker to match the operator")
     lease = int(os.environ["LOCAL_LORA_LEASE"])

@@ -125,6 +125,16 @@ It omits request text, answer values and predictions. Results are temporary.
 Changing a case, answer or their order changes the digest. Use the same cases
 and dataset to compare successive runs.
 
+To compare both saved versions on a new file, check that `local_lora_status`
+returns `review.alternative_id`. Use `last_completed.run_id` and its adapter
+hash in `evaluate_local_lora` and add `compare_to` set to `review.sha256`.
+The model loads once. The response has one elapsed time and two summaries,
+`earlier` and `latest`. Their scores compare each adapter with its own
+base. The top-level `case_numbers` show changes from the earlier adapter to
+the latest, even after a switch. The `active_id` shows which model handles
+predictions. Scoring changes neither the selection nor the development
+counts used to approve a switch. Refresh the review after every switch.
+
 Call `workspace` to check the ID, tenant, name, available datasets and environments.
 Call [`find_open_models`](open-models.md) with a family like `Inkling` or an exact
 `owner/model` ID to see setup options, registered endpoints and approved training snapshots.

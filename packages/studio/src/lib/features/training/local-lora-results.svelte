@@ -10,14 +10,18 @@
     let {
         result,
         named = false,
+        paired = false,
         names,
     }: {
         result: Comparison | EvaluationComparison;
         named?: boolean;
+        paired?: boolean;
         names?: LabelName[];
     } = $props();
     const fresh = $derived("evaluation_seconds" in result);
-    const referenceName = $derived(fresh ? "Saved scores" : "Previous run");
+    const referenceName = $derived(
+        paired ? "Earlier model" : fresh ? "Saved scores" : "Previous run",
+    );
     let compareBase = $state(false);
     const previous = $derived(compareBase ? undefined : result.previous);
     const first = $derived(previous?.tuned ?? result.base);
@@ -144,13 +148,15 @@
             >
                 <div>
                     <h4 class="font-medium">
-                        {previous
-                            ? i
-                                ? "Latest run"
-                                : referenceName
-                            : i
-                              ? "With LoRA"
-                              : "Base"}
+                        {paired && i
+                            ? "New model"
+                            : previous
+                              ? i
+                                  ? "Latest run"
+                                  : referenceName
+                              : i
+                                ? "With LoRA"
+                                : "Base"}
                     </h4>
                     {#if previous && "named" in previous}
                         <p class="text-xs text-muted-foreground">
@@ -214,8 +220,13 @@
     </div>
     <p class="text-xs text-muted-foreground">
         {#if fresh}
-            Total includes startup and both models. P50 and P95 measure time
-            from the start of each pass until 50% and 95% of answers finish.
+            {#if paired}
+                Total includes startup, the base check and both adapters.
+            {:else}
+                Total includes startup, the base check and this adapter.
+            {/if}
+            P50 and P95 measure time from the start of each pass until 50% and 95%
+            of answers finish.
         {:else if result.labels}
             Both runs use the same {result.labels.length} output labels. Latency covers
             one input at a time after loading.
@@ -233,8 +244,8 @@
                 <thead>
                     <tr class="[&>*]:p-2">
                         <th class="text-left">Expected</th><th>
-                            {previous ? "Saved" : "Base"}
-                        </th><th>LoRA</th>
+                            {previous ? (paired ? "Earlier" : "Saved") : "Base"}
+                        </th><th>{paired ? "New" : "LoRA"}</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -346,9 +357,11 @@
                             <div>
                                 <dt class="text-muted-foreground">
                                     {previous
-                                        ? fresh
-                                            ? "Saved"
-                                            : "Previous"
+                                        ? paired
+                                            ? "Earlier"
+                                            : fresh
+                                              ? "Saved"
+                                              : "Previous"
                                         : "Base"}
                                 </dt>
                                 <dd
@@ -361,7 +374,11 @@
                             </div>
                             <div>
                                 <dt class="text-muted-foreground">
-                                    {previous ? "Latest" : "LoRA"}
+                                    {paired
+                                        ? "New"
+                                        : previous
+                                          ? "Latest"
+                                          : "LoRA"}
                                 </dt>
                                 <dd
                                     class={row.tuned !== row.expected

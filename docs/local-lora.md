@@ -126,15 +126,21 @@ faraday serve --host 127.0.0.1
    have no reference answers and do not change the development score.
 6. For inputs with reviewed answers, use **Test a new file**. Choose a CSV, TSV,
    JSON array or JSONL with 1–64 new cases. Check the input and expected label
-   columns and inspect the rows before selecting **Score**. Use the original codes
-   even when training used descriptive names. Extra columns stay in the browser.
-   A bad row blocks the whole run. No cases are silently dropped.
-7. Select **Save scores** to keep a JSON file before retraining. After the next
-   run, score the same file again. In **Compare with saved scores**, load your
-   earlier JSON. The comparison stays in the browser. Inspect **Regressions**
-   and **Filter decisions** by label. The report checks the dataset, ordered
-   input/answer digest, run IDs, counts and predicted labels. Saved files are
-   editable and unsigned. Only compare files whose source you trust.
+   columns. Use the original codes even when training used descriptive names.
+   Extra columns stay in the browser. A bad row blocks the entire request.
+7. With two models, select **Compare on … cases**. Studio scores both models
+   together and shows what changed from the earlier version to the new one.
+   Open **Regressions** and **Filter decisions** by label. Select **Base model**
+   to compare the new adapter with its untrained baseline. You can save each
+   version’s scores separately. Both files show the same total time.
+   Predictions keep using the current model until you approve a switch.
+
+   With a single model, or if you uncheck the comparison, use **Score** and
+   **Save scores**. You can load a different run’s JSON in **Compare with saved
+   scores**. The browser checks the dataset, ordered input/answer digest, run IDs,
+   counts and predicted labels. Files are editable and unsigned. Only compare
+   files whose source you trust. When **Score the same … cases** is available,
+   Studio reuses the last scores from this view and only runs the latest check.
 
    A scores file includes identifiers, a digest of the cases, predicted labels
    and timings. It omits request text and the expected column. Treat the file
@@ -145,7 +151,7 @@ faraday serve --host 127.0.0.1
    business records still need your review.
 
 Each request loads the model once, runs the base on each input in its own context,
-applies the saved adapter, repeats the same inputs and exits. Total time includes
+repeats the same inputs for each selected adapter and exits. Total time includes
 startup. For **Try a new input**, per-label times measure generation. The base runs first and may incur
 extra warmup. Average time per input divides total time by the number of inputs.
 All answers return together. Use a separate benchmark for sustained serving.
@@ -189,8 +195,8 @@ from an evaluation is a reason to collect new examples, never a training row.
 ### Choose the model for predictions
 
 The first completed run becomes current. On your next run, compare the two
-development scores in **Choose a model**. **Test a new file** checks the new
-model. **Try a new input** uses the current model. You can download either
+development scores in **Choose a model**. **Test a new file** checks both
+models by default. **Try a new input** uses the current model. You can download either
 adapter. The development report always describes the most recent training run.
 
 1. Choose **Review switch**. Check the cases that the new model would get
@@ -343,8 +349,21 @@ The response contains the dataset, run and adapter IDs, `seconds`, `retained`,
 the ordered array of trimmed `[prompt, expected]` pairs encoded as compact
 UTF-8 JSON. A missing prediction counts as an error. Incomplete batches fail.
 
+When `review.alternative_id` is present, use the latest `result_id` and its
+adapter hash, and add `"compare_to": "<review.sha256>"` to the same POST.
+The operator verifies both runs before and after scoring, including the active
+selection. The response has `review_sha256` and two complete evaluation
+receipts, `earlier` and `latest`. Both cover the same cases. Count `seconds`
+once for the whole request. Each receipt's `scores` compares its own base and
+adapter. For changes between adapters, compare their `tuned` labels in order.
+
+One worker loads the base weights once. It shares the base pass only for identical
+label vocabularies. Otherwise it runs a base pass for each vocabulary before
+loading either adapter. Each set of indices is decoded with that run’s own
+mapping. Both models share the deadline. A failed check discards both results.
+
 In a scored batch, each `ms` measures elapsed time from the start of that
 model's pass to that answer's completion, including waiting in the batch.
 P50 and P95 summarize those finish times. Total seconds include startup and
-both passes. Dividing the total by the case count gives amortized time per
+all passes. Dividing the total by the case count gives amortized time per
 case. Measure single-request latency separately with `/predict`.

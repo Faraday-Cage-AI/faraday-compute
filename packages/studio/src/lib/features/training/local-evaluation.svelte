@@ -9,6 +9,9 @@
         openCases,
         prepareCases,
         verifyReceipt,
+        verifyComparison,
+        type ModelPair,
+        type PairedReceipt,
         type Receipt,
         type Run,
     } from "./local-evaluation.ts";
@@ -20,20 +23,22 @@
         disabled,
         pending = $bindable(false),
         recent = $bindable(),
-        candidate = false,
+        pair,
         improve,
     }: {
         run: Run;
         disabled: boolean;
         pending?: boolean;
         recent?: Checkpoint;
-        candidate?: boolean;
+        pair?: ModelPair;
         improve?: (label: string) => void;
     } = $props();
     const studio = useStudio();
     let source = $state<ReturnType<typeof openCases>>();
     let receipt = $state<Receipt>();
     let saved = $state<Receipt>();
+    let both = $state(true);
+    let paired = $state(false);
     let issue = $state("");
     let reading = $state(false);
     let picker: HTMLInputElement;
@@ -79,6 +84,8 @@
         source = undefined;
         recent = undefined;
         repeated = undefined;
+        paired = false;
+        both = true;
         saved = undefined;
         receipt = undefined;
         issue = "";
@@ -122,6 +129,8 @@
         const items = prior?.cases ?? cases;
         if (!items?.length || locked || !studio.connected || receipt) return;
         const target = run;
+        // An already verified in-tab receipt costs no extra GPU pass.
+        const ref = !prior && both ? pair : undefined;
         const epoch = studio.epoch;
         const version = ++generation;
         const current = () =>
@@ -130,14 +139,18 @@
             studio.connected &&
             run.run === target.run &&
             run.adapter === target.adapter &&
-            run.dataset === target.dataset;
+            run.dataset === target.dataset &&
+            (!ref ||
+                (ref.pin === pair?.pin &&
+                    ref.earlier.run === pair.earlier.run &&
+                    ref.earlier.adapter === pair.earlier.adapter));
         pending = true;
         issue = "";
         try {
             const hash = await caseDigest(items);
             if (!current() || disabled) return;
             if (prior) verifyReceipt(prior.receipt, items, hash, target, true);
-            const data = await studio.api<Receipt>(
+            const data = await studio.api<Receipt | PairedReceipt>(
                 "/v1/local-lora/datasets/" +
                     target.dataset +
                     "/" +
@@ -149,18 +162,28 @@
                     body: JSON.stringify({
                         cases: items,
                         adapter_sha256: target.adapter,
+                        ...(ref ? { compare_to: ref.pin } : {}),
                         approved: true,
                     }),
                 },
             );
             if (!current()) return;
-            verifyReceipt(data, items, hash, target);
-            if (prior) {
-                repeated = prior;
-                saved = prior.receipt;
+            if (ref) {
+                if (!("latest" in data)) throw new Error();
+                verifyComparison(data, items, hash, target, ref);
+                saved = data.earlier;
+                receipt = data.latest;
+                paired = true;
+            } else {
+                if ("latest" in data) throw new Error();
+                verifyReceipt(data, items, hash, target);
+                if (prior) {
+                    repeated = prior;
+                    saved = prior.receipt;
+                }
+                receipt = data;
             }
-            receipt = data;
-            recent = { receipt: data, cases: items, epoch };
+            recent = { receipt, cases: items, epoch };
         } catch (error) {
             if (current())
                 issue =
@@ -179,10 +202,7 @@
 >
     <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
-            <h4 class="font-medium">
-                Test a new file{#if candidate}
-                    · New model{/if}
-            </h4>
+            <h4 class="font-medium">Test a new file</h4>
             <p class="text-xs text-muted-foreground">
                 Up to 64 inputs with expected labels · CSV, TSV or JSON
             </p>
@@ -285,9 +305,21 @@
                         </li>
                     {/each}
                 </ol>
+                {#if pair}
+                    <label class="flex items-center gap-2 text-xs font-medium">
+                        <input
+                            type="checkbox"
+                            bind:checked={both}
+                            disabled={locked}
+                            class="accent-primary"
+                        />
+                        Compare the new model with the earlier one
+                    </label>
+                {/if}
                 <p class="text-xs text-muted-foreground">
-                    Score only these two columns on this Mac. Only inputs reach
-                    the model. The operator discards the cases.
+                    {#if pair && !both}New model only, against the base model.{/if}
+                    Only inputs reach the model. This Mac discards the cases after
+                    scoring.
                 </p>
                 <Button
                     size="sm"
@@ -297,7 +329,7 @@
                 >
                     {pending
                         ? "Scoring both models…"
-                        : "Score " +
+                        : (pair && both ? "Compare on " : "Score ") +
                           cases.length +
                           (cases.length === 1 ? " case" : " cases")}
                 </Button>
@@ -310,9 +342,22 @@
                     onclick={() =>
                         studio.saveJson(receipt, "scores-" + run.run + ".json")}
                 >
-                    Save scores
+                    {paired ? "Save new scores" : "Save scores"}
                 </Button>
-                {#if saved}
+                {#if paired && saved}
+                    {@const prior = saved}
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        onclick={() =>
+                            studio.saveJson(
+                                prior,
+                                "scores-" + prior.run_id + ".json",
+                            )}
+                    >
+                        Save earlier scores
+                    </Button>
+                {:else if saved}
                     <Button
                         size="sm"
                         variant="outline"
@@ -337,7 +382,16 @@
                 {/if}
             </div>
             <p class="text-xs text-muted-foreground">
-                {#if saved && repeated?.receipt.run_id === saved.run_id}Compared
+                {#if paired && saved && pair}
+                    Earlier {saved.run_id.slice(0, 8)}{pair.active ===
+                    saved.run_id
+                        ? " (current)"
+                        : ""}
+                    · New {run.run.slice(0, 8)}{pair.active === run.run
+                        ? " (current)"
+                        : ""}
+                    · Both downloads show the same total time.
+                {:else if saved && repeated?.receipt.run_id === saved.run_id}Compared
                     with the last file scored in this view.
                 {:else if saved}Saved run {saved.run_id.slice(0, 8)} · From your file.
                     Check its source.{:else}
@@ -374,6 +428,7 @@
             {/if}
             {#key saved?.run_id}<Results
                     result={report}
+                    {paired}
                     names={run.names}
                 />{/key}
         {/if}
