@@ -164,7 +164,7 @@ test("a comparison is previewed, approved once and followed to its request evide
 
     const form = page.getByRole("dialog", { name: "Benchmark models" });
     await form.getByRole("checkbox", { name: /baseline · local/ }).check();
-    await form.getByRole("button", { name: "Preview comparison" }).click();
+    await form.getByRole("button", { name: "Review budget" }).click();
 
     const review = page.getByRole("dialog", { name: "Review comparison" });
     await expect(review.getByText("No model calls made")).toBeVisible();

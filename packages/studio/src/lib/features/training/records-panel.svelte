@@ -72,7 +72,7 @@
         </ActionButton>
     </div>
     {#if items.length}
-        <Table.Root>
+        <Table.Root data-stacked>
             <Table.Header>
                 <Table.Row>
                     <Table.Head>Run</Table.Head>
@@ -87,7 +87,7 @@
                     {@const s = record.spec}
                     {@const e = s.evaluation}
                     <Table.Row>
-                        <Table.Cell>
+                        <Table.Cell data-wide>
                             <div class="flex flex-col items-start">
                                 <Button
                                     variant="link"
@@ -106,7 +106,7 @@
                                 </small>
                             </div>
                         </Table.Cell>
-                        <Table.Cell>
+                        <Table.Cell data-label="Model">
                             <div class="flex flex-col">
                                 <span class="break-all">{s.model}</span>
                                 <small class="text-xs text-muted-foreground">
@@ -116,7 +116,7 @@
                                 </small>
                             </div>
                         </Table.Cell>
-                        <Table.Cell>
+                        <Table.Cell data-label="Base → trained">
                             <div class="flex flex-col">
                                 <span>
                                     {e.baseline_passed}/{e.total} → {e.trained_passed}/{e.total}
@@ -128,7 +128,7 @@
                                 </small>
                             </div>
                         </Table.Cell>
-                        <Table.Cell>
+                        <Table.Cell data-label="Training estimate">
                             <div class="flex flex-col">
                                 <span>
                                     {managedMoney(
@@ -140,7 +140,7 @@
                                 </small>
                             </div>
                         </Table.Cell>
-                        <Table.Cell>
+                        <Table.Cell data-label="Inference">
                             <Badge variant="secondary">Not serving</Badge>
                         </Table.Cell>
                     </Table.Row>

@@ -31,7 +31,7 @@
     <Dialog.Content
         onOpenAutoFocus={() => (openedOn = studio.page)}
         onCloseAutoFocus={closed}
-        class="max-h-[calc(100svh_-_2rem)] grid-rows-[auto_minmax(0,1fr)] gap-4 overflow-hidden sm:max-w-3xl"
+        class="max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] grid-rows-[auto_minmax(0,1fr)] gap-4 overflow-hidden sm:max-w-3xl"
     >
         {#if studio.detail}
             {@const detail = studio.detail}
@@ -41,13 +41,15 @@
                         {detail.label}
                     </p>
                 {/if}
-                <Dialog.Title class="text-lg">{detail.title}</Dialog.Title>
+                <Dialog.Title class="text-2xl">{detail.title}</Dialog.Title>
             </Dialog.Header>
-            <div class="min-h-0 overflow-y-auto">
-                {#key detail.key}
+            {#key detail.key}
+                <div
+                    class="studio-detail-body min-h-0 min-w-0 scroll-pb-16 overflow-y-auto overscroll-contain px-1"
+                >
                     <DetailBody {detail} loader={views[detail.view]} />
-                {/key}
-            </div>
+                </div>
+            {/key}
         {/if}
     </Dialog.Content>
 </Dialog.Root>

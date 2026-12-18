@@ -95,7 +95,10 @@
             <Dialog.Trigger
                 class={buttonVariants(
                     setup
-                        ? { variant: "default", class: "rounded-full px-4" }
+                        ? {
+                              variant: "default",
+                              class: "min-h-10 rounded-lg px-4",
+                          }
                         : quiet
                           ? { variant: "ghost", size: "sm" }
                           : { variant: "outline" },
@@ -107,12 +110,10 @@
             </Dialog.Trigger>
         {/if}
         <Dialog.Content
-            class="max-h-[90dvh] min-w-0 grid-cols-[minmax(0,1fr)] gap-4 overflow-y-auto sm:max-w-xl"
+            class="max-h-[calc(100dvh-2rem)] min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] gap-4 overflow-hidden sm:max-w-xl"
         >
-            <Dialog.Header>
-                <Dialog.Title
-                    class="font-sans text-2xl font-semibold tracking-tight"
-                >
+            <Dialog.Header class="pr-7">
+                <Dialog.Title>
                     {directory ? "Private Studio MCP" : "Faraday MCP"}
                 </Dialog.Title>
                 <Dialog.Description class="wrap-anywhere">
@@ -124,7 +125,10 @@
                 </Dialog.Description>
             </Dialog.Header>
             {#if config}
-                <Tabs.Root bind:value={mode} class="min-w-0 gap-4">
+                <Tabs.Root
+                    bind:value={mode}
+                    class="-mx-1 min-h-0 min-w-0 gap-4 overflow-y-auto overscroll-contain px-1 py-1"
+                >
                     <Tabs.List aria-label="MCP instructions">
                         <Tabs.Trigger value="prompt">
                             Ask your agent
@@ -257,7 +261,9 @@
                         </p>
                     </Tabs.Content>
                 </Tabs.Root>
-                <div class="flex flex-wrap items-center justify-between gap-2">
+                <div
+                    class="flex flex-wrap items-center justify-between gap-2 border-t pt-3"
+                >
                     <span role="status" class="text-xs text-muted-foreground">
                         {failed === text
                             ? "Select the text above to copy manually."
@@ -265,10 +271,7 @@
                               ? "Copied to clipboard."
                               : "No credentials included."}
                     </span>
-                    <Button
-                        onclick={copy}
-                        class="rounded-full bg-foreground px-4 text-background hover:bg-foreground/85"
-                    >
+                    <Button onclick={copy} class="rounded-lg px-4">
                         {#if copied === text}<CheckIcon
                                 data-icon="inline-start"
                             />{:else}<CopyIcon data-icon="inline-start" />{/if}

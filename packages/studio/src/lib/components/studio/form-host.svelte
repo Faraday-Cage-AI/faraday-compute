@@ -25,6 +25,7 @@
             title={request.title}
             description={request.description}
             fields={request.fields}
+            picker={request.picker}
             state={request.state}
             update={request.update}
             onChange={request.onChange}

@@ -134,7 +134,7 @@
         >
             <h3 class="font-medium">Requests with held funds</h3>
             {#if holds.items.length}
-                <Table.Root>
+                <Table.Root data-stacked>
                     <Table.Header>
                         <Table.Row>
                             <Table.Head>Request</Table.Head>
@@ -145,7 +145,7 @@
                     <Table.Body>
                         {#each holds.items as request (request.id)}
                             <Table.Row>
-                                <Table.Cell>
+                                <Table.Cell data-wide>
                                     <div class="flex flex-col items-start">
                                         <Button
                                             variant="link"
@@ -168,10 +168,10 @@
                                         </small>
                                     </div>
                                 </Table.Cell>
-                                <Table.Cell>
+                                <Table.Cell data-label="Status">
                                     <StatusBadge status={request.status} />
                                 </Table.Cell>
-                                <Table.Cell>
+                                <Table.Cell data-label="Held">
                                     {budgetMoney(request.budget?.held_usd)}
                                 </Table.Cell>
                             </Table.Row>

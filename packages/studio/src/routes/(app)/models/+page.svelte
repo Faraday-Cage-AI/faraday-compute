@@ -429,7 +429,7 @@
                                         variant: catalog?.available
                                             ? "outline"
                                             : "default",
-                                        class: "rounded-full px-4",
+                                        class: "rounded-lg px-4",
                                     })}
                                 >
                                     View training

@@ -388,7 +388,7 @@
                                     : "You can review a file before connecting compute."}
                             </p>
                             <Button
-                                class="mt-2 rounded-full px-5"
+                                class="mt-2 rounded-lg px-5"
                                 variant="outline"
                                 onclick={(event) =>
                                     void openUpload(event.currentTarget, true)}

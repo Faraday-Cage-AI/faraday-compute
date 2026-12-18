@@ -87,7 +87,8 @@
                 type="single"
                 variant="outline"
                 aria-label="API task"
-                class="flex-wrap"
+                spacing={2}
+                class="grid w-full grid-cols-2 gap-2 sm:flex sm:flex-wrap"
                 bind:value={
                     () => selection.route,
                     (value) => {
@@ -96,10 +97,13 @@
                 }
             >
                 {#each apiExampleRoutes as route, index (route.key)}
-                    <ToggleGroup.Item value={route.key}>
+                    <ToggleGroup.Item
+                        value={route.key}
+                        class="h-auto min-h-10 min-w-0 justify-start whitespace-normal data-[state=on]:border-primary/30 data-[state=on]:bg-accent data-[state=on]:text-primary max-sm:self-stretch"
+                    >
                         <span
                             aria-hidden="true"
-                            class="font-mono text-xs text-muted-foreground"
+                            class="font-mono text-xs text-muted-foreground max-sm:hidden"
                         >
                             0{index + 1}
                         </span>
