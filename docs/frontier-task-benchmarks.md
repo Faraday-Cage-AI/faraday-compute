@@ -182,3 +182,50 @@ Official contracts checked 10 December 2026:
 [Gemini compatibility](https://ai.google.dev/gemini-api/docs/openai).
 Model availability and prices are not discovered or asserted by a preset.
 Local wire tests establish integration behavior, not live provider performance.
+
+## Run a direct text benchmark from JSONL
+
+Use this command for short, single-turn text with an approved reference answer.
+It calls OpenAI Responses and Anthropic Messages directly. It requires no AWS
+session. Only use prompts approved for the selected external providers. Each
+line of the input file contains exactly two strings.
+
+```json
+{"input":"Does 6 exceed 5? Reply yes or no.","expected":"yes"}
+```
+
+Preview the prompt count, model order, rates, effort settings and total budget
+before setting any credentials. The preview makes no provider requests.
+
+```sh
+faraday providers benchmark cases.jsonl --max-usd 0.06 \
+  --model gpt-6-luna --model gpt-6.2-sol \
+  --model claude-haiku-5-5 --model claude-sonnet-5-5
+```
+
+For a paid run, supply `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` from a secret
+manager to the process. Repeat the command with
+`--approve DIGEST --receipts run.jsonl` using the preview digest.
+Each provider uses its own fixed HTTPS destination. No key goes into the plan,
+receipt, workspace database or model input. Keep the receipts private. Case
+hashes can identify short inputs. The Python entry points are
+`faraday_compute.provider_benchmarks.preview` and `run`. For a single run a
+caller can pass a mapping from provider to Pydantic `SecretStr` in `keys`.
+
+Each round sends one identical prompt to each model. The client writes a hold
+before each call and requires room for a whole round before starting it.
+It reserves one input token per UTF-8 byte plus 256 tokens of overhead, and
+the full output allowance. The limit bounds planned usage at the published
+standard rates, subject to provider accounting. See
+[OpenAI pricing](https://developers.openai.com/api/docs/pricing/) and
+[Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing).
+Check rates before large runs. Prices in the receipt are billionths of a dollar.
+This command does not debit a hosted workspace budget.
+
+The client stops on unknown usage and never retries. Keep a hold for any
+unconfirmed call. An existing receipts file cannot be overwritten. Check
+completed rows before starting another run. Exact accuracy requires a finished
+response matching the expected text after whitespace trimming. A first-word
+match for a lowercase word label is a separate diagnostic. Latency includes
+network time. Receipts include recognized provider request IDs when available,
+including HTTP errors. They omit prompts, answers, raw replies and error bodies.
