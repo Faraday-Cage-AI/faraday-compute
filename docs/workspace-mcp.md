@@ -623,6 +623,10 @@ previews in memory for 20 minutes. Submitting consumes the preview. Restarting
 clears it. No write retries automatically.
 
 Use `list_runs` with `kind` set to `training` or `benchmark` for recent IDs.
+For a saved dataset pass `kind="benchmark"` and `dataset_id` to see model
+scores across runs. Follow `next_offset` until it is null. This read-only
+view is also in **Data → select a dataset → Model results**. Compare rows
+across runs only when their `comparison_group` values match and are non-null.
 `benchmark_status` reports aggregate coverage, pass rates, latency, token
 estimates, holds and recorded charges. Missing charges remain unknown.
 Use `compare_results` with `run_id` and a `baseline` endpoint name for paired

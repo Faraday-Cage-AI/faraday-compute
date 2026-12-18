@@ -12,6 +12,7 @@ from .api_schema import json_request
 from .company_example import CompanyExample, company_example, preview
 from .connectors import strict_json
 from .dataset_environment import from_dataset
+from .dataset_history import history
 from .environment_checks import ComparisonAdmission
 from .environment_demo import example
 from .environment_models import (
@@ -25,7 +26,7 @@ from .environment_models import (
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
 from .inference_api import RUN_KEY_HEADERS, read_personal_key
-from .learning_models import Name
+from .learning_models import Digest, Name
 from .workflow_comparisons import WorkflowComparisons
 
 
@@ -54,6 +55,18 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
     @router.get("/reports")
     def reports():
         return service.reports()
+
+    @router.get("/datasets/{dataset_id}/benchmarks")
+    def dataset_benchmarks(
+        dataset_id: Digest,
+        offset: Annotated[int, Query(ge=0, le=2**31 - 1)] = 0,
+        limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    ):
+        """Read this dataset version's saved scores and charges. Makes no model requests."""
+        try:
+            return history(service, dataset_id, offset, limit)
+        except FileNotFoundError:
+            raise HTTPException(404, "Dataset unavailable") from None
 
     @router.get("/reports/{run_id}")
     def report(run_id: UUID):
