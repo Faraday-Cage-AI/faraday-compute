@@ -188,55 +188,6 @@ it("keeps a mismatched dataset or development split out of the review", async ()
     ).toBeNull();
 });
 
-it("shows label gaps and binds a fresh prediction to the reviewed adapter", async () => {
-    const h = connectHarness(createHarness());
-    const writes: unknown[] = [];
-    const base = "/v1/local-lora/datasets/" + dataset;
-    h.route = async (path, options) => {
-        if (path === base && options.method !== "POST")
-            return h.response(200, reviewed);
-        if (path !== base + "/" + attempt.run_id + "/predict")
-            return h.normal(path);
-        writes.push(JSON.parse(String(options.body)));
-        return h.response(200, {
-            dataset_id: dataset,
-            run_id: attempt.run_id,
-            adapter_sha256: reviewed.result!.adapter_sha256,
-            retained: false,
-            provider_requests: 0,
-            seconds: 3.04,
-            base: { label: "other", ms: 123 },
-            tuned: { label: "invoice", ms: 151 },
-        });
-    };
-    const view = await render(Lab, {
-        props: { dataset, dev },
-        context: studioContext(h.studio),
-    });
-    await expect
-        .element(view.getByText(/No development examples for/))
-        .toBeVisible();
-    await view.getByRole("button", { name: /Review results/ }).click();
-    await expect.element(view.getByText("Broken unit")).toBeVisible();
-    expect(view.getByText(/False releases/).query()).toBeNull();
-    const input = view.getByRole("textbox", { name: "Try a new input" });
-    await input.fill("Please update this bill");
-    expect(writes).toHaveLength(0);
-    await view.getByRole("button", { name: "Compare predictions" }).click();
-    await expect
-        .element(view.getByRole("status"))
-        .toHaveTextContent(/3.0s including model loading/);
-    expect(writes).toEqual([
-        {
-            approved: true,
-            prompt: "Please update this bill",
-            adapter_sha256: reviewed.result!.adapter_sha256,
-        },
-    ]);
-    await input.fill("Another question");
-    expect(view.getByRole("status").query()).toBeNull();
-});
-
 it("compares several inputs only on request and refuses a partial reply", async () => {
     const h = connectHarness(createHarness());
     const writes: unknown[] = [];
@@ -315,4 +266,53 @@ it("compares several inputs only on request and refuses a partial reply", async 
         .element(view.getByRole("textbox", { name: "Try a new input" }))
         .toHaveValue("");
     expect(writes).toHaveLength(2);
+});
+
+it("shows label gaps and binds a fresh prediction to the reviewed adapter", async () => {
+    const h = connectHarness(createHarness());
+    const writes: unknown[] = [];
+    const base = "/v1/local-lora/datasets/" + dataset;
+    h.route = async (path, options) => {
+        if (path === base && options.method !== "POST")
+            return h.response(200, reviewed);
+        if (path !== base + "/" + attempt.run_id + "/predict")
+            return h.normal(path);
+        writes.push(JSON.parse(String(options.body)));
+        return h.response(200, {
+            dataset_id: dataset,
+            run_id: attempt.run_id,
+            adapter_sha256: reviewed.result!.adapter_sha256,
+            retained: false,
+            provider_requests: 0,
+            seconds: 3.04,
+            base: { label: "other", ms: 123 },
+            tuned: { label: "invoice", ms: 151 },
+        });
+    };
+    const view = await render(Lab, {
+        props: { dataset, dev },
+        context: studioContext(h.studio),
+    });
+    await expect
+        .element(view.getByText(/No development examples for/))
+        .toBeVisible();
+    await view.getByRole("button", { name: /Review results/ }).click();
+    await expect.element(view.getByText("Broken unit")).toBeVisible();
+    expect(view.getByText(/False releases/).query()).toBeNull();
+    const input = view.getByRole("textbox", { name: "Try a new input" });
+    await input.fill("Please update this bill");
+    expect(writes).toHaveLength(0);
+    await view.getByRole("button", { name: "Compare predictions" }).click();
+    await expect
+        .element(view.getByRole("status"))
+        .toHaveTextContent(/3.0s including model loading/);
+    expect(writes).toEqual([
+        {
+            approved: true,
+            prompt: "Please update this bill",
+            adapter_sha256: reviewed.result!.adapter_sha256,
+        },
+    ]);
+    await input.fill("Another question");
+    expect(view.getByRole("status").query()).toBeNull();
 });
