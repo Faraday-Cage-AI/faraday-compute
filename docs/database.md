@@ -16,7 +16,7 @@ because it runs inside customer services.
 | `control` | Installation-wide tables: workspaces, membership, workspace events and migration history |
 | `home` | The default workspace's records |
 | `ws_<16 hex>` | One schema per additional workspace, created when the workspace is created |
-| `tmp_<16 hex>` | Short-lived scratch workspaces for demos and dataset checks |
+| `tmp_<16 hex>` | Scratch workspaces for demos and dataset checks. A process empties and reuses up to two for checks and drops them when it exits |
 
 Each request opens a connection with `search_path` set to one workspace schema,
 so one workspace's queries cannot read another's tables by accident. Writes take
@@ -76,7 +76,8 @@ Use two roles in production:
 `faraday db migrate --runtime-role faraday_compute` grants the runtime login
 membership in the `faraday_runtime` group role. That role can read and write
 rows, call `control.provision_workspace` to create a new workspace schema, and
-call `control.drop_scratch`, which drops only `tmp_` schemas. It cannot create
+call `control.reset_scratch` and `control.drop_scratch`, which empty or drop only
+`tmp_` schemas. It cannot create
 tables, alter schemas or drop workspaces. Create the login role itself (with a
 generated password) in the Neon console or with `CREATE ROLE ... LOGIN`.
 

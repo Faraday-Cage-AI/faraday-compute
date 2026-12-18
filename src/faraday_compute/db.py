@@ -9,11 +9,12 @@ Each workspace lives in its own schema; a connection only ever sees one schema.
 from __future__ import annotations
 
 import atexit
+import logging
 import os
 import re
 import secrets
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from decimal import Decimal
 from functools import lru_cache
 from importlib import resources
@@ -29,6 +30,8 @@ Error = DatabaseError = psycopg.Error
 OperationalError = DatabaseUnavailable = psycopg.OperationalError
 IntegrityError = psycopg.IntegrityError
 
+logger = logging.getLogger(__name__)
+
 
 class LockBusy(Exception):
     """Another session holds a named lock."""
@@ -39,6 +42,7 @@ HOME_SCHEMA = "home"
 RUNTIME_ROLE = "faraday_runtime"
 SCHEMA = re.compile(r"control|home|ws_[0-9a-f]{16}|tmp_[0-9a-f]{16}")
 _MIGRATION_LOCK = 0x46415241_44415900  # Constant key shared by every migration runner.
+_IDLE_SCRATCH = 2
 
 _BEGIN = re.compile(
     r"\s*BEGIN(?:\s+(DEFERRED|IMMEDIATE|EXCLUSIVE))?(?:\s+TRANSACTION)?\s*;?\s*", re.I
@@ -273,6 +277,8 @@ class Database:
         self.url = url
         self._locks = None
         self._lock_guard = threading.Lock()
+        self._closed = False
+        self._idle = []
         self.pool = ConnectionPool(
             url,
             min_size=1,
@@ -349,9 +355,49 @@ class Database:
                 except psycopg.Error:
                     pass  # A broken session has already released the lock.
 
+    def provision_scratch(self):
+        name = "tmp_" + secrets.token_hex(8)
+        with self.pool.connection() as raw:
+            raw.execute("SELECT control.provision_workspace(%s)", (name,))
+        return name
+
+    def _drop_scratch(self, name):
+        with self.pool.connection() as raw:
+            raw.execute("SELECT control.drop_scratch(%s)", (name,))
+
+    # Provisioning runs every workspace migration: tens of milliseconds idle and several
+    # hundred under load, for each dataset check. Emptying a used schema takes a few
+    # milliseconds, so used schemas are emptied and kept for the next check.
+    def take_scratch(self):
+        with self._lock_guard:
+            if self._idle:
+                return self._idle.pop()
+        return self.provision_scratch()
+
+    def release_scratch(self, name):
+        try:
+            with self.pool.connection() as raw:
+                raw.execute("SELECT control.reset_scratch(%s)", (name,))
+        except BaseException:
+            with suppress(psycopg.Error):
+                self._drop_scratch(name)
+            raise
+        with self._lock_guard:
+            if not self._closed and len(self._idle) < _IDLE_SCRATCH:
+                self._idle.append(name)
+                return
+        self._drop_scratch(name)
+
     def close(self):
         with self._lock_guard:
+            self._closed = True
             locks, self._locks = self._locks, None
+            idle, self._idle = self._idle, []
+        for name in idle:
+            try:
+                self._drop_scratch(name)
+            except psycopg.Error:
+                logger.warning("Could not drop idle scratch schema %s", name)
         if locks is not None:
             locks.close()
         self.pool.close()
@@ -359,22 +405,18 @@ class Database:
 
 def create_scratch(url):
     """Provision a private, empty workspace schema and return its name."""
-    name = "tmp_" + secrets.token_hex(8)
-    with database(url).pool.connection() as raw:
-        raw.execute("SELECT control.provision_workspace(%s)", (name,))
-    return name
+    return database(url).provision_scratch()
 
 
 @contextmanager
 def scratch_schema(url):
-    """A private, empty workspace schema that is dropped on exit."""
-    name = create_scratch(url)
+    """A private, empty workspace schema, emptied for reuse or dropped afterwards."""
     db = database(url)
+    name = db.take_scratch()
     try:
         yield name
     finally:
-        with db.pool.connection() as raw:
-            raw.execute("SELECT control.drop_scratch(%s)", (name,))
+        db.release_scratch(name)
 
 
 def child_environment(settings) -> dict[str, str]:
@@ -494,7 +536,7 @@ def migrate(url, *, runtime_login=None):
             )
             conn.execute(
                 "GRANT EXECUTE ON FUNCTION control.provision_workspace(text), "
-                f"control.drop_scratch(text) TO {RUNTIME_ROLE}"
+                f"control.drop_scratch(text), control.reset_scratch(text) TO {RUNTIME_ROLE}"
             )
             if runtime_login:
                 if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", runtime_login):

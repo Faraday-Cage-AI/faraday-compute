@@ -96,3 +96,29 @@ END
 $fn$;
 
 REVOKE ALL ON FUNCTION drop_scratch(TEXT) FROM PUBLIC;
+
+-- Empties a scratch schema for reuse. Deleting a few rows takes milliseconds, while
+-- provisioning a schema runs every workspace migration.
+CREATE FUNCTION reset_scratch(target TEXT) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, control AS $fn$
+DECLARE
+    item RECORD;
+BEGIN
+    IF target !~ '^tmp_[0-9a-f]{16}$' THEN
+        RAISE EXCEPTION 'invalid scratch schema %', target;
+    END IF;
+    FOR item IN
+        SELECT c.relname, c.relkind FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = target AND c.relkind IN ('r', 'S')
+    LOOP
+        IF item.relkind = 'r' THEN
+            EXECUTE format('DELETE FROM %I.%I', target, item.relname);
+        ELSE
+            PERFORM setval(format('%I.%I', target, item.relname)::regclass, 1, false);
+        END IF;
+    END LOOP;
+END
+$fn$;
+
+REVOKE ALL ON FUNCTION reset_scratch(TEXT) FROM PUBLIC;
