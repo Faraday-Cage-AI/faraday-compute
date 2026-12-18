@@ -21,6 +21,7 @@
         run,
         adapter,
         labelNames,
+        active = false,
         disabled,
         pending = $bindable(false),
     }: {
@@ -28,6 +29,7 @@
         run: string;
         adapter: string;
         labelNames?: LabelName[];
+        active?: boolean;
         disabled: boolean;
         pending?: boolean;
     } = $props();
@@ -145,7 +147,8 @@
 >
     <div class="flex flex-wrap items-center justify-between gap-2">
         <label for={id} class="font-medium">
-            {multiple ? "Try several inputs" : "Try a new input"}
+            {multiple ? "Try several inputs" : "Try a new input"}{#if active}
+                · Current model{/if}
         </label>
         <label
             class="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground"

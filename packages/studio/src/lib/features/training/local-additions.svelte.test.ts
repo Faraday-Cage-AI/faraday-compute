@@ -11,6 +11,7 @@ import {
     trainingDigest,
 } from "./local-additions.ts";
 import { caseDigest } from "./local-evaluation.ts";
+import { modelChoice } from "./local-choice.ts";
 import type { Trial } from "./local-lora.ts";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -284,4 +285,156 @@ it("reuses scored cases on a full dataset without offering extra training rows",
     await expect.element(button("Saved scores")).toBeVisible();
     expect(posts[2].body).toEqual(posts[0].body);
     expect(posts[1].body).not.toHaveProperty("examples");
+});
+
+const early = "ab9a9bec-a857-4258-bbed-9b167902f16a";
+const fresh = "f".repeat(64);
+function withPair(newer = false): Trial {
+    const previous = {
+        run_id: early,
+        adapter_sha256: fresh,
+        recipe_sha256: "2".repeat(64),
+        named: false,
+        tuned: { ...score, correct: 1 },
+        fixed: 0,
+        regressions: 1,
+    };
+    return {
+        ...trial,
+        review: {
+            active_id: newer ? id : early,
+            alternative_id: newer ? early : id,
+            sha256: (newer ? "1" : "2").repeat(64),
+        },
+        result: {
+            ...trial.result!,
+            previous,
+            rows: [
+                {
+                    ...trial.result!.rows[0],
+                    expected: "S08",
+                    tuned: "B04",
+                    previous: "S08",
+                    previous_ms: 1,
+                },
+            ],
+        },
+    };
+}
+
+async function choose(mode: "ok" | "mismatch" | "error" = "ok") {
+    const h = connectHarness(createHarness());
+    let state = withPair();
+    const posts: { path: string; body: Record<string, unknown> }[] = [];
+    h.route = async (path, options) => {
+        if (options.method !== "POST") return h.response(200, state);
+        const body = JSON.parse(String(options.body));
+        posts.push({ path, body });
+        if (path.endsWith("/select")) {
+            if (mode === "error")
+                return h.response(409, { detail: "Refresh the comparison." });
+            if (mode === "ok") state = withPair(state.review!.active_id !== id);
+            return h.response(200, state);
+        }
+        if (path.endsWith("/predict")) {
+            const earlier = state.review?.active_id === early;
+            return h.response(200, {
+                dataset_id: ds,
+                run_id: state.review?.active_id,
+                adapter_sha256: earlier ? fresh : adapter,
+                retained: false,
+                provider_requests: 0,
+                seconds: 1,
+                base: { label: "B04", ms: 4 },
+                tuned: { label: earlier ? "S08" : "B04", ms: 3 },
+            });
+        }
+        return h.response(409, { detail: "Models changed." });
+    };
+    const view = await render(Lab, {
+        props: { dataset: ds, dev },
+        context: studioContext(h.studio),
+    });
+    await expect.element(button("Review switch")).toBeVisible();
+    return { view, posts };
+}
+
+it("keeps current predictions, then checks the regression and makes the switch reversible", async () => {
+    const { posts, view } = await choose();
+    const field = () => page.getByRole("textbox", { name: /Try a new input/ });
+    await field().fill("Which freight company?");
+    await button("Compare predictions").click();
+    await expect
+        .element(view.getByText(/including model loading/))
+        .toBeVisible();
+    expect(posts[0].path).toBe(endpoint + "/" + early + "/predict");
+    expect(posts[0].body.adapter_sha256).toBe(fresh);
+    await button("Review switch").click();
+    await expect
+        .element(page.getByRole("list", { name: "Cases that would regress" }))
+        .toHaveTextContent("Old request");
+    await expect.element(button("Use new model")).toBeDisabled();
+    await page
+        .getByRole("checkbox", { name: "I reviewed this regression." })
+        .click();
+    await button("Use new model").click();
+    await expect.element(button("Review rollback")).toBeVisible();
+    expect(posts[1]).toEqual({
+        path: endpoint + "/" + id + "/select",
+        body: { approved: true, regressions: 1, review_sha256: "2".repeat(64) },
+    });
+    await expect.element(field()).toHaveValue("");
+    await field().fill("Which freight company?");
+    await button("Compare predictions").click();
+    await expect
+        .element(view.getByText(/including model loading/))
+        .toBeVisible();
+    expect(posts[2].path).toBe(endpoint + "/" + id + "/predict");
+    await button("Review rollback").click();
+    await button("Restore earlier model").click();
+    await expect.element(button("Review switch")).toBeVisible();
+    expect(posts[3]).toEqual({
+        path: endpoint + "/" + early + "/select",
+        body: { approved: true, regressions: 0, review_sha256: "1".repeat(64) },
+    });
+});
+
+it("requires approval for replacing the specific inactive export", async () => {
+    const { posts } = await choose();
+    await expect.element(button("Train again")).toBeDisabled();
+    await page
+        .getByRole("checkbox", { name: /replace only the inactive/ })
+        .click();
+    await button("Train again").click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Models changed");
+    expect(posts[0].body).toMatchObject({
+        replace_id: id,
+        compare_to: "2".repeat(64),
+    });
+});
+
+for (const mode of ["error", "mismatch"] as const) {
+    it("does not confirm a switch on " + mode, async () => {
+        const { posts } = await choose(mode);
+        await button("Review switch").click();
+        await page
+            .getByRole("checkbox", { name: /I reviewed this regression/ })
+            .click();
+        await button("Use new model").click();
+        await expect.element(button("Refresh run")).toBeVisible();
+        expect(posts).toHaveLength(1);
+        expect(button("Review rollback").query()).toBeNull();
+    });
+}
+
+it("rejects a claimed review if the two run IDs or row counts disagree", () => {
+    const test = withPair();
+    expect(modelChoice(test)?.losses).toHaveLength(1);
+    test.result!.rows[0].previous = "B04";
+    expect(() => modelChoice(test)).toThrow();
+    const invalid = withPair();
+    invalid.review!.active_id = id;
+    expect(() => modelChoice(invalid)).toThrow();
 });

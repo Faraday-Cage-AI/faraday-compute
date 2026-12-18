@@ -6,6 +6,8 @@
     import { Progress } from "#lib/components/ui/progress/index.js";
     import { ApiError } from "#lib/api/errors.ts";
     import { useStudio } from "#lib/state/context.ts";
+    import ModelReview from "./local-choice.svelte";
+    import { modelChoice } from "./local-choice.ts";
     import LabelNames from "./local-label-names.svelte";
     import LabelCoverage from "./local-labels.svelte";
     import Evaluation from "./local-evaluation.svelte";
@@ -38,6 +40,10 @@
     );
     let trial = $state<Trial>();
     let writing = $state(false);
+    let switching = $state(false);
+    let replacePin = $state("");
+    const choice = $derived(modelChoice(trial));
+    const protect = $derived(!!choice && replacePin !== trial?.review?.sha256);
     let additions: ReturnType<typeof Additions> | undefined = $state();
     let rows = $state<TrainingExample[]>([]);
     let reviewed = $state(false);
@@ -54,12 +60,16 @@
             : undefined,
     );
     const requiresReview = $derived(
-        editing ||
+        protect ||
+            editing ||
             !!(rows.length && (!reviewed || overlap(rows, active?.cases))),
     );
     let predicting = $state(false);
     let scoring = $state(false);
     let downloading = $state(false);
+    const busy = $derived(
+        writing || disabled || downloading || predicting || scoring,
+    );
     let issue = $state("");
     let expanded = $state(false);
     let draft = $state<LabelName[] | null>();
@@ -91,7 +101,9 @@
         };
     });
 
-    async function update(action: "start" | "stop" | "read" = "read") {
+    async function update(
+        action: "start" | "stop" | "read" | "select" = "read",
+    ) {
         if (writing || !alive || !studio.connected) return;
         if (
             action === "start" &&
@@ -107,6 +119,18 @@
         )
             return;
         if (action === "stop" && !running) return;
+        const comparison = choice;
+        const review = trial?.review;
+        if (
+            action === "select" &&
+            (!comparison ||
+                !review ||
+                running ||
+                busy ||
+                issue ||
+                studio.workspace?.workspace_role === "viewer")
+        )
+            return;
         const source = dataset;
         const current = ++version;
         const epoch = studio.epoch;
@@ -115,6 +139,7 @@
             epoch === studio.epoch &&
             current === version &&
             source === dataset;
+        switching = action === "select";
         writing = action !== "read";
         timers.clearTimeout(timer);
         issue = "";
@@ -152,6 +177,7 @@
                 if (!valid() || disabled || !studio.connected || requiresReview)
                     return;
                 if (
+                    preview.review?.sha256 !== review?.sha256 ||
                     !preview.ready ||
                     !preview.can_predict ||
                     preview.recipe.dataset_id !== source ||
@@ -174,22 +200,53 @@
                 previewing = false;
             }
             const next =
-                action === "read"
-                    ? await studio.api<Trial>(route)
-                    : action === "stop"
-                      ? await studio.post<Trial>(
-                            route + "/" + attempt?.run_id + "/stop",
-                            {},
-                        )
-                      : await studio.post<Trial>(route, {
-                            recipe_sha256: pin,
-                            ...(names ? { label_names: names } : {}),
-                            ...(examples ? { examples } : {}),
-                            previous_id: attempt?.run_id ?? null,
-                            run_id: crypto.randomUUID(),
-                            approved: true,
-                        });
+                action === "select" && comparison && review
+                    ? await studio.post<Trial>(
+                          route + "/" + comparison.other.run + "/select",
+                          {
+                              approved: true,
+                              review_sha256: review.sha256,
+                              regressions: comparison.losses.length,
+                          },
+                      )
+                    : action === "read"
+                      ? await studio.api<Trial>(route)
+                      : action === "stop"
+                        ? await studio.post<Trial>(
+                              route + "/" + attempt?.run_id + "/stop",
+                              {},
+                          )
+                        : await studio.post<Trial>(route, {
+                              recipe_sha256: pin,
+                              ...(review ? { compare_to: review.sha256 } : {}),
+                              ...(review?.alternative_id
+                                  ? { replace_id: review.alternative_id }
+                                  : {}),
+                              ...(names ? { label_names: names } : {}),
+                              ...(examples ? { examples } : {}),
+                              previous_id: attempt?.run_id ?? null,
+                              run_id: crypto.randomUUID(),
+                              approved: true,
+                          });
             if (!valid()) return;
+            const pair = modelChoice(next);
+            if (
+                action === "select" &&
+                (!pair ||
+                    !comparison ||
+                    pair.current.run !== comparison.other.run ||
+                    pair.current.adapter !== comparison.other.adapter ||
+                    pair.other.run !== comparison.current.run ||
+                    pair.other.adapter !== comparison.current.adapter ||
+                    next.review?.sha256 === review?.sha256)
+            )
+                throw new Error();
+            if (
+                action === "start" &&
+                review &&
+                review.active_id !== next.review?.active_id
+            )
+                throw new Error();
             if (
                 source &&
                 (next.recipe.dataset_id !== source ||
@@ -224,6 +281,8 @@
                 editing = false;
                 extraIssue = "";
             }
+            if (action !== "read" || next.review?.sha256 !== review?.sha256)
+                replacePin = "";
             trial = next;
             if (next.attempt?.status === "running")
                 timer = timers.setTimeout(() => void update(), 1000);
@@ -246,7 +305,10 @@
                         : "Couldn’t confirm the run. Refresh before trying again.";
             }
         } finally {
-            if (valid()) writing = false;
+            if (valid()) {
+                writing = false;
+                switching = false;
+            }
         }
     }
 
@@ -259,7 +321,12 @@
                 route + "/" + id + "/adapter",
                 { blob: true },
             );
-            if (alive && epoch === studio.epoch && trial?.result_id === id)
+            if (
+                alive &&
+                epoch === studio.epoch &&
+                (trial?.result_id === id ||
+                    (trial?.result?.previous?.run_id === id && choice))
+            )
                 studio.saveBlob(bytes, "qwen3-" + id + ".safetensors");
         } catch {
             if (alive && epoch === studio.epoch)
@@ -275,7 +342,7 @@
 
 <svelte:window
     onfocus={() => {
-        if (!running && !writing) void update();
+        if (!running && !busy) void update();
     }}
 />
 <section
@@ -314,7 +381,7 @@
                     title="Refresh local trial"
                     size="icon"
                     variant="ghost"
-                    disabled={writing}
+                    disabled={busy}
                     onclick={() => update()}
                 >
                     <RefreshIcon />
@@ -354,7 +421,7 @@
                             !!warning}
                         onclick={() => update("start")}
                     >
-                        {writing
+                        {writing && !switching
                             ? "Starting…"
                             : trial.result
                               ? "Train again"
@@ -393,6 +460,41 @@
     {/if}
 
     {#if trial}
+        {#if choice && trial.review && !running}
+            {@const pin = trial.review.sha256}
+            {#key pin}
+                <ModelReview
+                    {trial}
+                    {choice}
+                    {busy}
+                    canSelect={studio.connected &&
+                        !issue &&
+                        studio.workspace?.workspace_role !== "viewer"}
+                    onselect={() => update("select")}
+                    download={adapter}
+                />
+                {#if trial.ready && studio.workspace?.workspace_role !== "viewer"}
+                    <label
+                        class="flex items-start gap-2 text-xs text-muted-foreground"
+                    >
+                        <input
+                            type="checkbox"
+                            class="mt-0.5 accent-primary"
+                            disabled={busy}
+                            checked={replacePin === pin}
+                            onchange={(e) =>
+                                (replacePin = e.currentTarget.checked
+                                    ? pin
+                                    : "")}
+                        />
+                        If training succeeds, replace only the inactive adapter ({choice.other.run.slice(
+                            0,
+                            8,
+                        )}).
+                    </label>
+                {/if}
+            {/key}
+        {/if}
         {#if dataset && trial.coverage}
             {#if trial.can_predict && trial.ready && !running && studio.workspace?.workspace_role !== "viewer"}
                 {#key attempt?.run_id}
@@ -431,7 +533,10 @@
                             predicting ||
                             scoring ||
                             downloading}
-                        canStart={!warning && !issue && studio.connected}
+                        canStart={!protect &&
+                            !warning &&
+                            !issue &&
+                            studio.connected}
                     />
                 {/key}
             {/if}
@@ -486,8 +591,9 @@
                     aria-expanded={expanded}
                     onclick={() => (expanded = !expanded)}
                 >
-                    {expanded ? "Hide results" : "Review results"} · {result
-                        .tuned.correct}/{result.rows.length} correct
+                    {expanded ? "Hide results" : "Review results"} · {choice
+                        ? "New model · "
+                        : ""}{result.tuned.correct}/{result.rows.length} correct
                 </Button>
                 <div class="flex flex-wrap gap-1">
                     <Button
@@ -497,6 +603,9 @@
                             studio.saveJson(
                                 {
                                     run_id: id,
+                                    ...(choice
+                                        ? { review: trial?.review }
+                                        : {}),
                                     recipe: trial?.recipe,
                                     recipe_sha256: trial?.recipe_sha256,
                                     coverage: trial?.coverage,
@@ -508,36 +617,49 @@
                     >
                         Save report
                     </Button>
-                    <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={downloading || writing}
-                        onclick={() => adapter(id)}
-                    >
-                        Download adapter
-                    </Button>
+                    {#if !choice}
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={downloading || writing}
+                            onclick={() => adapter(id)}
+                        >
+                            Download adapter
+                        </Button>
+                    {/if}
                 </div>
             </div>
             <p class="text-xs text-muted-foreground">
                 {#if attempt?.run_id === id}Completed in {attempt.seconds.toFixed(
                         1,
                     )}s.{:else}Last completed run.{/if}
-                {dataset
-                    ? "A successful run replaces this adapter. Studio keeps the previous scores for comparison."
-                    : "Save both files before the next successful run replaces them."}
+                {choice
+                    ? "The report and file checks use the new model."
+                    : trial.review
+                      ? "Retraining keeps this model for predictions until you switch."
+                      : dataset
+                        ? "A successful run replaces this adapter. Studio keeps the previous scores for comparison."
+                        : "Save both files before the next successful run replaces them."}
             </p>
             {#if dataset && trial.can_predict && !running && trial.ready && !issue}
-                {#key id}
+                {#key choice?.current.run ?? id}
                     <Prediction
                         {dataset}
-                        run={id}
-                        adapter={result.adapter_sha256}
-                        labelNames={trial.label_names}
+                        run={choice?.current.run ?? id}
+                        adapter={choice?.current.adapter ??
+                            result.adapter_sha256}
+                        labelNames={choice
+                            ? choice.current.names
+                            : trial.label_names}
+                        active={!!choice}
                         disabled={disabled || writing || scoring}
                         bind:pending={predicting}
                     />
+                {/key}
+                {#key id}
                     {#if result.labels}
                         <Evaluation
+                            candidate={!!choice}
                             run={{
                                 dataset,
                                 run: id,

@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from ..learning_models import Digest
 from ..store import Conflict
+from .choices import Select
 from .prediction import Evaluation, Probe, predict
 from .runs import LocalRuns, PreviewNames, StartDataset, adapter_file, call
 
@@ -87,6 +88,7 @@ def receipt(record, summary_only):
     if summary_only:
         record.pop("sample")
         record.pop("label_names", None)
+        record.pop("earlier_names", None)
         coverage = record.pop("coverage")
         record["labels_without_dev"] = sum(not row["dev"] for row in coverage)
         record["unseen_dev_rows"] = sum(row["dev"] for row in coverage if not row["train"])
@@ -118,6 +120,10 @@ def dataset_router(labs):
     @router.post("/{identifier}/stop")
     def stop(dataset_id: Digest, identifier: UUID, summary_only: bool = False):
         return receipt(labs.run(dataset_id, "stop", identifier), summary_only)
+
+    @router.post("/{identifier}/select")
+    def select(dataset_id: Digest, identifier: UUID, body: Select, summary_only: bool = False):
+        return receipt(labs.run(dataset_id, "select", identifier, body), summary_only)
 
     @router.post("/{identifier}/predict")
     def prediction(dataset_id: Digest, identifier: UUID, body: Probe):
