@@ -743,6 +743,7 @@ def test_order_recipe_is_explicit_and_preflight_validates_raw_inputs(workspace):
     req = order_request(drafts, file.parent)
     data = resolve(drafts, req)
     assert data.plan.order_balance == "v1"
+    assert data.plan.order_grades == "B"
     assert (
         data.plan.run_id
         != resolve(drafts, req.model_copy(update={"order_balance": None})).plan.run_id
@@ -799,6 +800,18 @@ def test_trained_order_receipt_replays_the_same_inputs(workspace, offline_model_
         expected = prompt_tokens(runtime.tokenizer, format_order(raw), False)
         assert runtime._inputs(request)["input_ids"][0].tolist() == expected
         assert runtime.artifact["training"]["order_balance"] == "v1"
+        assert runtime.artifact["training"]["order_grades"] == inputs.plan.order_grades == "B"
+        assert runtime.order_grades == "B"
+        from fastapi import HTTPException
+
+        with pytest.raises(HTTPException) as rejected:
+            runtime._inputs(
+                ServingRequest(
+                    model="candidate",
+                    messages=[dict(role="user", content=raw.replace("QA B", "QA Z"))],
+                )
+            )
+        assert rejected.value.status_code == 422
     finally:
         runtime.close()
 
@@ -858,3 +871,22 @@ def test_aws_status_reconciles_phases_and_reports_only_pinned_costs(aws_workspac
         == "0.000000"
     )
     assert Improvements(drafts).status(plan.run_id) == final
+
+
+def test_order_development_cannot_grant_grade_coverage(workspace, monkeypatch):
+    from faraday_compute.improvement import inputs
+
+    drafts, _, _, file = workspace
+    req = order_request(drafts, file.parent)
+    original = inputs._rows
+
+    def extra_grade(folder, manifest, name):
+        assert "test." not in name
+        rows = original(folder, manifest, name)
+        if name == "dev.eval.jsonl":
+            rows[0]["input"] = rows[0]["input"].replace("QA B", "QA Z")
+        return rows
+
+    monkeypatch.setattr(inputs, "_rows", extra_grade)
+    with pytest.raises(Conflict, match="grade"):
+        resolve(drafts, req)

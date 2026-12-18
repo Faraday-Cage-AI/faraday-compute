@@ -57,10 +57,19 @@ class TrainingEvidence(StrictModel):
     chat_template_sha256: str | None = Field(default=None, pattern=DIGEST)
     evidence_kind: Literal["synthetic", "customer"] | None = None
     order_balance: Literal["v1"] | None = Field(default=None, exclude_if=lambda v: v is None)
+    order_grades: str | None = Field(
+        default=None, pattern=r"^[A-Z]{1,26}$", exclude_if=lambda v: v is None
+    )
     workflow_counts: dict[str, int] | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def provenance(self):
+        if self.order_grades is not None and (
+            self.order_balance != "v1"
+            or self.method != "sft"
+            or self.order_grades != "".join(sorted(set(self.order_grades)))
+        ):
+            raise ValueError("Expected sorted distinct QA grades for a supervised order model")
         if self.method in {"reward", "grpo"}:
             if not all((self.feedback_origin, self.feedback_ref, self.reward_model_sha256)):
                 raise ValueError("Reward-based artifacts must retain feedback provenance")

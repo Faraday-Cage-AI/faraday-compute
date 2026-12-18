@@ -108,6 +108,8 @@ class Local:
             self.last_seconds = time.perf_counter() - start
         if report["steps"] != plan.steps_per_trial:
             raise ValueError("Incomplete fit")
+        if plan.order_balance and report.get("order_grades") != plan.order_grades:
+            raise ValueError("Order training coverage changed after review")
         info = dict(training_seconds=self.last_seconds, learning_kind=report.get("learning_kind"))
         if p.method == "grpo_env":
             updates = report["workflow_counts"]["policy_updates"]
@@ -138,5 +140,13 @@ class Local:
         if self.inputs.plan.order_balance:
             from ..local_lora.orders import format_order
 
-            cases = [{**row, "input": format_order(row["input"])} for row in cases]
+            cases = [
+                {
+                    **row,
+                    "input": format_order(
+                        row["input"], trained_grades=self.inputs.plan.order_grades
+                    ),
+                }
+                for row in cases
+            ]
         return score(path, p, self.inputs.plan.metric, cases)

@@ -453,6 +453,7 @@ def test_order_adapter_accepts_single_raw_record_only():
 
     runtime = TrainedModel.__new__(TrainedModel)
     runtime.order_balance = "v1"
+    runtime.order_grades = "ABC"
     runtime.tokenizer = Tokenizer()
     runtime.limits = ServingLimits(model="candidate", expires_at=1000)
 
@@ -465,6 +466,13 @@ def test_order_adapter_accepts_single_raw_record_only():
     req = request(raw)
     assert runtime._inputs(req) == "Order 6 | Reserved 4 | Stock 8\nQA A | Balance -2"
     assert req.messages[0].content == raw
+    for text in [
+        "QA D | Stock 8 | Order 6 | Reserved 1",
+        '{"qa":"Z","reserved":4,"order":6,"stock":8}',
+    ]:
+        with pytest.raises(HTTPException) as unknown:
+            runtime._inputs(request(text))
+        assert unknown.value.status_code == 422 and "manually" in unknown.value.detail
     for bad in [request(raw, raw), request("private value")]:
         with pytest.raises(HTTPException) as error:
             runtime._inputs(bad)

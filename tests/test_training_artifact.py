@@ -182,3 +182,14 @@ def test_order_recipe_is_bound_to_training_evidence(output):
     assert manifest["binding"]["order_balance"] == manifest["training"]["order_balance"] == "v1"
     with pytest.raises(ValueError):
         verify(root, binding, manifest["sha256"])
+
+
+@pytest.mark.parametrize("grades", ["", "a", "BA", "AA", "A-D", "AB?"])
+def test_reject_ambiguous_order_coverage(output, grades):
+    root, binding, report = output
+    with pytest.raises(ValueError):
+        finalize(
+            root,
+            binding.model_copy(update={"order_balance": "v1"}),
+            {**report, "order_balance": "v1", "order_grades": grades},
+        )

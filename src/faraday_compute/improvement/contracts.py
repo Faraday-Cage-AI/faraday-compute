@@ -109,6 +109,9 @@ class Profile(StrictModel):
 
 
 class Plan(Request):
+    order_grades: str | None = Field(
+        default=None, pattern=r"^[A-Z]{1,26}$", exclude_if=lambda v: v is None
+    )
     aws: AWSJob | None = None
     run_id: Digest
     method: TrainingMethod

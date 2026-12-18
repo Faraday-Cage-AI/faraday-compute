@@ -83,9 +83,13 @@ def train(config: dict) -> dict:
         Path(config["dataset_path"]), config["method"], config["dataset_sha256"]
     )
     if recipe:
-        from .local_lora.orders import format_order
+        from .local_lora.orders import require_order
 
-        rows = [{**row, "prompt": format_order(row["prompt"])} for row in rows]
+        grades = set()
+        for row in rows:
+            order = require_order(row["prompt"])
+            grades.add(order.qa)
+            row["prompt"] = order.format_v1()
     method = config["method"]
     environment_rows = rows if method in ("sft_env", "grpo_env") else None
     environment_tasks = [row["task"] for row in rows] if environment_rows else None
@@ -368,6 +372,7 @@ def train(config: dict) -> dict:
     }
     if recipe:
         report["order_balance"] = recipe
+        report["order_grades"] = "".join(sorted(grades))
     if model_snapshot:
         report["base_model_sha256"] = model_snapshot["sha256"]
     if provenance:

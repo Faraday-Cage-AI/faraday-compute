@@ -302,6 +302,7 @@ it.each([
         };
         const plan = {
             ...preset,
+            ...(balance ? { order_grades: "ABC" } : {}),
             aws,
             draft_digest: draft.digest,
             base_model_sha256: "c".repeat(64),
@@ -377,6 +378,14 @@ it.each([
                 page.getByText(/26\/32 in search,\s+13\/16 in confirmation/),
             )
             .toBeVisible();
+        if (balance) {
+            await expect
+                .element(page.getByText(/Training covers QA A, B, C/))
+                .toBeVisible();
+            await expect
+                .element(page.getByText(/Other grades require manual review/))
+                .toBeVisible();
+        }
         expect(writes).toEqual([expect.objectContaining(preset)]);
         await page
             .getByRole("button", { name: "Start paid AWS trials" })

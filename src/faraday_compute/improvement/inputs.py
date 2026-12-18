@@ -132,17 +132,28 @@ def resolve(drafts, request: Request) -> Inputs:
         metric = _rows(folder, manifest, "dev.tasks.jsonl")[0]["metric"]
     else:
         metric = manifest["spec"]["metric"]
+    covered = None
     if request.order_balance:
-        from ..local_lora.orders import format_order
+        from ..local_lora.orders import require_order
 
         if method != "sft" or kind != "datasets" or metric != "exact_match":
             raise Conflict("Order balance requires a supervised dataset with exact match scoring")
         # Different spellings (JSON, worksheet and instruction) can encode the same order.
         # Reject such duplicates before a paid start, including across development groups.
+        grades = set()
         seen = set()
         for example in _rows(folder, manifest, source["file"]):
-            seen.add(format_order(example["prompt"]))
-        seen.update(format_order(row["input"]) for row in rows)
+            order = require_order(example["prompt"])
+            grades.add(order.qa)
+            seen.add(order.format_v1())
+        covered = "".join(sorted(grades))
+        for row in rows:
+            order = require_order(row["input"])
+            if order.qa not in grades:
+                raise Conflict(
+                    "Add reviewed training examples for each QA grade used in development."
+                )
+            seen.add(order.format_v1())
         if len(seen) != source["counts"]["train"] + len(rows):
             raise Conflict("Use distinct orders for training and development")
     search, confirmation = split_groups(rows, lineage)
@@ -167,6 +178,8 @@ def resolve(drafts, request: Request) -> Inputs:
         batch_size=profile.batch_size,
         num_generations=profile.num_generations if method.startswith("grpo") else None,
     )
+    if covered:
+        fields["order_grades"] = covered
     if profile.aws:
         fields["aws"] = profile.aws.job.model_dump(mode="json")
     plan = Plan(run_id=sha(encode(["improvement-v1", fields])), **fields)

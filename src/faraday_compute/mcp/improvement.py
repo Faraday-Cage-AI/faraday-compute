@@ -53,6 +53,7 @@ async def preview_improvement(op, args: Request):
     Use aws_preset when listed. Only development cases are scored.
     Optional order_balance="v1" adds Stock minus Reserved minus Order to structured
     order inputs for supervised exact match trials and subsequent inference.
+    Show order_grades as the QA grades covered by training. Others require human review.
     """
     data = args.model_dump(mode="json")
     plan = Plan.model_validate(await op.request("improvements/preview", data))
