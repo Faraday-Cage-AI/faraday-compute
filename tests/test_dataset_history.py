@@ -110,3 +110,35 @@ def test_history_partial_and_unpriced(comparison, wire, settings):
         row = client.get(url(dataset)).json()["items"][0]["rows"][0]
         assert not row["complete"] and row["request_failures"] and row["planned_cases"] == 2
         assert row["pass_rate"] is row["tokens"] is row["recorded_usd"] is row["p95_ms"] is None
+
+
+def test_history_upgrades_existing_reports_and_skips_unrelated_manifests(
+    comparison, settings, monkeypatch
+):
+    service, env, dataset, other = comparison
+    spec = EnvironmentBenchmark(models=["small"], protocol="direct_answer", max_cases=1)
+    first = service.run(env, spec)
+    with service.store.connection() as db:
+        db.execute("DROP TABLE environment_dataset_runs")
+        db.execute("UPDATE environment_benchmarks SET body=json_remove(body, '$.plan.dataset_id')")
+    upgraded = EnvironmentService(settings, service.inference)
+    second = upgraded.run(env, spec)
+    reads = []
+    store = type(upgraded.artifacts)
+    original = store.metadata
+
+    def observe(self, kind, identifier):
+        if kind == "environments":
+            reads.append(identifier)
+        return original(self, kind, identifier)
+
+    monkeypatch.setattr(store, "metadata", observe)
+    with client_for(settings) as client:
+        assert client.get(url(other)).json()["items"] == []
+        assert not reads
+        page = client.get(url(dataset)).json()
+        assert [r["id"] for r in page["items"]] == [second["id"], first["id"]]
+        assert reads == [env]
+        with service.store.connection() as db:
+            db.execute("UPDATE environment_dataset_runs SET dataset_id=?", (other,))
+        assert client.get(url(other)).status_code == 404

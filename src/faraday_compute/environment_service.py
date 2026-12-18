@@ -4,7 +4,7 @@ import json
 import uuid
 from decimal import Decimal
 
-from . import comparison_traces, prompt_search
+from . import comparison_traces, dataset_history, prompt_search
 from .comparison_protocol import comparison_contract, comparison_session
 from .config import Settings
 from .environment_accounting import project_requests
@@ -38,6 +38,7 @@ class EnvironmentService:
                 "CREATE TABLE IF NOT EXISTS environment_benchmarks "
                 "(id TEXT PRIMARY KEY, body TEXT NOT NULL)"
             )
+            dataset_history.initialize(self, db)
         comparison_traces.initialize(self.store)
         from .workflow_evaluations import WorkflowEvaluations
 
@@ -216,6 +217,7 @@ class EnvironmentService:
             item["reserved_usd"] = str(item["reserved_usd"])
         body = {
             "environment_id": identifier,
+            **({"dataset_id": manifest["dataset_id"]} if manifest.get("dataset_id") else {}),
             "evidence_kind": manifest["evidence_kind"],
             "spec": self.specification(spec),
             "cases_per_model": sum(
@@ -333,6 +335,7 @@ class EnvironmentService:
                 "ON CONFLICT(id) DO UPDATE SET body=excluded.body",
                 (report["id"], json.dumps(report)),
             )
+            dataset_history.register(db, report["id"], report["plan"])
             return
         with self.store.connection() as db:
             self._save(report, db)
@@ -462,6 +465,7 @@ class EnvironmentService:
                 "INSERT INTO environment_benchmarks VALUES (?,?)",
                 (report["id"], json.dumps(report)),
             )
+            dataset_history.register(db, report["id"], report["plan"])
 
     def _execute(self, spec, tasks, manifest, report, authorize, provider_keys=None):
         from .environment_execution import ComparisonExecution

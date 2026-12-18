@@ -350,6 +350,39 @@ it("offers next steps when a comparison cannot open its form yet", async () => {
     expect(writes(h)).toEqual([]);
 });
 
+it("keeps the missed endpoint when refreshing a saved report", async () => {
+    const { h } = await setup();
+    let reads = 0;
+    h.route = async (path) =>
+        path === reportPath(runId)
+            ? h.response(
+                  200,
+                  report("completed", 2, {
+                      cases: [
+                          {
+                              model: "baseline",
+                              task_id: "miss-" + ++reads,
+                              passed: false,
+                              status: "completed",
+                          },
+                          {
+                              model: "candidate",
+                              task_id: "other",
+                              passed: false,
+                              status: "completed",
+                          },
+                      ],
+                  }),
+              )
+            : h.normal(path);
+    openEnvironmentReport(h.studio, runId, "baseline");
+    const misses = () => dialog().getByRole("region", { name: "Missed tasks" });
+    await expect.element(misses()).toHaveTextContent("miss-1");
+    await dialog().getByRole("button", { name: "Refresh report" }).click();
+    await expect.element(misses()).toHaveTextContent("miss-2");
+    expect(misses().element().textContent).not.toContain("other");
+});
+
 it("follows an active report and offers a new review once it finishes", async () => {
     const { h } = await setup();
     let saved = report("running", 1);

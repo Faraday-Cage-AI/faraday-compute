@@ -118,37 +118,66 @@ def _summary(service, report, manifest):
     }
 
 
+def register(db, run_id, plan):
+    """Index the first write only. Updating a report must not move it to the first page."""
+    if plan.get("dataset_id"):
+        db.execute(
+            "INSERT OR IGNORE INTO environment_dataset_runs VALUES (?,?,?)",
+            (run_id, plan["dataset_id"], plan["environment_id"]),
+        )
+
+
+def initialize(service, db):
+    """Older plans lack a dataset ID. Resolve each original manifest just once at upgrade."""
+    exists = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='environment_dataset_runs'"
+    if db.execute(exists).fetchone():
+        return
+    db.execute("BEGIN IMMEDIATE")
+    if db.execute(exists).fetchone():
+        return
+    db.execute(
+        "CREATE TABLE environment_dataset_runs "
+        "(run_id TEXT PRIMARY KEY, dataset_id TEXT NOT NULL, environment_id TEXT NOT NULL)"
+    )
+    db.execute("CREATE INDEX dataset_runs_by_dataset ON environment_dataset_runs(dataset_id)")
+    datasets = {}
+    for run, env in db.execute(
+        "SELECT id, json_extract(body, '$.plan.environment_id') "
+        "FROM environment_benchmarks ORDER BY rowid"
+    ):
+        if env not in datasets:
+            try:
+                datasets[env] = service.artifacts.metadata("environments", env).get("dataset_id")
+            except (OSError, ValueError, TypeError, KeyError):
+                # A missing copy cannot be attributed to a dataset by name.
+                datasets[env] = None
+        register(db, run, {"dataset_id": datasets[env], "environment_id": env})
+
+
 def history(service, dataset_id, offset, limit):
-    """Filter *before* pagination. Older reports have no dataset field in their plan."""
+    """Read and revalidate only the manifests on this page. The index never grants access."""
     artifacts = service.artifacts
     dataset = artifacts.metadata("datasets", dataset_id)
-    matches, items, records = {}, [], []
+    matches, items = {}, []
     with service.store.connection() as db:
         db.execute("BEGIN")
         service.eligibility.require(dataset, db)
-        for row in db.execute(
-            "SELECT DISTINCT json_extract(body, '$.plan.environment_id') "
-            "FROM environment_benchmarks"
-        ):
-            try:
-                manifest = artifacts.metadata("environments", row[0])
-            except (OSError, ValueError, TypeError, KeyError):
-                # A missing copy cannot be attributed to a dataset by name.
-                continue
-            if manifest.get("dataset_id") == dataset_id:
+        records = db.execute(
+            "SELECT run_id, environment_id FROM environment_dataset_runs "
+            "WHERE dataset_id=? ORDER BY rowid DESC LIMIT ? OFFSET ?",
+            (dataset_id, limit + 1, offset),
+        ).fetchall()
+        for run, env in records[:limit]:
+            if env not in matches:
+                manifest = artifacts.metadata("environments", env)
+                if manifest.get("dataset_id") != dataset_id:
+                    raise KeyError(dataset_id)
                 service.eligibility.require(manifest, db)
-                matches[manifest["id"]] = manifest
-        if matches:
-            params = ",".join("?" for _ in matches)
-            records = db.execute(
-                "SELECT id, json_extract(body, '$.plan.environment_id') "
-                "FROM environment_benchmarks "
-                f"WHERE json_extract(body, '$.plan.environment_id') IN ({params}) "
-                "ORDER BY rowid DESC LIMIT ? OFFSET ?",
-                (*matches, limit + 1, offset),
-            ).fetchall()
-            for run, env in records[:limit]:
-                items.append(_summary(service, service.report(run, db), matches[env]))
+                matches[env] = manifest
+            report = service.report(run, db)
+            if report["plan"]["environment_id"] != env or report["id"] != run:
+                raise KeyError(dataset_id)
+            items.append(_summary(service, report, matches[env]))
     return {
         "dataset_id": dataset_id,
         "items": items,

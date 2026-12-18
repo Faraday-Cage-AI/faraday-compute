@@ -21,11 +21,7 @@
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
-    import {
-        openEnvironment,
-        openEnvironmentReport,
-        openWorkflowCosts,
-    } from "../open.ts";
+    import { openEnvironment, openWorkflowCosts } from "../open.ts";
     import EvaluationResults from "../workflow/evaluation-results.svelte";
     import { compareEnvironment, showEnvironmentPreview } from "./actions.ts";
     import Contracts from "./contracts.svelte";
@@ -52,15 +48,23 @@
     let view = $state.raw<ReportView | null>(null);
     let results = $state<HTMLElement>();
 
-    // Opening the same report again, as "Refresh report" does, starts a fresh view.
-    $effect(() => {
-        const opened = detail;
-        const next = untrack(
-            () => new ReportView(studio, opened.params?.id ?? "", opened.key),
+    // Refresh the report in place. Reopening the dialog loses the filter and
+    // can load the report twice while the detail host replaces the old view.
+    function refresh() {
+        view?.dispose();
+        const next = new ReportView(
+            studio,
+            detail.params?.id ?? "",
+            detail.key,
         );
         view = next;
         void next.open();
-        return () => next.dispose();
+    }
+
+    $effect(() => {
+        const opened = detail;
+        if (opened) untrack(refresh);
+        return () => view?.dispose();
     });
 
     const report = $derived(view?.report ?? null);
@@ -127,18 +131,12 @@
         <Skeleton class="h-24 w-full" />
     </div>
 {:else if !report}
-    {@const id = view.id}
     <div class="flex flex-col gap-3">
         <Alert.Root variant="destructive">
             <Alert.Title>{view.error}</Alert.Title>
         </Alert.Root>
         <div>
-            <Button
-                variant="outline"
-                onclick={() => openEnvironmentReport(studio, id)}
-            >
-                Refresh report
-            </Button>
+            <Button variant="outline" onclick={refresh}>Refresh report</Button>
         </div>
     </div>
 {:else}
@@ -226,12 +224,7 @@
                     {stopLabel(r)}
                 </ActionButton>
             {/if}
-            <Button
-                variant="outline"
-                onclick={() => openEnvironmentReport(studio, id)}
-            >
-                Refresh report
-            </Button>
+            <Button variant="outline" onclick={refresh}>Refresh report</Button>
             <ActionButton variant="outline" action={() => download(id)}>
                 Download report
             </ActionButton>
