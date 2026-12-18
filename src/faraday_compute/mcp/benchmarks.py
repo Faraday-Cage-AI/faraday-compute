@@ -3,6 +3,7 @@
 from decimal import Decimal
 from typing import ClassVar, Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from pydantic import TypeAdapter
 
@@ -28,6 +29,9 @@ class History(Page):
 
 class Compare(training.Run):
     baseline: Name
+    dataset_id: Digest | None = None
+    candidate_run_id: UUID | None = None
+    candidate: Name | None = None
 
 
 def destination(config):
@@ -174,7 +178,33 @@ async def benchmark_status(op, args):
 
 
 async def compare_results(op, args):
-    """Read paired differences versus one baseline endpoint in a saved report. No new requests."""
+    """Read paired differences within one run. For fixes, regressions and shared misses,
+    also supply dataset_id, candidate_run_id and candidate from list_runs. The candidate
+    can be in the same or a different matching run. No prompts, answers or model calls.
+    """
+    if any((args.dataset_id, args.candidate_run_id, args.candidate)):
+        if not all((args.dataset_id, args.candidate_run_id, args.candidate)):
+            raise Problem("Provide dataset_id, candidate_run_id and candidate together.")
+        result = await op.request(
+            f"environments/datasets/{args.dataset_id}/benchmarks/changes"
+            f"?run_id={args.run_id}&baseline={args.baseline}"
+            f"&candidate_run_id={args.candidate_run_id}&candidate={args.candidate}"
+        )
+        if result.get("model_requests_made") != 0 or any(
+            result.get(k) != v for k, v in args.model_dump(mode="json").items()
+        ):
+            raise Problem("Check the selected runs in Studio.")
+        return {
+            **fields(
+                result,
+                "dataset_id run_id baseline candidate_run_id candidate "
+                "comparison_group counts trials unique_tasks model_requests_made",
+            ),
+            "items": [
+                fields(item, "task_id repetition category before after") for item in result["items"]
+            ],
+        }
+
     result = await op.request(
         f"environments/reports/{args.run_id}/paired-comparison?baseline={args.baseline}"
     )
