@@ -165,13 +165,16 @@ def prepare(root):
     )
     items, profiles = {}, []
     for method in ("sft", "sft_env", "dpo", "reward", "grpo", "grpo_env"):
-        kind, package = ("environments", env) if method.endswith("_env") else ("datasets", data)
+        workflow = method.endswith("_env")
+        kind, package = ("environments", env) if workflow else ("datasets", data)
+        # The replay drafts must learn both the tool call and the decision after its result.
+        steps = 120 if workflow else (12 if method == "grpo" else 40)
         draft = drafts.create(
             TrainingDraftCreate(
                 spec=dict(
                     name=f"stock-{method.replace('_', '-')}",
                     method=method,
-                    max_steps=12 if method == "grpo" else 40,
+                    max_steps=steps,
                     source=dict(kind=kind, id=package["id"]),
                     model_choice="tiny-stock",
                 )
@@ -186,12 +189,16 @@ def prepare(root):
             model_choice="tiny-stock",
             base_model_path=str(base),
             base_model_sha256=digest,
-            step_limit=40,
+            step_limit=120 if workflow else 40,
             batch_size=8 if method in {"sft", "dpo", "reward"} else 1,
             max_length=128,
             max_completion_length=4,
             max_rank=8,
-            start=dict(learning_rate=0.002, lora_rank=4),
+            start=(
+                dict(learning_rate=0.004, lora_rank=8)
+                if workflow
+                else dict(learning_rate=0.002, lora_rank=4)
+            ),
             timeout_seconds=180,
             required_cases=[
                 dict(input="priority low ", expected="hold", evidence_kind="synthetic"),

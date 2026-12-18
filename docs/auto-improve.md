@@ -43,10 +43,20 @@ export FARADAY_API_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urls
 ```
 
 Connect [local Studio](http://127.0.0.1:8080/studio/training) with the instance token.
-Try **stock-sft** and **stock-grpo-env**. Expand **Settings and evidence** for the
-trial parameters, policy updates and checkpoint digest. Use a new directory for a
-fresh demo. If the panel is absent, check that the draft has an eligible source
-and exactly one matching profile.
+Try **stock-sft** for individual decisions, then **stock-sft-env** and
+**stock-grpo-env** to replay a stock lookup before answering. Set **Min. accuracy
+(%)** to **80** before reviewing each plan. That requires at least 15 of 18
+search cases and 7 of 8 confirmation cases. With the field left blank, improving
+from zero correct decisions to half can qualify a candidate for review.
+
+Both workflow examples start with rank 8 LoRA, a 0.004 learning rate and 120
+steps per trial. The search stops early when all 18 search cases pass. In
+**Settings and evidence**, check the trial parameters, policy updates and
+checkpoint digest. The stock example is synthetic and repeats two possible tool
+results. Use independent tasks to measure generalization.
+
+Use a new directory for a fresh demo. If the panel is absent, check that the
+draft has an eligible source and exactly one matching profile.
 
 ## What runs
 

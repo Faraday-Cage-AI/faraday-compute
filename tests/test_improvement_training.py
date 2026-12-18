@@ -18,8 +18,14 @@ def test_real_lora_search_and_rl_on_grouped_drafts(tmp_path, monkeypatch, offlin
     monkeypatch.setenv("FARADAY_IMPROVEMENT_PROFILES", str(root / "profiles.json"))
     assert set(items) == {"sft", "dpo", "grpo", "reward", "sft_env", "grpo_env"}
     for method, draft in items.items():
-        request = Request(draft_id=draft["id"], draft_digest=draft["digest"], trials=2)
+        request = Request(
+            draft_id=draft["id"], draft_digest=draft["digest"], trials=2, min_accuracy_pct=80
+        )
         inputs = resolve(drafts, request)
+        workflow = method.endswith("_env")
+        assert inputs.plan.steps_per_trial == (120 if workflow else 12 if method == "grpo" else 40)
+        assert inputs.plan.start.lora_rank == (8 if workflow else 4)
+        assert inputs.plan.start.learning_rate == (0.004 if workflow else 0.002)
         assert {row["id"] for row in inputs.search}.isdisjoint(
             row["id"] for row in inputs.confirmation
         )
@@ -54,6 +60,10 @@ def test_real_lora_search_and_rl_on_grouped_drafts(tmp_path, monkeypatch, offlin
                 (t.contrast_intervals or 0) > 0 and t.learning_kind == "synthetic_reward_rl"
                 for t in run.history
             )
+        if workflow:
+            assert run.state == "recommended"
+            score = run.confirmation.candidate
+            assert 100 * score.correct >= request.min_accuracy_pct * score.total
         if run.state == "recommended":
             assert run.confirmation.decision == "improved" and not run.confirmation.regressions
             assert run.confirmation.candidate.correct > run.confirmation.baseline.correct
