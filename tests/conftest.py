@@ -72,6 +72,10 @@ class _Databases:
         _admin(f"DROP DATABASE IF EXISTS {_TEMPLATE} WITH (FORCE)")
         _admin(f"CREATE DATABASE {_TEMPLATE}")
         database_module.migrate(_url_for(_TEMPLATE))
+        # Neon's TimescaleDB scheduler reconnects to every database that allows
+        # connections, as a superuser we cannot terminate, and under load it can hold the
+        # template past every retry. Copying a template needs no connection to it.
+        _admin(f"ALTER DATABASE {_TEMPLATE} ALLOW_CONNECTIONS false")
         self.maker = threading.Thread(target=self._make, daemon=True)
         self.maker.start()
         threading.Thread(target=self._drop, daemon=True).start()
