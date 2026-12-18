@@ -35,7 +35,11 @@ released order to see how the wording affects the prediction.
 1. In **Try an input**, use a new synthetic order such as
    “Order 803 was cleared to ship. Reply hold or release.” Run the prediction.
    Choose **Teach this example**, select the correct label, then **Add for review**.
-   Repeat for other independent cases. Edits to development examples stay out of this flow.
+   For a batch, select **Upload corrections** and choose a CSV, TSV, JSON or
+   JSONL file with input and answer columns. Use the existing training labels
+   and include group IDs for company data. Review the staging list. Adding a
+   batch clears the approval and keeps all examples local until preview.
+   Edits to development examples stay out of this flow.
 2. For an independent comparison, add a CSV, TSV, JSON or JSONL file in
    **Test on fresh cases**. Include `input` and `answer` columns. For company
    data, use a group ID column consistent with the original upload. Only use
@@ -43,7 +47,10 @@ released order to see how the wording affects the prediction.
    Studio hashes the group IDs locally. Check the parsed cases before approving.
 3. **Preview retraining** refits the previous model and the proposed one on the
    workspace CPU. Compare the fresh cases, then inspect the same development
-   cases and check new errors. The practice score shows whether the model
+   cases and check new errors. For classification tasks, select a label in
+   **Wrong predictions by label** to see the cases where either version chose
+   that label incorrectly. A model can reduce unnecessary holds and still
+   release more orders by mistake. The practice score shows whether the model
    learned the additions. It cannot tell you how well the model generalizes.
 4. Choose **Edit examples** to revise the batch, or **Save new version** to keep
    the additions in a separate dataset. The original and both evaluation splits

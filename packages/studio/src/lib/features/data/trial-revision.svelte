@@ -275,6 +275,7 @@
                 {synthetic}
                 disabled
                 validation={preview.validation}
+                labels={scores.mode === "labels"}
                 onchange={() => {}}
             />
         {/if}
