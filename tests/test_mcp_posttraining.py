@@ -210,6 +210,12 @@ async def predict(settings, call, client, plan, target, monkeypatch):
                 result["items"], quote["request_ids"], ["hold", "ship"], strict=True
             ):
                 record = await call("inference_status", request_id=key)
+                assert record["id"] == key
+                assert record == {
+                    **reply["receipt"],
+                    "workspace_id": "home",
+                    "compute_target": target,
+                }
                 assert record["status"] == "completed" and record["usage"]["total_tokens"] > 0
                 assert reply["output"].strip() == expected
             assert runtime.used == 2
