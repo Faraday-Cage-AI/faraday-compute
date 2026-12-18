@@ -1,6 +1,7 @@
 <script lang="ts">
     import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
-    import { untrack } from "svelte";
+    import TrainingFiles from "#lib/components/studio/training-files.svelte";
+    import { tick, untrack } from "svelte";
     import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
     import PlusIcon from "@lucide/svelte/icons/plus";
     import RefreshIcon from "@lucide/svelte/icons/refresh-cw";
@@ -53,11 +54,28 @@
     import { cn } from "#lib/utils.js";
 
     const studio = useStudio();
-    let uploading = $state(false);
+    let editor = $state<{ epoch: number; sample: boolean }>();
+    let editorRoot = $state<HTMLElement>();
+    let opener: HTMLElement | undefined;
+    const uploading = $derived(editor?.epoch === studio.epoch);
+
+    async function openUpload(button: HTMLElement, sample = false) {
+        opener = button;
+        editor = { epoch: studio.epoch, sample };
+        await tick();
+        editorRoot?.focus();
+    }
+
+    async function closeUpload() {
+        editor = undefined;
+        await tick();
+        if (opener?.isConnected) opener.focus();
+    }
 
     const managed = $derived(studio.managed);
     const runs = $derived(matchingManagedRuns(managed, studio.filter));
     const summary = $derived(managedListSummary(managed, studio.filter));
+    const showFilters = $derived(managed.items.length > 0 || summary.filtered);
     const availability = $derived(managedAvailability(managed));
     const pending = $derived(managedPendingNotice(managed));
     const models = $derived(managedModelChoices(managed));
@@ -102,7 +120,7 @@
     <McpLauncher goal={managed.items.length ? "runs" : "train"} />
     <Button
         variant={createRun ? "outline" : "default"}
-        onclick={() => (uploading = true)}
+        onclick={(event) => void openUpload(event.currentTarget)}
     >
         Upload and train
     </Button>
@@ -206,78 +224,82 @@
     {/if}
 {/snippet}
 
-{#if uploading}
-    {#key studio.epoch}
-        <UploadTrainer close={() => (uploading = false)} />
-    {/key}
+{#if uploading && editor}
+    <div bind:this={editorRoot} tabindex="-1" class="outline-none">
+        <UploadTrainer initialOrders={editor.sample} close={closeUpload} />
+    </div>
 {/if}
 <div class={uploading ? "hidden" : "flex flex-col gap-4"}>
-    <PageHeading
-        title="Training"
-        description="Track runs, review results and pick up drafts."
-        {actions}
-    />
     <Tabs.Root
         bind:value={() => managed.tab, (value) => selectTab(value)}
         class="gap-3"
     >
-        <Tabs.List aria-label="Training views">
-            <Tabs.Trigger value="runs">
-                Runs
-                <Badge variant="secondary">{managed.items.length}</Badge>
-            </Tabs.Trigger>
-            <Tabs.Trigger value="recorded">
-                Recorded
-                <Badge variant="secondary">
-                    {studio.trainingRecords?.items.length ?? 0}
-                </Badge>
-            </Tabs.Trigger>
-            <Tabs.Trigger value="drafts">
-                Drafts
-                <Badge variant="secondary">
-                    {studio.trainingDrafts.items.length}
-                </Badge>
-            </Tabs.Trigger>
-        </Tabs.List>
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <Tabs.List aria-label="Training views">
+                <Tabs.Trigger value="runs">
+                    Runs
+                    <Badge variant="secondary">{managed.items.length}</Badge>
+                </Tabs.Trigger>
+                <Tabs.Trigger value="recorded">
+                    Recorded
+                    <Badge variant="secondary">
+                        {studio.trainingRecords?.items.length ?? 0}
+                    </Badge>
+                </Tabs.Trigger>
+                <Tabs.Trigger value="drafts">
+                    Drafts
+                    <Badge variant="secondary">
+                        {studio.trainingDrafts.items.length}
+                    </Badge>
+                </Tabs.Trigger>
+            </Tabs.List>
+            <PageHeading title="Training" {actions} />
+        </div>
 
         <Tabs.Content value="runs" class="flex flex-col gap-3">
             {@render availabilityNotice()}
             {@render pendingNotice()}
             <div class="flex flex-wrap items-center gap-2">
-                <div role="group" aria-label="Run status" class="flex gap-1">
-                    {#each statusFilters as [value, label] (value)}
-                        <Button
-                            variant={managed.filter === value
-                                ? "secondary"
-                                : "ghost"}
-                            size="sm"
-                            aria-pressed={managed.filter === value}
-                            onclick={() => (studio.managed.filter = value)}
-                        >
-                            {label}
-                        </Button>
-                    {/each}
-                </div>
-                <label class="sr-only" for="managed-model-filter">
-                    Filter by base model
-                </label>
-                <NativeSelect
-                    id="managed-model-filter"
-                    size="sm"
-                    bind:value={studio.managed.model}
-                >
-                    <NativeSelectOption value="">
-                        All base models
-                    </NativeSelectOption>
-                    {#each models as model (model)}
-                        <NativeSelectOption value={model}>
-                            {model}
+                {#if showFilters}
+                    <div
+                        role="group"
+                        aria-label="Run status"
+                        class="flex gap-1"
+                    >
+                        {#each statusFilters as [value, label] (value)}
+                            <Button
+                                variant={managed.filter === value
+                                    ? "secondary"
+                                    : "ghost"}
+                                size="sm"
+                                aria-pressed={managed.filter === value}
+                                onclick={() => (studio.managed.filter = value)}
+                            >
+                                {label}
+                            </Button>
+                        {/each}
+                    </div>
+                    <label class="sr-only" for="managed-model-filter">
+                        Filter by base model
+                    </label>
+                    <NativeSelect
+                        id="managed-model-filter"
+                        size="sm"
+                        bind:value={studio.managed.model}
+                    >
+                        <NativeSelectOption value="">
+                            All base models
                         </NativeSelectOption>
-                    {/each}
-                </NativeSelect>
-                <div class="w-full sm:w-64">
-                    <FilterInput placeholder="Search runs" />
-                </div>
+                        {#each models as model (model)}
+                            <NativeSelectOption value={model}>
+                                {model}
+                            </NativeSelectOption>
+                        {/each}
+                    </NativeSelect>
+                    <div class="w-full sm:w-64">
+                        <FilterInput placeholder="Search runs" />
+                    </div>
+                {/if}
                 <div class="ml-auto flex items-center gap-1">
                     <span class="text-xs text-muted-foreground">
                         {managedCheckedTime(managed.checkedAt)}
@@ -293,107 +315,136 @@
                     </ActionButton>
                 </div>
             </div>
-            <Card.Root size="sm">
-                <Card.Content>
-                    {#if runs.length}
-                        <Table.Root data-stacked>
-                            <Table.Header>
-                                <Table.Row>
-                                    <Table.Head>Run</Table.Head>
-                                    <Table.Head>Status</Table.Head>
-                                    <Table.Head>Base model</Table.Head>
-                                    <Table.Head>Evaluation</Table.Head>
-                                    <Table.Head>Created</Table.Head>
-                                </Table.Row>
-                            </Table.Header>
-                            <Table.Body>
-                                {#each runs as run (run.id)}
-                                    {@const evaluation =
-                                        run.progress?.evaluation}
+            {#if !showFilters}
+                {#if !managed.error && !pending}
+                    <section
+                        aria-labelledby="no-runs"
+                        class="mx-auto flex w-full max-w-lg flex-col items-center gap-3 py-10 text-center sm:py-16"
+                    >
+                        <TrainingFiles compact />
+                        <h2
+                            id="no-runs"
+                            class="text-2xl font-semibold tracking-[-.025em]"
+                        >
+                            No training runs yet
+                        </h2>
+                        {#if studio.workspace?.workspace_role !== "viewer"}
+                            <p class="max-w-sm text-base text-muted-foreground">
+                                {managed.catalog?.available
+                                    ? "Choose a dataset or review a sample file."
+                                    : "You can review a file before connecting compute."}
+                            </p>
+                            <Button
+                                class="mt-2 rounded-full px-5"
+                                variant="outline"
+                                onclick={(event) =>
+                                    void openUpload(event.currentTarget, true)}
+                            >
+                                Try Orders.csv
+                            </Button>
+                        {/if}
+                    </section>
+                {/if}
+            {:else}
+                <Card.Root size="sm">
+                    <Card.Content>
+                        {#if runs.length}
+                            <Table.Root data-stacked>
+                                <Table.Header>
                                     <Table.Row>
-                                        <Table.Cell data-wide>
-                                            <div
-                                                class="flex flex-col items-start"
+                                        <Table.Head>Run</Table.Head>
+                                        <Table.Head>Status</Table.Head>
+                                        <Table.Head>Base model</Table.Head>
+                                        <Table.Head>Evaluation</Table.Head>
+                                        <Table.Head>Created</Table.Head>
+                                    </Table.Row>
+                                </Table.Header>
+                                <Table.Body>
+                                    {#each runs as run (run.id)}
+                                        {@const evaluation =
+                                            run.progress?.evaluation}
+                                        <Table.Row>
+                                            <Table.Cell data-wide>
+                                                <div
+                                                    class="flex flex-col items-start"
+                                                >
+                                                    <Button
+                                                        variant="link"
+                                                        class="h-auto p-0"
+                                                        onclick={() =>
+                                                            openManagedRun(
+                                                                studio,
+                                                                run,
+                                                            )}
+                                                    >
+                                                        {run.request?.name ??
+                                                            run.id}
+                                                    </Button>
+                                                    <small
+                                                        class="font-mono text-xs text-muted-foreground"
+                                                    >
+                                                        {short(run.id)}
+                                                    </small>
+                                                </div>
+                                            </Table.Cell>
+                                            <Table.Cell data-label="Status">
+                                                <ManagedStatusBadge {run} />
+                                            </Table.Cell>
+                                            <Table.Cell
+                                                data-label="Base model"
+                                                data-wide
                                             >
-                                                <Button
-                                                    variant="link"
-                                                    class="h-auto p-0"
-                                                    onclick={() =>
-                                                        openManagedRun(
-                                                            studio,
+                                                <div class="flex flex-col">
+                                                    <span>
+                                                        {run.request?.model ??
+                                                            ""}
+                                                    </span>
+                                                    <small
+                                                        class="text-xs text-muted-foreground"
+                                                    >
+                                                        {managedMethodLabel(
                                                             run,
                                                         )}
-                                                >
-                                                    {run.request?.name ??
-                                                        run.id}
-                                                </Button>
-                                                <small
-                                                    class="font-mono text-xs text-muted-foreground"
-                                                >
-                                                    {short(run.id)}
-                                                </small>
-                                            </div>
-                                        </Table.Cell>
-                                        <Table.Cell data-label="Status">
-                                            <ManagedStatusBadge {run} />
-                                        </Table.Cell>
-                                        <Table.Cell
-                                            data-label="Base model"
-                                            data-wide
-                                        >
-                                            <div class="flex flex-col">
-                                                <span>
-                                                    {run.request?.model ?? ""}
-                                                </span>
-                                                <small
-                                                    class="text-xs text-muted-foreground"
-                                                >
-                                                    {managedMethodLabel(run)}
-                                                </small>
-                                            </div>
-                                        </Table.Cell>
-                                        <Table.Cell data-label="Evaluation">
-                                            {evaluation
-                                                ? `${evaluation.passed} / ${evaluation.total} passed`
-                                                : "—"}
-                                        </Table.Cell>
-                                        <Table.Cell data-label="Created">
-                                            {date(run.created_at)}
-                                        </Table.Cell>
-                                    </Table.Row>
-                                {/each}
-                            </Table.Body>
-                        </Table.Root>
-                    {:else}
-                        <EmptyState
-                            title={managed.items.length
-                                ? "No matching runs"
-                                : "No training runs yet"}
-                            description={managed.items.length
-                                ? "Try a different filter."
-                                : managed.catalog?.available
-                                  ? "Start a run with a prepared dataset."
-                                  : "Save a draft now. Connect compute when you're ready to train."}
-                        />
+                                                    </small>
+                                                </div>
+                                            </Table.Cell>
+                                            <Table.Cell data-label="Evaluation">
+                                                {evaluation
+                                                    ? `${evaluation.passed} / ${evaluation.total} passed`
+                                                    : "—"}
+                                            </Table.Cell>
+                                            <Table.Cell data-label="Created">
+                                                {date(run.created_at)}
+                                            </Table.Cell>
+                                        </Table.Row>
+                                    {/each}
+                                </Table.Body>
+                            </Table.Root>
+                        {:else}
+                            <EmptyState
+                                title="No matching runs"
+                                description="Try a different filter."
+                            />
+                        {/if}
+                    </Card.Content>
+                </Card.Root>
+                <div
+                    role="status"
+                    class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
+                >
+                    <span>{summary.text}</span>
+                    {#if summary.filtered}
+                        <Button
+                            variant="link"
+                            size="sm"
+                            class="h-auto px-0"
+                            onclick={() => clearManagedFilters(studio)}
+                        >
+                            Clear filters
+                        </Button>
                     {/if}
-                </Card.Content>
-            </Card.Root>
-            <div
-                role="status"
-                class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
-            >
-                <span>{summary.text}</span>
-                {#if summary.filtered}
-                    <Button
-                        variant="link"
-                        size="sm"
-                        class="h-auto px-0"
-                        onclick={() => clearManagedFilters(studio)}
-                    >
-                        Clear filters
-                    </Button>
-                {/if}
-            </div>
+                </div>
+            {/if}
             <p role="status" class="text-sm text-muted-foreground empty:hidden">
                 {listStatus}
             </p>

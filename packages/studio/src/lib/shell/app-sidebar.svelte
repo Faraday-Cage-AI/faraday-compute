@@ -74,7 +74,7 @@
                 {@const count = counts[item.id]}
                 <Sidebar.MenuItem data-page={item.id}>
                     <Sidebar.MenuButton
-                        class="h-9 gap-3 rounded-lg text-[0.96rem] [&_svg]:stroke-[1.65] data-active:[&_svg]:text-primary"
+                        class="h-10 gap-3 rounded-lg px-2.5 text-[.98rem] data-active:bg-background data-active:shadow-[0_1px_3px_#14171c0a,0_0_0_1px_#14171c0a] [&_svg]:size-[1.08rem] [&_svg]:stroke-[1.65] data-active:[&_svg]:text-primary"
                         isActive={item.id === current?.id}
                         tooltipContent={item.label}
                     >
@@ -95,7 +95,10 @@
                     {#if count !== undefined}
                         <Sidebar.MenuBadge
                             data-count={item.id}
-                            class="text-muted-foreground tabular-nums"
+                            class={[
+                                "text-muted-foreground tabular-nums",
+                                count === 0 && "hidden",
+                            ]}
                         >
                             {count}
                         </Sidebar.MenuBadge>

@@ -63,6 +63,7 @@
     type Start = "upload" | "sample" | "orders" | "generate";
     let editor = $state.raw<{
         start: Start;
+        picker: boolean;
         epoch: number;
         stock?: Generated;
         file?: File;
@@ -106,7 +107,7 @@
         }
         void edit("upload", files[0]);
     }
-    async function edit(start: Start = "upload", file?: File) {
+    async function edit(start: Start = "upload", file?: File, picker = false) {
         const epoch = studio.epoch,
             token = ++revision;
         const stock =
@@ -115,17 +116,23 @@
                 : undefined;
         if (!studio.connected || epoch !== studio.epoch || token !== revision)
             return;
-        editor = { epoch, start, stock, file };
+        editor = { epoch, start, stock, file, picker };
         await tick();
         target?.focus({ preventScroll: true });
         window.scrollTo({ top: 0 });
     }
 
     async function closeEditor() {
-        const selector = '[data-quick="' + editor?.start + '"]';
+        const source = editor?.picker ? "picker" : editor?.start;
+        const selector = '[data-quick="' + source + '"]';
         editor = null;
         await tick();
-        (home?.querySelector<HTMLElement>(selector) ?? home)?.focus();
+        const original = home?.querySelector<HTMLElement>(selector);
+        (original?.getClientRects().length
+            ? original
+            : (home?.querySelector<HTMLElement>('[data-quick="upload"]') ??
+              home)
+        )?.focus();
     }
 
     async function benchmarks() {
@@ -197,7 +204,10 @@
         class="mx-auto max-w-[68rem] min-w-0 pt-1 outline-none sm:pt-3 lg:pt-6"
     >
         <div class="flex min-w-0 flex-col gap-8 sm:gap-10">
-            <QuickStart upload={() => void edit()} />
+            <QuickStart
+                upload={() => void edit()}
+                choose={(file) => void edit("upload", file, true)}
+            />
             <div>
                 <div
                     class="mb-3 flex flex-wrap items-center justify-between gap-2"

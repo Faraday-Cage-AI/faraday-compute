@@ -104,7 +104,7 @@
     const labels = {
         prompt: "Primary input",
         answer: "Approved answer",
-        group: "Group related rows by",
+        group: "Group by",
     };
     let parsed = $state.raw<ParsedUpload | null>(null);
     let mapping = $state<Mapping>({ prompt: "", answer: "", group: "" });
@@ -759,7 +759,7 @@
 </script>
 
 <section
-    class="mx-auto w-full max-w-5xl min-w-0 bg-card py-2 sm:py-4"
+    class="@container mx-auto w-full max-w-5xl min-w-0 bg-card py-2 sm:py-4"
     aria-label="Upload and train"
 >
     <div class="mb-5 flex items-center justify-between gap-2 border-b pb-4">
@@ -803,7 +803,7 @@
         </Button>
     </div>
     <h2
-        class="scroll-mt-24 font-serif text-[1.85rem] leading-tight tracking-tight outline-none sm:text-[2.35rem]"
+        class="scroll-mt-24 text-[1.85rem] leading-tight font-semibold tracking-[-.035em] outline-none sm:text-[2.35rem]"
         tabindex="-1"
         bind:this={heading}
     >
@@ -899,15 +899,26 @@
                 />
             </div>
         {:else}
+            {@const canReject =
+                allowPairs &&
+                (standalone ||
+                    compatible("dpo").length > 0 ||
+                    compatible("reward").length > 0)}
             <fieldset
                 disabled={busy}
-                class="mt-4 grid min-w-0 gap-3 sm:grid-cols-3"
+                class={[
+                    "mt-4 grid min-w-0 grid-cols-2 items-end gap-x-3 gap-y-2",
+                    canReject
+                        ? "@min-[48rem]:grid-cols-4"
+                        : "@min-[36rem]:grid-cols-3",
+                ]}
             >
+                <legend class="sr-only">File columns</legend>
                 {#each roles as role (role)}
                     <label class="min-w-0 text-sm font-medium">
                         {labels[role]}
                         <select
-                            class="mt-1 block h-9 w-full rounded-md border bg-background px-2 text-sm font-normal"
+                            class="mt-1 block h-10 w-full min-w-0 truncate rounded-lg border bg-muted/50 px-2 text-sm font-normal focus-visible:ring-2 focus-visible:ring-ring sm:h-9"
                             value={mapping[role]}
                             onchange={(e) => {
                                 mapping[role] = e.currentTarget.value;
@@ -927,30 +938,32 @@
                         </select>
                     </label>
                 {/each}
+                {#if canReject}
+                    <label class="min-w-0 text-sm font-medium">
+                        Rejected answer · optional
+                        <select
+                            class="mt-1 block h-10 w-full min-w-0 truncate rounded-lg border bg-muted/50 px-2 text-sm font-normal focus-visible:ring-2 focus-visible:ring-ring sm:h-9"
+                            disabled={busy}
+                            value={mapping.rejected ?? ""}
+                            onchange={(e) => {
+                                mapping.rejected = e.currentTarget.value;
+                                selected = "";
+                                choice = "";
+                                resetFields();
+                            }}
+                        >
+                            <option value="">Use approved answers only</option>
+                            {#each parsed.columns as col (col)}<option
+                                    value={col}
+                                    disabled={privateHeader(col)}
+                                >
+                                    {col}
+                                </option>{/each}
+                        </select>
+                    </label>
+                {/if}
             </fieldset>
-            {#if allowPairs && (standalone || compatible("dpo").length || compatible("reward").length)}
-                <label class="mt-3 block text-sm font-medium">
-                    Rejected answer · optional
-                    <select
-                        class="mt-1 block h-9 w-full rounded-md border bg-background px-2 text-sm font-normal"
-                        disabled={busy}
-                        value={mapping.rejected ?? ""}
-                        onchange={(e) => {
-                            mapping.rejected = e.currentTarget.value;
-                            selected = "";
-                            choice = "";
-                            resetFields();
-                        }}
-                    >
-                        <option value="">Use approved answers only</option>
-                        {#each parsed.columns as col (col)}<option
-                                value={col}
-                                disabled={privateHeader(col)}
-                            >
-                                {col}
-                            </option>{/each}
-                    </select>
-                </label>
+            {#if canReject}
                 {#if coverage && coverage.pairs < coverage.examples}
                     <p class="mt-1 text-xs text-muted-foreground">
                         {coverage.examples} approved answers · {coverage.pairs} usable
@@ -1013,7 +1026,7 @@
                 </div>
             {/if}
             <div
-                class="mt-4 flex flex-wrap items-baseline gap-x-4 gap-y-1 rounded-lg bg-muted/60 px-3 py-2 text-sm tabular-nums"
+                class="mt-5 flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t pt-4 text-sm tabular-nums"
             >
                 {#if extras.length}
                     <Button
@@ -1031,7 +1044,9 @@
                 </span><span class="font-medium">
                     {review.skipped.length} excluded
                 </span>
-                {#if !generated}<span class="text-muted-foreground">
+                {#if !generated}<span
+                        class="text-xs text-muted-foreground @min-[36rem]:ml-auto"
+                    >
                         {parsed.columns.length - usedColumns.length} unused columns
                         stay local
                     </span>{/if}
@@ -1054,7 +1069,9 @@
                     >
                         {mask ? "Undo contact masking" : "Mask contact details"}
                     </Button>
-                    <span class="text-xs text-muted-foreground">
+                    <span
+                        class="min-w-0 flex-1 basis-44 text-xs text-muted-foreground"
+                    >
                         {mask
                             ? review.masked + " ready with masked inputs"
                             : "Emails or phone numbers in " +

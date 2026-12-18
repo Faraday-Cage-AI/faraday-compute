@@ -195,6 +195,15 @@ it("filters runs by status, base model and name, and clears the filters", async 
     });
     const row = (name: string) =>
         page.getByRole("button", { name, exact: true });
+    await expect
+        .element(panel().getByRole("group", { name: "Run status" }))
+        .toBeVisible();
+    await expect.element(row("All")).toHaveAttribute("aria-pressed", "true");
+    await expect
+        .element(
+            panel().getByRole("combobox", { name: "Filter by base model" }),
+        )
+        .toBeVisible();
     await expect.element(row("first-run")).toBeVisible();
     await expect.element(row("second-run")).toBeVisible();
 
