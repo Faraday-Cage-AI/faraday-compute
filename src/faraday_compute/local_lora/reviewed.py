@@ -1,8 +1,9 @@
 """Supervised label trials. Only training text and unlabelled dev inputs enter MLX."""
 
 import math
-from dataclasses import dataclass
-from typing import Literal
+from dataclasses import dataclass, replace
+from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import Field
 
@@ -17,7 +18,25 @@ MAX_PROMPT = 384
 MAX_LABEL = 32
 
 
+ShortName = Annotated[str, Field(min_length=1, max_length=MAX_LABEL)]
+StoredNames = Annotated[list[ShortName], Field(min_length=2, max_length=32)]
+
+
+class LabelName(Contract):
+    label: ShortName
+    name: ShortName
+
+
+LabelNames = Annotated[list[LabelName], Field(min_length=2, max_length=32)]
+
+
+def names_digest(names):
+    ordered = sorted(names, key=lambda pair: pair.label)
+    return digest(encode([pair.model_dump() for pair in ordered]))
+
+
 class Batch(Contract):
+    label_names_sha256: Digest | None = None
     dataset_id: Digest
     dev_sha256: Digest
     evidence_kind: Literal["customer", "synthetic"]
@@ -31,6 +50,7 @@ class Batch(Contract):
 
     def recipe(self):
         return Description(
+            label_names_sha256=self.label_names_sha256,
             dataset_id=self.dataset_id,
             dev_sha256=self.dev_sha256,
             evidence_kind=self.evidence_kind,
@@ -46,6 +66,7 @@ class Batch(Contract):
 class Description(Contract):
     """Only this bounded data varies in a local recipe. No free text from an operator."""
 
+    label_names_sha256: Digest | None = None
     dataset_id: Digest
     dev_sha256: Digest
     evidence_kind: Literal["customer", "synthetic"]
@@ -63,6 +84,7 @@ class Description(Contract):
         epochs = min(6, max(2, round(RECIPE["steps"] / batches)))
         return {
             **RECIPE,
+            **({"label_names_sha256": self.label_names_sha256} if self.label_names_sha256 else {}),
             "epochs": epochs,
             "recipe": "qwen3-reviewed-labels-v1",
             "synthetic_only": self.evidence_kind == "synthetic",
@@ -102,6 +124,62 @@ class Plan:
     expected: list[str]
     known_inputs: set[str]
 
+    label_names: list[LabelName] | None = None
+
+    @property
+    def codes(self):
+        # MLX indexes its own sorted vocabulary. Map back before grading or returning a label.
+        if not self.label_names:
+            return self.batch.labels
+        by_name = {p.name: p.label for p in self.label_names}
+        return tuple(by_name[name] for name in self.batch.labels)
+
+    @property
+    def stored_names(self):
+        return [p.name for p in self.label_names] if self.label_names else None
+
+    def restore(self, values: list[str] | None):
+        if values is None:
+            return self
+        return self.with_names(
+            [
+                LabelName(label=code, name=name)
+                for code, name in zip(self.batch.labels, values, strict=True)
+            ]
+        )
+
+    def with_names(self, names: list[LabelName] | None):
+        from ..reviewed_uploads import CONTACT, CONTROL, MARKER, redact
+
+        if names is None:
+            return self
+        ordered = sorted(names, key=lambda pair: pair.label)
+        if tuple(p.label for p in ordered) != self.batch.labels:
+            raise Conflict("Name each training label exactly once.")
+        mapping = {p.label: p.name for p in ordered}
+        if len({normalize(name) for name in mapping.values()}) != len(mapping):
+            raise Conflict("Use a different name for each training label.")
+        if any(
+            len(name.encode()) > MAX_LABEL
+            or not name.isprintable()
+            or "<|" in name
+            or CONTACT.search(name)
+            or CONTROL.search(name)
+            or MARKER in name
+            or redact(name)[1]
+            for name in mapping.values()
+        ):
+            raise Conflict(
+                "Use plain names up to 32 UTF-8 bytes without contact details or secrets."
+            )
+        batch = self.batch.model_copy(
+            update={
+                "training": [(prompt, mapping[code]) for prompt, code in self.batch.training],
+                "label_names_sha256": names_digest(ordered),
+            }
+        )
+        return replace(self, batch=batch, label_names=ordered)
+
     def coverage(self):
         from collections import Counter
 
@@ -113,7 +191,7 @@ class Plan:
         ]
 
     def compare(self, report: ReviewedReport):
-        labels = self.batch.labels
+        labels = self.codes
 
         def decode(prediction):
             if prediction.index is None:
@@ -137,12 +215,66 @@ class Plan:
         ]
         return {
             "rows": rows,
-            "labels": labels,
+            "labels": tuple(sorted(labels)),
             "unseen": sum(answer not in labels for answer in self.expected),
             "base": metrics(rows, "base"),
             "tuned": metrics(rows, "tuned"),
             "train_seconds": report.train_seconds,
             "adapter_sha256": report.adapter_sha256,
+        }
+
+
+class PreviousTrial(Contract):
+    """One generation of verified decisions, indexed by the original training labels."""
+
+    run_id: UUID
+    adapter_sha256: Digest
+    recipe_sha256: Digest
+    dataset_id: Digest
+    dev_sha256: Digest
+    named: bool
+    choices: list[Choice] = Field(min_length=1, max_length=MAX_DEV)
+
+    @classmethod
+    def capture(cls, identifier, plan, result):
+        indices = {label: index for index, label in enumerate(result["labels"])}
+        return cls(
+            run_id=identifier,
+            adapter_sha256=result["adapter_sha256"],
+            recipe_sha256=digest(encode(plan.batch.recipe())),
+            dataset_id=plan.batch.dataset_id,
+            dev_sha256=plan.batch.dev_sha256,
+            named=bool(plan.label_names),
+            choices=[
+                Choice(
+                    index=indices[r["tuned"]] if r["tuned"] is not None else None, ms=r["tuned_ms"]
+                )
+                for r in result["rows"]
+            ],
+        )
+
+    def attach(self, plan, result):
+        if self.dataset_id != plan.batch.dataset_id or self.dev_sha256 != plan.batch.dev_sha256:
+            raise ValueError("Previous trial checked a different split")
+        rows, labels = result["rows"], result["labels"]
+        fixed = regressions = 0
+        for row, choice in zip(rows, self.choices, strict=True):
+            if choice.index is not None and choice.index >= len(labels):
+                raise ValueError("Previous label outside the training vocabulary")
+            row["previous"] = labels[choice.index] if choice.index is not None else None
+            row["previous_ms"] = choice.ms
+            before = row["previous"] == row["expected"]
+            after = row["tuned"] == row["expected"]
+            fixed += after and not before
+            regressions += before and not after
+        result["previous"] = {
+            "run_id": str(self.run_id),
+            "adapter_sha256": self.adapter_sha256,
+            "recipe_sha256": self.recipe_sha256,
+            "named": self.named,
+            "tuned": metrics(rows, "previous"),
+            "fixed": fixed,
+            "regressions": regressions,
         }
 
 

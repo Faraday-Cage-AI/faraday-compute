@@ -371,3 +371,181 @@ it("keeps custom inputs and invalid predictions legible without order-specific l
         .element(view.getByText("No matches in this group."))
         .toBeVisible();
 });
+
+it("previews only training names on click and pins that mapping to the approved run", async () => {
+    const h = connectHarness(createHarness());
+    const base = "/v1/local-lora/datasets/" + dataset;
+    const calls: unknown[] = [];
+    const pairs = [
+        { label: "invoice", name: "Billing" },
+        { label: "damaged", name: "Repairs" },
+        { label: "other", name: "Support" },
+    ];
+    const raw = {
+        ...reviewed,
+        coverage: [
+            ...reviewed.coverage!,
+            { label: "dev-only", train: 0, dev: 2 },
+        ],
+    };
+    const named = {
+        ...raw,
+        recipe: { ...raw.recipe, label_names_sha256: "f".repeat(64) },
+        recipe_sha256: "2".repeat(64),
+        label_names: [...pairs].reverse(),
+    };
+    let wrong = true;
+    h.route = async (path, options) => {
+        if (options.method !== "POST") return h.response(200, raw);
+        calls.push([path, JSON.parse(String(options.body))]);
+        if (path === base + "/preview") {
+            return h.response(
+                200,
+                wrong ? { ...named, label_names: pairs.slice(1) } : named,
+            );
+        }
+        return h.response(202, named);
+    };
+    const view = await render(Lab, {
+        props: { dataset, dev },
+        context: studioContext(h.studio),
+    });
+    const train = view.getByRole("button", { name: "Train again" });
+    const checkbox = view.getByRole("checkbox", {
+        name: "Train with label names",
+    });
+    await checkbox.click();
+    await expect.element(train).toBeDisabled();
+    expect(
+        view.getByRole("textbox", { name: "Name for dev-only" }).query(),
+    ).toBeNull();
+    const input = (label: string) =>
+        view.getByRole("textbox", { name: "Name for " + label });
+    for (const { label, name } of pairs) await input(label).fill(name);
+    await input("other").fill("  REPAIRS ");
+    await expect.element(train).toBeDisabled();
+    await expect
+        .element(view.getByText(/different name for each label/))
+        .toBeVisible();
+    await input("other").fill("Support ");
+    await checkbox.click();
+    await checkbox.click();
+    await expect.element(input("other")).toHaveValue("Support ");
+    expect(calls).toHaveLength(0);
+    await train.click();
+    await expect.element(view.getByText(/preview changed/)).toBeVisible();
+    const preview = [base + "/preview", { label_names: pairs }];
+    expect(calls).toEqual([preview]);
+    wrong = false;
+    await view.getByRole("button", { name: "Refresh run" }).click();
+    await train.click();
+    await expect.poll(() => calls.length).toBe(3);
+    expect(calls).toEqual([
+        preview,
+        preview,
+        [
+            base,
+            {
+                label_names: pairs,
+                recipe_sha256: named.recipe_sha256,
+                previous_id: attempt.run_id,
+                run_id: expect.any(String),
+                approved: true,
+            },
+        ],
+    ]);
+});
+
+it("returns to raw labels using a new preview without changing the saved report", async () => {
+    const h = connectHarness(createHarness());
+    const base = "/v1/local-lora/datasets/" + dataset;
+    const named = {
+        ...reviewed,
+        recipe: { ...reviewed.recipe, label_names_sha256: "f".repeat(64) },
+        recipe_sha256: "2".repeat(64),
+        label_names: reviewed.coverage!.map(({ label }) => ({
+            label,
+            name: label.toUpperCase(),
+        })),
+    };
+    const writes: unknown[] = [];
+    h.route = async (path, options) => {
+        if (options.method !== "POST") return h.response(200, named);
+        writes.push([path, JSON.parse(String(options.body))]);
+        return h.response(200, reviewed);
+    };
+    const view = await render(Lab, {
+        props: { dataset, dev },
+        context: studioContext(h.studio),
+    });
+    const checkbox = view.getByRole("checkbox", {
+        name: "Train with label names",
+    });
+    await expect.element(checkbox).toBeChecked();
+    await checkbox.click();
+    await expect
+        .element(view.getByText(/next run will use your original labels/))
+        .toBeVisible();
+    expect(writes).toHaveLength(0);
+    await view.getByRole("button", { name: "Train again" }).click();
+    await expect.poll(() => writes.length).toBe(2);
+    expect(writes).toEqual([
+        [base + "/preview", { label_names: null }],
+        [
+            base,
+            {
+                recipe_sha256: reviewed.recipe_sha256,
+                previous_id: attempt.run_id,
+                run_id: expect.any(String),
+                approved: true,
+            },
+        ],
+    ]);
+});
+
+it("compares the same dev cases against the last adapter or the base model", async () => {
+    const h = connectHarness(createHarness());
+    const result = {
+        ...reviewed.result!,
+        previous: {
+            run_id: "a213ea92-8232-4403-9180-b75d5dc34217",
+            recipe_sha256: "a".repeat(64),
+            adapter_sha256: "b".repeat(64),
+            named: false,
+            tuned: { ...reviewed.result!.base, correct: 0 },
+            fixed: 1,
+            regressions: 0,
+        },
+        rows: reviewed.result!.rows.map((row) => ({
+            ...row,
+            previous: "other",
+            previous_ms: 9,
+        })),
+    };
+    const view = await render(Results, {
+        props: { result, named: true },
+        context: studioContext(h.studio),
+    });
+    const button = (name: string | RegExp) =>
+        view.getByRole("button", { name });
+    await expect
+        .element(view.getByRole("heading", { name: "1 more correct answer" }))
+        .toBeVisible();
+    await expect.element(view.getByText("Original labels")).toBeVisible();
+    await button(/Fixed · 1/).click();
+    await expect.element(view.getByText("New billing issue")).toBeVisible();
+    await expect
+        .element(view.getByText("other", { exact: true }))
+        .toBeVisible();
+    await button("Base model").click();
+    await expect
+        .element(view.getByRole("heading", { name: "1 fewer correct answer" }))
+        .toBeVisible();
+    await button(/Regressions · 1/).click();
+    await expect.element(view.getByText("Broken unit")).toBeVisible();
+    await button("Previous run").click();
+    await expect
+        .element(button(/Misses · 1/))
+        .toHaveAttribute("aria-pressed", "true");
+    await expect.element(button(/Regressions · 0/)).toBeVisible();
+});

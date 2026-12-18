@@ -98,6 +98,11 @@ faraday serve --host 127.0.0.1
    as labels. Limits are 300 training rows, 96 development cases, 384 UTF-8 bytes per
    input and 32 bytes per training label. Longer or unsupported data needs another
    workflow. The operator never samples silently to fit these limits.
+   For internal codes, select **Train with label names** and enter a short,
+   distinct name for every training label. For example, use Billing for B04
+   and Shipping for S08. Both models choose between the names. Studio returns
+   the original codes for grading and prediction. Your upload and splits stay
+   unchanged. Use plain names of up to 32 UTF-8 bytes without private details.
 3. **Train and compare** fits a rank-8 adapter. The number of epochs follows the
    training count alone, targeting roughly 100 updates within 2–6 epochs. A fixed
    seed and input-based ordering keep upload metadata out of the learning process.
@@ -105,8 +110,12 @@ faraday serve --host 127.0.0.1
    an anonymous file descriptor. Only the operator grades them. Both models choose
    from the training labels. Unseen answers count as misses. No final test is scored.
 4. Reopen the saved dataset from **Data → Datasets**. Review misses, fixes and
-   regressions. A successful rerun replaces only that dataset's last adapter and
-   predictions. The reviewed dataset and environment remain in the workspace.
+   regressions. After a successful rerun, **Previous run** compares the two
+   adapters on the same development inputs. **Base model** compares the latest
+   adapter with its untrained base using the same label vocabulary. The filters
+   follow your selection. The operator keeps one previous set of decision
+   indices and timings. Download the old adapter and report before replacing
+   them. A failed or stopped attempt keeps the last verified result intact.
    Treat the adapter as sensitive. Exported reports include development inputs
    and labels. Check coverage and errors before considering any deployment.
 5. **Try a new input** compares the base and verified adapter on a fresh example.
@@ -137,6 +146,36 @@ example using the returned recipe digest and previous attempt ID. Append
 `/{run_id}/stop` to stop a running trial or `/{run_id}/adapter` to download the last
 verified export. Add `?summary_only=true` to preview, start and stop to exclude
 individual rows, label values and predictions.
+
+#### Use names for labels
+
+In a standalone workspace, POST `/preview` with the complete training vocabulary.
+
+```json
+{
+  "label_names": [
+    { "label": "B04", "name": "Billing" },
+    { "label": "R17", "name": "Repairs" },
+    { "label": "S08", "name": "Shipping" }
+  ]
+}
+```
+
+This only previews the recipe. Include the same `label_names` in the start body
+with the preview's `recipe_sha256`. The approval binds each label to its name.
+Omit names on start to use the original labels after previewing with
+`{"label_names": null}`. A GET returns the active mapping during training and the
+verified mapping once idle. Save the report with the adapter. A separate runtime
+needs that mapping to turn generated names back into codes. The mapping is
+specific to this local trial and does not modify managed training jobs.
+
+The JSON report includes both comparisons when available. `result.previous`
+on the API contains the previous run's ID, score, hashes, fixes and regressions.
+In each row, `previous` and `previous_ms` refer to that run. Only the latest
+successful run can serve new predictions. Summary responses omit all raw rows,
+codes and names.
+
+#### Predict
 
 When `can_predict` is true, POST `/{result_id}/predict` with `approved: true`,
 `prompt` and the returned `result.adapter_sha256`. Use only inputs you have permission

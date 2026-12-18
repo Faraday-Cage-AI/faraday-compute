@@ -1,4 +1,5 @@
 <script lang="ts">
+    import type { LabelName } from "./local-lora.ts";
     import { onDestroy } from "svelte";
     import { caseFold } from "unicode-case-folding";
     import { useStudio } from "#lib/state/context.ts";
@@ -19,12 +20,14 @@
         dataset,
         run,
         adapter,
+        labelNames,
         disabled,
         pending = $bindable(false),
     }: {
         dataset: string;
         run: string;
         adapter: string;
+        labelNames?: LabelName[];
         disabled: boolean;
         pending?: boolean;
     } = $props();
@@ -229,6 +232,9 @@
                 {/if}
                 <div class="grid grid-cols-2 gap-2">
                     {#each [pair.base, pair.tuned] as guess, i (i)}
+                        {@const name = labelNames?.find(
+                            (pair) => pair.label === guess.label,
+                        )?.name}
                         <div class="min-w-0 rounded-lg bg-muted/60 px-3 py-2">
                             <div
                                 class="flex flex-wrap items-baseline justify-between gap-1 text-xs text-muted-foreground"
@@ -239,6 +245,11 @@
                             <p class="mt-1 font-mono wrap-anywhere">
                                 {guess.label ?? "Invalid"}
                             </p>
+                            {#if name}<p
+                                    class="text-xs wrap-anywhere text-muted-foreground"
+                                >
+                                    {name}
+                                </p>{/if}
                         </div>
                     {/each}
                 </div>

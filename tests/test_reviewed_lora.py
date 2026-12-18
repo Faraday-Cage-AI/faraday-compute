@@ -119,7 +119,8 @@ def test_reviewed_dataset_preview_train_compare_and_export(enabled):
         worker = workers[0]
         batch = worker.batch
         assert batch.recipe() == recipe
-        assert set(batch.model_dump()) == {
+        assert batch.label_names_sha256 is None
+        assert set(batch.model_dump(exclude_none=True)) == {
             "training",
             "prompts",
             "dataset_id",
@@ -202,6 +203,13 @@ def test_explicit_config_and_synthetic_only(enabled):
         assert api.get(BASE + record["dataset_id"]).status_code == 409
         report = save(api, rows(), project="inventory-review")
         assert api.get(BASE + report["dataset_id"]).status_code == 200
+        names = [{"label": "desk-" + c, "name": c} for c in "abc"]
+        endpoint = BASE + report["dataset_id"]
+        assert api.post(endpoint + "/preview", json={"label_names": names}).status_code == 409
+        assert (
+            api.post(endpoint, json=start(api.get(endpoint).json(), label_names=names)).status_code
+            == 409
+        )
         assert not workers
 
 

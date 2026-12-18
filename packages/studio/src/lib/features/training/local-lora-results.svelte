@@ -2,8 +2,21 @@
     import { Button } from "#lib/components/ui/button/index.js";
     import { breakdown, type Comparison } from "./local-lora.ts";
 
-    let { result }: { result: Comparison } = $props();
-    const groups = $derived(breakdown(result.rows));
+    let { result, named = false }: { result: Comparison; named?: boolean } =
+        $props();
+    let compareBase = $state(false);
+    const previous = $derived(compareBase ? undefined : result.previous);
+    const first = $derived(previous?.tuned ?? result.base);
+    const rows = $derived(
+        previous
+            ? result.rows.map((row) => ({
+                  ...row,
+                  base: row.previous ?? null,
+                  base_ms: row.previous_ms ?? 0,
+              }))
+            : result.rows,
+    );
+    const groups = $derived(breakdown(rows));
     type Filter = keyof typeof groups;
     const orders = $derived(
         !result.labels ||
@@ -25,12 +38,12 @@
                   : "All"),
     );
     const total = $derived(result.rows.length);
-    const scores = $derived([result.base, result.tuned]);
+    const scores = $derived([first, result.tuned]);
     const percent = (n: number) => ((100 * n) / total).toFixed(1) + "%";
     const summary = $derived(
         `${groups.Fixed.length} fixed · ${groups.Regressions.length} ${groups.Regressions.length === 1 ? "regression" : "regressions"}`,
     );
-    const gain = $derived(result.tuned.correct - result.base.correct);
+    const gain = $derived(result.tuned.correct - first.correct);
     const change = $derived(
         gain === 0
             ? "Same accuracy"
@@ -45,6 +58,31 @@
 </script>
 
 <div class="studio-appear @container grid gap-4 border-t pt-5">
+    {#if result.previous}
+        <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs text-muted-foreground">Compare with</span>
+            <div
+                role="group"
+                aria-label="Compare with"
+                class="inline-flex rounded-lg bg-muted p-1"
+            >
+                {#each ["Previous run", "Base model"] as label, i (label)}
+                    <Button
+                        size="sm"
+                        class="h-7 px-2 text-xs"
+                        variant={compareBase === !!i ? "outline" : "ghost"}
+                        aria-pressed={compareBase === !!i}
+                        onclick={() => {
+                            compareBase = !!i;
+                            choice = undefined;
+                        }}
+                    >
+                        {label}
+                    </Button>
+                {/each}
+            </div>
+        </div>
+    {/if}
     <div class="flex flex-wrap items-baseline justify-between gap-2">
         <div>
             <h3 class="text-2xl font-semibold tracking-tight">{change}</h3>
@@ -67,7 +105,24 @@
             <div
                 class="grid gap-x-6 gap-y-2 py-4 @min-[44rem]:grid-cols-[6rem_1fr_17rem] @min-[44rem]:items-center"
             >
-                <h4 class="font-medium">{i === 0 ? "Base" : "With LoRA"}</h4>
+                <div>
+                    <h4 class="font-medium">
+                        {previous
+                            ? i
+                                ? "Latest run"
+                                : "Previous run"
+                            : i
+                              ? "With LoRA"
+                              : "Base"}
+                    </h4>
+                    {#if previous}
+                        <p class="text-xs text-muted-foreground">
+                            {(i ? named : previous.named)
+                                ? "Label names"
+                                : "Original labels"}
+                        </p>
+                    {/if}
+                </div>
                 <div class="grid gap-2">
                     <div
                         class="flex flex-wrap items-baseline justify-between gap-2"
@@ -118,8 +173,8 @@
     </div>
     <p class="text-xs text-muted-foreground">
         {#if result.labels}
-            Both models chose from the same {result.labels.length} training labels.
-            Latency covers one input at a time after loading.
+            Both runs use the same {result.labels.length} output labels. Latency covers
+            one input at a time after loading.
         {:else}
             Times cover one order at a time after the model loads. An invalid
             answer counts as a miss.
@@ -188,7 +243,9 @@
                                 <dd class="font-medium">{row.expected}</dd>
                             </div>
                             <div>
-                                <dt class="text-muted-foreground">Base</dt>
+                                <dt class="text-muted-foreground">
+                                    {previous ? "Previous" : "Base"}
+                                </dt>
                                 <dd
                                     class={row.base !== row.expected
                                         ? "font-medium text-destructive"
@@ -198,7 +255,9 @@
                                 </dd>
                             </div>
                             <div>
-                                <dt class="text-muted-foreground">LoRA</dt>
+                                <dt class="text-muted-foreground">
+                                    {previous ? "Latest" : "LoRA"}
+                                </dt>
                                 <dd
                                     class={row.tuned !== row.expected
                                         ? "font-medium text-destructive"

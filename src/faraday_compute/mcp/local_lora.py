@@ -2,12 +2,12 @@
 
 from uuid import UUID, uuid4
 
-from pydantic import Field, TypeAdapter
+from pydantic import Field, StrictBool, TypeAdapter
 
 from ..learning_models import Contract, Digest
 from ..local_lora.prediction import BatchReceipt, PredictionReceipt, Probe
 from ..local_lora.recipe import RECIPE, Progress
-from ..local_lora.reviewed import MAX_DEV, Description
+from ..local_lora.reviewed import MAX_DEV, Description, LabelNames, names_digest
 from ..local_lora.runs import Attempt
 from ..source_data import encode, sha
 from .operator import Problem, Stop
@@ -20,8 +20,25 @@ class Score(Contract):
     p95_ms: float = Field(strict=True, ge=0, le=600000)
 
 
+class Previous(Contract):
+    run_id: UUID
+    adapter_sha256: Digest
+    recipe_sha256: Digest
+    named: StrictBool
+    tuned: Score
+    fixed: int = Field(strict=True, ge=0, le=MAX_DEV)
+    regressions: int = Field(strict=True, ge=0, le=MAX_DEV)
+
+
 class Source(Contract):
     dataset_id: Digest | None = None
+
+
+class Quote(Source):
+    label_names: LabelNames | None = Field(
+        default=None,
+        description="Optional name for each training label. Predictions keep the original labels.",
+    )
 
 
 class StopTrial(Stop):
@@ -44,6 +61,7 @@ def validate_recipe(record, dataset_id):
             evidence_kind=value["evidence_kind"],
             test_reserved=value["test_reserved"],
             training_sha256=value["training_sha256"],
+            label_names_sha256=value.get("label_names_sha256"),
             inputs_sha256=value["inputs_sha256"],
             train=value["train"],
             cases=value["cases"],
@@ -68,6 +86,8 @@ def summary(record, dataset_id):
     }
     if dataset_id:
         status["can_predict"] = record["can_predict"] is True
+        if "label_names_sha256" in recipe:
+            status["label_names_sha256"] = recipe["label_names_sha256"]
         for key, limit in (
             ("labels_without_dev", recipe["label_count"]),
             ("unseen_dev_rows", recipe["cases"]),
@@ -94,6 +114,19 @@ def summary(record, dataset_id):
                 or score["p95_ms"] < score["p50_ms"]
             ):
                 raise Problem("Invalid local results. Check Studio.")
+        if dataset_id and result.get("previous"):
+            prior = Previous.model_validate(result["previous"])
+            correct = prior.tuned.correct
+            if (
+                correct + prior.tuned.false_releases > recipe["cases"]
+                or prior.tuned.p95_ms < prior.tuned.p50_ms
+                or prior.regressions > correct
+                or prior.fixed > recipe["cases"] - correct
+                or correct + prior.fixed - prior.regressions
+                != status["last_completed"]["tuned"]["correct"]
+            ):
+                raise Problem("Inconsistent previous trial. Check Studio.")
+            status["last_completed"]["previous"] = prior.model_dump(mode="json")
     return status
 
 
@@ -103,9 +136,19 @@ async def local_lora_status(op, args):
 
 
 async def quote_local_lora(op, args):
-    """Preview 4B LoRA for a dataset or omit dataset_id for the demo. Replaces its export."""
-    record = await op.request(route(args.dataset_id))
+    """Preview 4B LoRA. Supply a dataset and optional label names, or omit both for the demo."""
+    names = args.label_names
+    if names and not args.dataset_id:
+        raise Problem("Choose a saved dataset to name its labels.")
+    pairs = [p.model_dump() for p in names] if names else None
+    # Existing operators support plain trials via GET. A named trial needs
+    # an explicit preview, including when reverting to the original vocabulary.
+    record = None if pairs else await op.request(route(args.dataset_id))
+    if record is None or (args.dataset_id and record["recipe"].get("label_names_sha256")):
+        record = await op.request(route(args.dataset_id, "/preview"), {"label_names": pairs})
     status = summary(record, args.dataset_id)
+    if status.get("label_names_sha256") != (names_digest(names) if names else None):
+        raise Problem("Label names changed. Check the mapping and preview it again.")
     last = status["attempt"]
     if not status["ready"] or (last and last["status"] == "running"):
         raise Problem("Check local_lora_status and the local MLX installation in Studio.")
@@ -127,6 +170,8 @@ async def quote_local_lora(op, args):
         ),
     }
     preview["approval_digest"] = sha(encode(preview))
+    if pairs:
+        body["label_names"] = pairs
     op.remember("local_lora", {"request": body, **preview}, identifier)
     return preview
 

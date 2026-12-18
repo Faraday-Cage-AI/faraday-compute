@@ -1,7 +1,11 @@
 <script lang="ts">
     import type { Trial } from "./local-lora.ts";
 
-    let { coverage, result }: Pick<Trial, "coverage" | "result"> = $props();
+    let {
+        coverage,
+        result,
+        label_names,
+    }: Pick<Trial, "coverage" | "result" | "label_names"> = $props();
     const labels = $derived(coverage ?? []);
     const absent = $derived(labels.filter((x) => !x.dev));
     const unknown = $derived(labels.filter((x) => !x.train));
@@ -11,6 +15,7 @@
                 result?.rows.filter((r) => r.expected === x.label) ?? [];
             return {
                 ...x,
+                name: label_names?.find((pair) => pair.label === x.label)?.name,
                 base: rows.filter((r) => r.base === x.label).length,
                 tuned: rows.filter((r) => r.tuned === x.label).length,
             };
@@ -43,6 +48,11 @@
                                 class="text-left font-mono font-normal wrap-anywhere"
                             >
                                 {row.label}
+                                {#if row.name}<span
+                                        class="font-sans text-muted-foreground"
+                                    >
+                                        · {row.name}
+                                    </span>{/if}
                             </th>
                             <td>{row.train}</td>
                             <td>{row.dev}</td>
