@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from ..learning_models import Digest
 from ..store import Conflict
-from .prediction import Probe, predict
+from .prediction import Evaluation, Probe, predict
 from .runs import LocalRuns, PreviewNames, StartDataset, adapter_file, call
 
 
@@ -121,6 +121,10 @@ def dataset_router(labs):
 
     @router.post("/{identifier}/predict")
     def prediction(dataset_id: Digest, identifier: UUID, body: Probe):
+        return labs.run(dataset_id, "predict", identifier, body)
+
+    @router.post("/{identifier}/evaluate")
+    def evaluate(dataset_id: Digest, identifier: UUID, body: Evaluation):
         return labs.run(dataset_id, "predict", identifier, body)
 
     @router.get("/{identifier}/adapter")

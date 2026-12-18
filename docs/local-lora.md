@@ -124,10 +124,29 @@ faraday serve --host 127.0.0.1
    Studio shows each result in input order and marks changed decisions. Clear the
    text and results with **Clear**. The workspace saves neither. These predictions
    have no reference answers and do not change the development score.
+6. For inputs with reviewed answers, use **Test a new file**. Choose a CSV, TSV,
+   JSON array or JSONL with 1–64 new cases. Check the input and expected label
+   columns and inspect the rows before selecting **Score**. Use the original codes
+   even when training used descriptive names. Extra columns stay in the browser.
+   A bad row blocks the whole run. No cases are silently dropped.
+7. Select **Save scores** to keep a JSON file before retraining. After the next
+   run, score the same file again. In **Compare with saved scores**, load your
+   earlier JSON. The comparison stays in the browser. Inspect **Regressions**
+   and **Filter decisions** by label. The report checks the dataset, ordered
+   input/answer digest, run IDs, counts and predicted labels. Saved files are
+   editable and unsigned. Only compare files whose source you trust.
+
+   A scores file includes identifiers, a digest of the cases, predicted labels
+   and timings. It omits request text and the expected column. Treat the file
+   as sensitive. **Clear file** removes the local preview and results.
+   These checks never modify training data or replace the development report.
+   Choose independent cases. Matching normalized inputs are blocked across
+   training, development and reserved test splits. Rephrased inputs and related
+   business records still need your review.
 
 Each request loads the model once, runs the base on each input in its own context,
 applies the saved adapter, repeats the same inputs and exits. Total time includes
-startup. Per-label times measure generation. The base runs first and may incur
+startup. For **Try a new input**, per-label times measure generation. The base runs first and may incur
 extra warmup. Average time per input divides total time by the number of inputs.
 All answers return together. Use a separate benchmark for sustained serving.
 
@@ -189,3 +208,38 @@ The shared `seconds` covers the whole comparison. All inputs must pass the same
 384-byte, privacy and saved-split checks before the worker starts. Normalized
 duplicates and incomplete results fail the full request. All inputs share the
 same 60-second worker deadline.
+
+#### Score a file of new cases
+
+With `can_predict` true, POST `/{result_id}/evaluate` under the dataset prefix.
+Use the latest verified adapter hash for `adapter_sha256`. An example body follows.
+
+```json
+{
+  "approved": true,
+  "adapter_sha256": "<adapter SHA-256>",
+  "cases": [
+    {"prompt": "Can you move the delivery to Friday?", "expected": "S08"},
+    {"prompt": "Could you correct the duplicate charge?", "expected": "B04"}
+  ]
+}
+```
+
+Each input follows the same privacy, uniqueness and size checks as prediction.
+Every expected answer must be a training label. The operator holds the answer
+key in memory. MLX receives the prompts, training vocabulary and adapter
+identity. It makes a base pass, applies LoRA and repeats the batch in the
+same worker. Both passes share the 60-second limit. Use a smaller file if
+long inputs time out. No partial results or automatic retries are returned.
+
+The response contains the dataset, run and adapter IDs, `seconds`, `retained`,
+`provider_requests`, `cases_sha256`, ordered `predictions` and `scores`
+(`base_correct`, `tuned_correct`, `fixed`, `regressions`). The digest covers
+the ordered array of trimmed `[prompt, expected]` pairs encoded as compact
+UTF-8 JSON. A missing prediction counts as an error. Incomplete batches fail.
+
+In a scored batch, each `ms` measures elapsed time from the start of that
+model's pass to that answer's completion, including waiting in the batch.
+P50 and P95 summarize those finish times. Total seconds include startup and
+both passes. Dividing the total by the case count gives amortized time per
+case. Measure single-request latency separately with `/predict`.

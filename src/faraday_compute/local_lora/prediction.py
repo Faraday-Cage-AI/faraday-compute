@@ -18,6 +18,7 @@ from .runs import gpu_lease, start_worker, stop_worker
 
 DEADLINE = 60
 MAX_PROBES = 8
+MAX_CASES = 64
 Prompt = Annotated[str, Field(min_length=1, max_length=MAX_PROMPT)]
 
 
@@ -27,9 +28,26 @@ class Probe(Contract):
     prompt: Prompt | Annotated[list[Prompt], Field(min_length=2, max_length=MAX_PROBES)]
 
 
-class InferenceInput(Contract):
+class Case(Contract):
+    prompt: Prompt
+    expected: str = Field(min_length=1, max_length=MAX_LABEL)
+
+
+class Evaluation(Contract):
+    approved: StrictBool
     adapter_sha256: Digest
-    prompts: list[Prompt] = Field(min_length=1, max_length=MAX_PROBES)
+    cases: list[Case] = Field(min_length=1, max_length=MAX_CASES)
+
+    @property
+    def case_digest(self):
+        return digest(encode([[c.prompt, c.expected] for c in self.cases]))
+
+
+class InferenceInput(Contract):
+    # Evaluation targets never cross the worker boundary.
+    evaluate: StrictBool = False
+    adapter_sha256: Digest
+    prompts: list[Prompt] = Field(min_length=1, max_length=MAX_CASES)
     labels: tuple[str, ...] = Field(min_length=2, max_length=32)
 
 
@@ -39,7 +57,7 @@ class Answers(Contract):
 
 
 class WorkerOutput(Contract):
-    predictions: list[Answers] = Field(min_length=1, max_length=MAX_PROBES)
+    predictions: list[Answers] = Field(min_length=1, max_length=MAX_CASES)
 
 
 class Label(Contract):
@@ -70,6 +88,31 @@ class BatchReceipt(Receipt):
     predictions: list[Pair] = Field(min_length=2, max_length=MAX_PROBES)
 
 
+class Scores(Contract):
+    base_correct: int = Field(strict=True, ge=0, le=MAX_CASES)
+    tuned_correct: int = Field(strict=True, ge=0, le=MAX_CASES)
+    fixed: int = Field(strict=True, ge=0, le=MAX_CASES)
+    regressions: int = Field(strict=True, ge=0, le=MAX_CASES)
+
+
+def grade(cases, pairs):
+    base = tuned = fixed = regressions = 0
+    for case, pair in zip(cases, pairs, strict=True):
+        before = pair.base.label == case.expected
+        after = pair.tuned.label == case.expected
+        base += before
+        tuned += after
+        fixed += after and not before
+        regressions += before and not after
+    return Scores(base_correct=base, tuned_correct=tuned, fixed=fixed, regressions=regressions)
+
+
+class EvaluationReceipt(Receipt):
+    cases_sha256: Digest
+    scores: Scores
+    predictions: list[Pair] = Field(min_length=1, max_length=MAX_CASES)
+
+
 def invoke(python, directory, lease, request):
     with (
         tempfile.TemporaryFile(dir=directory) as inputs,
@@ -92,12 +135,15 @@ def invoke(python, directory, lease, request):
             stop_worker(process)
             raise Conflict("Local prediction timed out. No retry was started.") from None
         outputs.seek(0)
-        return WorkerOutput.model_validate_json(outputs.read(4096)).predictions
+        return WorkerOutput.model_validate_json(outputs.read(16384)).predictions
 
 
 def predict(trial, identifier, body):
-    single = isinstance(body.prompt, str)
-    prompts = [body.prompt] if single else body.prompt
+    evaluation = isinstance(body, Evaluation)
+    if evaluation:
+        prompts = [case.prompt for case in body.cases]
+    else:
+        prompts = [body.prompt] if isinstance(body.prompt, str) else body.prompt
     if not body.approved or any(
         not valid_prompt(text)
         or CONTACT.search(text)
@@ -125,8 +171,16 @@ def predict(trial, identifier, body):
             # Block a pasted example from any existing split, including reserved tests.
             if identities & plan.known_inputs:
                 raise Conflict("Use a new input outside the saved dataset.")
+            if evaluation:
+                codes = set(plan.codes)
+                for index, case in enumerate(body.cases, 1):
+                    if case.expected not in codes:
+                        raise Conflict(f"Use an original training label for case {index}.")
             payload = InferenceInput(
-                adapter_sha256=body.adapter_sha256, prompts=prompts, labels=plan.batch.labels
+                evaluate=evaluation,
+                adapter_sha256=body.adapter_sha256,
+                prompts=prompts,
+                labels=plan.batch.labels,
             )
         answers = invoke(trial.python, trial.root / identifier.hex, lease, payload)
         with trial.lock:
@@ -158,6 +212,13 @@ def predict(trial, identifier, body):
             adapter_sha256=body.adapter_sha256,
             seconds=round(time.monotonic() - started, 3),
         )
-        if single:
+        if evaluation:
+            return EvaluationReceipt(
+                **metadata,
+                cases_sha256=body.case_digest,
+                predictions=pairs,
+                scores=grade(body.cases, pairs),
+            )
+        if isinstance(body.prompt, str):
             return PredictionReceipt(**metadata, base=pairs[0].base, tuned=pairs[0].tuned)
         return BatchReceipt(**metadata, predictions=pairs)

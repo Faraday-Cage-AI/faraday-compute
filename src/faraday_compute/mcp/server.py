@@ -107,6 +107,7 @@ async def capabilities(op, args):
                 "start_local_lora",
                 "stop_local_lora",
                 "predict_local_lora",
+                "evaluate_local_lora",
             ],
             "train": [
                 "training_catalog",
@@ -226,6 +227,7 @@ WRITES = {
     "start_local_lora": (Start, local_lora.start_local_lora),
     "stop_local_lora": (local_lora.StopTrial, local_lora.stop_local_lora),
     "predict_local_lora": (local_lora.Predict, local_lora.predict_local_lora),
+    "evaluate_local_lora": (local_lora.Evaluate, local_lora.evaluate_local_lora),
     "save_answer_checks": (checks.Approval, checks.save),
     "transfer_checkpoint": (checkpoints.Approval, checkpoints.transfer_checkpoint),
     "start_local_documents": (Start, study.start_local_documents),

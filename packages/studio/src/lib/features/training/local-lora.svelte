@@ -8,6 +8,7 @@
     import { useStudio } from "#lib/state/context.ts";
     import LabelNames from "./local-label-names.svelte";
     import LabelCoverage from "./local-labels.svelte";
+    import Evaluation from "./local-evaluation.svelte";
     import Prediction from "./local-prediction.svelte";
     import Results from "./local-lora-results.svelte";
     import {
@@ -31,6 +32,7 @@
     let trial = $state<Trial>();
     let writing = $state(false);
     let predicting = $state(false);
+    let scoring = $state(false);
     let downloading = $state(false);
     let issue = $state("");
     let expanded = $state(false);
@@ -72,6 +74,7 @@
                 issue ||
                 disabled ||
                 predicting ||
+                scoring ||
                 warning)
         )
             return;
@@ -265,6 +268,7 @@
                         downloading ||
                         disabled ||
                         predicting ||
+                        scoring ||
                         !!warning}
                     onclick={() => update("start")}
                 >
@@ -313,7 +317,7 @@
                         {trial}
                         bind:draft
                         {warning}
-                        disabled={writing || disabled || predicting}
+                        disabled={writing || disabled || predicting || scoring}
                     />
                 {/key}
             {/if}
@@ -415,13 +419,30 @@
                         run={id}
                         adapter={result.adapter_sha256}
                         labelNames={trial.label_names}
-                        disabled={disabled || writing}
+                        disabled={disabled || writing || scoring}
                         bind:pending={predicting}
                     />
+                    {#if result.labels}
+                        <Evaluation
+                            run={{
+                                dataset,
+                                run: id,
+                                adapter: result.adapter_sha256,
+                                labels: result.labels,
+                                names: trial.label_names,
+                            }}
+                            disabled={disabled || writing || predicting}
+                            bind:pending={scoring}
+                        />
+                    {/if}
                 {/key}
             {/if}
             {#if expanded}
-                {#key id}<Results {result} named={!!trial.label_names} />{/key}
+                {#key id}<Results
+                        {result}
+                        names={trial.label_names}
+                        named={!!trial.label_names}
+                    />{/key}
             {/if}
         {/if}
     {/if}
