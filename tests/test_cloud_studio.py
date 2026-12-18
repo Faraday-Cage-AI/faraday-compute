@@ -1,0 +1,480 @@
+"""Checks for the hosted Studio release. No network or operator credentials required."""
+
+import base64
+import io
+import json
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from botocore.exceptions import ClientError
+
+USER = "operator@example.invalid"
+SUB = "a" * 36
+DOMAIN = "studio.example.invalid"
+ROLE = "arn:aws:sts::123456789012:assumed-role/Compute"
+
+
+@pytest.fixture
+def cloud(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from deploy.aws.cloud import gateway
+
+    for k, v in dict(
+        OPERATORS=json.dumps({SUB: USER}),
+        DOMAIN=DOMAIN,
+        POOL="us-east-1_pool",
+        CLIENT="client",
+        TENANT="test",
+        AWS_REGION="us-east-1",
+        MCP_ROLE=ROLE,
+    ).items():
+        monkeypatch.setenv(k, v)
+
+    def unexpected(*args, **kw):
+        raise AssertionError("Unexpected access")
+
+    monkeypatch.setattr(gateway.access, "aws", unexpected)
+    monkeypatch.setattr(gateway, "invoke", unexpected)
+    return gateway
+
+
+def event(path, method="GET", body="", **headers):
+    return dict(
+        requestContext=dict(domainName=DOMAIN, http={"method": method}),
+        rawPath=path,
+        headers={
+            "host": DOMAIN,
+            "origin": "https://" + DOMAIN,
+            "x-faraday-csrf": "1",
+            "content-type": "application/json",
+            **headers,
+        },
+        body=body,
+    )
+
+
+def decoded(response):
+    return base64.b64decode(response["body"], validate=True)
+
+
+def actor(monkeypatch, cloud):
+    monkeypatch.setattr(
+        cloud.access,
+        "identify",
+        lambda _: dict(email=USER, role="operator", expires_at=1 + int(time.time())),
+    )
+
+
+def test_login_and_session_binding(cloud, monkeypatch):
+    auth = cloud.access
+    claims = dict(
+        sub=SUB,
+        iss="https://cognito-idp.us-east-1.amazonaws.com/us-east-1_pool",
+        token_use="access",
+        client_id="client",
+        exp=int(time.time()) + 300,
+    )
+
+    def token(**kw):
+        return "header." + auth.pack(json.dumps({**claims, **kw}).encode()) + ".sig"
+
+    monkeypatch.setattr(auth, "secret", lambda: b"test-only")
+    calls = []
+
+    class Cognito:
+        def initiate_auth(self, **args):
+            calls.append("start")
+            assert args["AuthParameters"]["PREFERRED_CHALLENGE"] == "EMAIL_OTP"
+            return dict(Session="opaque", ChallengeName="EMAIL_OTP")
+
+        def respond_to_auth_challenge(self, **args):
+            calls.append("verify")
+            assert args["Session"] == "opaque"
+            return {"AuthenticationResult": {"AccessToken": token(), "RefreshToken": "refresh"}}
+
+        def get_user(self, AccessToken):
+            assert AccessToken == token()
+            calls.append("verify-token")
+            return {
+                "UserAttributes": [
+                    {"Name": k, "Value": v}
+                    for k, v in dict(sub=SUB, email_verified="true", email=USER).items()
+                ]
+            }
+
+    monkeypatch.setattr(auth, "aws", lambda _: Cognito())
+    auth.begin("elsewhere@example.invalid")
+    assert not calls
+    cookie = auth.begin(USER)
+    challenge = auth.cookies([cookie])[auth.CHALLENGE]
+    assert auth.finish(challenge + "x", "123456") is None
+    session, renewal = auth.finish(challenge, "123456")
+    assert "HttpOnly" in renewal and "Secure" in renewal
+    assert all(s in session for s in ("HttpOnly", "Secure", "Path=/", "SameSite=Lax"))
+    assert auth.cookies([session, session]) == {}
+    assert calls == ["start", "verify", "verify-token"]
+    for params in [
+        dict(token_use="id"),
+        dict(client_id="other"),
+        dict(iss="wrong"),
+        dict(exp=1),
+        dict(sub="wrong"),
+    ]:
+        assert auth.identify(token(**params)) is None
+    assert len(calls) == 3
+    monkeypatch.setenv("OPERATORS", json.dumps({SUB: "new@example.invalid"}))
+    assert auth.identify(token()) is None
+
+
+def test_auth_and_request_boundaries(cloud, monkeypatch):
+    for path in ["/", "/studio/training", "/reports/benchmark"]:
+        result = cloud.dispatch(event(path))
+        assert b"Sign in to Studio" in decoded(result)
+        assert result["headers"]["cache-control"] == "private, no-store"
+    for path in ["/v1/data/workspace", "/v1/session", "/cloud/targets", "/cloud/snapshot"]:
+        assert cloud.dispatch(event(path))["statusCode"] == 401
+    actor(monkeypatch, cloud)
+    for request in [
+        event("/studio/_app/../200.html"),
+        event("/studio/%2e%2e/secret"),
+        event("/v1/session", host="other.example"),
+        event("/v1/session", authorization="Bearer x"),
+        event("/v1/data/demo", "POST", origin="https://evil.invalid"),
+        event("/v1/data/demo", "POST", **{"x-faraday-csrf": "0"}),
+        event("/v1/data/demo", "POST", **{"content-type": "text/plain"}),
+        event("/v1/improvements", "POST"),
+        event("/v1/training-jobs", "POST"),
+        event("/v1/inference/requests", "POST"),
+        event("/v1/data/demo", "DELETE"),
+        event("/login/start", "POST", origin="null"),
+        event("/sign-out", **{"sec-fetch-site": "cross-site"}),
+    ]:
+        assert cloud.dispatch(request)["statusCode"] in (403, 405)
+
+
+def test_writes_require_recoverable_state_and_never_retry(cloud, monkeypatch):
+    actor(monkeypatch, cloud)
+    calls = []
+
+    def invoke(target, payload):
+        calls.append(target)
+        if target == "BACKUP":
+            return {"verified": len(calls) > 1, "source_etag": '"old"'}
+        assert payload["if_match"] == '"old"'
+        return dict(status=409, body="e30=")
+
+    monkeypatch.setattr(cloud, "invoke", invoke)
+    request = event("/v1/data/demo", "POST", "{}")
+    assert cloud.dispatch(request)["statusCode"] == 503
+    assert calls == ["BACKUP"]
+    assert cloud.dispatch(request)["statusCode"] == 409
+    assert calls == ["BACKUP", "BACKUP", "STUDIO"]
+
+
+def test_snapshot_contains_only_synthetic_workspace(cloud, monkeypatch):
+    actor(monkeypatch, cloud)
+    for flag, code in [(False, 503), (True, 200)]:
+        body = base64.b64encode(json.dumps({"synthetic_only": flag}).encode()).decode()
+        monkeypatch.setattr(
+            cloud,
+            "invoke",
+            lambda *_, body=body: dict(initial={"/v1/data/workspace": dict(status=200, body=body)}),
+        )
+        assert cloud.dispatch(event("/cloud/snapshot"))["statusCode"] == code
+
+
+def test_backup_checks_version_integrity(cloud, monkeypatch):
+    from deploy.aws.cloud import backup
+
+    for name in ("RECOVERY", "SOURCE", "WORKSPACE"):
+        monkeypatch.setenv(name, name)
+
+    class Storage:
+        restore = b"corrupt"
+
+        def get_object(self, **kwargs):
+            if kwargs["Bucket"] == "RECOVERY":
+                assert kwargs["VersionId"] == "saved"
+                body = self.restore
+            else:
+                body = b"workspace"
+            return dict(Body=io.BytesIO(body), ServerSideEncryption="AES256", ETag="e")
+
+        def put_object(self, **kwargs):
+            assert kwargs["Bucket"] == "RECOVERY" and kwargs["Body"] == b"workspace"
+            return dict(VersionId="saved")
+
+    s = Storage()
+    monkeypatch.setattr(backup, "aws", lambda _: s)
+    assert not backup.handler({"action": "snapshot"}, None)["verified"]
+    s.restore = b"workspace"
+    assert backup.handler({"action": "snapshot"}, None)["verified"]
+
+
+def test_mcp_requires_exact_iam_role_even_on_default_route(cloud, monkeypatch):
+    payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    req = event("/mcp", "POST")
+    req["headers"].pop("origin")
+
+    def call():
+        req["body"] = json.dumps(payload)
+        return cloud.dispatch(req)
+
+    ctx = req["requestContext"]
+    ctx["authorizer"] = {"iam": {"userArn": ROLE + "/session"}}
+    assert call()["statusCode"] == 403
+    ctx["routeKey"] = "POST /mcp"
+    assert len(json.loads(decoded(call()))["result"]["tools"]) == 4
+    payload.update(method="tools/call", params={"name": "start_training"})
+    assert json.loads(decoded(call()))["error"]["code"] == -32602
+    ctx["authorizer"]["iam"]["userArn"] = ROLE + "Other/session"
+    assert call()["statusCode"] == 403
+
+
+def test_provider_detection_never_returns_keys(cloud, monkeypatch):
+    targets = cloud.targets
+
+    def missing(**kwargs):
+        raise ClientError({"Error": {"Code": "ParameterNotFound"}}, "read")
+
+    monkeypatch.setattr(targets, "aws", lambda _: SimpleNamespace(get_parameter=missing))
+    assert targets.check("shadeform")["status"] == "missing"
+    cfg = dict(host="wrong.invalid", key="never-return-me", secret="proxy-secret")
+    monkeypatch.setattr(targets, "parameter", lambda _: cfg)
+    calls = []
+
+    def read(host, path, headers):
+        calls.append(host)
+        if not headers:
+            return 401, {}
+        if host == "api.shadeform.ai":
+            return 200, {
+                "instance_types": [
+                    {
+                        "configuration": {"gpu_type": "A10"},
+                        "availability": [dict(available=True, rental_type="on_demand")],
+                    }
+                ]
+            }
+        return 200, dict(service="faraday-probe", version=1, gpu=False)
+
+    monkeypatch.setattr(targets, "read", read)
+    assert targets.check("modal", True)["status"] == "unverified"
+    assert not calls
+    cfg["host"] = "test--faraday-probe-check.modal.run"
+    output = targets.check("modal", True)
+    assert output["status"] == "authenticated" and len(calls) == 2
+    assert targets.check("shadeform", True)["gpus"] == ["A10"]
+    assert cfg["key"] not in str(output) and cfg["secret"] not in str(output)
+    monkeypatch.setattr(targets, "read", lambda *_: (302, {}))
+    assert targets.check("modal", True)["status"] == "unverified"
+    assert targets.check("shadeform", True)["status"] == "unverified"
+
+
+def test_gateway_roles_and_api_routes(cloud):
+    from deploy.aws.cloud_stack import template
+
+    arn = "arn:aws:lambda:us-east-1:123456789012:function:faraday-studio-aabbccddeeff:1"
+    plan = dict(arn=arn, asset="c" * 64, key="one/workspace.zip", bucket="private")
+
+    def build():
+        return template(
+            plan,
+            dict(Pool="us-east-1_pool", Client="client"),
+            {SUB: USER},
+            "lab",
+            "Reader",
+            "a" * 64,
+        )
+
+    resources = build()["Resources"]
+    assert resources["Mcp"]["Properties"]["AuthorizationType"] == "AWS_IAM"
+    assert resources["Recovery"]["DeletionPolicy"] == "Retain"
+    assert resources["Recovery"]["Properties"]["VersioningConfiguration"]["Status"] == "Enabled"
+    assert "s3:" not in str(resources["GatewayRole"])
+    assert "lambda:InvokeFunction" not in str(resources["BackupRole"])
+    assert all(i["Type"] != "AWS::Lambda::Url" for i in resources.values())
+    assert "sagemaker:" not in str(resources)
+    plan["arn"] = arn[:-1] + "$LATEST"
+    with pytest.raises(ValueError):
+        build()
+
+
+def test_cloud_refresh_revalidates_identity_with_rotation(cloud, monkeypatch):
+    auth = cloud.access
+    actor = dict(email=USER, expires_at=int(time.time()) + 3600)
+    monkeypatch.setattr(auth, "identify", lambda token: actor if token == "renewed" else None)
+    monkeypatch.setattr(auth, "secret", lambda: b"test-only")
+    calls = []
+
+    def rotate(**args):
+        calls.append(args["RefreshToken"])
+        return dict(AuthenticationResult=dict(AccessToken="renewed", RefreshToken="new-token"))
+
+    monkeypatch.setattr(
+        auth, "aws", lambda _: SimpleNamespace(get_tokens_from_refresh_token=rotate)
+    )
+    cookies = [auth.cookie(auth.REFRESH, "before")]
+    request = event("/v1/session")
+    request["cookies"] = cookies
+    result = cloud.dispatch(request)
+    assert result["statusCode"] == 200
+    assert auth.cookies(result["cookies"]) == {auth.SESSION: "renewed", auth.REFRESH: "new-token"}
+    assert b"new-token" not in decoded(result)
+    submit = event("/v1/data/demo", "POST")
+    submit["cookies"] = cookies
+    assert cloud.dispatch(submit)["statusCode"] == 401
+    assert calls == ["before"]
+    assert auth.renew("before", {"email": "someone-else@example.invalid"}) == (None, [])
+
+
+def test_measured_route_respects_cost_quality_and_expiry(cloud):
+    from datetime import date
+
+    from deploy.aws.cloud.routing import select
+
+    day = date(2026, 12, 18)
+    baseline = dict(
+        id="fixed",
+        region="us-east-1",
+        measured_on="2026-12-17",
+        workload_id="qwen",
+        provider="aws",
+        sku="one",
+        qualified=True,
+        isolated=True,
+        failures=0,
+        hourly_usd=2,
+        seconds=20,
+        billing_increment_s=1,
+        minimum_s=60,
+        transfer_usd=0,
+        other_usd=0,
+        overhead_s=120,
+        batching="fixed",
+        p95_ms=500,
+        correct=90,
+        unsafe=1,
+    )
+    option = dict(
+        baseline,
+        id="continuous",
+        provider="modal",
+        seconds=10,
+        hourly_usd=1,
+        overhead_s=300,
+        batching="continuous",
+    )
+    work = dict(
+        id="qwen",
+        label="test",
+        operation="inference",
+        samples=100,
+        regions=["us-east-1"],
+        min_correct=90,
+        max_unsafe=1,
+        max_p95_ms=500,
+        options=[baseline, option],
+    )
+
+    def choose(**kw):
+        return select(work, {"aws", "modal"}, today=day, **kw)["choice"]
+
+    assert choose()["profile"] == "fixed"
+    assert choose(windows=10)["profile"] == "continuous"
+    assert choose(idle=60)["profile"] == "continuous"
+    assert select(work, {"aws"}, today=day, windows=10)["choice"]["profile"] == "fixed"
+    assert select(work, {"aws", "modal"}, today=date(2026, 12, 25))["choice"] is None
+    for changes in [
+        dict(correct=89),
+        dict(unsafe=2),
+        dict(p95_ms=501),
+        dict(isolated=False),
+        dict(qualified=False),
+        dict(region="other"),
+        dict(workload_id="other"),
+        dict(failures=1),
+        dict(transfer_usd=1),
+        dict(hourly_usd=-1),
+        dict(seconds=float("nan")),
+    ]:
+        work["options"] = [baseline, dict(option, **changes)]
+        assert choose(windows=10)["profile"] == "fixed"
+    training = dict(
+        work,
+        operation="train",
+        deadline_s=300,
+        options=[dict(baseline, best_correct=79), dict(option, best_correct=89, overhead_s=0)],
+    )
+    choice = select(training, {"aws", "modal"}, today=day)["choice"]
+    assert choice["provider"] == "modal" and not choice["passed_eval"]
+    training["options"] = [dict(baseline, best_correct=79, seconds=290)]
+    assert select(training, {"aws"}, today=day)["choice"] is None
+    training["options"] = [dict(baseline, best_correct=79, seconds=170)]
+    assert select(training, {"aws"}, today=day, idle=20)["choice"] is None
+    with pytest.raises(ValueError):
+        select(training, {"aws"}, today=day, idle=-1)
+
+
+def test_check_uses_scoped_service_identity_and_keeps_audit_version(cloud, monkeypatch):
+    from deploy.aws.cloud import recheck
+
+    role = ROLE + "-service"
+    monkeypatch.setenv("SERVICE_ROLE", role)
+    monkeypatch.setenv("RECOVERY", "archive")
+    call = event("/mcp", "POST", json.dumps(dict(jsonrpc="2.0", id=1, method="ping")))
+    call["headers"].pop("origin")
+    call["requestContext"].update(
+        routeKey="POST /mcp", authorizer=dict(iam=dict(userArn=role + "/lambda"))
+    )
+    assert cloud.dispatch(call)["statusCode"] == 200
+    receipts = []
+
+    def put(**args):
+        receipts.append(args)
+        return dict(VersionId="copy")
+
+    def read(method, params):
+        assert method == "tools/call" and params["name"] == "recommend_compute"
+        return dict(
+            structuredContent=dict(
+                routes=[{"choice": None}], synthetic_only=True, launch_enabled=False
+            )
+        )
+
+    monkeypatch.setattr(recheck, "rpc", read)
+    monkeypatch.setattr(recheck, "aws", lambda _: SimpleNamespace(put_object=put))
+    with pytest.raises(ValueError):
+        recheck.handler({"action": "start_training"}, None)
+    assert recheck.handler({"action": "recheck"}, None) == dict(
+        checked=1, quoted=0, launch_enabled=False
+    )
+    assert len(receipts) == 1 and receipts[0]["Key"] == "routing/latest.json"
+
+
+def test_import_locks_repeats_to_the_same_gpu_and_counts_overhead_once(cloud):
+    from deploy.aws.study_import import extract
+
+    arm = dict(requests=8, errors=0, seconds=4, correct=6, p95_ms=200, unsafe=1)
+    job = dict(
+        name="job",
+        model="4b",
+        status="Completed",
+        network_isolation=True,
+        instance="gpu",
+        usd_hour=2.5,
+        cases=8,
+        passes=1,
+        test_s=7,
+        bill_s=30,
+        fixed=arm,
+        continuous=dict(arm, seconds=3),
+    )
+    data = {"models": {}, "repeat8": {"4b": job}, "repeat15": {"4b": job}}
+    routes = extract(data, {"jobs": []}, "2026-12-17", "2026-12-18")
+    assert len(routes) == 2 and routes[0]["options"][0]["overhead_s"] == 16
+    data["models"]["4b"] = dict(job, name="different", instance="other")
+    with pytest.raises(ValueError, match="Incompatible"):
+        extract(data, {"jobs": []}, "2026-12-17", "2026-12-18")

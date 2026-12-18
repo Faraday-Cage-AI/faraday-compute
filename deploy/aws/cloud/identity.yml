@@ -1,0 +1,54 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Invite-only passwordless sign-in for one Faraday Studio.
+Resources:
+  Operators:
+    Type: AWS::Cognito::UserPool
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      UserPoolName: !Sub '${AWS::StackName}-operators'
+      UserPoolTier: ESSENTIALS
+      DeletionProtection: ACTIVE
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      UsernameAttributes: [email]
+      UsernameConfiguration:
+        CaseSensitive: false
+      AutoVerifiedAttributes: [email]
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: admin_only
+            Priority: 1
+      Policies:
+        SignInPolicy:
+          AllowedFirstAuthFactors: [PASSWORD, EMAIL_OTP]
+      UserAttributeUpdateSettings:
+        AttributesRequireVerificationBeforeUpdate: [email]
+      MfaConfiguration: 'OFF'
+  Browser:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref Operators
+      ClientName: studio-cloud
+      GenerateSecret: true
+      ExplicitAuthFlows: [ALLOW_USER_AUTH]
+      EnableTokenRevocation: true
+      AuthSessionValidity: 5
+      RefreshTokenValidity: 30
+      RefreshTokenRotation:
+        Feature: ENABLED
+        RetryGracePeriodSeconds: 20
+      AccessTokenValidity: 60
+      IdTokenValidity: 60
+      TokenValidityUnits:
+        RefreshToken: days
+        AccessToken: minutes
+        IdToken: minutes
+      PreventUserExistenceErrors: ENABLED
+      ReadAttributes: [email, email_verified]
+      WriteAttributes: [name]
+Outputs:
+  Pool:
+    Value: !Ref Operators
+  Client:
+    Value: !Ref Browser

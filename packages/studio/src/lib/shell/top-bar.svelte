@@ -81,7 +81,15 @@
         </Kbd>
     </Button>
     <div class="flex shrink-0 items-center justify-end gap-1">
-        {#if studio.workspace?.workspace_name}
+        {#if studio.session?.method === "cognito"}
+            <Button
+                variant="ghost"
+                size="sm"
+                onclick={() => studio.env.assign("/")}
+            >
+                Cloud
+            </Button>
+        {:else if studio.workspace?.workspace_name}
             <Button
                 variant="ghost"
                 size="sm"

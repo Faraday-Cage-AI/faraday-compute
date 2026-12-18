@@ -58,6 +58,7 @@ export class CompanySessionMachine {
     readonly #env: SessionEnvironment;
     #view: ConnectionView | null = null;
     #sessionTimer: unknown;
+    #renewTimer: unknown;
 
     constructor(host: SessionHost, env: SessionEnvironment) {
         this.#host = host;
@@ -98,6 +99,8 @@ export class CompanySessionMachine {
     clearSessionTimer(): void {
         this.#env.timers.clearTimeout(this.#sessionTimer);
         this.#sessionTimer = undefined;
+        this.#env.timers.clearTimeout(this.#renewTimer);
+        this.#renewTimer = undefined;
     }
 
     expire(message?: string, recover = false): void {
@@ -206,6 +209,13 @@ export class CompanySessionMachine {
                 () => this.expire(undefined, true),
                 Math.min(remaining, maxTimerDelay),
             );
+            // Failed refresh attempts must not cancel the hard expiry timer.
+            if (session.method === "cognito" && remaining > 300000) {
+                this.#renewTimer = this.#env.timers.setTimeout(
+                    () => this.connect(),
+                    Math.min(remaining - 240000, maxTimerDelay),
+                );
+            }
             host.connectionIssue = "";
             if (session.role !== "chooser") await host.refresh();
             if (!this.#current(view)) return;

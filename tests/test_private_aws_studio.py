@@ -112,6 +112,9 @@ def test_snapshot_and_durable_synthetic_write(tmp_path, monkeypatch):
     assert "/v1/data/demo" in decoded(initial["/openapi.json"])["paths"]
     assert decoded(initial["/v1/data/workspace"])["synthetic_only"]
     event = dict(method="POST", path="/v1/data/demo", query="", body="e30=")
+    assert runtime.handler(dict(event, if_match='"earlier"'), None)["status"] == 409
+    assert store.writes == 0
+    event["if_match"] = '"old"'
     store.conflict = True
     assert runtime.handler(event, None)["status"] == 409
     assert store.writes == 0
