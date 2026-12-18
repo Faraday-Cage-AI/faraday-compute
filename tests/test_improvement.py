@@ -376,7 +376,9 @@ def test_paid_preview_bound_to_draft_and_cost_and_recovered_after_restart(
     assert calls == ["preview"]
     start.approved_hold_cents = 73
     assert service.start(start, True, "tester").phase == "checking"
-    assert Improvements(drafts).start(start, True, "tester").phase == "training"
+    with service.lock():
+        # A long local fit must not leave remote trial scores stale.
+        assert Improvements(drafts).start(start, True, "tester").phase == "training"
     assert calls.count("start") == 1
     final = optimize(Run(plan=plan), Candidates(["0" * plan.search_count] * 4), lambda _: None)
     final.billable_seconds = 111

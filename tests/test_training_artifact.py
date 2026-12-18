@@ -149,3 +149,24 @@ def test_training_contract_is_checked_before_loading_weights(output):
     config["max_steps"] += 1
     with pytest.raises(ValueError, match="authorized artifact binding"):
         train(config)
+
+
+def test_aws_adapter_export_verifies_receipt_without_copying_merged_weights(
+    output, tmp_path, monkeypatch
+):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from deploy.aws.improvement.train import export_adapter
+    from faraday_compute.training_artifact import verify_adapter
+
+    root, binding, report = output
+    artifact = finalize(root, binding, report)
+    destination = tmp_path / "sagemaker"
+    destination.mkdir()
+    export_adapter(root, destination, binding, artifact["sha256"])
+    assert not (destination / "merged").exists()
+    assert verify_adapter(destination, binding, artifact["sha256"]) == artifact
+    (root / "adapter/adapter_model.safetensors").write_text("changed")
+    with pytest.raises(ValueError, match="files changed"):
+        export_adapter(root, tmp_path / "rejected", binding, artifact["sha256"])

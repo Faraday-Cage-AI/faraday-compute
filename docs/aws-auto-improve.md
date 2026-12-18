@@ -101,8 +101,8 @@ read the pinned model, training code and data, and write the configured outputs.
 5. Check the terminal state in SageMaker. Reconcile billable seconds against
    the hold and AWS billing. Preserve verified output under your retention policy.
    The result contains aggregate trial history and, on recommendation, the
-   selected adapter. Treat its digest as the training receipt's checkpoint
-   identity. Verify the exported adapter separately before reuse.
+   selected adapter and its bound training receipt. The worker verifies the
+   exported copy with `verify_adapter`. Repeat this check before reuse.
 6. Remove the staged job inputs by exact version after completion. The stack
    can be retired after Studio caches the terminal record. Retire the matching
    profile or replace it with a freshly reviewed preset for another run.

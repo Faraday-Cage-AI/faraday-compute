@@ -14,6 +14,14 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def export_adapter(trial, destination, binding, digest):
+    from faraday_compute.training_artifact import MANIFEST, verify_adapter
+
+    shutil.copytree(trial / "adapter", destination / "adapter")
+    shutil.copyfile(trial / MANIFEST, destination / MANIFEST)
+    verify_adapter(destination, binding, digest)
+
+
 def execute(folder, destination, scratch):
     from faraday_compute.improvement.contracts import Plan, Profile, Run
     from faraday_compute.improvement.inputs import Inputs
@@ -45,11 +53,13 @@ def execute(folder, destination, scratch):
             raise ValueError("Training data changed")
 
     check()
-    run = optimize(Run(plan=plan), Local(inputs, scratch, check), lambda _: None)
+    runner = Local(inputs, scratch, check)
+    run = optimize(Run(plan=plan), runner, lambda _: None)
     prune(scratch, run.recommended_trial)
     if run.recommended_trial:
         trial = scratch / f"trial-{run.recommended_trial}"
-        shutil.copytree(trial / "adapter", destination / "adapter")
+        binding, _ = runner.receipts[run.recommended_trial]
+        export_adapter(trial, destination, binding, run.artifact_sha256)
     (destination / "result.json").write_bytes(encode(run.model_dump(mode="json")))
 
 

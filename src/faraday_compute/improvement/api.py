@@ -84,13 +84,17 @@ class Improvements:
         self.data = self.settings.data_dir.resolve()
         self.root = self.data / self.settings.tenant / "improvements"
 
-    def lock(self):
+    def lock(self, *, aws=False):
         self.root.mkdir(mode=0o700, exist_ok=True, parents=True)
-        lock = (self.root / ".lock").open("a+b")
+        # The local subprocess keeps its lock for the whole training run.
+        # Cloud requests only serialize the short submission and status writes.
+        lock = (self.root / (".aws.lock" if aws else ".lock")).open("a+b")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             lock.close()
+            if aws:
+                raise Conflict("An AWS improvement update is in progress") from None
             raise Conflict("A local improvement run is already active") from None
         return lock
 
@@ -99,7 +103,7 @@ class Improvements:
         run = read(directory)
         if run.state == "running":
             try:
-                lock = self.lock()
+                lock = self.lock(aws=run.plan.aws is not None)
             except Conflict:
                 return run
             with lock:
@@ -135,7 +139,7 @@ class Improvements:
         directory = self.root / plan.run_id
         if directory.exists():
             return self.status(plan.run_id)
-        lock = self.lock()
+        lock = self.lock(aws=plan.aws is not None)
         try:
             if directory.exists():
                 return read(directory)
