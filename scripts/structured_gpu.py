@@ -21,6 +21,7 @@ from safetensors.torch import save_file
 from torch.nn import functional as nn
 from transformers import AutoModel, AutoTokenizer
 
+from faraday_compute.compute_policy import require_local_compute
 from faraday_compute.efficiency.codec import predict
 from faraday_compute.efficiency.compiled import compile_scores, domain, package
 from faraday_compute.efficiency.structured import (
@@ -118,6 +119,7 @@ def forward(model, head, x):
 
 
 def fit(base, symbols, out, steps, refit):
+    require_local_compute()
     config = base.config
     depth = config.num_hidden_layers
     device = base.device
@@ -325,6 +327,7 @@ def export_head(net, head, symbols, out, refit, expanded=False):
 
 
 def run(m, steps, refit, compile_head=False, expanded=False):
+    require_local_compute()
     if steps < 1:
         raise ValueError("Choose positive training steps")
     source = json.loads(Path(m + ".done").read_text())
