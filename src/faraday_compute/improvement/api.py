@@ -19,6 +19,7 @@ from . import dispatch
 from .contracts import Request, Run, Start
 from .final import FinalTests, TestApproval
 from .inputs import profiles, resolve
+from .options import SourceQuery, options
 from .report import report
 from .worker import fail, write
 
@@ -253,6 +254,10 @@ def improvement_router(drafts):
     @router.get("")
     def catalog(request: HTTPRequest, draft_id: UUID | None = None):
         return service.catalog(request.app.state.synthetic_only, draft_id)
+
+    @router.post("/draft-options")
+    def draft_options(body: SourceQuery, request: HTTPRequest):
+        return options(drafts, body, request.app.state.synthetic_only)
 
     @router.post("/preview")
     def preview(body: Request, request: HTTPRequest):
