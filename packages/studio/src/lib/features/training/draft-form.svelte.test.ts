@@ -286,6 +286,8 @@ it("opens nothing and asks to connect while disconnected", async () => {
 it("finds compatible local models for the selected source without changing explicit limits", async () => {
     const h = await host(() => Response.json(offline));
     const normal = h.route;
+    const artifacts = h.studio.workspace!.artifacts!;
+    artifacts.push({ ...artifacts[0]!, id: "da7a5e70002", name: "other" });
     h.route = async (url, options) => {
         if (url.startsWith("/v1/improvements/draft-options?")) {
             const query = new URL(url, "http://localhost").searchParams;
@@ -295,7 +297,8 @@ it("finds compatible local models for the selected source without changing expli
                 choices: [
                     {
                         model_choice: "tiny-local",
-                        step_limit: 4,
+                        step_limit:
+                            query.get("source_id") === "da7a5e70002" ? 100 : 4,
                         trial_limit: 2,
                     },
                 ],
@@ -316,7 +319,17 @@ it("finds compatible local models for the selected source without changing expli
         name: "Maximum training steps",
     });
     await expect.element(steps).toHaveValue(4);
+    const data = select("Reviewed data");
+    await data.selectOptions("datasets:da7a5e70002");
+    await expect.element(steps).toHaveValue(100);
+    await data.selectOptions("datasets:da7a5e70001");
+    await expect.element(steps).toHaveValue(4);
     await steps.fill("3");
+    await data.selectOptions("datasets:da7a5e70002");
+    await expect
+        .element(form().getByText(/Up to 2 trials, 100 steps each/))
+        .toBeVisible();
+    await expect.element(steps).toHaveValue(3);
     await select("Base model").selectOptions("base");
     await select("Base model").selectOptions("tiny-local");
     await expect.element(steps).toHaveValue(3);

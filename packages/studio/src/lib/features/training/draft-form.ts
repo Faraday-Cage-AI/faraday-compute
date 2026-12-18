@@ -226,6 +226,14 @@ export function openNewLearningDraft(
     let sequence = 0;
     let stepsEdited = Boolean(previous);
 
+    function applyStepLimit() {
+        if (stepsEdited) return;
+        const local = models.local?.find(
+            (m) => m.model_choice === state.values.model_choice,
+        );
+        if (local) state.values.max_steps = Math.min(100, local.step_limit);
+    }
+
     async function refreshLocal(source: string, method: string) {
         const version = ++sequence;
         models.local = [];
@@ -252,8 +260,10 @@ export function openNewLearningDraft(
                 result.method === method &&
                 result.dev_groups >= 2 &&
                 Array.isArray(result.choices)
-            )
+            ) {
                 models.local = result.choices;
+                applyStepLimit();
+            }
         } catch {
             // Managed and manual model selection work without local profiles.
         }
@@ -310,13 +320,7 @@ export function openNewLearningDraft(
                 );
             }
             if (name === "max_steps") stepsEdited = true;
-            if (name === "model_choice" && !stepsEdited) {
-                const local = models.local?.find(
-                    (m) => m.model_choice === values.model_choice,
-                );
-                if (local)
-                    state.values.max_steps = Math.min(100, local.step_limit);
-            }
+            if (name === "model_choice") applyStepLimit();
         },
         submitLabel: "Save learning draft",
         onSubmit: (values) => save(values),
