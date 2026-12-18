@@ -4,7 +4,9 @@ import base64
 import hashlib
 import json
 import re
+import secrets
 import zlib
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -22,6 +24,68 @@ def sub(value):
 
 def allow(action, resource):
     return dict(Effect="Allow", Action=action, Resource=resource)
+
+
+def lora_role(add, config, bucket, region, account, grants):
+    """Separate input-only SageMaker access from the controller and credential checks."""
+    image, worker, model = config["image"], config["worker_sha"], config["model_prefix"]
+    if (
+        not re.fullmatch(
+            rf"{account}\.dkr\.ecr\.{region}\.amazonaws\.com/faraday-training@sha256:[a-f0-9]{{64}}",
+            image,
+        )
+        or not re.fullmatch("[a-f0-9]{64}", worker)
+        or not re.fullmatch(r"[a-zA-Z0-9_-]+/inputs/qwen4b/[a-f0-9]{40}/", model)
+    ):
+        raise ValueError("Pin the reviewed LoRA inputs")
+    code = f"studio-cloud/workers/{worker}/"
+    store = "arn:aws:s3:::" + bucket
+    output = store + "/studio-cloud/results/fc-batch-*/output/"
+    logs = f"arn:aws:logs:{region}:{account}:log-group:/aws/sagemaker/TrainingJobs"
+    jobs = f"arn:aws:sagemaker:{region}:{account}:training-job/fc-batch-*"
+    policies = [
+        allow("s3:GetBucketLocation", store),
+        dict(
+            allow("s3:ListBucket", store),
+            Condition={"StringLike": {"s3:prefix": [model + "*", code + "*"]}},
+        ),
+        allow("s3:GetObject", [store + "/" + model + "*", store + "/" + code + "*"]),
+        allow(["s3:PutObject", "s3:AbortMultipartUpload"], output + "*"),
+        allow("ecr:GetAuthorizationToken", "*"),
+        allow(
+            ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"],
+            f"arn:aws:ecr:{region}:{account}:repository/faraday-training",
+        ),
+        allow(["logs:CreateLogStream", "logs:PutLogEvents"], logs + ":log-stream:fc-batch-*"),
+        allow("logs:CreateLogGroup", [logs, logs + ":*"]),
+        allow("logs:DescribeLogStreams", logs + ":*"),
+    ]
+    add(
+        "BatchWorker",
+        "IAM::Role",
+        AssumeRolePolicyDocument=dict(
+            Version="2012-10-17",
+            Statement=[
+                dict(
+                    Effect="Allow",
+                    Principal={"Service": "sagemaker.amazonaws.com"},
+                    Action="sts:AssumeRole",
+                    Condition={
+                        "StringEquals": {"aws:SourceAccount": account},
+                        "ArnLike": {"aws:SourceArn": jobs},
+                    },
+                )
+            ],
+        ),
+        Policies=[
+            dict(
+                PolicyName="SyntheticLoRA",
+                PolicyDocument=dict(Version="2012-10-17", Statement=policies),
+            )
+        ],
+    )
+    grants.append(allow("s3:GetObject", output + "model.tar.gz"))
+    return dict(LORA_IMAGE=image, LORA_WORKER=worker, LORA_MODEL=model)
 
 
 def template(plan, identity, operators, tenant, operator_role, digest, study=None, execution=None):
@@ -190,6 +254,7 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
         raise ValueError("Review the size of the benchmark catalog")
     policy_sha = ""
     job_role = ""
+    worker_env = {}
     ledger_arn = sub("arn:aws:s3:::${Recovery}/execution/ledger.json")
     grants = [allow("s3:GetObject", ledger_arn)]
     if execution is not None:
@@ -213,11 +278,19 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
                     )
                 )
             elif provider == "aws":
-                job_role = execution["role"]
-                if not re.fullmatch(
-                    f"arn:aws:iam::{account}:role/faraday-batch-[a-z0-9-]+", job_role
-                ):
-                    raise ValueError("Expected dedicated SageMaker role")
+                if "lora" in execution:
+                    if "role" in execution:
+                        raise ValueError("The LoRA recipe uses a dedicated stack role")
+                    worker_env = lora_role(
+                        add, execution["lora"], plan["bucket"], region, account, grants
+                    )
+                    job_role = attr("BatchWorker")
+                else:
+                    job_role = execution["role"]
+                    if not re.fullmatch(
+                        f"arn:aws:iam::{account}:role/faraday-batch-[a-z0-9-]+", job_role
+                    ):
+                        raise ValueError("Expected dedicated SageMaker role")
                 jobs = f"arn:aws:sagemaker:{region}:{account}:training-job/fc-batch-*"
                 grants.extend(
                     [
@@ -245,6 +318,7 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
             STUDY=encoded,
             RECOVERY=ref("Recovery"),
             JOB_ROLE=job_role,
+            **worker_env,
             ECR_PREFIX=f"{account}.dkr.ecr.{region}.amazonaws.com/faraday-batch/",
             OUTPUT_PREFIX="s3://" + plan["bucket"] + "/studio-cloud/results/",
         ),
@@ -424,6 +498,50 @@ def release_policy(policy):
     return raw
 
 
+@contextmanager
+def deployment_guard(storage, account, outputs):
+    """Drain before replacing a worker. Serialize releases with the same CAS as admission."""
+    if "Execution" not in outputs:
+        yield
+        return
+    location = dict(
+        Bucket=outputs["Recovery"], Key="execution/ledger.json", ExpectedBucketOwner=account
+    )
+    obj = storage.get_object(**location)
+    with obj["Body"] as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024 or obj.get("VersionId") in (None, "null", ""):
+        raise RuntimeError("Expected a bounded versioned ledger")
+    data = json.loads(raw)
+    if data.get("version") != 1 or not isinstance(data.get("jobs"), dict):
+        raise RuntimeError("Check the current release and ledger first")
+    if any(
+        job.get("state") not in ("stopped", "completed", "failed") for job in data["jobs"].values()
+    ):
+        raise RuntimeError("Reconcile active GPU jobs before changing the deployment")
+
+    # Old and new executors both reject this version. An in-flight reservation cannot
+    # win the same ETag, even after unlock, because the release nonce changes.
+    def write(version, etag):
+        body = json.dumps(
+            dict(data, version=version, release_nonce=secrets.token_hex(16)), sort_keys=True
+        ).encode()
+        if len(body) > 1024 * 1024:
+            raise RuntimeError("Archive job history before deployment")
+        return storage.put_object(
+            **location,
+            IfMatch=etag,
+            ServerSideEncryption="AES256",
+            ContentType="application/json",
+            Body=body,
+        )["ETag"]
+
+    locked = write("deploying", obj["ETag"])
+    # An interrupted update must remain closed until the stack state is reconciled.
+    yield
+    write(1, locked)
+
+
 def deploy(config, release):
     import boto3
     from botocore.exceptions import ClientError
@@ -464,6 +582,15 @@ def deploy(config, release):
                 if stream.read(len(raw) + 1) != raw:
                     raise ValueError("Conflicting release artifact") from None
 
+    if "lora" in (config.get("execution") or {}):
+        from zipfile import ZipFile
+
+        with ZipFile(release) as bundle:
+            worker = bundle.read("deploy/qualification/gpu.py")
+        sha = hashlib.sha256(worker).hexdigest()
+        if sha != config["execution"]["lora"]["worker_sha"]:
+            raise ValueError("Worker does not match the reviewed release")
+        publish(f"studio-cloud/workers/{sha}/gpu.py", worker)
     publish("studio-cloud/code/" + digest + ".zip", raw)
     if config.get("execution") is not None:
         data = release_policy(config["execution"])
@@ -482,16 +609,21 @@ def deploy(config, release):
         mode = "create"
         initialize = True
     else:
-        try:
-            cf.update_stack(**args)
-        except ClientError as exc:
-            if "No updates are to be performed" not in exc.response["Error"]["Message"]:
-                raise
-            return
         mode = "update"
-    cf.get_waiter("stack_" + mode + "_complete").wait(
-        StackName=config["stack"], WaiterConfig={"Delay": 5, "MaxAttempts": 140}
+    outputs = (
+        {o["OutputKey"]: o["OutputValue"] for o in prior["Outputs"]} if mode == "update" else {}
     )
+    with deployment_guard(storage, account, outputs):
+        if mode == "update":
+            try:
+                cf.update_stack(**args)
+            except ClientError as exc:
+                if "No updates are to be performed" not in exc.response["Error"]["Message"]:
+                    raise
+                return
+        cf.get_waiter("stack_" + mode + "_complete").wait(
+            StackName=config["stack"], WaiterConfig={"Delay": 5, "MaxAttempts": 140}
+        )
 
     if initialize:
         outputs = cf.describe_stacks(StackName=config["stack"])["Stacks"][0]["Outputs"]

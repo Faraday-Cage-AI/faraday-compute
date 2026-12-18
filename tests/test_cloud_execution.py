@@ -480,3 +480,225 @@ def test_unfunded_quote_still_explains_cost_without_provider_access(env, monkeyp
     env.store.raw = b"{}"
     assert "error" in env.call("list_jobs")
     assert env.store.revision == 1
+
+
+@pytest.fixture
+def batch(env, monkeypatch):
+    from botocore.session import Session
+    from botocore.validate import validate_parameters
+
+    from deploy.aws.cloud import lora
+
+    cfg = lora.WORKLOAD
+    env.policy.update(tickets={cfg: env.ticket}, providers=["aws"], limit_cents=100)
+    env.work.update(id=cfg, operation="train", samples=96, deadline_s=900)
+    baseline = dict(env.work["options"][0], workload_id=cfg, sku="ml.g6.2xlarge", hourly_usd=1.222)
+    env.work["options"] = [dict(baseline, id="two", sku="ml.g5.4xlarge", hourly_usd=2.03), baseline]
+    env.sign()
+    worker = lora.gpu.sha(Path(lora.gpu.__file__))
+    for name, value in dict(
+        LORA_IMAGE=IMAGE,
+        LORA_WORKER=worker,
+        LORA_MODEL="input/model/",
+        POLICY_BUCKET="test",
+        OUTPUT_PREFIX="s3://test/studio-cloud/results/",
+    ).items():
+        monkeypatch.setenv(name, value)
+    for binding in env.ticket["profiles"].values():
+        binding.update(worker_sha=worker, runtime_s=900, hold_cents=100)
+    env.lora = lora
+    env.rows = []
+    model = Session().get_service_model("sagemaker").operation_model("CreateTrainingJob")
+
+    def create(**kw):
+        validate_parameters(kw, model.input_shape)
+        env.rows.append(dict(kw, TrainingJobStatus="InProgress", SecondaryStatus="Downloading"))
+        return dict(TrainingJobArn="arn:test/" + kw["TrainingJobName"])
+
+    env.stops = []
+    env.sm = SimpleNamespace(
+        create_training_job=create,
+        describe_training_job=lambda **kw: env.rows[0],
+        stop_training_job=lambda **kw: env.stops.append(kw),
+    )
+    monkeypatch.setattr(env.p, "aws", lambda service: env.sm)
+    monkeypatch.setattr(lora, "aws", lambda service: env.sm)
+    env.preview = lambda: env.call("preview_job", workload=cfg)
+    env.submit = lambda preview: env.call("submit_job", workload=cfg, quote=preview["quote"])
+    return env
+
+
+def test_cloud_lora_signed_capacity_and_receipt(batch, monkeypatch):
+    from deploy.aws.cloud import views
+
+    q = batch.preview()
+    assert [x["sku"] for x in q["capacity"]] == ["ml.g6.2xlarge", "ml.g5.4xlarge"]
+    assert "ml.g5.4xlarge" in views.job(q)
+    assert "Review Qwen3-4B" in views.job_panel(batch.call("list_jobs"))
+    batch.ticket["profiles"]["two"]["hold_cents"] = 10
+    assert "error" in batch.submit(q)
+    assert len(batch.preview()["capacity"]) == 1
+    batch.ticket["profiles"]["two"]["hold_cents"] = 100
+    job = batch.submit(batch.preview())["job"]
+    assert job["state"] == "submitted"
+    row = batch.rows[0]
+    assert row["EnableNetworkIsolation"] and row["ResourceConfig"]["InstanceCount"] == 1
+    assert row["Environment"]["ORDER_PROTOCOL"] == "balance"
+    assert row["AlgorithmSpecification"]["ContainerEntrypoint"][0] == "python"
+    assert "RetryStrategy" not in row
+    assert batch.submit(q)["replayed"] and len(batch.rows) == 1
+
+    def check():
+        return batch.call("get_job", job_id=job["job_id"])["job"]
+
+    assert check()["stage"] == "Loading weights"
+    row["ResourceConfig"].update(SelectedInstanceType="ml.g5.4xlarge", SelectedInstanceCount=1)
+    assert check()["selected_sku"] == "ml.g5.4xlarge"
+    row.update(TrainingJobStatus="Completed", BillableTimeInSeconds=195)
+    row["ModelArtifacts"] = {
+        "S3ModelArtifacts": row["OutputDataConfig"]["S3OutputPath"]
+        + row["TrainingJobName"]
+        + "/output/model.tar.gz"
+    }
+    batch.sm.get_object = lambda **kw: dict(Body=io.BytesIO(b"test"), ServerSideEncryption="AES256")
+
+    def verified(raw, protocol):
+        assert raw == b"test" and protocol == "balance"
+        return dict(
+            gpu="NVIDIA A10G",
+            worker_sha256=batch.ticket["profiles"]["two"]["worker_sha"],
+            steps=128,
+            train_and_validate_s=24,
+            adapter_sha256="f" * 64,
+            test_sha="d" * 64,
+            base=dict(correct=48),
+            lora=dict(correct=92, count=96, false_ship=1, p50_ms=43, p95_ms=45),
+        )
+
+    monkeypatch.setattr(batch.lora.verify, "verify", verified)
+    saved = check()
+    assert saved["state"] == "completed" and saved["result"]["correct"] == 92
+    assert saved["compute_usd"] == 0.109958
+    assert "92/96" in views.job(dict(job=saved))
+    assert "arn:" not in str(saved) and "s3://" not in str(saved)
+    assert batch.call("list_jobs")["jobs"] == [saved]
+    assert batch.call("list_jobs")["available_cents"] == 0
+
+
+@pytest.mark.parametrize("action", ["recover", "stop", "expire"])
+def test_interrupted_queue_claim(batch, monkeypatch, action):
+    with monkeypatch.context() as patch:
+        patch.setattr(batch.e, "dispatch", lambda job: job)
+        job = batch.submit(batch.preview())["job"]
+    assert job["state"] == "queued" and not batch.rows
+    stored = batch.e.ledger.load()[0][job["job_id"]]
+    if action == "stop":
+        assert batch.call("stop_job", job_id=job["job_id"])["job"]["state"] == "stopped"
+    if action == "expire":
+        monkeypatch.setenv("POLICY_SHA", "changed")
+    batch.call("sweep")
+    batch.e.dispatch(stored)
+    batch.call("sweep")
+    assert len(batch.rows) == int(action == "recover")
+    if action == "recover":
+        assert batch.call("stop_job", job_id=job["job_id"])["job"]["state"] == "stopping"
+        assert batch.stops == [dict(TrainingJobName="fc-batch-" + job["job_id"])]
+    assert batch.call("list_jobs")["held_cents"] == 100
+
+
+def test_cloud_lora_rejects_substitution_and_wrong_archive(batch):
+    q = batch.preview()
+    batch.ticket["profiles"]["one"]["worker_sha"] = "a" * 64
+    assert "error" in batch.submit(q)
+    job = batch.submit(batch.preview())["job"]
+    row = batch.rows[0]
+    row["EnableNetworkIsolation"] = False
+    assert batch.call("get_job", job_id=job["job_id"])["job"]["state"] == "unconfirmed"
+    row.update(
+        EnableNetworkIsolation=True,
+        TrainingJobStatus="Completed",
+        BillableTimeInSeconds=190,
+        ModelArtifacts={"S3ModelArtifacts": "s3://test/another-job/output/model.tar.gz"},
+    )
+    row["ResourceConfig"].update(SelectedInstanceType="ml.g5.4xlarge", SelectedInstanceCount=1)
+    final = batch.call("get_job", job_id=job["job_id"])["job"]
+    assert final["state"] == "failed" and "result" not in final
+    assert len(batch.rows) == 1
+
+
+def test_worker_release_preserves_receipts_and_refuses_unfinished_jobs(env, monkeypatch):
+    from deploy.aws.cloud_stack import deployment_guard
+
+    outputs = dict(Execution="fn", Recovery="test")
+    storage = env.store
+    write = storage.put_object
+
+    def put(**kw):
+        return dict(write(**kw), ETag=str(storage.revision))
+
+    monkeypatch.setattr(storage, "put_object", put)
+    for state in ("queued", "submitting", "submitted", "running", "unconfirmed", "stopping"):
+        jobs = {"one": dict(state=state, hold_cents=100)}
+        env.e.ledger.save(jobs, str(storage.revision))
+        before = storage.raw
+        with (
+            pytest.raises(RuntimeError, match="Reconcile"),
+            deployment_guard(storage, "test", outputs),
+        ):
+            pytest.fail("Cannot update an active worker")
+        assert before == storage.raw
+    jobs = {"one": dict(state="completed", hold_cents=100)}
+    env.e.ledger.save(jobs, str(storage.revision))
+    stale = str(storage.revision)
+    with deployment_guard(storage, "test", outputs):
+        with pytest.raises(ValueError):
+            env.e.ledger.load()
+        with pytest.raises(env.e.ledger.Conflict):
+            env.e.ledger.save({}, stale)
+    with pytest.raises(env.e.ledger.Conflict):
+        env.e.ledger.save({}, stale)
+    assert env.e.ledger.load()[0] == jobs
+    assert env.e.ledger.committed(jobs) == 100
+    with pytest.raises(TimeoutError), deployment_guard(storage, "test", outputs):
+        raise TimeoutError("lost contact during deployment")
+    with pytest.raises(ValueError):
+        env.e.ledger.load()
+
+
+def test_worker_role_access_is_scoped(batch):
+    from deploy.aws.cloud_stack import template
+
+    region = "us-east-1"
+    account = "123456789012"
+    image = f"{account}.dkr.ecr.{region}.amazonaws.com/faraday-training@sha256:" + "a" * 64
+    cfg = dict(
+        image=image, worker_sha="f" * 64, model_prefix="pilot/inputs/qwen4b/" + "c" * 40 + "/"
+    )
+
+    def stack():
+        return template(
+            dict(
+                arn=f"arn:aws:lambda:{region}:{account}:function:faraday-studio-aabbccddeeff:1",
+                asset="a" * 64,
+                bucket="test",
+                key="a/b",
+            ),
+            dict(Pool="us-east-1_test", Client="test"),
+            {"b" * 36: "operator@example.invalid"},
+            "lab",
+            "Admin",
+            "c" * 64,
+            [batch.work],
+            dict(batch.policy, lora=cfg),
+        )["Resources"]
+
+    resources = stack()
+    worker = str(resources["BatchWorker"])
+    assert "logs:CreateLogGroup" in worker
+    assert "ssm:" not in worker and "iam:PassRole" not in worker
+    assert "training-job/fc-batch-*" in worker and "s3:prefix" in worker
+    assert "studio-cloud/results/fc-batch-*/output/model.tar.gz" in str(resources["ExecutionRole"])
+    assert "sagemaker:CreateTrainingJob" not in str(resources["GatewayRole"])
+    cfg["model_prefix"] = "private/other/"
+    with pytest.raises(ValueError):
+        stack()

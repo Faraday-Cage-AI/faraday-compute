@@ -9,7 +9,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from . import targets
+from . import lora, targets
 from .access import aws
 from .routing import number
 
@@ -89,6 +89,8 @@ def preflight(item, binding, cache):
     if not re.fullmatch(IMAGE, image) or ".." in image or "//" in image:
         raise ValueError("Pin worker image by digest")
     if kind == "aws":
+        if os.environ.get("LORA_IMAGE"):
+            return lora.binding(item, binding)
         prefix = os.environ["ECR_PREFIX"]
         if (
             not os.environ.get("JOB_ROLE")
@@ -138,6 +140,11 @@ def start(job):
     provider = job["provider"]
     if provider == "aws":
         run = name(job)
+        if job.get("recipe"):
+            result = aws("sagemaker").create_training_job(**lora.spec(job))
+            if not result["TrainingJobArn"].endswith("/" + run):
+                raise ValueError("Provider name mismatch")
+            return run
         result = aws("sagemaker").create_training_job(
             TrainingJobName=run,
             RoleArn=os.environ["JOB_ROLE"],

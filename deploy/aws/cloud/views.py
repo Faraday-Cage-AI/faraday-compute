@@ -134,10 +134,24 @@ def action(name, label, **fields):
 def job_line(row):
     fields = dict(job_id=row["job_id"])
     status = escape(row["state"])
+    detail = ""
+    if row.get("stage"):
+        detail = "<br>" + escape(row["stage"])
+    if "compute_usd" in row:
+        detail += (
+            f"<br>{row['billable_seconds']} s billed · ${row['compute_usd']:.4f} estimated compute"
+        )
+    if summary := row.get("result"):
+        detail += f"""<div class="notice"><strong>Qwen3-4B LoRA · {escape(summary["gpu"])}</strong>
+        <br>{summary["steps"]} steps · {summary["training_seconds"]:.1f} s training and validation
+        <br>{summary["correct"]}/{summary["samples"]} correct · Base {summary["base_correct"]}/{summary["samples"]}
+        <br>{summary["false_ship"]} unsafe approvals · {summary["p50_ms"]:.1f} ms p50 · {summary["p95_ms"]:.1f} ms p95
+        <br>Synthetic orders with inventory balance supplied. No production deployment.
+        <details><summary>Checkpoint SHA-256</summary><code>{escape(summary["checkpoint_sha256"])}</code></details></div>"""
     buttons = action("get_job", "Check status", **fields)
     if row["state"] not in ("stopped", "completed", "failed", "stopping"):
         buttons += action("stop_job", "Request stop", **fields)
-    return f"""<li><div><strong>{escape(row["provider"])} · {escape(row["sku"])} · {status}</strong>
+    return f"""<li><div><strong>{escape(row["provider"])} · {escape(row.get("selected_sku", row["sku"]))} · {status}</strong>{detail}
     <br><span>{escape(row["profile"])} · ${row["hold_cents"] / 100:.2f} reserved</span>
     <br><code>{escape(row["job_id"])}</code></div>{buttons}</li>"""
 
@@ -161,8 +175,16 @@ def job(result):
         if result["launch_enabled"]:
             choice = result["choice"]
             amount = f"${result['hold_cents'] / 100:.2f}"
+            capacity = ""
+            if result.get("capacity"):
+                options = " · ".join(
+                    f"{escape(v['sku'])} at ${v['hourly_usd']:.3f}/hr" for v in result["capacity"]
+                )
+                capacity = f"""<p>Train a LoRA adapter and reload it for 96 synthetic order decisions. Inventory balance is provided.</p>
+                <p>One isolated GPU, in this preference order<br>{options}</p>
+                <p>Compute estimate up to ${max(v["estimate_usd"] for v in result["capacity"]):.4f} across these options. The GPU shuts down after this run.</p>"""
             text += f"""<article><h3>{escape(choice["provider"])} · {escape(choice["sku"])} · {escape(choice["region"])}</h3>
-            <p>{escape(choice["profile"])} · {result["runtime_s"]} seconds maximum runtime</p>
+            <p>{escape(choice["profile"])} · {result["runtime_s"]} seconds maximum runtime</p>{capacity}
             <p>Estimated ${choice["total_usd"]:.4f} · {amount} reserved until reconciliation</p>
             {action("submit_job", f"Reserve {amount} and start", workload=result["workload"], quote=result["quote"])}</article>"""
         else:
@@ -195,6 +217,11 @@ def job_panel(book):
     if not book["limit_cents"]:
         detail = "No GPU budget assigned. You can still prepare data and review benchmarks."
     rows = "".join(job_line(row) for row in book["jobs"])
-    return f'<div class="notice"><strong>{title}</strong><br>{detail}</div>' + (
+    ready = "".join(
+        action("preview_job", "Review Qwen3-4B LoRA run", workload=k)
+        for k in book["previewable"]
+        if k == "qwen3-4b-lora-balance-v1"
+    )
+    return f'<div class="notice"><strong>{title}</strong><br>{detail}{ready}</div>' + (
         f"<h2>Cloud jobs</h2><ul>{rows}</ul>" if rows else ""
     )
