@@ -189,17 +189,25 @@ def _scores(service, db, run_id, grader):
             }
         )
     skipped["missing"] += len(trials)
-    models = []
-    for name in spec["models"]:
-        selected = [r for r in rows if r["model"] == name]
-        models.append(
-            {
-                "model": name,
-                "graded": len(selected),
-                "before": sum(r["before"] for r in selected),
-                "after": sum(r["after"] for r in selected),
-            }
-        )
+
+    def totals(selected):
+        return {
+            "graded": len(selected),
+            "before": sum(r["before"] for r in selected),
+            "after": sum(r["after"] for r in selected),
+        }
+
+    # Coverage may differ after a timeout or withdrawal. Compare only the
+    # intersection by task AND trial, even when model totals happen to match.
+    groups = {name: {} for name in spec["models"]}
+    for row in rows:
+        key = row["task_id"], row["repetition"]
+        group = groups[row["model"]]
+        if key in group:
+            raise Conflict("Duplicate task and trial for this model.")
+        group[key] = row
+    common = set.intersection(*(set(group) for group in groups.values()))
+    models = [{"model": name, **totals(group.values())} for name, group in groups.items()]
     result = {
         "run_id": run_id,
         "grader": grader,
@@ -210,6 +218,10 @@ def _scores(service, db, run_id, grader):
         "changes": [r for r in rows if r["before"] != r["after"]],
         "model_requests_made": 0,
     }
+    if len(groups) > 1:
+        result["matched_rows"] = [
+            {"model": name, **totals([group[k] for k in common])} for name, group in groups.items()
+        ]
     result["approval_digest"] = sha(encode([plan["approval_digest"], result, sources, rows]))
     return result, sources
 

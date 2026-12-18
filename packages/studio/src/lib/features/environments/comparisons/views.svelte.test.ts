@@ -878,3 +878,80 @@ it("requires a separate quote for provider timeouts and preserves the existing c
         new Headers(writes(h)[1].options.headers).get("Idempotency-Key"),
     ).toBe(runId);
 });
+
+it.each([0, 3])(
+    "shows only the %i common trials up front when two models are missing different answers",
+    async (shared) => {
+        const { h } = await setup();
+        const capture = { mode: "content", fields: ["output"] };
+        const original = report("completed", 10, {
+            plan: plan({
+                capture_contracts: { baseline: capture, candidate: capture },
+                spec: {
+                    models: ["baseline", "candidate"],
+                    protocol: "direct_answer",
+                    split: "dev",
+                },
+            }),
+        });
+        const score = {
+            run_id: runId,
+            grader: "label-v1",
+            approval_digest: "b".repeat(64),
+            model_requests_made: 0,
+            rows: [
+                { model: "baseline", before: 1, after: 2, graded: 4 },
+                { model: "candidate", before: 1, after: 1, graded: 4 },
+            ],
+            matched_rows: [
+                { model: "baseline", before: 0, after: 0, graded: shared },
+                { model: "candidate", before: 0, after: 0, graded: shared },
+            ],
+            graded: 8,
+            excluded: { unavailable: 2 },
+            changes: [],
+            history: [],
+        };
+        h.route = async (path) => {
+            if (path === reportPath(runId)) return h.response(200, original);
+            if (path === reportPath(runId) + "/regrades?grader=label-v1")
+                return h.response(200, score);
+            return h.normal(path);
+        };
+        openEnvironmentReport(h.studio, runId);
+        await dialog()
+            .getByText(/Regrade saved answers/)
+            .click();
+        await dialog().getByRole("button", { name: "Preview scores" }).click();
+        if (shared) {
+            await expect
+                .element(
+                    dialog().getByText(
+                        /Same tasks and trials across all models/,
+                    ),
+                )
+                .toBeVisible();
+            await expect
+                .element(
+                    dialog()
+                        .getByRole("group", { name: /Now passed 0 of 3/ })
+                        .first(),
+                )
+                .toBeVisible();
+        } else {
+            await expect
+                .element(dialog().getByText(/No shared trials/))
+                .toBeVisible();
+        }
+        const extra = dialog()
+            .getByRole("group", {
+                name: /Now passed 2 of 4/,
+                includeHidden: true,
+            })
+            .first();
+        await expect.element(extra).not.toBeVisible();
+        await dialog().getByText("All eligible answers by model").click();
+        await expect.element(extra).toBeVisible();
+        expect(writes(h)).toEqual([]);
+    },
+);

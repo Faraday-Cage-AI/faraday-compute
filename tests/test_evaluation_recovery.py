@@ -19,7 +19,7 @@ from faraday_compute.trace_models import TraceRevocation
 from faraday_compute.traces import TraceService
 
 
-def setup_orders(settings, wire, *, capture=True):
+def setup_orders(settings, wire, *, capture=True, paired=False):
     service = EnvironmentService(settings)
     spec, _ = example(service.tenant)
     content = jsonl(
@@ -52,6 +52,18 @@ def setup_orders(settings, wire, *, capture=True):
     service.inference.register(
         config(wire, name="orders", limits={"max_requests": 200}, trace=policy if capture else None)
     )
+
+    if paired:
+        service.inference.register(
+            config(
+                wire,
+                name="second",
+                model="second",
+                model_revision="second-v1",
+                limits={"max_requests": 200},
+                trace=policy,
+            )
+        )
 
     def respond(body):
         value = int(body["messages"][0]["content"].split()[-1])
@@ -348,4 +360,59 @@ def test_retry_requires_matching_terminal_receipts(settings, wire, damage):
         assert len(wire["requests"]) == 6
     finally:
         worker.close()
+        service.inference.close()
+
+
+def test_paired_regrade_uses_shared_trials_not_equal_counts(settings, wire):
+    service, env = setup_orders(settings, wire, paired=True)
+    try:
+        run = service.run(
+            env,
+            EnvironmentBenchmark(
+                models=["orders", "second"],
+                protocol="direct_answer",
+                split="dev",
+                max_cases=5,
+                max_requests=10,
+            ),
+        )
+        entries = run["request_evidence"]
+        first = next(e for e in entries if e["endpoint"] == "orders")
+        second = next(
+            e for e in entries if e["endpoint"] == "second" and e["task_id"] != first["task_id"]
+        )
+        missing = {first["task_id"], second["task_id"]}
+        with service.store.connection() as db:
+            db.execute(
+                "UPDATE traces SET expires_at='2000-01-01' WHERE trace_id IN (?,?)",
+                (first["id"], second["id"]),
+            )
+        with operator(settings) as api:
+            path = f"/v1/environments/reports/{run['id']}/regrades"
+            card = api.get(path + "?grader=label-v1").json()
+            assert card["excluded"] == {"unavailable": 2}
+            assert [r["graded"] for r in card["rows"]] == [4, 4]
+            assert [r["graded"] for r in card["matched_rows"]] == [3, 3]
+            for row in card["matched_rows"]:
+                assert row["before"] == sum(
+                    c["passed"]
+                    for c in run["cases"]
+                    if c["task_id"] not in missing and c["model"] == row["model"]
+                )
+            with service.store.connection() as db:
+                db.execute(
+                    "UPDATE traces SET expires_at='2000-01-01' WHERE trace_id=?",
+                    (next(e["id"] for e in entries if e["task_id"] not in missing),),
+                )
+            assert (
+                api.post(
+                    path,
+                    json=dict(
+                        approved=True, grader="label-v1", approval_digest=card["approval_digest"]
+                    ),
+                ).status_code
+                == 409
+            )
+            assert len(wire["requests"]) == 10
+    finally:
         service.inference.close()

@@ -8,18 +8,20 @@
     import { reportPath } from "./report-poll.svelte.ts";
 
     type Grader = "text-v1" | "json-v1" | "label-v1";
+    type ScoreRow = {
+        model: string;
+        before: number;
+        after: number;
+        graded: number;
+    };
     type Scorecard = {
         run_id: string;
         grader: Grader;
         approval_digest: string;
         graded: number;
         excluded: Record<string, number>;
-        rows: {
-            model: string;
-            before: number;
-            after: number;
-            graded: number;
-        }[];
+        rows: ScoreRow[];
+        matched_rows?: ScoreRow[];
         changes: {
             model: string;
             task_id: string;
@@ -102,10 +104,14 @@
     }
 </script>
 
-{#snippet scores(item: Scorecard)}
+{#snippet counts(rows: ScoreRow[])}
     <div class="divide-y rounded-lg border">
-        {#each item.rows as row (row.model)}
+        {#each rows as row (row.model)}
             <div
+                role="group"
+                aria-label={row.graded
+                    ? `${modelLabel(row.model)}. Previously passed ${row.before}. Now passed ${row.after} of ${row.graded}.`
+                    : `${modelLabel(row.model)}. No eligible answers.`}
                 class="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
             >
                 <span class="font-medium wrap-anywhere">
@@ -124,6 +130,30 @@
             </div>
         {/each}
     </div>
+{/snippet}
+
+{#snippet scores(item: Scorecard)}
+    {#if item.matched_rows?.length}
+        {#if item.matched_rows[0].graded}
+            <p class="font-medium">Same tasks and trials across all models</p>
+            {@render counts(item.matched_rows)}
+        {:else}
+            <p>No shared trials. Model scores cannot be compared.</p>
+        {/if}
+        {#if item.rows.some((r) => r.graded !== item.matched_rows?.[0].graded)}
+            <details>
+                <summary class="cursor-pointer font-medium">
+                    All eligible answers by model
+                </summary>
+                <p class="my-2 text-xs text-muted-foreground">
+                    These include trials with missing answers from other models.
+                </p>
+                {@render counts(item.rows)}
+            </details>
+        {/if}
+    {:else}
+        {@render counts(item.rows)}
+    {/if}
     {#if item.changes.length}
         <details>
             <summary class="cursor-pointer font-medium">

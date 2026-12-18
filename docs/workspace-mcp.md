@@ -669,6 +669,11 @@ under another rule. It cannot establish a model improvement.
 | `label-v1` | Same label after folding case and collapsing whitespace |
 | `json-v1` | Same JSON structure and types, independent of object field order. Duplicate keys and nonfinite values fail. The references must all be valid JSON. |
 
+For runs with several models, compare `matched_rows`. Every model is scored on the
+same task IDs and repetitions with eligible answers from all models. Zero matched
+trials means there is no comparison. The per-model `rows` and `changes` still
+cover all eligible answers so a missing response cannot hide a reviewable change.
+
 For MCP, call `preview_regrade` with the `run_id` and `grader`. Review the
 per-model counts, exclusions and changed trials. After approval call
 `save_regrade` with the returned `preview_id`, `approval_digest` and
