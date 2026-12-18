@@ -5,7 +5,7 @@ from random import Random
 from typing import Literal
 from uuid import UUID
 
-from pydantic import Field, StrictBool, model_validator
+from pydantic import ConfigDict, Field, StrictBool, model_validator
 
 from .connectors import strict_json
 from .inference_models import ChatRequest, InferenceError
@@ -48,9 +48,33 @@ class Recipe(Contract):
 
 
 class SyntheticExamples(Recipe):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "if": {"properties": {"task": {"const": "order_release"}}},
+            "then": {
+                "properties": {
+                    "left": {"const": "Stock"},
+                    "right": {"const": "Order"},
+                    "yes": {"const": "ship"},
+                    "no": {"const": "hold"},
+                }
+            },
+            "else": {"required": ["left", "right"]},
+        }
+    )
     task: Literal["compare", "difference", "extract", "order_release"]
-    left: str = Field(default="Stock", min_length=1, max_length=40)
-    right: str = Field(default="Order", min_length=1, max_length=40)
+    left: str = Field(
+        default_factory=lambda: "Stock",
+        min_length=1,
+        max_length=40,
+        description="Required for compare, difference and extract. Order release uses Stock.",
+    )
+    right: str = Field(
+        default_factory=lambda: "Order",
+        min_length=1,
+        max_length=40,
+        description="Required for compare, difference and extract. Order release uses Order.",
+    )
     count: int = Field(default=60, strict=True, ge=1, le=1000)
     offset: int = Field(default=0, strict=True, ge=0, le=9999)
     seed: int = Field(default=42, strict=True, ge=0, le=2147483647)

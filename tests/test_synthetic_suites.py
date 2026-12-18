@@ -142,6 +142,19 @@ def test_order_release_is_reproducible_and_replays_the_real_input_format(setting
             assert api.post(BASE, json={**spec, **bad}).status_code == 422
 
 
+def check_generator_schema(schema):
+    from jsonschema import Draft202012Validator
+
+    validator = Draft202012Validator(schema)
+    assert not any("default" in schema["properties"][field] for field in ("left", "right"))
+    assert validator.is_valid({"task": "order_release"})
+    assert not validator.is_valid({"task": "order_release", "left": "Changed"})
+    for task in ("compare", "difference", "extract"):
+        assert validator.is_valid({**RECIPE, "task": task})
+        for fields in ({}, {"left": "Stock"}, {"right": "Demand"}):
+            assert not validator.is_valid({"task": task, **fields})
+
+
 def test_order_release_through_workspace_mcp_and_restart(settings):
     import asyncio
 
@@ -150,6 +163,10 @@ def test_order_release_through_workspace_mcp_and_restart(settings):
     async def exercise(api):
         recipe = dict(task="order_release", seed=83, count=48, pairs=True)
         async with stdio(api, settings) as first:
+            tools = (await first.list_tools()).tools
+            check_generator_schema(
+                next(t.input_schema for t in tools if t.name == "preview_synthetic")
+            )
             preview = await tool(first, "preview_synthetic", **recipe)
             assert preview["groups"] == 48 and preview["model_requests"] == 0
         async with stdio(api, settings) as current:
@@ -171,6 +188,8 @@ def test_order_release_through_workspace_mcp_and_restart(settings):
             await refused(current, "save_data", preview_id=key, **REVIEW)
 
     with operator(settings) as api:
+        schema = api.get("/openapi.json").json()["components"]["schemas"]["SyntheticExamples"]
+        check_generator_schema(schema)
         asyncio.run(exercise(api))
 
 
