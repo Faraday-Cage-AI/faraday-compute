@@ -165,7 +165,7 @@
                             class="flex flex-wrap items-center justify-between gap-2 py-2"
                         >
                             <div class="min-w-0">
-                                <p class="break-all">{reason(item)}</p>
+                                <p class="wrap-anywhere">{reason(item)}</p>
                                 <span class="text-xs text-muted-foreground">
                                     {item.request_id.slice(0, 8)} · {item.grade ===
                                     "correct"

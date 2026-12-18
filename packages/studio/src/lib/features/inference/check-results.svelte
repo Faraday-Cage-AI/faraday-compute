@@ -54,7 +54,7 @@
                 {#each reasons as item (reason(item))}
                     {@const key = reason(item)}
                     {#snippet bar()}
-                        <span class="min-w-0 break-all">{key}</span>
+                        <span class="min-w-0 wrap-anywhere">{key}</span>
                         <span
                             class="h-1.5 overflow-hidden rounded-full bg-muted"
                         >
