@@ -1,5 +1,25 @@
 import { expect, it } from "vitest";
-import { draftRule, inferFields, sameRule } from "./checks.ts";
+import {
+    describe,
+    draftRule,
+    inferFields,
+    reason,
+    sameRule,
+} from "./checks.ts";
+
+it("keeps the stock check separate from JSON and label drafts", () => {
+    const rule = draftRule(
+        "order_release",
+        [{ name: "units", kind: "count" }],
+        "private,labels",
+    );
+    expect(rule).toEqual({ mode: "order_release", fields: {}, labels: [] });
+    expect(describe(rule)).toBe("Order release · stock and QA");
+    expect(reason({ issue: "wrong_order_decision", field: null })).toBe(
+        "Incorrect ship or hold decision",
+    );
+    expect(sameRule(rule, draftRule("labels", [], "ship,hold"))).toBe(false);
+});
 
 it("reduces an example to public field names and types in the browser", () => {
     const fields = inferFields(

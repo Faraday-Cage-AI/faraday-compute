@@ -89,8 +89,7 @@
                         {scopeHelp[report.scope]} Choose an endpoint with approved
                         output capture for evaluation.
                     {:else}
-                        Find missing fields, invalid values or unexpected
-                        labels. Checks run on refresh.
+                        Check JSON, labels or order decisions on refresh.
                     {/if}
                 </p>
             </div>

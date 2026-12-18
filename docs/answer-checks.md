@@ -31,6 +31,27 @@ matches a whole trimmed reply against 2–20 distinct, case-sensitive labels.
 Use public identifiers of up to 40 characters starting with a letter, then
 letters, digits, underscores or hyphens.
 
+### Catch a wrong decision in a valid reply
+
+With **Order release · stock and QA**, a reply of `ship` gets flagged if the
+order lacks enough stock after reservations or fails QA. For example, with
+12 units in stock, 3 reserved and QA B, an order of 9 can ship. An order of
+10 must wait. A label check alone accepts either `ship` or `hold`.
+
+This check needs input and output capture with evaluation rights. It only
+checks the exact policy below followed by the four worksheet fields. A missing
+policy, extra instructions or incomplete fields leave the request outside
+coverage. Check the number of replies checked before interpreting zero flags.
+
+```text
+Return ship only if QA is A or B and Stock minus Reserved covers the Order. Otherwise return hold. Label only.
+Order 10 | Reserved 3 | Stock 12 | QA B
+```
+
+Flags appear on refresh. A reviewer still decides the grade. Until then the
+flag cannot create training examples, affect accuracy or change a reply.
+For an MCP or API preview use `{"mode":"order_release"}` as the rule.
+
 ## Practice a mistake
 
 For reviewed numeric records, Studio suggests task types based on the question

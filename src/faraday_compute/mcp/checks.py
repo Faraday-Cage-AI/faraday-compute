@@ -33,7 +33,9 @@ async def example(op, args):
 async def preview(op, args):
     """Test one rule on recent replies without saving. No model calls.
     Choose json with optional public field names and types, labels with 2 to 20
-    public labels, or off. Never supply a prompt, example values or secrets.
+    public labels, order_release for the explicit stock and QA worksheet, or off.
+    order_release needs evaluation rights and captured inputs and outputs. Unrecognized
+    policies are skipped. A flag never assigns a grade. Never supply a prompt or secrets.
     Show the endpoint, rule, coverage, missed errors and false alarms before approval.
     """
     route = f"inference/endpoints/{args.model}/monitor"

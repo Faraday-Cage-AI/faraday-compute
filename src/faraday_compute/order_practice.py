@@ -11,15 +11,21 @@ from .source_data import SourceStore, encode, sha
 from .source_models import DatasetSpec
 
 
-def matches_rule(prompt: str, expected: str) -> bool:
+def order_decision(prompt: str) -> str | None:
+    """Return a decision only for a complete worksheet with the exact release policy."""
     # A worksheet alone says nothing about a company's release policy.
     if not prompt.startswith(HEADER):
-        return False
+        return None
     order = parse(prompt)
     if order is None:
-        return False
+        return None
     release = order.qa in "AB" and order.stock - order.reserved >= order.order
-    return expected == ("ship" if release else "hold")
+    return "ship" if release else "hold"
+
+
+def matches_rule(prompt: str, expected: str) -> bool:
+    decision = order_decision(prompt)
+    return decision is not None and expected == decision
 
 
 def _scenarios(seed):

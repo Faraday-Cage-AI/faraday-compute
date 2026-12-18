@@ -886,6 +886,15 @@ it("shows recurring corrections and checks only the schema after operator review
         .element(page.getByRole("button", { name: "Wrong number · 2" }))
         .toBeVisible();
     await page.getByRole("button", { name: "Add check" }).click();
+    const mode = page.getByRole("combobox", { name: /Expected answer/ });
+    await mode.selectOptions("order_release");
+    await expect
+        .element(page.getByText(/Ship only when QA is A or B/))
+        .toBeVisible();
+    await expect
+        .element(page.getByRole("button", { name: "Save check" }))
+        .not.toBeInTheDocument();
+    await mode.selectOptions("json");
     await page
         .getByLabelText(/Example reply/)
         .fill('{"id":"never-send-this-value","units":9}');
