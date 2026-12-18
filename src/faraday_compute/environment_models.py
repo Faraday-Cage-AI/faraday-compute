@@ -155,5 +155,10 @@ class EnvironmentRun(EnvironmentBenchmark):
         return value
 
 
+class EnvironmentReview(EnvironmentBenchmark):
+    resume_run_id: UUID | None = None
+
+
 class EnvironmentSubmission(EnvironmentRun):
+    resume_run_id: UUID | None = None
     approved_plan: Digest

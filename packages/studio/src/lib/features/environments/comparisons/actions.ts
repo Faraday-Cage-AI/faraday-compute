@@ -179,7 +179,10 @@ export function showEnvironmentPreview(
     environmentId: string,
     plan: BenchmarkPlan,
 ): void {
-    const runId = crypto.randomUUID();
+    const continuation = (plan as ComparisonPlan).resume;
+    if (continuation && continuation.run_id !== plan.spec?.resume_run_id)
+        throw new Error("Check the original report before resuming.");
+    const runId = continuation?.run_id ?? crypto.randomUUID();
     studio.environmentPreview = {
         id: environmentId,
         plan,

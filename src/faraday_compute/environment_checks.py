@@ -5,6 +5,10 @@ from .source_eligibility import SourceBlocked
 from .store import Conflict
 
 MESSAGES = {
+    "resume_unavailable": (
+        "This comparison cannot be resumed safely.",
+        "Only interrupted full-split direct answers with untouched tasks can continue.",
+    ),
     "evaluation_rules_changed": (
         "The comparison no longer matches its frozen evaluation rules.",
         "Restore the reviewed models and settings, or freeze new rules before using the test set.",

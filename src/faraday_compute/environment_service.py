@@ -93,7 +93,19 @@ class EnvironmentService:
             "source_eligibility": self.eligibility.inspect(manifest),
         }
 
-    def plan(self, identifier: str, spec: EnvironmentBenchmark) -> dict:
+    @staticmethod
+    def specification(spec):
+        # Preserve existing approvals when optional fields are unused.
+        return spec.model_dump(
+            mode="json",
+            exclude={
+                k
+                for k in ("personal_providers", "prompt_search", "task_deadline_ms")
+                if not getattr(spec, k)
+            },
+        )
+
+    def plan(self, identifier: str, spec: EnvironmentBenchmark, *, remaining_by_model=None) -> dict:
         from .harbor_rollouts import execution_contract
 
         manifest = self.artifacts.load("environments", identifier)
@@ -145,7 +157,8 @@ class EnvironmentService:
                 issues.append(issue("native_tools", endpoint=name))
             if not endpoint["enabled"]:
                 issues.append(issue("endpoint_paused", endpoint=name))
-            if endpoint["requests_remaining"] < per_model:
+            required = per_model if remaining_by_model is None else remaining_by_model[name]
+            if endpoint["requests_remaining"] < required:
                 issues.append(issue("request_allowance", endpoint=name))
             if endpoint["config"]["limits"]["max_concurrency"] < spec.concurrency:
                 issues.append(issue("comparison_concurrency", endpoint=name))
@@ -162,7 +175,7 @@ class EnvironmentService:
                         "max_concurrency": budget["config"]["max_concurrency"],
                     },
                 )
-                item["reserved_usd"] += per_model * Decimal(
+                item["reserved_usd"] += required * Decimal(
                     budget["config"]["reserve_per_request_usd"]
                 )
             config = endpoint["config"]
@@ -204,15 +217,7 @@ class EnvironmentService:
         body = {
             "environment_id": identifier,
             "evidence_kind": manifest["evidence_kind"],
-            # Preserve existing approval digests when optional fields are unused.
-            "spec": spec.model_dump(
-                mode="json",
-                exclude={
-                    k
-                    for k in ("personal_providers", "prompt_search", "task_deadline_ms")
-                    if not getattr(spec, k)
-                },
-            ),
+            "spec": self.specification(spec),
             "cases_per_model": sum(
                 len(b["task_ids"])
                 for b in schedule
@@ -356,6 +361,21 @@ class EnvironmentService:
         report.update(project_requests(self.inference, report, db))
         report["summary"] = self.summarize(report)
         report["execution"] = control
+        if (
+            control
+            and control.get("state") == "interrupted"
+            and control.get("reason") == "operator_restarted"
+            and not control.get("stop_requested_at")
+            and not report.get("stop_reason")
+        ):
+            from .environment_resume import remaining
+
+            try:
+                remaining(report)
+            except (ValueError, KeyError, TypeError):
+                pass
+            else:
+                report["continuation_available"] = True
         if report["plan"]["spec"].get("prompt_search"):
             report["comparison_metrics"] = prompt_search.baseline_metrics(report)
             report["prompt_search"] = prompt_search.results(report)
@@ -396,13 +416,25 @@ class EnvironmentService:
     ) -> dict:
         if set(spec.personal_providers) != set(provider_keys or {}):
             raise ComparisonBlocked([issue("personal_provider")])
-        plan = self.plan(identifier, spec)
+        limits = None
+        if prepared and prepared.get("resume"):
+            from .environment_resume import remaining
+
+            details, _, _ = remaining(prepared)
+            if details != prepared["resume"]:
+                raise ComparisonBlocked([issue("resume_unavailable")])
+            limits = details["remaining_by_model"]
+        plan = (
+            self.plan(identifier, spec, remaining_by_model=limits)
+            if limits is not None
+            else self.plan(identifier, spec)
+        )
         if plan["blockers"]:
             raise ComparisonBlocked(plan["issues"])
         if prepared and (
             plan["approval_digest"] != prepared["plan"]["approval_digest"]
             or (
-                (provider_keys or spec.prompt_search)
+                (provider_keys or spec.prompt_search or limits is not None)
                 and self.approval_digest(prepared["plan"]) != plan["approval_digest"]
             )
         ):

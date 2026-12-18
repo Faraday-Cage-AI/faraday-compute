@@ -639,6 +639,17 @@ Use `compare_results` with `run_id` and a `baseline` endpoint name for paired
 differences. Inspect or stop runs in the same Studio workspace. On any timeout
 or unclear response, look up the original ID or saved dataset before retrying.
 
+### Continue a comparison after an operator restart
+
+`benchmark_status` reports `continuation_available` for an eligible interrupted
+full-split direct-answer run. To review it, call `plan_benchmark` with the same
+environment, endpoints, split and settings plus `resume_run_id` set to its ID.
+Review `resume.remaining_by_model`, unresolved cases and the new maximum hold.
+Use a new explicit approval with `start_benchmark`. The original approval will
+be rejected. This continues the existing run and preserves its test claim.
+A manual stop, changed model or altered policy cannot qualify. An attempted
+request with an unknown outcome will never be replayed.
+
 ## Run the complete local check
 
 From the repository root, with uv and Python 3.12 installed, run

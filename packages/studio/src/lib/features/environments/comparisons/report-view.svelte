@@ -27,7 +27,7 @@
         openWorkflowCosts,
     } from "../open.ts";
     import EvaluationResults from "../workflow/evaluation-results.svelte";
-    import { compareEnvironment } from "./actions.ts";
+    import { compareEnvironment, showEnvironmentPreview } from "./actions.ts";
     import Contracts from "./contracts.svelte";
     import Issues from "./issues.svelte";
     import Measurements from "./measurements.svelte";
@@ -77,6 +77,29 @@
     async function download(id: string) {
         const saved = await studio.api(reportPath(id));
         studio.saveJson(saved, `workflow-report-${id}.json`);
+    }
+
+    async function reviewRemaining(r: ComparisonReport) {
+        const original = view;
+        const env = r.plan?.environment_id;
+        if (
+            !original?.current() ||
+            !env ||
+            !r.continuation_available ||
+            original.id !== r.id
+        )
+            return;
+        const preview = await studio.post<ComparisonPlan>(
+            `/v1/environments/${encodeURIComponent(env)}/benchmark-plan`,
+            { ...r.plan?.spec, resume_run_id: original.id },
+        );
+        if (!original.current() || original !== view) return;
+        if (
+            preview.resume?.run_id !== original.id ||
+            preview.environment_id !== env
+        )
+            throw new Error("Refresh the original report before continuing.");
+        showEnvironmentPreview(studio, env, preview);
     }
 
     function reviewAgain(r: ComparisonReport) {
@@ -189,6 +212,11 @@
             aria-label="Comparison actions"
             class="flex flex-wrap gap-2"
         >
+            {#if r.continuation_available && !active}
+                <ActionButton action={() => reviewRemaining(r)}>
+                    Review remaining tasks
+                </ActionButton>
+            {/if}
             {#if active}
                 <ActionButton
                     variant="outline"
@@ -223,6 +251,12 @@
             {/if}
         </div>
 
+        {#if r.resume?.unresolved_cases}
+            <p role="status" class="text-sm">
+                The worker skipped {r.resume.unresolved_cases} requests without confirmed
+                outcomes. Affected scores remain incomplete.
+            </p>
+        {/if}
         <div bind:this={results} class="flex flex-col gap-4">
             <section
                 aria-label="Progress"

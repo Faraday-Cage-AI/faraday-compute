@@ -41,7 +41,7 @@ const runMessages: Record<string, string> = {
     cancelled:
         "Stopped. Finished responses and budget holds are preserved below.",
     interrupted:
-        "The operator restarted before this run finished. Nothing was retried. Review request holds before starting a new comparison.",
+        "The operator restarted before this run finished. Nothing was retried. Review the saved requests and holds before continuing.",
     blocked:
         "The approved run could not start. Check source permissions, endpoint availability and budget, then preview a new comparison.",
     failed: "The runner stopped unexpectedly. Inspect saved request IDs and budget holds before starting again.",
