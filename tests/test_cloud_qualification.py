@@ -8,10 +8,17 @@ from pathlib import Path
 
 import pytest
 
-from deploy.qualification import gpu, verify
+
+@pytest.fixture
+def qualification(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from deploy.qualification import gpu, verify
+
+    return gpu, verify
 
 
-def test_independent_orders():
+def test_independent_orders(qualification):
+    gpu, _ = qualification
     splits = gpu.split()
     assert splits == gpu.split()
     assert list(map(len, splits)) == [256, 48, 96, 8]
@@ -38,7 +45,8 @@ def archive(files):
 
 
 @pytest.fixture
-def files():
+def files(qualification):
+    gpu, verify = qualification
     train, dev, test, _ = gpu.split()
     rows = [
         dict(id=q["id"], answer="hold", ms=i + 1, input_tokens=55, output_tokens=2)
@@ -81,7 +89,8 @@ def files():
     }
 
 
-def test_recompute_results_and_check_input_identity(files):
+def test_recompute_results_and_check_input_identity(files, qualification):
+    _, verify = qualification
     result = verify.verify(archive(files))
     assert result["lora"]["correct"] == 48
     assert result["base"]["p50_ms"] == 48
@@ -92,7 +101,8 @@ def test_recompute_results_and_check_input_identity(files):
             verify.verify(archive({**files, "result.json": changed}))
 
 
-def test_rejects_corrupt_predictions(files):
+def test_rejects_corrupt_predictions(files, qualification):
+    _, verify = qualification
     for key, value in [
         ("ms", float("nan")),
         ("id", "wrong"),
@@ -105,7 +115,8 @@ def test_rejects_corrupt_predictions(files):
             verify.verify(archive({**files, "lora.json": json.dumps(rows).encode()}))
 
 
-def test_rejects_unknown_files_and_changed_weights(files):
+def test_rejects_unknown_files_and_changed_weights(files, qualification):
+    _, verify = qualification
     for name in ("../result.json", "adapter/model.pkl", verify.WEIGHTS):
         with pytest.raises(ValueError):
             verify.verify(archive({**files, name: b"other"}))
