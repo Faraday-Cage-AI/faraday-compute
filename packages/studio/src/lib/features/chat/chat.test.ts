@@ -98,7 +98,10 @@ describe("opening the chat", () => {
     });
 
     it("closes the chat when the session expires", async () => {
-        const h = await openChat(chatHarness());
+        const h = chatHarness();
+        // Session expiry has second precision. Open 1 ms before the next second.
+        h.now = 1_800_000_000_999;
+        await openChat(h);
         h.chat.turns.push({
             key: "t",
             question: "q",
@@ -107,8 +110,7 @@ describe("opening the chat", () => {
             receipt: "r",
         });
         const [timer] = h.timers.values();
-        expect(timer.delay).toBeGreaterThan(3590000);
-        expect(timer.delay).toBeLessThanOrEqual(3600000);
+        expect(timer.delay).toBe(3_600_000 - 999);
         timer.fn();
         expect(h.chat.phase).toBe("closed");
         expect(h.chat.message).toBe(chatMessages.sessionEnded);
