@@ -27,6 +27,16 @@ export type Receipt = {
     };
 };
 
+export type PairedReceipt = {
+    review_sha256: string;
+    earlier: Receipt;
+    latest: Receipt;
+};
+export type ModelPair = {
+    pin: string;
+    earlier: { run: string; adapter: string };
+    active: string;
+};
 export type Run = {
     dataset: string;
     run: string;
@@ -195,6 +205,29 @@ export function verifyReceipt(
         data.scores.regressions !== regressions
     )
         fail();
+}
+
+export function verifyComparison(
+    data: PairedReceipt,
+    cases: Example[],
+    hash: string,
+    run: Run,
+    pair: ModelPair,
+) {
+    if (
+        !data ||
+        Object.keys(data).some(
+            (key) => !["review_sha256", "earlier", "latest"].includes(key),
+        ) ||
+        !digest.test(pair.pin) ||
+        data.review_sha256 !== pair.pin ||
+        pair.earlier.run === run.run ||
+        (pair.active !== pair.earlier.run && pair.active !== run.run) ||
+        data.earlier.seconds !== data.latest.seconds
+    )
+        throw new Error("Refresh the two models before comparing.");
+    verifyReceipt(data.latest, cases, hash, run);
+    verifyReceipt(data.earlier, cases, hash, { ...run, ...pair.earlier });
 }
 
 function score(data: Receipt, key: "base" | "tuned", examples: Example[]) {

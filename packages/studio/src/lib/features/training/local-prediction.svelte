@@ -188,7 +188,7 @@
                 inputs. Studio discards them.{:else}Runs once on this Mac.
                 Studio discards the input.{/if}
         </span>
-        <div class="ml-auto flex items-center gap-2">
+        <div class="ml-auto flex flex-wrap items-center justify-end gap-2">
             {#if text && !pending}
                 <Button
                     size="sm"

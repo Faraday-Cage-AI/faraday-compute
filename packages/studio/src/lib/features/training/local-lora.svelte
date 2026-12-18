@@ -587,7 +587,7 @@
                 <Button
                     size="sm"
                     variant="secondary"
-                    class="rounded-full px-4"
+                    class="h-auto min-h-8 max-w-full rounded-full px-4 py-1 whitespace-normal"
                     aria-expanded={expanded}
                     onclick={() => (expanded = !expanded)}
                 >
@@ -634,7 +634,7 @@
                         1,
                     )}s.{:else}Last completed run.{/if}
                 {choice
-                    ? "The report and file checks use the new model."
+                    ? "The report shows the latest training run. You can test both models below."
                     : trial.review
                       ? "Retraining keeps this model for predictions until you switch."
                       : dataset
@@ -659,7 +659,17 @@
                 {#key id}
                     {#if result.labels}
                         <Evaluation
-                            candidate={!!choice}
+                            pair={choice && trial.review && result.previous
+                                ? {
+                                      pin: trial.review.sha256,
+                                      active: trial.review.active_id,
+                                      earlier: {
+                                          run: result.previous.run_id,
+                                          adapter:
+                                              result.previous.adapter_sha256,
+                                      },
+                                  }
+                                : undefined}
                             run={{
                                 dataset,
                                 run: id,

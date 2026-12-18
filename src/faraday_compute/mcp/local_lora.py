@@ -10,6 +10,7 @@ from ..local_lora.prediction import (
     BatchReceipt,
     Evaluation,
     EvaluationReceipt,
+    PairedReceipt,
     PredictionReceipt,
     Probe,
     grade,
@@ -342,35 +343,84 @@ class Evaluate(Evaluation):
     confirm_workspace: str
 
 
-async def evaluate_local_lora(op, args):
-    """Grade 1–64 approved prompt/expected pairs. Returns one-based case numbers."""
-    if not args.approved or args.confirm_workspace != op.workspace or op.max_hold is None:
-        raise Problem("Confirm the workspace, run and all cases before evaluation.")
-    route_url = f"local-lora/datasets/{args.dataset_id}/{args.run_id}/evaluate"
-    payload = args.model_dump(include={"approved", "cases", "adapter_sha256"})
-    result = await op.request(route_url, payload)
-    receipt = EvaluationReceipt.model_validate(result)
+def verify_scores(args, raw, receipt, run_id, adapter):
     pairs = receipt.predictions
     if (
-        result.get("retained") is not False
-        or result.get("provider_requests") != 0
-        or (receipt.run_id, receipt.dataset_id, receipt.adapter_sha256)
-        != (args.run_id, args.dataset_id, args.adapter_sha256)
+        raw.get("retained") is not False
+        or type(raw.get("provider_requests")) is not int
+        or raw["provider_requests"] != 0
+        or (str(receipt.run_id), receipt.dataset_id, receipt.adapter_sha256)
+        != (run_id, args.dataset_id, adapter)
         or receipt.cases_sha256 != args.case_digest
         or len(pairs) != len(args.cases)
         or grade(args.cases, pairs) != receipt.scores
     ):
         raise Problem("Could not verify the evaluation against the approved cases.")
-    changes = {"fixed": [], "regressions": [], "both_missed": []}
-    for i, (case, pair) in enumerate(zip(args.cases, pairs, strict=True), 1):
-        before = case.expected == pair.base.label
+
+
+def changes(cases, latest, earlier=None):
+    # Always compare earlier -> latest, regardless of which adapter serves predictions.
+    result = {"fixed": [], "regressions": [], "both_missed": []}
+    for i, (case, pair) in enumerate(zip(cases, latest.predictions, strict=True), 1):
+        reference = earlier.predictions[i - 1].tuned if earlier else pair.base
+        before = case.expected == reference.label
         after = case.expected == pair.tuned.label
         if not after:
-            changes["regressions" if before else "both_missed"].append(i)
+            result["regressions" if before else "both_missed"].append(i)
         elif not before:
-            changes["fixed"].append(i)
+            result["fixed"].append(i)
+    return result
+
+
+async def evaluate_local_lora(op, args):
+    """Grade 1–64 approved cases. With last_completed and compare_to=review.sha256,
+    compare both adapters in one load. Case numbers are one-based, earlier to latest."""
+    if not args.approved or args.confirm_workspace != op.workspace or op.max_hold is None:
+        raise Problem("Confirm the workspace, run and all cases before evaluation.")
+    route_url = f"local-lora/datasets/{args.dataset_id}/{args.run_id}/evaluate"
+    payload = args.model_dump(include={"approved", "cases", "adapter_sha256"})
+    if args.compare_to is None:
+        data = await op.request(route_url, payload)
+        receipt = EvaluationReceipt.model_validate(data)
+        verify_scores(args, data, receipt, str(args.run_id), args.adapter_sha256)
+        return {
+            **receipt.model_dump(mode="json", exclude={"predictions"}),
+            "count": len(args.cases),
+            "case_numbers": changes(args.cases, receipt),
+        }
+
+    status = await local_lora_status(op, Source(dataset_id=args.dataset_id))
+    review = status.get("review")
+    latest = status.get("last_completed")
+    if (
+        not review
+        or not review["alternative_id"]
+        or review["sha256"] != args.compare_to
+        or latest["run_id"] != str(args.run_id)
+        or latest["adapter_sha256"] != args.adapter_sha256
+    ):
+        raise Problem("Use the latest run and review.sha256 from local_lora_status.")
+    previous = latest["previous"]
+    data = await op.request(route_url, {**payload, "compare_to": args.compare_to})
+    pair = PairedReceipt.model_validate(data)
+    if pair.review_sha256 != args.compare_to or pair.earlier.seconds != pair.latest.seconds:
+        raise Problem("Could not confirm a shared evaluation for this model pair.")
+    verify_scores(
+        args, data["earlier"], pair.earlier, previous["run_id"], previous["adapter_sha256"]
+    )
+    verify_scores(args, data["latest"], pair.latest, latest["run_id"], latest["adapter_sha256"])
     return {
-        **receipt.model_dump(mode="json", exclude={"predictions"}),
-        "count": len(pairs),
-        "case_numbers": changes,
+        "review_sha256": args.compare_to,
+        "dataset_id": args.dataset_id,
+        "cases_sha256": args.case_digest,
+        "active_id": review["active_id"],
+        "count": len(args.cases),
+        "seconds": pair.latest.seconds,
+        "provider_requests": 0,
+        "retained": False,
+        **{
+            key: receipt.model_dump(mode="json", include={"run_id", "adapter_sha256", "scores"})
+            for key, receipt in (("earlier", pair.earlier), ("latest", pair.latest))
+        },
+        "case_numbers": changes(args.cases, pair.latest, pair.earlier),
     }

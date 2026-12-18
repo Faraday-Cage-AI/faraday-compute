@@ -1,3 +1,4 @@
+import "../../../routes/layout.css";
 import { afterEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
@@ -358,6 +359,17 @@ async function choose(mode: "ok" | "mismatch" | "error" = "ok") {
     await expect.element(button("Review switch")).toBeVisible();
     return { view, posts };
 }
+
+it("fits both models and the review controls inside a narrow dataset panel", async () => {
+    await choose();
+    const panel = button("Review switch")
+        .element()
+        .closest<HTMLElement>('section[aria-label="Local LoRA"]')!;
+    panel.style.width = "250px";
+    await button("Review switch").click();
+    await expect.element(button("Use new model")).toBeVisible();
+    expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth + 1);
+});
 
 it("keeps current predictions, then checks the regression and makes the switch reversible", async () => {
     const { posts, view } = await choose();

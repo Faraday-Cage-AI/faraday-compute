@@ -1,3 +1,4 @@
+import "../../../routes/layout.css";
 import { afterEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
@@ -10,6 +11,9 @@ import {
     openCases,
     prepareCases,
     verifyReceipt,
+    verifyComparison,
+    type PairedReceipt,
+    type ModelPair,
     type Receipt,
 } from "./local-evaluation.ts";
 
@@ -55,7 +59,7 @@ async function scores(): Promise<Receipt> {
     };
 }
 
-async function show(data: Receipt) {
+async function show(data: Receipt | PairedReceipt, pair?: ModelPair) {
     const h = connectHarness(createHarness());
     const requests: unknown[] = [];
     h.route = async (path, options) => {
@@ -64,7 +68,7 @@ async function show(data: Receipt) {
     };
     const save = vi.spyOn(h.studio, "saveJson").mockImplementation(() => {});
     const view = await render(Evaluation, {
-        props: { run, disabled: false },
+        props: { run, disabled: false, pair, improve: vi.fn() },
         context: studioContext(h.studio),
     });
     return { view, requests, save };
@@ -206,4 +210,130 @@ it("checks score totals, exact response binding, shape and timings", async () =>
     expect(prepareCases(small.file, "topic", "code", run.labels).cases).toEqual(
         [{ prompt: "Question", expected: "S08" }],
     );
+});
+
+const earlier = {
+    run: "456789ab-dead-45ef-b194-781234567890",
+    adapter: "f".repeat(64),
+};
+const pair = { pin: "1".repeat(64), earlier, active: earlier.run };
+async function joint(): Promise<PairedReceipt> {
+    const latest = await scores();
+    return {
+        latest,
+        review_sha256: pair.pin,
+        earlier: {
+            ...latest,
+            run_id: earlier.run,
+            adapter_sha256: earlier.adapter,
+            predictions: latest.predictions.map(({ base }) => ({
+                base,
+                tuned: base,
+            })),
+            scores: {
+                base_correct: 1,
+                tuned_correct: 1,
+                fixed: 0,
+                regressions: 0,
+            },
+        },
+    };
+}
+
+it("compares both adapters on one upload, inspects changes and saves reusable scores", async () => {
+    const result = await joint();
+    const { view, requests, save } = await show(result, pair);
+    await upload(csv);
+    await expect
+        .element(page.getByRole("checkbox", { name: /Compare the new model/ }))
+        .toBeChecked();
+    expect(requests).toHaveLength(0);
+    const panel = button("Compare on 3 cases")
+        .element()
+        .closest<HTMLElement>('section[aria-label="Test a new file"]')!;
+    panel.style.width = "218px";
+    await button("Compare on 3 cases").click();
+    await expect.element(view.getByText("1 more correct answer")).toBeVisible();
+    await expect
+        .element(view.getByText(/Earlier 456789ab \(current\)/))
+        .toBeVisible();
+    expect(requests).toEqual([
+        [
+            "/v1/local-lora/datasets/" +
+                run.dataset +
+                "/" +
+                run.run +
+                "/evaluate",
+            {
+                approved: true,
+                cases,
+                adapter_sha256: run.adapter,
+                compare_to: pair.pin,
+            },
+        ],
+    ]);
+    await expect
+        .element(button("Earlier model"))
+        .toHaveAttribute("aria-pressed", "true");
+    await button(/Regressions · 1/).click();
+    await expect.element(view.getByText(cases[1].prompt)).toBeVisible();
+    await button("Base model").click();
+    await expect
+        .element(button("Earlier model"))
+        .toHaveAttribute("aria-pressed", "false");
+    expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth + 1);
+    await button("Save new scores").click();
+    await button("Save earlier scores").click();
+    expect(save.mock.calls).toEqual([
+        [result.latest, "scores-" + run.run + ".json"],
+        [result.earlier, "scores-" + earlier.run + ".json"],
+    ]);
+    expect(JSON.stringify(save.mock.calls)).not.toContain("paid?");
+    expect(requests).toHaveLength(1);
+    await button("Clear file").click();
+    expect(button("Save earlier scores").query()).toBeNull();
+});
+
+it("can score just the latest when both models exist", async () => {
+    const { requests } = await show(await scores(), pair);
+    await upload(csv);
+    await page.getByRole("checkbox", { name: /Compare the new model/ }).click();
+    await button("Score 3 cases").click();
+    await expect.element(button("Save scores")).toBeVisible();
+    expect(JSON.stringify(requests)).not.toContain("compare_to");
+    await button("Clear file").click();
+    await upload(csv);
+    await expect.element(button("Compare on 3 cases")).toBeVisible();
+});
+
+it("discards both sides if either receipt or its approval changed", async () => {
+    const data = await joint();
+    const hash = await caseDigest(cases);
+    const verify = (v: PairedReceipt) =>
+        verifyComparison(v, cases, hash, run, pair);
+    verify(data);
+    expect(() => verify({ ...data, review_sha256: "b".repeat(64) })).toThrow();
+    for (const key of ["earlier", "latest"] as const) {
+        for (const edit of [
+            { run_id: run.dataset },
+            { seconds: data.latest.seconds + 1 },
+            { cases_sha256: "5".repeat(64) },
+            { adapter_sha256: "c".repeat(64) },
+            { predictions: [] },
+            { retained: true },
+            { scores: data[key === "earlier" ? "latest" : "earlier"].scores },
+        ]) {
+            expect(() =>
+                verify({ ...data, [key]: { ...data[key], ...edit } }),
+            ).toThrow();
+        }
+    }
+    const { view } = await show({ ...data, earlier: data.latest }, pair);
+    await upload(csv);
+    await button("Compare on 3 cases").click();
+    await expect
+        .element(view.getByRole("alert"))
+        .toHaveTextContent(/complete evaluation/);
+    expect(button("Save earlier scores").query()).toBeNull();
+    expect(button("Save new scores").query()).toBeNull();
 });

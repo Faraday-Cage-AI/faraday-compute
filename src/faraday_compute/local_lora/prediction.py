@@ -37,6 +37,10 @@ class Evaluation(Contract):
     approved: StrictBool
     adapter_sha256: Digest
     cases: list[Case] = Field(min_length=1, max_length=MAX_CASES)
+    compare_to: Digest | None = Field(
+        default=None,
+        description="Use review.sha256 with the latest run to score both saved models in one load.",
+    )
 
     @property
     def case_digest(self):
@@ -51,6 +55,18 @@ class InferenceInput(Contract):
     labels: tuple[str, ...] = Field(min_length=2, max_length=32)
 
 
+class EarlierInput(Contract):
+    run_id: UUID
+    adapter_sha256: Digest
+    labels: tuple[str, ...] = Field(min_length=2, max_length=32)
+
+
+class PairedInput(InferenceInput):
+    # This is an operator-created message. Clients cannot supply a path or vocabulary.
+    evaluate: Literal[True]
+    earlier: EarlierInput
+
+
 class Answers(Contract):
     base: Choice
     tuned: Choice
@@ -58,6 +74,10 @@ class Answers(Contract):
 
 class WorkerOutput(Contract):
     predictions: list[Answers] = Field(min_length=1, max_length=MAX_CASES)
+
+
+class PairedOutput(WorkerOutput):
+    earlier: list[Answers] = Field(min_length=1, max_length=MAX_CASES)
 
 
 class Label(Contract):
@@ -113,6 +133,13 @@ class EvaluationReceipt(Receipt):
     predictions: list[Pair] = Field(min_length=1, max_length=MAX_CASES)
 
 
+class PairedReceipt(Contract):
+    # Both receipts report the same total wall time so each remains independently usable.
+    review_sha256: Digest
+    earlier: EvaluationReceipt
+    latest: EvaluationReceipt
+
+
 def invoke(python, directory, lease, request):
     with (
         tempfile.TemporaryFile(dir=directory) as inputs,
@@ -125,7 +152,7 @@ def invoke(python, directory, lease, request):
             directory,
             lease,
             payload=inputs.fileno(),
-            pin=digest(encode(request.model_dump())),
+            pin=digest(encode(request.model_dump(mode="json"))),
             prediction_fd=outputs.fileno(),
         )
         try:
@@ -135,7 +162,41 @@ def invoke(python, directory, lease, request):
             stop_worker(process)
             raise Conflict("Local prediction timed out. No retry was started.") from None
         outputs.seek(0)
-        return WorkerOutput.model_validate_json(outputs.read(16384)).predictions
+        raw = outputs.read(32769)
+        if len(raw) > 32768:
+            raise ValueError("Oversized worker response")
+        if isinstance(request, PairedInput):
+            return PairedOutput.model_validate_json(raw)
+        return WorkerOutput.model_validate_json(raw).predictions
+
+
+def decode(plan, answers, count):
+    codes = plan.codes
+
+    def label(choice):
+        if choice.index is not None and choice.index >= len(codes):
+            raise ValueError("Unexpected prediction")
+        return Label(
+            label=codes[choice.index] if choice.index is not None else None,
+            ms=choice.ms,
+        )
+
+    if len(answers) != count:
+        raise ValueError("Incomplete prediction set")
+    return [Pair(base=label(item.base), tuned=label(item.tuned)) for item in answers]
+
+
+def score(dataset, body, saved, answers, seconds):
+    pairs = decode(saved.plan, answers, len(body.cases))
+    return EvaluationReceipt(
+        dataset_id=dataset,
+        run_id=saved.identifier,
+        adapter_sha256=saved.result["adapter_sha256"],
+        seconds=seconds,
+        cases_sha256=body.case_digest,
+        predictions=pairs,
+        scores=grade(body.cases, pairs),
+    )
 
 
 def predict(trial, identifier, body):
@@ -190,6 +251,23 @@ def predict(trial, identifier, body):
                 prompts=prompts,
                 labels=plan.batch.labels,
             )
+            if evaluation and body.compare_to is not None:
+                earlier = models.earlier
+                if (
+                    not earlier
+                    or selected is not models.latest
+                    or body.compare_to != models.review().sha256
+                    or set(earlier.plan.codes) != codes
+                ):
+                    raise Conflict("Refresh the model pair and score the latest run.")
+                payload = PairedInput(
+                    **payload.model_dump(),
+                    earlier=EarlierInput(
+                        run_id=earlier.identifier,
+                        adapter_sha256=earlier.result["adapter_sha256"],
+                        labels=earlier.plan.batch.labels,
+                    ),
+                )
         answers = invoke(trial.python, trial.root / identifier.hex, lease, payload)
         with trial.lock:
             # Permissions and files must still match when returning the answer.
@@ -198,30 +276,24 @@ def predict(trial, identifier, body):
             if not checked or models.review() != checked.review():
                 raise Conflict("Reopen the latest approved run before predicting.")
 
-        def label(choice):
-            if choice.index is not None and choice.index >= len(payload.labels):
-                raise ValueError("Unexpected prediction")
-            return Label(
-                label=plan.codes[choice.index] if choice.index is not None else None,
-                ms=choice.ms,
+        seconds = round(time.monotonic() - started, 3)
+        if isinstance(payload, PairedInput):
+            if not isinstance(answers, PairedOutput):
+                raise ValueError("Incomplete comparison")
+            return PairedReceipt(
+                review_sha256=body.compare_to,
+                earlier=score(trial.dataset, body, earlier, answers.earlier, seconds),
+                latest=score(trial.dataset, body, selected, answers.predictions, seconds),
             )
-
-        if len(answers) != len(prompts):
-            raise ValueError("Incomplete prediction set")
-        pairs = [Pair(base=label(item.base), tuned=label(item.tuned)) for item in answers]
+        if evaluation:
+            return score(trial.dataset, body, selected, answers, seconds)
+        pairs = decode(plan, answers, len(prompts))
         metadata = dict(
             run_id=identifier,
             dataset_id=trial.dataset,
             adapter_sha256=body.adapter_sha256,
-            seconds=round(time.monotonic() - started, 3),
+            seconds=seconds,
         )
-        if evaluation:
-            return EvaluationReceipt(
-                **metadata,
-                cases_sha256=body.case_digest,
-                predictions=pairs,
-                scores=grade(body.cases, pairs),
-            )
         if isinstance(body.prompt, str):
             return PredictionReceipt(**metadata, base=pairs[0].base, tuned=pairs[0].tuned)
         return BatchReceipt(**metadata, predictions=pairs)
