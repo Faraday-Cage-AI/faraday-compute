@@ -67,9 +67,18 @@ not score the reserved final test.
 
 | Approved training data | Baseline | Candidate |
 | --- | --- | --- |
+| Four fields, Stock, Reserved, Order and QA | Most frequent training label | A stock balance threshold or constant label learned separately for each QA grade |
 | Two labels with one clear integer comparison | Most frequent training label | A rule inferred from the fields, labels and equality cases |
 | Other short repeated labels | Most frequent training label | A multinomial naive Bayes classifier using up to 256 words per input |
 | [Record practice](answer-checks.md) for repairs, shipments, inspections or parts | Reader using nearby words | Reader that also uses field labels and the record heading |
+
+Try [four versions of each order](synthetic-data.md#test-four-versions-of-each-order).
+The classifier uses stock minus reservations minus the order quantity.
+It needs at least two training groups per grade. A constant label requires
+observations on both sides of zero. The classifier skips unseen grades,
+conflicting labels and balances inside the gap between two observed classes.
+Each skipped prediction counts as a mistake. This tests a structured decision
+and does not measure how a language model reads a new document.
 
 Both record readers learn to select the operation and quantities. A fixed
 calculation produces the answer. Training annotations come from matching the

@@ -1,18 +1,18 @@
-"""Fresh, reproducible practice for four operations. No source records enter the generator."""
+"""Fresh, reproducible practice. No source records enter the generator."""
 
 import re
 from collections import Counter
 from random import Random
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 from .efficiency.records import Record, parse_answer
 from .learning_models import Contract
 from .reviewed_uploads import Example
 from .source_data import encode, sha
 
-Skill = Literal["repair", "shipment", "inspection", "parts"]
+Skill = Literal["repair", "shipment", "inspection", "parts", "order_release"]
 _CUES = {
     "repair": r"\b(?:repairs?|rework)\b",
     "shipment": r"\b(?:unshipped|shipment|ship)\b",
@@ -37,6 +37,16 @@ def suggest(prompt, expected):
 
 
 class RecordPractice(Contract):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "if": {"properties": {"task": {"const": "order_release"}}},
+            "then": {
+                "properties": {"count": {"multipleOf": 4}, "offset": {"multipleOf": 4}},
+                "if": {"properties": {"offset": {"const": 0}}},
+                "then": {"properties": {"count": {"minimum": 12}}},
+            },
+        }
+    )
     task: Skill
     seed: int = Field(ge=0, le=2147483647, strict=True)
     count: int = Field(default=60, ge=1, le=1000, strict=True)
@@ -44,6 +54,10 @@ class RecordPractice(Contract):
 
     @model_validator(mode="after")
     def bounds(self):
+        if self.task == "order_release" and (
+            self.offset % 4 or self.count % 4 or (not self.offset and self.count < 12)
+        ):
+            raise ValueError("Use whole groups of four orders. Start with at least 12 examples.")
         if (self.offset == 0 and self.count < 3) or self.offset + self.count > 1000:
             raise ValueError("Start with at least three examples and keep the total within 1000")
         return self
@@ -146,6 +160,10 @@ def training_record(prompt, answer):
 
 def practice_examples(spec: RecordPractice):
     """Recompute every target using the typed record executor. Generate no customer identifiers."""
+    if spec.task == "order_release":
+        from .order_practice import order_practice
+
+        return order_practice(spec)
     anchors = Random(spec.seed).sample(range(100, 10100), 1000)
     rows = []
     labels = Counter()

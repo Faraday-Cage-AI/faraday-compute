@@ -284,7 +284,18 @@
                         </div>
                     {/each}
                 </div>
-                {#if result.rule}
+                {#if result.method === "order_tree"}
+                    {@const unanswered = result.examples.filter(
+                        (row) => row.candidate === null,
+                    ).length}
+                    <p class="rounded-md bg-muted/50 px-3 py-2 text-sm">
+                        Learns how the stock balance affects each QA grade.
+                        {#if unanswered}
+                            {unanswered} cases lacked enough evidence for a decision
+                            and count as errors.
+                        {/if}
+                    </p>
+                {:else if result.rule}
                     {@const rule = result.rule}
                     <p
                         class="rounded-md bg-muted/50 px-3 py-2 text-sm wrap-anywhere"

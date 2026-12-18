@@ -1,5 +1,5 @@
 <script lang="ts">
-    import type { Recipe } from "./synthetic.ts";
+    import type { Recipe, PracticeRecipe } from "./synthetic.ts";
     import SyntheticGenerator from "./synthetic-generator.svelte";
     import TrainingFiles from "#lib/components/studio/training-files.svelte";
     import SheetIcon from "@lucide/svelte/icons/sheet";
@@ -28,7 +28,7 @@
             content: string,
             file: string,
             practice: boolean,
-            recipe?: Recipe,
+            recipe?: Recipe | PracticeRecipe,
         ) => void;
     } = $props();
 

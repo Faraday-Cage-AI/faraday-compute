@@ -23,6 +23,35 @@ the stock limit or one unit away. Use **Generate more** to extend a preview
 without repeating its inputs. Review the split before training. A grade in
 the preview can still be missing from confirmation.
 
+### Test four versions of each order
+
+Check **Test four versions of each order** to see what changes a decision.
+Keep the order and reservation fixed. Cross a passing and a failing QA
+grade with enough stock and a shortage. Only one combination ships.
+All four versions stay together when Studio splits the data.
+
+The default 480 rows contain 120 orders. Saving the unedited set with the
+default split gives 288 training rows, 96 development rows and 96 reserved
+test rows. Each split covers grades A through Z. Smaller sets or edits can
+reduce coverage. Review the groups again after changing rows.
+
+Use MCP `preview_record_practice` or `POST /v1/data/record-practice`.
+
+```json
+{"task":"order_release","count":480,"seed":42,"offset":0}
+```
+
+Start with at least 12 examples. Extend the preview in groups of four with
+the same seed, up to 1,000 rows. For MCP review, pass each `next_offset` to
+`review_data`. The default page shows eight rows. Use a limit of 20 to
+review five complete orders at once.
+
+Half the cases are at the threshold or one
+unit short. The generator uses no source orders or model calls. Review the
+rows before saving, then [try a CPU comparison](cpu-trials.md#what-gets-trained).
+Use the original single-order generator for preference pairs or a custom
+edge percentage.
+
 ## Control the amount
 
 | Control | Effect |

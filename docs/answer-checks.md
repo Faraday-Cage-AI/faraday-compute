@@ -53,6 +53,13 @@ rows before saving. For other numeric tasks, choose **Generate data** or
 **Other numeric task** to [write a rule](synthetic-data.md). For other workflows,
 use **Preview training and evals** with the approved traces and appropriate rights.
 
+For **Stock and QA decisions**, choose **Preview 480 examples**. Studio suggests
+this task only for a unique, permitted mistake on the built-in order worksheet
+when the reviewed exact answer agrees with its stated rule. A reordered copy
+counts as a duplicate. An order without the rule is never enough to infer
+your shipping policy. You can also [try the generator](synthetic-data.md#test-four-versions-of-each-order)
+with no traffic connected.
+
 **Save and build evals** creates a dataset and a separate evaluation copy after
 approval. Check the split and grader controls. Keep the final test separate.
 Use development cases for iteration. For supported records, select **Train and
@@ -135,3 +142,5 @@ Traffic can change between preview and save. Use `{"mode":"off"}` to remove a ch
 `POST /v1/data/record-practice` accepts the same inputs as the MCP preview,
 plus an optional zero-based offset. Generate 3–1,000 rows initially, then
 append rows with the same task and seed up to 1,000 total.
+For `order_release`, start with at least 12 rows. Use multiples of four for
+both the count and offset to keep each order together.
