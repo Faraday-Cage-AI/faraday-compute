@@ -139,7 +139,10 @@ def preview(cfg, jobs, left, now, fingerprint):
     return dict(
         report,
         job_id=job_id,
-        choice=routes[0],
+        choice=dict(routes[0], total_usd=routes[0]["estimate_usd"]),
+        estimate_usd=round(sum(r["estimate_usd"] for r in routes), 8)
+        if cfg["qualify_all"]
+        else routes[0]["estimate_usd"],
         routes=routes,
         hold_cents=hold,
         qualify_all=cfg["qualify_all"],

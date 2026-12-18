@@ -211,7 +211,7 @@ def job(result):
                 <p>Compute estimate up to ${max(v["estimate_usd"] for v in result["capacity"]):.4f} across these options. The GPU shuts down after this run.</p>"""
             text += f"""<article><h3>{escape(choice["provider"])} · {escape(choice["sku"])} · {escape(choice["region"])}</h3>
             <p>{escape(choice["profile"])} · {result["runtime_s"]} seconds maximum runtime</p>{capacity}
-            <p>Estimated ${choice["total_usd"]:.4f} · {amount} reserved until reconciliation</p>
+            <p>Estimated ${result.get("estimate_usd", choice["total_usd"]):.4f} · {amount} reserved until reconciliation</p>
             {action("submit_job", f"Reserve {amount} and start", workload=result["workload"], quote=result["quote"])}</article>"""
         else:
             text += f'<p class="notice">{escape(result["reason"])}</p>'

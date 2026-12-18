@@ -17,7 +17,7 @@ can require another sign-in. There is no desktop relay, stored IAM user key or p
 3. Get the `cloud-release` artifact from the **Cloud Studio bundle** workflow for the
    reviewed commit. Verify the GitHub run owner, event and commit, then record the SHA-256 of
    the enclosed `cloud.zip`. Never use an artifact from a contributor fork.
-4. In AWS CloudShell with boto3, run `python3 deploy/aws/cloud_stack.py private.json cloud.zip`.
+4. In AWS CloudShell with boto3, run `python3 -m deploy.aws.cloud_stack private.json cloud.zip`.
    Keep the input outside source control. It contains `stack`, the private Studio `plan`,
    `identity` (Pool and Client stack outputs), `operators` (subject to email), `tenant`,
    `role` (IAM role name allowed to sign MCP requests), `sha256` and optional `study`.
@@ -239,3 +239,44 @@ confirm the live worker policy and verify no active job before clearing the
 `deploying` marker. Restore only the version field to 1 with a fresh release
 nonce and an If-Match write against the inspected ETag. Never overwrite a
 newer ledger version.
+
+### Route one synthetic LoRA run
+
+Open **Compare GPU routes** or call `preview_job` with
+`qwen3-4b-lora-routed-v1`. Confirm the mode, options, rates, estimates, deadlines,
+hold and quote before calling `submit_job`. Use `get_job` for progress. Closing
+Studio leaves an AWS schedule polling the same ledger every two minutes. An
+operator can request cancellation with `stop_job`. Keep monitoring until shutdown
+is confirmed.
+
+The normal mode chooses the least expensive measured training run that meets the
+reviewed quality and latency thresholds. Each run reloads its adapter and makes
+96 held-out predictions. A controller can decline before allocation, for example
+when the regional VM price changes. Only a confirmed refusal advances to another
+approved route. An ambiguous response, failed quality check or cancellation
+cannot automatically rent a substitute. The explicit **comparison** mode
+continues to the other quoted providers after a verified result and records each
+receipt. A failed provider makes the comparison incomplete.
+
+Only the fixed synthetic recipe is eligible. The worker may never receive
+customer data. The Shadeform VM downloads public model weights and receives
+short-lived upload forms for its own result and progress files. Modal runs with
+network access blocked. The AWS role requires SageMaker network isolation.
+A successful batch checks the checkpoint and benchmark. It does not publish
+an online endpoint or certify a provider for private data.
+
+For the release, keep `execution.lora`, set `providers` to the three providers,
+set `tickets` to an empty object, and supply `execution.fleet` with a new
+`serial`, epoch `expires`, explicit boolean `qualify_all` and reviewed `study`.
+Use a single train study with the routed workload ID, 96 samples, approved
+regions, deadline, minimum correct, maximum unsafe and maximum p95. Each
+option also binds its worker SHA-256 and both split digests. Include the
+controller estimate in `other_usd`. Refresh evidence after seven days.
+Keep previously committed amounts in the workspace limit. The full hold
+covers every authorized attempt, including the case where no provider runs.
+
+If an attempt is unconfirmed, inspect the AWS state machine and the matching
+CodeBuild project named `fc-route-<provider>-<job_id>`, the private dispatch
+status and the provider account. For SageMaker check `fc-batch-<job_id>`.
+Do not restart an ambiguous job. Confirm termination and reconcile provider
+billing first. Every release preserves the claim and receipt history.
