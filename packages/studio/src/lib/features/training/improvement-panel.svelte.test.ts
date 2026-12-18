@@ -93,7 +93,9 @@ it("reviews limits, starts only the reviewed run and polls for a confirmation ve
         .toBeVisible();
     expect(writes).toHaveLength(1);
     await expect
-        .element(page.getByText(/Required checks · 3\s+· Every case must pass/))
+        .element(
+            page.getByText(/Required checks · 3\s+· Every case must\s+pass/),
+        )
         .toBeVisible();
     await button("Start trials").click();
     await expect.element(page.getByText(/Trial 1 of 3/)).toBeVisible();
@@ -116,6 +118,23 @@ it("reviews limits, starts only the reviewed run and polls for a confirmation ve
         .element(page.getByText(/Required checks · 2\/3 passed/))
         .toBeVisible();
     expect(h.studio.polls.has("training.improvement")).toBe(false);
+
+    // The next approval must show only the new plan, regardless of past results.
+    plan.required_count = 5;
+    plan.run_id = "c".repeat(64);
+    await button("Review trials").click();
+    await expect
+        .element(
+            page.getByText(/Required checks · 5\s+· Every case must\s+pass/),
+        )
+        .toBeVisible();
+    await expect.element(page.getByText(/2\/3 passed/)).not.toBeInTheDocument();
+    await expect.element(button("Start trials")).toBeEnabled();
+    await button("Edit limits").click();
+    await expect
+        .element(page.getByText(/Required checks · 2\/3 passed/))
+        .toBeVisible();
+    expect(writes).toHaveLength(3);
 });
 
 it.each(["search", "confirmation"])(
