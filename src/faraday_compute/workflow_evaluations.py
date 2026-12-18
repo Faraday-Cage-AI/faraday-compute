@@ -5,6 +5,7 @@ import math
 from decimal import Decimal
 
 from .environment_checks import ComparisonBlocked, issue
+from .environment_schedule import selected_tasks
 from .portable_runtime import content_digest
 from .store import Conflict, now
 from .workflow_cost_models import COST_FIELDS, WorkflowCostSpec
@@ -76,7 +77,7 @@ class WorkflowEvaluations:
 
     def task_set(self, identifier, max_cases):
         manifest = self.environments.artifacts.load("environments", identifier)
-        tasks = self.environments.artifacts.tasks(identifier, "test")[:max_cases]
+        tasks = selected_tasks(self.environments.artifacts.tasks(identifier, "test"), max_cases)
         return (
             manifest,
             tasks,

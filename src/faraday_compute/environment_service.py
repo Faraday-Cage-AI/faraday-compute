@@ -4,7 +4,7 @@ import json
 import uuid
 from decimal import Decimal
 
-from . import comparison_traces, prompt_search
+from . import comparison_traces, dataset_history, prompt_search
 from .comparison_protocol import comparison_contract, comparison_session
 from .config import Settings
 from .environment_accounting import project_requests
@@ -16,7 +16,7 @@ from .environment_runtime import (
     act_tool,
     native_action,
 )
-from .environment_schedule import batches
+from .environment_schedule import batches, selected_tasks
 from .inference import InferenceService
 from .inference_models import ChatRequest
 from .provider_config import personal_destination
@@ -38,6 +38,7 @@ class EnvironmentService:
                 "CREATE TABLE IF NOT EXISTS environment_benchmarks "
                 "(id TEXT PRIMARY KEY, body TEXT NOT NULL)"
             )
+            dataset_history.initialize(self, db)
         comparison_traces.initialize(self.store)
         from .workflow_evaluations import WorkflowEvaluations
 
@@ -93,7 +94,19 @@ class EnvironmentService:
             "source_eligibility": self.eligibility.inspect(manifest),
         }
 
-    def plan(self, identifier: str, spec: EnvironmentBenchmark) -> dict:
+    @staticmethod
+    def specification(spec):
+        # Preserve existing approvals when optional fields are unused.
+        return spec.model_dump(
+            mode="json",
+            exclude={
+                k
+                for k in ("personal_providers", "prompt_search", "task_deadline_ms")
+                if not getattr(spec, k)
+            },
+        )
+
+    def plan(self, identifier: str, spec: EnvironmentBenchmark, *, remaining_by_model=None) -> dict:
         from .harbor_rollouts import execution_contract
 
         manifest = self.artifacts.load("environments", identifier)
@@ -101,7 +114,7 @@ class EnvironmentService:
         engine = execution_contract(self.settings)
         if spec.protocol == "direct_answer" and manifest["tool_names"]:
             raise Conflict("Choose a tool protocol for environments with recorded calls")
-        tasks = self.artifacts.tasks(identifier, spec.split)[: spec.max_cases]
+        tasks = selected_tasks(self.artifacts.tasks(identifier, spec.split), spec.max_cases)
         schedule = batches(tasks, spec)
         if spec.prompt_search:
             schedule = prompt_search.schedule(
@@ -110,7 +123,16 @@ class EnvironmentService:
         per_model = sum(b["maximum_requests"] for b in schedule if b["model"] == spec.models[0])
         maximum = per_model * len(spec.models)
         if maximum > spec.max_requests:
-            raise ComparisonBlocked([issue("comparison_allowance")])
+            limit = issue("comparison_allowance")
+            limit["message"] = (
+                f"This comparison needs up to {maximum} requests for {len(tasks)} tasks "
+                f"per model. The selected limit is {spec.max_requests}."
+            )
+            if maximum > 256:
+                limit["next_step"] = (
+                    "Choose fewer tasks, models or repeats. The run limit is 256 requests."
+                )
+            raise ComparisonBlocked([limit])
         endpoints = []
         for name in spec.models:
             try:
@@ -136,7 +158,8 @@ class EnvironmentService:
                 issues.append(issue("native_tools", endpoint=name))
             if not endpoint["enabled"]:
                 issues.append(issue("endpoint_paused", endpoint=name))
-            if endpoint["requests_remaining"] < per_model:
+            required = per_model if remaining_by_model is None else remaining_by_model[name]
+            if endpoint["requests_remaining"] < required:
                 issues.append(issue("request_allowance", endpoint=name))
             if endpoint["config"]["limits"]["max_concurrency"] < spec.concurrency:
                 issues.append(issue("comparison_concurrency", endpoint=name))
@@ -153,7 +176,7 @@ class EnvironmentService:
                         "max_concurrency": budget["config"]["max_concurrency"],
                     },
                 )
-                item["reserved_usd"] += per_model * Decimal(
+                item["reserved_usd"] += required * Decimal(
                     budget["config"]["reserve_per_request_usd"]
                 )
             config = endpoint["config"]
@@ -194,21 +217,15 @@ class EnvironmentService:
             item["reserved_usd"] = str(item["reserved_usd"])
         body = {
             "environment_id": identifier,
+            **({"dataset_id": manifest["dataset_id"]} if manifest.get("dataset_id") else {}),
             "evidence_kind": manifest["evidence_kind"],
-            # Preserve existing approval digests when optional fields are unused.
-            "spec": spec.model_dump(
-                mode="json",
-                exclude={
-                    k
-                    for k in ("personal_providers", "prompt_search", "task_deadline_ms")
-                    if not getattr(spec, k)
-                },
-            ),
+            "spec": self.specification(spec),
             "cases_per_model": sum(
                 len(b["task_ids"])
                 for b in schedule
                 if b["model"] == spec.models[0] and b["phase"] != "candidate"
             ),
+            "partition_size": manifest["counts"][spec.split],
             "unique_tasks_per_model": len(tasks),
             "measured_cases_per_model": len(tasks) * spec.repetitions,
             "batches": schedule,
@@ -318,6 +335,7 @@ class EnvironmentService:
                 "ON CONFLICT(id) DO UPDATE SET body=excluded.body",
                 (report["id"], json.dumps(report)),
             )
+            dataset_history.register(db, report["id"], report["plan"])
             return
         with self.store.connection() as db:
             self._save(report, db)
@@ -346,6 +364,21 @@ class EnvironmentService:
         report.update(project_requests(self.inference, report, db))
         report["summary"] = self.summarize(report)
         report["execution"] = control
+        if (
+            control
+            and control.get("state") == "interrupted"
+            and control.get("reason") == "operator_restarted"
+            and not control.get("stop_requested_at")
+            and not report.get("stop_reason")
+        ):
+            from .environment_resume import remaining
+
+            try:
+                remaining(report)
+            except (ValueError, KeyError, TypeError):
+                pass
+            else:
+                report["continuation_available"] = True
         if report["plan"]["spec"].get("prompt_search"):
             report["comparison_metrics"] = prompt_search.baseline_metrics(report)
             report["prompt_search"] = prompt_search.results(report)
@@ -386,18 +419,30 @@ class EnvironmentService:
     ) -> dict:
         if set(spec.personal_providers) != set(provider_keys or {}):
             raise ComparisonBlocked([issue("personal_provider")])
-        plan = self.plan(identifier, spec)
+        limits = None
+        if prepared and prepared.get("resume"):
+            from .environment_resume import remaining
+
+            details, _, _ = remaining(prepared)
+            if details != prepared["resume"]:
+                raise ComparisonBlocked([issue("resume_unavailable")])
+            limits = details["remaining_by_model"]
+        plan = (
+            self.plan(identifier, spec, remaining_by_model=limits)
+            if limits is not None
+            else self.plan(identifier, spec)
+        )
         if plan["blockers"]:
             raise ComparisonBlocked(plan["issues"])
         if prepared and (
             plan["approval_digest"] != prepared["plan"]["approval_digest"]
             or (
-                (provider_keys or spec.prompt_search)
+                (provider_keys or spec.prompt_search or limits is not None)
                 and self.approval_digest(prepared["plan"]) != plan["approval_digest"]
             )
         ):
             raise ComparisonBlocked([issue("choices_changed")])
-        tasks = self.artifacts.tasks(identifier, spec.split)[: spec.max_cases]
+        tasks = selected_tasks(self.artifacts.tasks(identifier, spec.split), spec.max_cases)
         manifest = self.artifacts.load("environments", identifier)
         report = prepared or self.new_report(plan, run_id)
         if prepared:
@@ -420,6 +465,7 @@ class EnvironmentService:
                 "INSERT INTO environment_benchmarks VALUES (?,?)",
                 (report["id"], json.dumps(report)),
             )
+            dataset_history.register(db, report["id"], report["plan"])
 
     def _execute(self, spec, tasks, manifest, report, authorize, provider_keys=None):
         from .environment_execution import ComparisonExecution

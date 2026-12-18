@@ -596,6 +596,12 @@ additions persist in the new version. Use its ID with `check_dataset` and
 3. Use `list_endpoints` to select the exact names of the candidate and any
    configured frontier references. Call `plan_benchmark` with `environment_id`,
    `models` (one to four names), `max_cases`, `max_requests` and `protocol`.
+   Use `max_cases: "all"` to include every task in the selected split. A
+   37-order test with two direct-answer endpoints and one trial needs
+   `max_requests: 74`. Check `partition_size`, `unique_tasks_per_model`,
+   `maximum_model_requests` and `total_hold_usd` before approving. The
+   maximum is 256 requests across the run, including warm-ups, repeats and
+   tool steps. A full split that cannot fit is rejected before dispatch.
    Use `direct_answer` for datasets and `json_actions` for recorded tool tasks
    with [frontier endpoints](frontier-task-benchmarks.md). Only registered,
    workspace-funded endpoints are supported. There is no personal-key input.
@@ -632,6 +638,17 @@ estimates, holds and recorded charges. Missing charges remain unknown.
 Use `compare_results` with `run_id` and a `baseline` endpoint name for paired
 differences. Inspect or stop runs in the same Studio workspace. On any timeout
 or unclear response, look up the original ID or saved dataset before retrying.
+
+### Continue a comparison after an operator restart
+
+`benchmark_status` reports `continuation_available` for an eligible interrupted
+full-split direct-answer run. To review it, call `plan_benchmark` with the same
+environment, endpoints, split and settings plus `resume_run_id` set to its ID.
+Review `resume.remaining_by_model`, unresolved cases and the new maximum hold.
+Use a new explicit approval with `start_benchmark`. The original approval will
+be rejected. This continues the existing run and preserves its test claim.
+A manual stop, changed model or altered policy cannot qualify. An attempted
+request with an unknown outcome will never be replayed.
 
 ## Run the complete local check
 

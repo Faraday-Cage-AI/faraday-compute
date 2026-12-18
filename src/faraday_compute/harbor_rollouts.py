@@ -37,6 +37,7 @@ def execution_contract(settings):
         "harbor_model_agent.py",
         "harbor_recorded.py",
         "environment_execution.py",
+        "environment_resume.py",
         "comparison_protocol.py",
     )
     return {
@@ -131,7 +132,7 @@ class Dispatch:
 
 def run(execution):
     try:
-        for batch in execution.report["plan"]["batches"]:
+        for batch in execution.batches:
             if execution.stopped or execution.target_met:
                 break
             row, started = execution.begin_batch(batch)

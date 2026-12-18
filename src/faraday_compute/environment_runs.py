@@ -12,6 +12,7 @@ import stat
 import uuid
 from threading import Event, Lock, Thread
 
+from . import environment_resume
 from .environment_checks import ComparisonAdmission, issue, preflight_issues
 from .environment_models import EnvironmentBenchmark
 from .store import Conflict, now
@@ -125,12 +126,68 @@ class ComparisonRuns:
             "automatic_restart": False,
         }
 
-    def submit(self, identifier, spec, approved_plan, run_id, actor, *, provider_keys=None):
+    def _check_worker(self, db, run_id):
+        if not self._thread or not self._thread.is_alive() or self._stop.is_set() or self._error:
+            raise ComparisonAdmission(run_id, issues=[issue("worker_unavailable")])
+        count = db.execute(
+            "SELECT COUNT(*) FROM environment_runs WHERE state IN ('queued','running','stopping')"
+        ).fetchone()[0]
+        if count >= MAX_ACTIVE:
+            raise ComparisonAdmission(run_id, issues=[issue("queue_full")])
+
+    def resume_plan(self, identifier, spec, run_id):
+        with self.store.connection() as db:
+            db.execute("BEGIN")
+            plan, _, _ = environment_resume.preview(self.service, db, identifier, spec, run_id)
+            return plan
+
+    def _resume(self, identifier, spec, approved_plan, run_id, actor):
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._check_worker(db, run_id)
+            try:
+                plan, report, body = environment_resume.preview(
+                    self.service, db, identifier, spec, run_id
+                )
+            except (ValueError, KeyError, FileNotFoundError) as error:
+                raise ComparisonAdmission(run_id, issues=preflight_issues(error)) from None
+            if plan["approval_digest"] != approved_plan:
+                raise ComparisonAdmission(run_id, issues=[issue("choices_changed")])
+            if plan["blockers"]:
+                raise ComparisonAdmission(run_id, issues=plan["issues"])
+            # The original final-test claim, journal, cases and first approval stay in place.
+            self._event(body, "resume_approved", actor)
+            body["events"][-1].update(approval_digest=approved_plan, **plan["resume"])
+            body.update(reason=None, finished_at=None, issues=[])
+            report.update(status="queued", resume=plan["resume"])
+            report.pop("finished_at", None)
+            self.service._save(report, db)
+            db.execute(
+                "UPDATE environment_runs SET state='queued',owner=?,body=? WHERE id=?",
+                (self.owner, json.dumps(body), run_id),
+            )
+
+    def submit(
+        self,
+        identifier,
+        spec,
+        approved_plan,
+        run_id,
+        actor,
+        *,
+        provider_keys=None,
+        resume_run_id=None,
+    ):
         run_id = str(uuid.UUID(run_id))
         with self._guard:
             if set(provider_keys or {}) != set(spec.personal_providers):
                 raise ComparisonAdmission(run_id, issues=[issue("personal_provider")])
-            self._admit(identifier, spec, approved_plan, run_id, actor)
+            if resume_run_id:
+                if run_id != str(resume_run_id):
+                    raise ComparisonAdmission(run_id, issues=[issue("resume_unavailable")])
+                self._resume(identifier, spec, approved_plan, run_id, actor)
+            else:
+                self._admit(identifier, spec, approved_plan, run_id, actor)
             if provider_keys:
                 self._pending_keys[run_id] = dict(provider_keys)
         self._wake.set()
@@ -143,19 +200,7 @@ class ComparisonRuns:
             # to its saved report even when worker or budget state has changed.
             if db.execute("SELECT 1 FROM environment_benchmarks WHERE id=?", (run_id,)).fetchone():
                 raise ComparisonAdmission(run_id, existing=True)
-            if (
-                not self._thread
-                or not self._thread.is_alive()
-                or self._stop.is_set()
-                or self._error
-            ):
-                raise ComparisonAdmission(run_id, issues=[issue("worker_unavailable")])
-            count = db.execute(
-                "SELECT COUNT(*) FROM environment_runs "
-                "WHERE state IN ('queued','running','stopping')"
-            ).fetchone()[0]
-            if count >= MAX_ACTIVE:
-                raise ComparisonAdmission(run_id, issues=[issue("queue_full")])
+            self._check_worker(db, run_id)
             try:
                 plan = self.service.plan(identifier, spec)
             except (ValueError, KeyError, FileNotFoundError) as error:

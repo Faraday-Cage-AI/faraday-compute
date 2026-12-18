@@ -19,6 +19,7 @@ from .environment_models import (
     DatasetEnvironment,
     EnvironmentBenchmark,
     EnvironmentImport,
+    EnvironmentReview,
     EnvironmentRun,
     EnvironmentSpec,
     EnvironmentSubmission,
@@ -175,9 +176,15 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
         return service.verify(identifier)
 
     @router.post("/{identifier}/benchmark-plan")
-    def plan(identifier: str, body: EnvironmentBenchmark, request: Request):
+    def plan(identifier: str, body: EnvironmentReview, request: Request):
         comparison_keys(request)
-        return {**service.plan(identifier, body), "worker": comparisons.status()}
+        spec = EnvironmentBenchmark.model_validate(body.model_dump(exclude={"resume_run_id"}))
+        plan = (
+            comparisons.resume_plan(identifier, spec, str(body.resume_run_id))
+            if body.resume_run_id
+            else service.plan(identifier, spec)
+        )
+        return {**plan, "worker": comparisons.status()}
 
     @router.post(
         "/{identifier}/runs",
@@ -207,7 +214,7 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
         idempotency_key: Annotated[UUID, Header()],
     ):
         spec = EnvironmentBenchmark.model_validate(
-            body.model_dump(exclude={"approved", "approved_plan"})
+            body.model_dump(exclude={"approved", "approved_plan", "resume_run_id"})
         )
         actor = request.state.principal.get("email") or "operator-token"
         try:
@@ -218,6 +225,7 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
                 str(idempotency_key),
                 actor,
                 provider_keys=comparison_keys(request, spec.personal_providers),
+                resume_run_id=body.resume_run_id,
             )
         except ComparisonAdmission as error:
             return JSONResponse(

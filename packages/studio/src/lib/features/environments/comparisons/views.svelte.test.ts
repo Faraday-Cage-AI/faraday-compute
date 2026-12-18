@@ -350,6 +350,39 @@ it("offers next steps when a comparison cannot open its form yet", async () => {
     expect(writes(h)).toEqual([]);
 });
 
+it("keeps the missed endpoint when refreshing a saved report", async () => {
+    const { h } = await setup();
+    let reads = 0;
+    h.route = async (path) =>
+        path === reportPath(runId)
+            ? h.response(
+                  200,
+                  report("completed", 2, {
+                      cases: [
+                          {
+                              model: "baseline",
+                              task_id: "miss-" + ++reads,
+                              passed: false,
+                              status: "completed",
+                          },
+                          {
+                              model: "candidate",
+                              task_id: "other",
+                              passed: false,
+                              status: "completed",
+                          },
+                      ],
+                  }),
+              )
+            : h.normal(path);
+    openEnvironmentReport(h.studio, runId, "baseline");
+    const misses = () => dialog().getByRole("region", { name: "Missed tasks" });
+    await expect.element(misses()).toHaveTextContent("miss-1");
+    await dialog().getByRole("button", { name: "Refresh report" }).click();
+    await expect.element(misses()).toHaveTextContent("miss-2");
+    expect(misses().element().textContent).not.toContain("other");
+});
+
 it("follows an active report and offers a new review once it finishes", async () => {
     const { h } = await setup();
     let saved = report("running", 1);
@@ -633,4 +666,67 @@ it("rechecks the deadline and baseline from saved trials without starting a job"
             "/task-economics?deadline_ms=1200&baseline=candidate",
     ]);
     expect(writes(h)).toEqual([]);
+});
+
+it("requires a new budget review to resume the same interrupted comparison", async () => {
+    const { h } = await setup();
+    const spec = {
+        split: "test",
+        protocol: "direct_answer",
+        models: ["baseline"],
+        max_cases: "all" as const,
+    };
+    const original = {
+        ...report("completed", 2),
+        id: runId,
+        status: "interrupted",
+        plan: plan({ spec }),
+        continuation_available: true,
+        execution: { state: "interrupted" },
+    };
+    h.route = async (path) => {
+        if (path === reportPath(runId)) return h.response(200, original);
+        if (path === "/v1/environments/env/benchmark-plan")
+            return h.response(
+                200,
+                plan({
+                    spec: { ...spec, resume_run_id: runId },
+                    worker: acceptingWorker(),
+                    test_used: true,
+                    maximum_model_requests: 1,
+                    resume: {
+                        run_id: runId,
+                        previous_requests: 2,
+                        remaining_by_model: { baseline: 1 },
+                        remaining_requests: 1,
+                        unresolved_cases: 1,
+                    },
+                }),
+            );
+        return h.normal(path);
+    };
+    openEnvironmentReport(h.studio, runId);
+    await dialog()
+        .getByRole("button", { name: "Review remaining tasks" })
+        .click();
+    await expect
+        .element(dialog().getByText("Continue this comparison"))
+        .toBeVisible();
+    expect(h.studio.environmentPreview?.runId).toBe(runId);
+    const approve = dialog().getByRole("checkbox", { name: /I approve/ });
+    await expect.element(approve).not.toBeChecked();
+    expect(writes(h).map((c) => c.path)).toEqual([
+        "/v1/environments/env/benchmark-plan",
+    ]);
+    expect(JSON.parse(String(writes(h)[0].options.body))).toMatchObject({
+        resume_run_id: runId,
+        ...spec,
+    });
+    await approve.click();
+    await dialog().getByRole("button", { name: "Resume comparison" }).click();
+    await vi.waitFor(() => expect(writes(h)).toHaveLength(2));
+    expect(writes(h)[1].path).toBe("/v1/environments/env/runs");
+    expect(
+        new Headers(writes(h)[1].options.headers).get("Idempotency-Key"),
+    ).toBe(runId);
 });

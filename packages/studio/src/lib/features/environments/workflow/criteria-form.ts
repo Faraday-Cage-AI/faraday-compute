@@ -17,7 +17,7 @@ import type {
 
 interface PreviewSpec {
     split?: string;
-    max_cases?: number;
+    max_cases?: number | "all";
     models: string[];
 }
 

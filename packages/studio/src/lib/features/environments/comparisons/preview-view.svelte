@@ -60,7 +60,9 @@
             plan.worker.accepting &&
             !plan.worker.last_error,
     );
-    const ready = $derived(!blockers.length && !plan.test_used && accepting);
+    const ready = $derived(
+        !blockers.length && (!plan.test_used || plan.resume) && accepting,
+    );
     const issues = $derived(Array.isArray(plan.issues) ? plan.issues : []);
     const destinations = $derived(
         (spec.models ?? []).flatMap((name) => {
@@ -244,7 +246,31 @@
                 {/if}
             </div>
         </details>
-        <RulesPreview {plan} />
+        {#if plan.resume}
+            <section
+                aria-label="Resume comparison"
+                class="flex flex-col gap-1 rounded-lg border p-3"
+            >
+                <h3 class="font-medium">Continue this comparison</h3>
+                <p>
+                    The original run keeps its results. The new hold covers only
+                    the remaining {plan.resume.remaining_requests} requests.
+                </p>
+                {#each Object.entries(plan.resume.remaining_by_model) as [name, count] (name)}
+                    <p class="text-xs break-all text-muted-foreground">
+                        {name} · {count} remaining
+                    </p>
+                {/each}
+                {#if plan.resume.unresolved_cases}
+                    <p>
+                        {plan.resume.unresolved_cases} requests have unconfirmed outcomes.
+                        They won’t run again. Affected scores will stay incomplete.
+                    </p>
+                {/if}
+            </section>
+        {:else}
+            <RulesPreview {plan} />
+        {/if}
         <Contracts {plan} />
 
         <section aria-label="Data goes to" class="flex flex-col gap-2">
@@ -291,11 +317,12 @@
         </p>
 
         <CaptureSettings {plan} />
-        {#if !blockers.length && !plan.test_used}
+        {#if !blockers.length && (!plan.test_used || plan.resume)}
             {#if !accepting}
                 <p class="text-muted-foreground">
-                    Refresh the preview when the worker has a free slot. Nothing
-                    has been submitted.
+                    {plan.resume
+                        ? "Go back to the saved report and try again when the worker has a free slot."
+                        : "Refresh the preview when the worker has a free slot. Nothing has been submitted."}
                 </p>
             {:else}
                 {#if providers.length}
@@ -354,31 +381,40 @@
         <div
             class="sticky bottom-0 flex flex-wrap items-center gap-2 border-t bg-card pt-3 pb-1 shadow-[0_-6px_10px_#ffffff]"
         >
-            <ActionButton
-                variant="ghost"
-                size="icon"
-                aria-label="Refresh preview"
-                title="Refresh preview"
-                disabled={p.started}
-                action={() => recheckPreview(studio, p)}
-            >
-                <RefreshCw />
-            </ActionButton>
-            <Button
-                variant="outline"
-                aria-label="Edit comparison"
-                disabled={p.started}
-                onclick={() => editPreview(studio, p)}
-            >
-                Edit <span class="max-sm:hidden">comparison</span>
-            </Button>
+            {#if plan.resume}
+                <Button
+                    variant="outline"
+                    onclick={() => openEnvironmentReport(studio, p.runId)}
+                >
+                    Back to saved report
+                </Button>
+            {:else}
+                <ActionButton
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Refresh preview"
+                    title="Refresh preview"
+                    disabled={p.started}
+                    action={() => recheckPreview(studio, p)}
+                >
+                    <RefreshCw />
+                </ActionButton>
+                <Button
+                    variant="outline"
+                    aria-label="Edit comparison"
+                    disabled={p.started}
+                    onclick={() => editPreview(studio, p)}
+                >
+                    Edit <span class="max-sm:hidden">comparison</span>
+                </Button>
+            {/if}
             {#if ready}
                 <ActionButton
                     class="ml-auto"
                     disabled={!approved || p.started || p.needsReview}
                     action={run}
                 >
-                    Run comparison
+                    {plan.resume ? "Resume comparison" : "Run comparison"}
                 </ActionButton>
             {/if}
         </div>

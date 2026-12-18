@@ -72,12 +72,19 @@ class DatasetEnvironment(Contract):
         return self
 
 
+CaseLimit = Annotated[int, Field(ge=1, le=256)] | Literal["all"]
+
+
 class EnvironmentBenchmark(Contract):
     models: list[Name] = Field(min_length=1, max_length=4)
     prompt_search: StrictBool = False
     split: Literal["dev", "test"] = "dev"
     protocol: Literal["native_tools", "json_actions", "direct_answer"] = "native_tools"
-    max_cases: int = Field(default=3, ge=1, le=20)
+    max_cases: CaseLimit = Field(
+        default=3,
+        description="Tasks per endpoint, or all for the entire selected split. "
+        "The total request allowance still applies.",
+    )
     max_requests: int = Field(default=24, ge=1, le=256)
     repetitions: int = Field(default=1, ge=1, le=10)
     concurrency: int = Field(default=1, ge=1, le=4)
@@ -98,6 +105,8 @@ class EnvironmentBenchmark(Contract):
 
     @model_validator(mode="after")
     def unique_models(self):
+        if self.prompt_search and (self.max_cases == "all" or self.max_cases > 20):
+            raise ValueError("Choose up to 20 development tasks for prompt search")
         if self.prompt_search and (
             self.protocol != "direct_answer"
             or self.split != "dev"
@@ -146,5 +155,10 @@ class EnvironmentRun(EnvironmentBenchmark):
         return value
 
 
+class EnvironmentReview(EnvironmentBenchmark):
+    resume_run_id: UUID | None = None
+
+
 class EnvironmentSubmission(EnvironmentRun):
+    resume_run_id: UUID | None = None
     approved_plan: Digest

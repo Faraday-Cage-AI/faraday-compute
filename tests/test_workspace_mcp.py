@@ -65,7 +65,7 @@ def operator(settings):
             assert not thread.is_alive()
 
 
-def stdio(api, settings, workspace="home"):
+def stdio(api, settings, workspace="home", *, max_hold="0.05"):
     return Client(
         StdioServerParameters(
             command=sys.executable,
@@ -74,7 +74,7 @@ def stdio(api, settings, workspace="home"):
                 "FARADAY_URL": str(api.base_url),
                 "FARADAY_API_TOKEN": settings.token,
                 "FARADAY_WORKSPACE": workspace,
-                "FARADAY_MCP_MAX_HOLD_USD": "0.05",
+                "FARADAY_MCP_MAX_HOLD_USD": max_hold,
             },
         )
     )

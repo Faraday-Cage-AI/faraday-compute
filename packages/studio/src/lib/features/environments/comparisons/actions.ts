@@ -7,6 +7,7 @@ import type { BenchmarkPlan, BenchmarkSpec } from "../types.ts";
 import {
     benchmarkRequest,
     comparisonFields,
+    coverageControls,
     needsJsonActions,
 } from "./benchmark-form.ts";
 import { environmentLoadTest } from "./messages.ts";
@@ -94,10 +95,15 @@ export function compareEnvironment(
         ...(fromDataset ? { protocol: "direct_answer" } : {}),
         ...previous,
     } as ComparisonSpec;
+    const coverage = coverageControls(
+        (environment as ComparisonEnvironment | undefined)?.counts,
+        spec,
+    );
     const epoch = studio.epoch;
     const prior = studio.detail;
     const page = studio.page;
     const onChange = (name: string, values: FormValues) => {
+        coverage.change(name, values);
         if (name !== "models") return;
         const names = (values.models as readonly string[] | null) ?? [];
         if (
@@ -110,6 +116,7 @@ export function compareEnvironment(
         title: "Benchmark models",
         description: "Compare accuracy, latency and cost per successful task.",
         fields: comparisonFields(studio.endpoints, spec),
+        update: coverage.update,
         picker: {
             heading: String(environment?.name || "Evaluation settings"),
             note: "Nothing runs until you approve the budget.",
@@ -172,7 +179,10 @@ export function showEnvironmentPreview(
     environmentId: string,
     plan: BenchmarkPlan,
 ): void {
-    const runId = crypto.randomUUID();
+    const continuation = (plan as ComparisonPlan).resume;
+    if (continuation && continuation.run_id !== plan.spec?.resume_run_id)
+        throw new Error("Check the original report before resuming.");
+    const runId = continuation?.run_id ?? crypto.randomUUID();
     studio.environmentPreview = {
         id: environmentId,
         plan,
