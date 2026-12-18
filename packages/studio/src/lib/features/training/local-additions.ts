@@ -13,13 +13,21 @@ export type Checkpoint = { cases: Example[]; receipt: Receipt; epoch: number };
 const normalize = (s: string) => caseFold(s.trim().replace(/\s+/g, " "));
 
 export function readTrainingFile(text: string, name: string, labels: string[]) {
-    const parsed = openCases(text, name);
-    if (!parsed.prompt || !parsed.answer)
-        throw Error("Include prompt and label columns.");
+    const { file } = openCases(text, name);
+    // A review export can contain prior predictions and expected answers too.
+    // Only stage the explicit training columns, independent of their order.
+    const column = (key: string) => {
+        const matches = file.columns.filter(
+            (col) => col.trim().toLowerCase() === key,
+        );
+        if (matches.length !== 1)
+            throw Error("Include one prompt column and one label column.");
+        return matches[0];
+    };
     const result = prepareCases(
-        parsed.file,
-        parsed.prompt,
-        parsed.answer,
+        file,
+        column("prompt"),
+        column("label"),
         labels,
     );
     if (!result.cases) throw Error(result.warning);

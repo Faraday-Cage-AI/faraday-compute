@@ -110,7 +110,22 @@ it("combines independent inputs and rejects contacts, duplicates and oversized c
     ).toEqual(await caseDigest([{ prompt: one.prompt, expected: "Shipping" }]));
 });
 
-async function show(mode: "normal" | "tamper" | "overlap" = "normal") {
+it("uses explicit training fields when a file also contains evaluation and prediction columns", () => {
+    expect(
+        readTrainingFile(
+            "question,expected,prompt,label\nold,B04,new,S08",
+            "file.csv",
+            labels,
+        ),
+    ).toEqual([{ prompt: "new", label: "S08" }]);
+    expect(() =>
+        readTrainingFile("prompt,expected\nold,B04", "file.csv", labels),
+    ).toThrow(/label column/);
+    expect(() =>
+        readTrainingFile("prompt,Label,label\nnew,B04,S08", "file.csv", labels),
+    ).toThrow();
+});
+async function show(mode: "normal" | "tamper" | "overlap" | "full" = "normal") {
     const h = connectHarness(createHarness());
     const digest = await trainingDigest([one]);
     const cases = await caseDigest([point]);
@@ -127,7 +142,10 @@ async function show(mode: "normal" | "tamper" | "overlap" = "normal") {
         },
         recipe_sha256: "1".repeat(64),
     };
-    let current = trial;
+    let current =
+        mode === "full"
+            ? { ...trial, recipe: { ...trial.recipe, train: 300 } }
+            : trial;
     const posts: { path: string; body: Record<string, unknown> }[] = [];
     h.route = async (path, options) => {
         if (options.method !== "POST") return h.response(200, current);
@@ -142,7 +160,7 @@ async function show(mode: "normal" | "tamper" | "overlap" = "normal") {
         }
         if (path === endpoint) {
             current = {
-                ...submit,
+                ...(mode === "full" ? current : submit),
                 attempt: { ...trial.attempt!, run_id: body.run_id },
                 result_id: body.run_id,
             };
@@ -250,3 +268,20 @@ it.each(["overlap", "tamper"] as const)(
         expect(posts[0].path).toBe(endpoint + "/preview");
     },
 );
+
+it("reuses scored cases on a full dataset without offering extra training rows", async () => {
+    const { posts } = await show("full");
+    await page
+        .getByLabelText("Evaluation file")
+        .upload(
+            new File(["prompt,expected\n" + point.prompt + ",S08"], "file.csv"),
+        );
+    await button("Score 1 case").click();
+    await expect.element(button("Save scores")).toBeVisible();
+    expect(button(/Add examples for/).query()).toBeNull();
+    await button("Train again").click();
+    await button("Score the same 1 case").click();
+    await expect.element(button("Saved scores")).toBeVisible();
+    expect(posts[2].body).toEqual(posts[0].body);
+    expect(posts[1].body).not.toHaveProperty("examples");
+});

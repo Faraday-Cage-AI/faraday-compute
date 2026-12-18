@@ -158,7 +158,7 @@
                 saved = prior.receipt;
             }
             receipt = data;
-            if (improve) recent = { receipt: data, cases: items, epoch };
+            recent = { receipt: data, cases: items, epoch };
         } catch (error) {
             if (current())
                 issue =
@@ -342,7 +342,7 @@
             </p>
         {/if}
         {#if report}
-            {#if improve}
+            {#if recent}
                 <div
                     class="flex flex-wrap items-center justify-between gap-2 text-xs"
                 >
@@ -350,7 +350,7 @@
                         Reuse these cases here until you clear the file or close
                         this view.
                     </span>
-                    {#if focus}
+                    {#if improve && focus}
                         {@const label = focus[0]}
                         {@const name =
                             run.names?.find((row) => row.label === label)
