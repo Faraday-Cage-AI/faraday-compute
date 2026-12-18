@@ -411,3 +411,65 @@ def test_measured_route_respects_cost_quality_and_expiry(cloud):
     assert choice["provider"] == "modal" and not choice["passed_eval"]
     with pytest.raises(ValueError):
         select(training, {"aws"}, today=day, idle=-1)
+
+
+def test_check_uses_scoped_service_identity_and_keeps_audit_version(cloud, monkeypatch):
+    from deploy.aws.cloud import recheck
+
+    role = ROLE + "-service"
+    monkeypatch.setenv("SERVICE_ROLE", role)
+    monkeypatch.setenv("RECOVERY", "archive")
+    call = event("/mcp", "POST", json.dumps(dict(jsonrpc="2.0", id=1, method="ping")))
+    call["headers"].pop("origin")
+    call["requestContext"].update(
+        routeKey="POST /mcp", authorizer=dict(iam=dict(userArn=role + "/lambda"))
+    )
+    assert cloud.dispatch(call)["statusCode"] == 200
+    receipts = []
+
+    def put(**args):
+        receipts.append(args)
+        return dict(VersionId="copy")
+
+    def read(method, params):
+        assert method == "tools/call" and params["name"] == "recommend_compute"
+        return dict(
+            structuredContent=dict(
+                routes=[{"choice": None}], synthetic_only=True, launch_enabled=False
+            )
+        )
+
+    monkeypatch.setattr(recheck, "rpc", read)
+    monkeypatch.setattr(recheck, "aws", lambda _: SimpleNamespace(put_object=put))
+    with pytest.raises(ValueError):
+        recheck.handler({"action": "start_training"}, None)
+    assert recheck.handler({"action": "recheck"}, None) == dict(
+        checked=1, quoted=0, launch_enabled=False
+    )
+    assert len(receipts) == 1 and receipts[0]["Key"] == "routing/latest.json"
+
+
+def test_import_locks_repeats_to_the_same_gpu_and_counts_overhead_once(cloud):
+    from deploy.aws.study_import import extract
+
+    arm = dict(requests=8, errors=0, seconds=4, correct=6, p95_ms=200, unsafe=1)
+    job = dict(
+        name="job",
+        model="4b",
+        status="Completed",
+        network_isolation=True,
+        instance="gpu",
+        usd_hour=2.5,
+        cases=8,
+        passes=1,
+        test_s=7,
+        bill_s=30,
+        fixed=arm,
+        continuous=dict(arm, seconds=3),
+    )
+    data = {"models": {}, "repeat8": {"4b": job}, "repeat15": {"4b": job}}
+    routes = extract(data, {"jobs": []}, "2026-12-17", "2026-12-18")
+    assert len(routes) == 2 and routes[0]["options"][0]["overhead_s"] == 16
+    data["models"]["4b"] = dict(job, name="different", instance="other")
+    with pytest.raises(ValueError, match="Incompatible"):
+        extract(data, {"jobs": []}, "2026-12-17", "2026-12-18")

@@ -174,6 +174,21 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
     ).decode()
     if len(encoded) > 2400:
         raise ValueError("Review the size of the benchmark catalog")
+    recheck = function(
+        "Recheck",
+        [
+            allow(
+                "execute-api:Invoke",
+                sub(
+                    "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${Http}/$default/POST/mcp"
+                ),
+            ),
+            allow("s3:PutObject", sub("arn:aws:s3:::${Recovery}/routing/latest.json")),
+        ],
+        dict(
+            DOMAIN=sub("${Http}.execute-api.${AWS::Region}.amazonaws.com"), RECOVERY=ref("Recovery")
+        ),
+    )
     gateway = function(
         "Gateway",
         [
@@ -190,6 +205,7 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
             BACKUP=backup,
             ASSET=plan["asset"],
             OPERATORS=json.dumps(operators),
+            SERVICE_ROLE=sub("arn:aws:sts::${AWS::AccountId}:assumed-role/${RecheckRole}"),
             MCP_ROLE=f"arn:aws:sts::{account}:assumed-role/{operator_role}",
             TENANT=tenant,
             POOL=identity["Pool"],
@@ -250,6 +266,37 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
         },
     )
     stage["DependsOn"] = [*routes, "WebAccess"]
+    trigger = add(
+        "OnCompletion",
+        "Events::Rule",
+        State="ENABLED",
+        EventPattern={
+            "source": ["aws.sagemaker"],
+            "detail-type": ["SageMaker Training Job State Change"],
+            "detail": {
+                "TrainingJobName": [{"prefix": "fc-auto-"}, {"prefix": "fc-cb-"}],
+                "TrainingJobStatus": ["Completed", "Failed", "Stopped"],
+            },
+        },
+        Targets=[
+            dict(
+                Id="Recheck",
+                Arn=recheck,
+                Input='{"action":"recheck"}',
+                RetryPolicy=dict(MaximumEventAgeInSeconds=1800, MaximumRetryAttempts=2),
+            )
+        ],
+    )
+    trigger["DependsOn"] = ["Live"]
+    add(
+        "OnCompletionAccess",
+        "Lambda::Permission",
+        Action="lambda:InvokeFunction",
+        FunctionName=recheck,
+        Principal="events.amazonaws.com",
+        SourceArn=attr("OnCompletion"),
+    )
+
     return dict(
         AWSTemplateFormatVersion="2010-09-09",
         Resources=items,
@@ -258,6 +305,7 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
             "Gateway": dict(Value=gateway),
             "Backup": dict(Value=backup),
             "Recovery": dict(Value=ref("Recovery")),
+            "Recheck": dict(Value=recheck),
         },
     )
 

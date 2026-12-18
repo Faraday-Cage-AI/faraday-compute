@@ -137,7 +137,7 @@ def select(workload, connected, *, windows=1, idle=0, today=None):
     return result
 
 
-def routes(providers):
+def routes(providers, windows=1, idle=0):
     raw = os.environ.get("STUDY", "")
     if not raw:
         return []
@@ -145,4 +145,9 @@ def routes(providers):
     # Keys alone never qualify a GPU profile. Only a successful independent
     # cloud qualification may add a provider to the serving allowlist.
     connected = {p for p, status in providers.items() if status["status"] == "connected"}
-    return [select(row, connected) for row in data]
+    return [
+        select(row, connected, windows=windows, idle=idle)
+        if row["operation"] == "inference"
+        else select(row, connected)
+        for row in data
+    ]

@@ -15,13 +15,39 @@ TOOLS = {
 }
 
 
+def arguments(name):
+    if name == "check_compute_target":
+        return {"provider": {"type": "string", "enum": ["modal", "shadeform"]}}
+    if name == "recommend_compute":
+        return {
+            "windows": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000,
+                "description": "Full repeats of each measured inference window on one allocation.",
+            },
+            "idle_seconds": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 86400,
+                "description": "Additional idle time billed on that allocation.",
+            },
+        }
+    return {}
+
+
 def serve(context, headers, body):
     iam = context.get("authorizer", {}).get("iam", {})
-    role = os.environ["MCP_ROLE"]
+    roles = [os.environ["MCP_ROLE"]]
+    if os.environ.get("SERVICE_ROLE"):
+        roles.append(os.environ["SERVICE_ROLE"])
     if (
         context.get("routeKey") != "POST /mcp"
         or context["http"]["method"] != "POST"
-        or not re.fullmatch(re.escape(role) + r"/[\w+=,.@-]{1,64}", iam.get("userArn", ""))
+        or not any(
+            re.fullmatch(re.escape(role) + r"/[\w+=,.@-]{1,64}", iam.get("userArn", ""))
+            for role in roles
+        )
         or "origin" in headers
     ):
         return error(403)
@@ -75,11 +101,7 @@ def serve(context, headers, body):
                         description=v,
                         inputSchema={
                             "type": "object",
-                            "properties": {
-                                "provider": {"type": "string", "enum": ["modal", "shadeform"]}
-                            }
-                            if k == "check_compute_target"
-                            else {},
+                            "properties": arguments(k),
                             "required": ["provider"] if k == "check_compute_target" else [],
                             "additionalProperties": False,
                         },
@@ -97,9 +119,18 @@ def serve(context, headers, body):
         if name == "check_compute_target":
             if set(args) != {"provider"} or args["provider"] not in ("modal", "shadeform"):
                 return reject(-32602, "Choose a provider")
+        elif name == "recommend_compute":
+            fields = arguments(name)
+            if any(
+                k not in fields
+                or type(v) is not int
+                or not fields[k]["minimum"] <= v <= fields[k]["maximum"]
+                for k, v in args.items()
+            ):
+                return reject(-32602, "Invalid usage window")
         elif args:
             return reject(-32602, "Unexpected arguments")
-        report = roster(args.get("provider"))
+        report = roster(args.get("provider"), args.get("windows", 1), args.get("idle_seconds", 0))
         fields = (
             ("providers", "launch_enabled", "synthetic_only")
             if name != "list_training_history"
