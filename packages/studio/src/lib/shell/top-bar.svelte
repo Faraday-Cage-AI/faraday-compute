@@ -81,7 +81,15 @@
         </Kbd>
     </Button>
     <div class="flex shrink-0 items-center justify-end gap-1">
-        {#if studio.workspace?.workspace_name}
+        {#if studio.session?.method === "cognito"}
+            <a
+                href="/"
+                data-sveltekit-reload
+                class="rounded-lg px-2 py-1.5 text-sm font-medium hover:bg-muted"
+            >
+                Cloud
+            </a>
+        {:else if studio.workspace?.workspace_name}
             <Button
                 variant="ghost"
                 size="sm"

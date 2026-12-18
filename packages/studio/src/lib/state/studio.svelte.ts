@@ -332,9 +332,10 @@ export class Studio {
     }
 
     signOut(): void {
+        const cognito = this.session?.method === "cognito";
         rememberWorkspace("home");
         this.disconnect(false);
-        this.env.assign("/cdn-cgi/access/logout");
+        this.env.assign(cognito ? "/sign-out" : "/cdn-cgi/access/logout");
     }
 
     /** True when connected. Otherwise starts the next step towards a connection. */

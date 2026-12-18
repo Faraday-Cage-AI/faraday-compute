@@ -429,6 +429,15 @@ describe("Studio", () => {
         });
     });
 
+    it("ends a hosted AWS session at its own sign-out route", async () => {
+        const h = createHarness();
+        await h.studio.start();
+        h.studio.session = { ...h.studio.session!, method: "cognito" };
+        h.studio.signOut();
+        expect(h.assigned).toEqual(["/sign-out"]);
+        expect(h.studio.session).toBeNull();
+    });
+
     it("signOut clears the workspace silently, then leaves through Access logout", async () => {
         const h = createHarness();
         const { studio } = h;

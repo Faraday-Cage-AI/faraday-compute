@@ -17,9 +17,14 @@
                 <p class="text-sm text-muted-foreground">{identity}</p>
             {/if}
             <AlertDialog.Description>
-                This clears the workspace from this tab and ends your Cloudflare
-                Access sessions, including other apps protected by the same
-                company.
+                {#if studio.session?.method === "cognito"}
+                    This clears the workspace from this tab and signs you out of
+                    AWS Studio.
+                {:else}
+                    This clears the workspace from this tab and ends your
+                    Cloudflare Access sessions, including other apps protected by
+                    the same company.
+                {/if}
             </AlertDialog.Description>
         </AlertDialog.Header>
         <AlertDialog.Footer>

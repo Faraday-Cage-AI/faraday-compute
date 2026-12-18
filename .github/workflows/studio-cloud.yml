@@ -1,0 +1,30 @@
+name: Cloud Studio bundle
+on:
+  push:
+    paths:
+      - "packages/studio/**"
+      - ".github/workflows/studio-cloud.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  studio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: packages/studio/package-lock.json
+      - run: npm ci --prefix packages/studio --ignore-scripts
+      - run: npm run build --prefix packages/studio
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: studio-static
+          path: src/faraday_compute/studio/
+          if-no-files-found: error
+          retention-days: 7
