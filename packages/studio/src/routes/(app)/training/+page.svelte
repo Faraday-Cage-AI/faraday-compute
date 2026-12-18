@@ -28,6 +28,7 @@
     import { plansOf } from "#lib/features/plans/plan-fields.ts";
     import { openNewLearningDraft } from "#lib/features/training/draft-form.ts";
     import DraftsPanel from "#lib/features/training/drafts-panel.svelte";
+    import LocalLora from "#lib/features/training/local-lora.svelte";
     import ManagedAllowance from "#lib/features/training/managed-allowance.svelte";
     import ManagedStatusBadge from "#lib/features/training/managed-status-badge.svelte";
     import {
@@ -118,25 +119,30 @@
 
 {#snippet actions()}
     <McpLauncher goal={managed.items.length ? "runs" : "train"} />
-    <Button
-        variant={createRun ? "outline" : "default"}
-        onclick={(event) => void openUpload(event.currentTarget)}
-    >
-        Upload and train
-    </Button>
-    {#if createRun}
-        <ActionButton
-            disabled={Boolean(managed.pending)}
-            action={() => openManagedRunForm(studio)}
+    {#if studio.workspace?.workspace_role !== "viewer"}
+        <Button
+            variant={createRun ? "outline" : "default"}
+            onclick={(event) => void openUpload(event.currentTarget)}
         >
-            <PlusIcon data-icon="inline-start" />
-            New run
-        </ActionButton>
-    {:else}
-        <Button variant="outline" onclick={() => openNewLearningDraft(studio)}>
-            <PlusIcon data-icon="inline-start" />
-            New draft
+            Upload and train
         </Button>
+        {#if createRun}
+            <ActionButton
+                disabled={Boolean(managed.pending)}
+                action={() => openManagedRunForm(studio)}
+            >
+                <PlusIcon data-icon="inline-start" />
+                New run
+            </ActionButton>
+        {:else}
+            <Button
+                variant="outline"
+                onclick={() => openNewLearningDraft(studio)}
+            >
+                <PlusIcon data-icon="inline-start" />
+                New draft
+            </Button>
+        {/if}
     {/if}
 {/snippet}
 
@@ -238,7 +244,11 @@
             <Tabs.List aria-label="Training views">
                 <Tabs.Trigger value="runs">
                     Runs
-                    <Badge variant="secondary">{managed.items.length}</Badge>
+                    {#if !managed.catalog?.local_lora}
+                        <Badge variant="secondary">
+                            {managed.items.length}
+                        </Badge>
+                    {/if}
                 </Tabs.Trigger>
                 <Tabs.Trigger value="recorded">
                     Recorded
@@ -257,7 +267,18 @@
         </div>
 
         <Tabs.Content value="runs" class="flex flex-col gap-3">
-            {@render availabilityNotice()}
+            {#if studio.connected && managed.catalog?.local_lora}
+                {#key studio.epoch}
+                    <LocalLora />
+                {/key}
+            {/if}
+            {#if managed.catalog?.local_lora && availability.kind === "local"}
+                <h2 class="mt-3 text-base font-semibold tracking-tight">
+                    CPU runs
+                </h2>
+            {:else}
+                {@render availabilityNotice()}
+            {/if}
             {@render pendingNotice()}
             <div class="flex flex-wrap items-center gap-2">
                 {#if showFilters}
@@ -316,7 +337,25 @@
                 </div>
             </div>
             {#if !showFilters}
-                {#if !managed.error && !pending}
+                {#if managed.catalog?.local_lora && !managed.error && !pending}
+                    <div
+                        class="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-4 text-sm"
+                    >
+                        {#if studio.workspace?.workspace_role === "viewer"}
+                            <p>No CPU runs yet.</p>
+                        {:else}
+                            <p>Try the small CPU model with a sample CSV.</p>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onclick={(event) =>
+                                    void openUpload(event.currentTarget, true)}
+                            >
+                                Try Orders.csv
+                            </Button>
+                        {/if}
+                    </div>
+                {:else if !managed.error && !pending}
                     <section
                         aria-labelledby="no-runs"
                         class="mx-auto flex w-full max-w-lg flex-col items-center gap-3 py-10 text-center sm:py-16"

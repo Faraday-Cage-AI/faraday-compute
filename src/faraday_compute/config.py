@@ -17,6 +17,7 @@ class Settings:
     studio_origin: str = ""
     workflow_engine: str = "recorded"
     managed_profile: Path | None = None
+    local_lora_python: Path | None = None
 
     def __post_init__(self):
         if self.workflow_engine not in {"recorded", "harbor"}:
@@ -56,6 +57,9 @@ class Settings:
             ),
             studio_origin=os.getenv("FARADAY_STUDIO_ORIGIN", "").strip(),
             workflow_engine=os.getenv("FARADAY_WORKFLOW_ENGINE", "recorded").strip(),
+            local_lora_python=Path(os.environ["FARADAY_LOCAL_LORA_PYTHON"])
+            if os.getenv("FARADAY_LOCAL_LORA_PYTHON")
+            else None,
             managed_profile=Path(os.environ["FARADAY_MANAGED_PROFILE"])
             if os.getenv("FARADAY_MANAGED_PROFILE")
             else None,

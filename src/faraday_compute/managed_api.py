@@ -21,7 +21,7 @@ from .managed_serving import SavedServing
 from .model_snapshot import plain_path
 
 
-def managed_router(runs):
+def managed_router(runs, *, local_lora=False):
     saved = SavedServing(runs)
     router = APIRouter(prefix="/v1/managed-runs", tags=["Managed training"])
 
@@ -38,7 +38,10 @@ def managed_router(runs):
 
     @router.get("/catalog")
     def catalog():
-        return call(runs.catalog)
+        result = call(runs.catalog)
+        if local_lora:
+            result["local_lora"] = True
+        return result
 
     @router.post("/prepare")
     def prepare(body: ManagedRunOptions | ManagedRunCreate):

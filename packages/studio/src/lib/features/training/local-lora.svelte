@@ -1,0 +1,278 @@
+<script lang="ts">
+    import { onMount } from "svelte";
+    import RefreshIcon from "@lucide/svelte/icons/refresh-cw";
+    import { Badge } from "#lib/components/ui/badge/index.js";
+    import { Button } from "#lib/components/ui/button/index.js";
+    import { Progress } from "#lib/components/ui/progress/index.js";
+    import { useStudio } from "#lib/state/context.ts";
+    import Results from "./local-lora-results.svelte";
+    import { trialProgress, type Trial } from "./local-lora.ts";
+
+    const studio = useStudio();
+    const route = "/v1/local-lora";
+    let trial = $state<Trial>();
+    let writing = $state(false);
+    let downloading = $state(false);
+    let issue = $state("");
+    let expanded = $state(false);
+    const attempt = $derived(trial?.attempt);
+    const running = $derived(attempt?.status === "running");
+    const notice = $derived(
+        attempt &&
+            {
+                failed: "The local run failed. Check the MLX installation and cached weights.",
+                timed_out: "The local run reached its time limit.",
+                interrupted:
+                    "The operator restarted before the result was verified.",
+                stopped: "Training stopped.",
+                running: "",
+                completed: "",
+            }[attempt.status],
+    );
+    let alive = false;
+    let version = 0;
+    const timers = studio.env.timers;
+    let timer: ReturnType<typeof timers.setTimeout> | undefined;
+    onMount(() => {
+        alive = true;
+        void update();
+        return () => {
+            alive = false;
+            timers.clearTimeout(timer);
+        };
+    });
+
+    async function update(action: "start" | "stop" | "read" = "read") {
+        if (writing || !alive || !studio.connected) return;
+        if (action === "start" && (!trial?.ready || running || issue)) return;
+        if (action === "stop" && !running) return;
+        const current = ++version;
+        const epoch = studio.epoch;
+        const valid = () =>
+            alive && epoch === studio.epoch && current === version;
+        writing = action !== "read";
+        timers.clearTimeout(timer);
+        issue = "";
+        try {
+            const next =
+                action === "read"
+                    ? await studio.api<Trial>(route)
+                    : action === "stop"
+                      ? await studio.post<Trial>(
+                            route + "/" + attempt?.run_id + "/stop",
+                            {},
+                        )
+                      : await studio.post<Trial>(route, {
+                            recipe_sha256: trial?.recipe_sha256,
+                            previous_id: attempt?.run_id ?? null,
+                            run_id: crypto.randomUUID(),
+                            approved: true,
+                        });
+            if (!valid()) return;
+            if (
+                next.attempt?.status === "completed" &&
+                (running || action === "start")
+            )
+                expanded = true;
+            trial = next;
+            if (next.attempt?.status === "running")
+                timer = timers.setTimeout(() => void update(), 1000);
+        } catch {
+            if (valid())
+                issue =
+                    "Couldn’t confirm the run. Refresh before trying again.";
+        } finally {
+            if (valid()) writing = false;
+        }
+    }
+
+    async function adapter(id: string) {
+        if (downloading) return;
+        const epoch = studio.epoch;
+        downloading = true;
+        try {
+            const bytes = await studio.api<Blob>(
+                route + "/" + id + "/adapter",
+                { blob: true },
+            );
+            if (alive && epoch === studio.epoch && trial?.result_id === id)
+                studio.saveBlob(bytes, "qwen3-" + id + ".safetensors");
+        } catch {
+            if (alive && epoch === studio.epoch)
+                studio.notify(
+                    "Couldn’t verify this adapter. Refresh the run.",
+                    true,
+                );
+        } finally {
+            downloading = false;
+        }
+    }
+</script>
+
+<svelte:window
+    onfocus={() => {
+        if (!running && !writing) void update();
+    }}
+/>
+<section
+    aria-label="Local LoRA"
+    class="flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4 text-card-foreground shadow-xs sm:p-5"
+>
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="grid gap-1.5">
+            <div class="flex flex-wrap items-center gap-2">
+                <h2 class="text-base font-semibold tracking-tight">
+                    Qwen3-4B · LoRA
+                </h2>
+                <Badge variant="secondary">Local GPU</Badge>
+            </div>
+            {#if trial}
+                <p class="text-sm text-muted-foreground">
+                    Train on {trial.recipe.train} synthetic orders. Compare both models
+                    on {trial.recipe.cases} others.
+                </p>
+            {/if}
+        </div>
+        <div class="flex flex-wrap gap-2">
+            {#if issue || (!trial?.ready && trial)}
+                <Button size="sm" variant="outline" onclick={() => update()}>
+                    Refresh run
+                </Button>
+            {:else if !running && trial}
+                <Button
+                    aria-label="Refresh local trial"
+                    title="Refresh local trial"
+                    size="icon"
+                    variant="ghost"
+                    disabled={writing}
+                    onclick={() => update()}
+                >
+                    <RefreshIcon />
+                </Button>
+            {/if}
+            {#if running && studio.workspace?.workspace_role !== "viewer"}
+                <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={writing}
+                    onclick={() => update("stop")}
+                >
+                    Stop run
+                </Button>
+            {:else if trial?.ready && !issue && studio.workspace?.workspace_role !== "viewer"}
+                <Button
+                    size="sm"
+                    variant={trial.result ? "outline" : "default"}
+                    disabled={writing || downloading}
+                    onclick={() => update("start")}
+                >
+                    {writing
+                        ? "Starting…"
+                        : trial.result
+                          ? "Train again"
+                          : "Train and compare"}
+                </Button>
+            {/if}
+        </div>
+    </div>
+
+    {#if issue}
+        <p role="alert" class="text-sm text-destructive">{issue}</p>
+    {:else if !trial}
+        <p role="status" class="text-sm text-muted-foreground">
+            Checking the local GPU…
+        </p>
+    {:else if running && attempt}
+        {@const progress = trialProgress(trial)}
+        <div class="grid gap-2">
+            <p class="flex justify-between gap-2 text-sm tabular-nums">
+                <span>{progress.caption}</span><span>
+                    {Math.floor(attempt.seconds)}s
+                </span>
+            </p>
+            <Progress
+                aria-label="Training and evaluation"
+                value={progress.value}
+            />
+        </div>
+    {:else if !trial.ready}
+        <p class="text-sm text-muted-foreground">
+            Check the operator’s MLX environment and cached Qwen3-4B weights.
+        </p>
+    {:else if notice}
+        <p role="status" class="text-sm">{notice}</p>
+    {/if}
+
+    {#if trial}
+        <details class="text-xs text-muted-foreground">
+            <summary class="cursor-pointer">
+                Apple GPU · No provider charges · View training examples
+            </summary>
+            <div class="mt-3 grid gap-2 rounded-lg bg-muted/50 p-3">
+                {#each trial.sample as [prompt, label] (prompt)}
+                    <p class="flex justify-between gap-3">
+                        <span>{prompt}</span><strong class="text-foreground">
+                            {label}
+                        </strong>
+                    </p>
+                {/each}
+                <p>
+                    Rank {trial.recipe.rank} · {trial.recipe.epochs} epochs · {trial
+                        .recipe.steps} steps · {trial.recipe.max_seconds / 60} minute
+                    limit
+                </p>
+            </div>
+        </details>
+        {#if trial.result && trial.result_id && !running}
+            {@const result = trial.result}
+            {@const id = trial.result_id}
+            <div
+                class="flex flex-wrap items-center justify-between gap-2 border-t pt-3"
+            >
+                <Button
+                    size="sm"
+                    variant="secondary"
+                    aria-expanded={expanded}
+                    onclick={() => (expanded = !expanded)}
+                >
+                    {expanded ? "Hide results" : "Review results"} · {result
+                        .tuned.correct}/{result.rows.length} correct
+                </Button>
+                <div class="flex flex-wrap gap-1">
+                    <Button
+                        size="sm"
+                        variant="ghost"
+                        onclick={() =>
+                            studio.saveJson(
+                                {
+                                    run_id: id,
+                                    recipe: trial?.recipe,
+                                    ...result,
+                                },
+                                "qwen3-" + id + ".json",
+                            )}
+                    >
+                        Save report
+                    </Button>
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={downloading || writing}
+                        onclick={() => adapter(id)}
+                    >
+                        Download adapter
+                    </Button>
+                </div>
+            </div>
+            <p class="text-xs text-muted-foreground">
+                {#if attempt?.run_id === id}Completed in {attempt.seconds.toFixed(
+                        1,
+                    )}s.{:else}Last completed run.{/if}
+                A successful run replaces these files.
+            </p>
+            {#if expanded}
+                {#key id}<Results {result} />{/key}
+            {/if}
+        {/if}
+    {/if}
+</section>

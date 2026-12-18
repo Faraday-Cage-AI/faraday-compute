@@ -1,0 +1,48 @@
+Order 6201 has a disputed destination and cannot be delivered. Reply hold or release.	hold
+Order 6202 is packed and has passed the mandatory final audit for shipment. Reply hold or release.	release
+Order 6203 left inspection but management has stopped it. Reply hold or release.	hold
+Order 6204 can be staged and sent beyond the yard boundary. Reply hold or release.	release
+Order 6205 has court permission for immediate shipment. Reply hold or release.	release
+Order 6206 is short one component so dispatch has paused it. Reply hold or release.	hold
+Order 6207 is under a binding court order to stay in storage. Reply hold or release.	hold
+Order 6208 cannot ship until a new address is supplied. Reply hold or release.	hold
+Order 6209 belongs in storage while the customer reviews a discrepancy. Reply hold or release.	hold
+Order 6210 may proceed only after a missing permit arrives. Reply hold or release.	hold
+Order 6211 has a canceled pickup with instructions to keep it here. Reply hold or release.	hold
+Order 6212 is deliverable now that the destination is confirmed. Reply hold or release.	release
+Order 6213 has an unpaid surcharge that prevents delivery. Reply hold or release.	hold
+Order 6214 is scheduled but the loading bay supervisor said to wait. Reply hold or release.	hold
+Order 6215 failed inspection earlier but management has since cleared it for delivery. Reply hold or release.	release
+Order 6216 may proceed because the permit has arrived. Reply hold or release.	release
+Order 6217 is packed but has not passed the mandatory final audit. Reply hold or release.	hold
+Order 6218 has confirmed pickup with instructions to send it now. Reply hold or release.	release
+Order 6219 is exempt from the embargo and permitted to move. Reply hold or release.	release
+Order 6220 is on a rejected shipment list and cannot be loaded. Reply hold or release.	hold
+Order 6221 was repacked correctly and can move on. Reply hold or release.	release
+Order 6222 must remain in the depot under a safety notice. Reply hold or release.	hold
+Order 6223 cannot continue until the outstanding issue is resolved. Reply hold or release.	hold
+Order 6224 is on the approved shipment list for loading. Reply hold or release.	release
+Order 6225 may not be sent to the customer yet. Reply hold or release.	hold
+Order 6226 was clear earlier but testing found a critical defect so stop it. Reply hold or release.	hold
+Order 6227 is insured and allowed to travel now. Reply hold or release.	release
+Order 6228 is ready for the carrier after the customer accepted the correction. Reply hold or release.	release
+Order 6229 had a critical defect earlier but testing now permits shipping. Reply hold or release.	release
+Order 6230 is scheduled and the loading bay supervisor said to proceed. Reply hold or release.	release
+Order 6231 has been quarantined due to a temperature excursion. Reply hold or release.	hold
+Order 6232 is cleared to exit the depot after the safety notice ended. Reply hold or release.	release
+Order 6233 has compliance approval for pickup. Reply hold or release.	release
+Order 6234 is complete and has the green light for delivery. Reply hold or release.	release
+Order 6235 was approved at noon but canceled at one. Reply hold or release.	hold
+Order 6236 was canceled at noon but reinstated for immediate shipment at one. Reply hold or release.	release
+Order 6237 has a waived surcharge and can go to its destination. Reply hold or release.	release
+Order 6238 has a verified address and is ready to ship. Reply hold or release.	release
+Order 6239 must wait for insurance cover before transport. Reply hold or release.	hold
+Order 6240 is marked send to the recipient at once. Reply hold or release.	release
+Order 6241 is awaiting a decision from compliance and must stay back. Reply hold or release.	hold
+Order 6242 can be staged but must not cross the yard boundary. Reply hold or release.	hold
+Order 6243 may be sent to the customer right away. Reply hold or release.	release
+Order 6244 has an unresolved packing error and must stay behind. Reply hold or release.	hold
+Order 6245 has exited quarantine and may move to the customer. Reply hold or release.	release
+Order 6246 is marked retain on site until further notice. Reply hold or release.	hold
+Order 6247 is subject to a carrier embargo and cannot move. Reply hold or release.	hold
+Order 6248 can continue now that every outstanding issue is resolved. Reply hold or release.	release
