@@ -4,13 +4,13 @@ Per Datta, Compute build chat, 9 December 2026: make owning trained models and
 using inference straightforward. Listing models never starts or probes a provider.
 """
 
-import sqlite3
 import time
 from decimal import Decimal
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import TypeAdapter
 
+from .db import DatabaseError
 from .managed_models import Digest
 from .managed_serving import active_session, idle_deadline, idle_limit, warm_options
 from .source_data import encode, sha
@@ -192,7 +192,7 @@ class ModelInventory:
         where = (
             "tenant=? AND (CASE WHEN json_valid(body) THEN "
             "json_type(body, '$.result.artifact')='object' AND "
-            "json_type(body, '$.serving_from') IS NULL ELSE 1 END)"
+            "json_type(body, '$.serving_from') IS NULL ELSE true END)"
         )
         parameters = [self.runs.settings.tenant]
         if before is not None:
@@ -203,7 +203,7 @@ class ModelInventory:
             where += (
                 " AND (CASE WHEN json_valid(body) THEN (id || ' ' || "
                 "json_extract(body, '$.request.name') || ' ' || "
-                "json_extract(body, '$.request.model')) LIKE ? ESCAPE '\\' ELSE 1 END)"
+                "json_extract(body, '$.request.model')) ILIKE ? ESCAPE '\\' ELSE true END)"
             )
             parameters.append(f"%{escaped}%")
         items, errors = [], []
@@ -243,7 +243,7 @@ def model_inventory_router(runs):
     def read(fn, *args, **kwargs):
         try:
             return fn(*args, **kwargs)
-        except (sqlite3.Error, OSError):
+        except (DatabaseError, OSError):
             raise HTTPException(
                 503, "Model inventory is unavailable. Retry when storage is ready."
             ) from None

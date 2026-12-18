@@ -235,6 +235,7 @@ def test_cli_demo_is_explicitly_simulated_and_does_not_overwrite(tmp_path, monke
     assert runner.invoke(app, ["learn", "demo", str(destination)]).exit_code == 1
     monkeypatch.setenv("FARADAY_DATA_DIR", summary["data_dir"])
     monkeypatch.setenv("FARADAY_TENANT", summary["tenant"])
+    monkeypatch.setenv("FARADAY_DATABASE_SCHEMA", summary["database_schema"])
     preview = runner.invoke(
         app,
         [

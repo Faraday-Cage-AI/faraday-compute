@@ -37,7 +37,7 @@ otherwise contact the maintainers privately without posting credentials or custo
 ## Limits to preserve
 
 The operator is trusted and can supply images. A single API token does not separate requesters
-from approvers. The SQLite audit trail can be edited by someone with filesystem access; it is not
+from approvers. The Postgres audit trail can be edited by someone with database owner access; it is not
 cryptographically tamper-proof. Kubeconfig context names can be repointed by their owner.
 Reviewer names and customer-data labels are operator assertions, not verified identities or evidence
 provenance. Context scope must come from trusted application records. Lessons are model guidance,

@@ -176,12 +176,6 @@ class WorkflowCosts:
     def __init__(self, environments):
         self.environments = environments
         self.store = environments.store
-        with self.store.connection() as db:
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS workflow_cost_plans ("
-                "run_id TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL, "
-                "PRIMARY KEY (run_id,revision))"
-            )
 
     def _basis(self, run_id, db):
         report = self.environments.report(run_id, db)

@@ -2,10 +2,10 @@
 
 import json
 import re
-import sqlite3
 from uuid import UUID
 
 from . import comparison_traces
+from .db import DatabaseError
 from .portable_runtime import content_digest
 from .source_data import SourceStore, jsonl, sha
 from .store import Conflict, Store, now
@@ -19,8 +19,7 @@ class SourceBlocked(Conflict):
 class SourceEligibility:
     def __init__(self, settings, store=None):
         self.tenant = settings.tenant
-        self.store = store or Store(settings.data_dir)
-        comparison_traces.initialize(self.store)
+        self.store = store or Store(settings)
         self.artifacts = SourceStore(settings.data_dir / settings.tenant / "sources")
 
     @staticmethod
@@ -48,7 +47,7 @@ class SourceEligibility:
             with self.store.connection(timeout=2) as connection:
                 connection.execute("BEGIN")
                 return self._inspect(manifest, connection)
-        except sqlite3.Error:
+        except DatabaseError:
             return self._result(
                 "unavailable", "Source approval cannot be checked. Retry when storage is available."
             )

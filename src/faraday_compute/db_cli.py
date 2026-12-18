@@ -1,0 +1,52 @@
+"""Postgres schema and data migration commands."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+from .cli_support import handled
+
+db_app = typer.Typer(help="Manage the Postgres database that holds operator state.")
+
+
+def _url(url: str | None) -> str:
+    from .config import database_url_from_env
+
+    value = (url or "").strip() or database_url_from_env()
+    if not value:
+        raise ValueError("Set FARADAY_DATABASE_URL or pass --database-url")
+    return value
+
+
+@db_app.command("migrate")
+@handled
+def migrate_command(
+    database_url: Annotated[str | None, typer.Option(help="Owner connection.")] = None,
+    runtime_role: Annotated[
+        str | None, typer.Option(help="Server login role to grant the limited runtime role.")
+    ] = None,
+):
+    """Apply pending migrations and provision every workspace schema."""
+    from .db import migrate
+
+    applied = migrate(_url(database_url), runtime_login=runtime_role)
+    typer.echo("\n".join(applied) if applied else "Database schema is up to date.")
+
+
+@db_app.command("import-sqlite")
+@handled
+def import_command(
+    data_dir: Annotated[Path, typer.Option(help="Operator data directory with state.sqlite3.")],
+    database_url: Annotated[str | None, typer.Option(help="Owner connection.")] = None,
+):
+    """Copy SQLite-era state into an empty, migrated database and verify every table."""
+    from .db_import import import_sqlite
+
+    report = import_sqlite(_url(database_url), data_dir.absolute())
+    for schema, tables in sorted(report.items()):
+        total = sum(tables.values())
+        typer.echo(f"{schema}: {len(tables)} tables, {total} rows verified")
+    typer.echo("Import verified. Keep the SQLite files read-only until cutover is confirmed.")

@@ -187,7 +187,7 @@ def run_worker(service, plan, body, lock):
             input=body.model_dump_json().encode(),
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            env=environment(),
+            env=environment(service.settings),
             cwd=service.root / key,
             pass_fds=(lock.fileno(),),
             start_new_session=True,

@@ -1,4 +1,4 @@
-.PHONY: setup check test demo serve studio studio-dev
+.PHONY: setup check test demo serve studio studio-dev db
 
 setup:
 	uv sync --locked --dev
@@ -19,10 +19,13 @@ check:
 test: studio
 	uv run pytest -q
 
-demo:
+db:
+	uv run faraday db migrate
+
+demo: db
 	uv run faraday learn demo .faraday/learning-demo
 
-serve: studio
+serve: studio db
 	uv run faraday serve
 
 studio:

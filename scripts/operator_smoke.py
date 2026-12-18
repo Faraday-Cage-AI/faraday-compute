@@ -1,7 +1,8 @@
-"""Exercise the built operator image, crash recovery and backup restore.
+"""Exercise the built operator image, crash recovery and artifact restore.
 
-Uses disposable, uniquely named Docker volumes containing synthetic data only.
-No AWS credentials, model endpoint or Kubernetes context is passed to the image.
+Uses disposable, uniquely named Docker volumes and a throwaway Postgres container
+on a private network, containing synthetic data only. No AWS credentials, model
+endpoint or Kubernetes context is passed to the image.
 """
 
 from __future__ import annotations
@@ -17,6 +18,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+POSTGRES = (
+    "public.ecr.aws/docker/library/postgres:17-bookworm"
+    "@sha256:d37cf83f425854e3332fe14def56d7f1562ee512fe7b7888b9754e3b62d32a85"
+)
+
 
 def docker(*args: str, ok: bool = True) -> subprocess.CompletedProcess:
     result = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=90)
@@ -25,10 +31,36 @@ def docker(*args: str, ok: bool = True) -> subprocess.CompletedProcess:
     return result
 
 
-def main(image: str):
+def start_database(prefix: str, postgres: str) -> str:
+    """A disposable Postgres on its own network; returns the operator's connection URL."""
+    network, name = prefix + "-net", prefix + "-db"
+    docker("network", "create", network)
+    docker(
+        "run",
+        "-d",
+        "--name",
+        name,
+        "--network",
+        network,
+        "--tmpfs=/var/lib/postgresql/data:rw,size=512m",
+        "-e",
+        "POSTGRES_HOST_AUTH_METHOD=trust",
+        postgres,
+        "-c",
+        "fsync=off",
+    )
+    for _ in range(60):
+        ready = docker("exec", name, "pg_isready", "-U", "postgres", "-h", "127.0.0.1", ok=False)
+        if ready.returncode == 0:
+            return f"postgresql://postgres@{name}:5432/postgres"
+        time.sleep(1)
+    raise RuntimeError("Postgres did not become ready: " + docker("logs", name).stdout)
+
+
+def main(image: str, postgres: str = POSTGRES):
     prefix = "fc-host-check-" + secrets.token_hex(5)
     container = prefix + "-app"
-    volumes = [prefix + "-data", prefix + "-backup", prefix + "-restore"]
+    volumes = [prefix + "-data", prefix + "-backup", prefix + "-restore", prefix + "-nodb"]
     token = secrets.token_urlsafe(32)
     with tempfile.TemporaryDirectory(prefix=prefix) as private:
         token_file = Path(private) / "token"
@@ -52,6 +84,9 @@ def main(image: str):
         ]
         for volume in volumes:
             docker("volume", "create", volume)
+        database_url = start_database(prefix, postgres)
+        common += ["--network", prefix + "-net", "-e", "FARADAY_DATABASE_URL=" + database_url]
+        docker("run", "--rm", *common, image, "db", "migrate")
         origin = ""
 
         def request(
@@ -118,6 +153,19 @@ def main(image: str):
                 ok=False,
             )
             assert temporary.returncode != 0 and "local block filesystem" in temporary.stderr
+            no_database = docker(
+                "run",
+                "--rm",
+                *common,
+                "-e",
+                "FARADAY_DATABASE_URL=",
+                "-v",
+                f"{volumes[3]}:/data",
+                image,
+                ok=False,
+            )
+            assert no_database.returncode != 0
+            assert "Set FARADAY_DATABASE_URL" in no_database.stderr, no_database.stderr
             start(volumes[0])
             timing = docker(
                 "exec",
@@ -264,10 +312,11 @@ def main(image: str):
                         "unauthorized_status": 401,
                         "studio_csp_hash_and_immutable_asset": True,
                         "ephemeral_storage_rejected": True,
+                        "missing_database_rejected": True,
                         "concurrent_operator_rejected": True,
                         "live_backup_rejected": True,
                         "crash_recovery": True,
-                        "fresh_volume_restore": True,
+                        "fresh_volume_artifact_restore": True,
                         "learning_draft_and_audit_restored": True,
                         "synthetic_environment_id": environment_id,
                         "paid_model_calls": 0,
@@ -279,7 +328,8 @@ def main(image: str):
                 )
             )
         finally:
-            docker("rm", "--force", container, ok=False)
+            docker("rm", "--force", container, prefix + "-db", ok=False)
+            docker("network", "rm", prefix + "-net", ok=False)
             for volume in volumes:
                 docker("volume", "rm", volume, ok=False)
 
@@ -287,4 +337,6 @@ def main(image: str):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("image")
-    main(parser.parse_args().image)
+    parser.add_argument("--postgres", default=POSTGRES)
+    args = parser.parse_args()
+    main(args.image, args.postgres)

@@ -1,10 +1,10 @@
 """Operator-only learning drafts. Saving or planning never submits a workload."""
 
-import sqlite3
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 
+from .db import DatabaseError
 from .improvement.inputs import profiles
 from .improvement.options import selected_profile
 from .store import Conflict
@@ -22,7 +22,7 @@ def training_draft_router(service):
             return fn(*args)
         except FileNotFoundError:
             raise HTTPException(404, "The selected data version is unavailable") from None
-        except (sqlite3.Error, OSError):
+        except (DatabaseError, OSError):
             raise HTTPException(
                 503, "Could not confirm the operation. Reopen the saved draft before retrying"
             ) from None

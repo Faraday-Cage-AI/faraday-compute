@@ -194,11 +194,6 @@ class DecisionService:
     def __init__(self, settings: Settings):
         self.learning = LearningService(settings)
         self.store = self.learning.store
-        with self.store.connection() as db:
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS decision_records ("
-                "id TEXT PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL)"
-            )
 
     def _save(self, kind: str, content: dict) -> dict:
         digest = content_digest(content)
@@ -214,7 +209,7 @@ class DecisionService:
         }
         with self.store.connection() as db:
             db.execute(
-                "INSERT OR IGNORE INTO decision_records VALUES (?, ?, ?)",
+                "INSERT INTO decision_records VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
                 (identifier, kind, json.dumps(record)),
             )
         return self.get(kind, identifier)

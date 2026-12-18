@@ -29,12 +29,6 @@ class WorkflowEvaluations:
         self.environments = environments
         self.store = environments.store
         self.costs = WorkflowCosts(environments)
-        with self.store.connection() as db:
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS workflow_evaluation_policies ("
-                "id TEXT PRIMARY KEY, environment_id TEXT NOT NULL, body TEXT NOT NULL, "
-                "run_id TEXT UNIQUE)"
-            )
 
     def get(self, identifier, db=None):
         if db is None:
@@ -61,7 +55,8 @@ class WorkflowEvaluations:
             return True
         # Standalone training workers can run without initializing EnvironmentService.
         if not db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='environment_benchmarks'"
+            "SELECT 1 FROM information_schema.tables "
+            "WHERE table_schema=current_schema() AND table_name='environment_benchmarks'"
         ).fetchone():
             return False
         # This is an instance-local record of use, not proof of external independence.

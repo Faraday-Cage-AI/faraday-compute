@@ -282,7 +282,7 @@ grader generation, canary routing and retraining are [roadmap work](docs/roadmap
 - **TRL + PEFT:** SFT, preference and learned-reward RL training adapters. [Training guide](docs/training.md)
 - **vLLM:** private OpenAI-compatible inference endpoints.
 - **Kubernetes:** cloud-neutral execution contract for training, serving and eval jobs.
-- **FastAPI + Typer + SQLite:** an inspectable operator API, CLI and local run history.
+- **FastAPI + Typer + Postgres:** an inspectable operator API, CLI and durable run history. [Database guide](docs/database.md)
 - **Portable Python runtime:** scoped company guidance without a hosted vendor dependency.
 
 [Research and framework comparison](docs/post-training-research.md) covers TRL, Axolotl, Unsloth,
@@ -348,7 +348,7 @@ uv run faraday events EVAL_PLAN_ID
 ```
 
 `submitted` means Kubernetes accepted the resources. `status` queries actual readiness or Job
-completion. Collect eval reports before Job TTL cleanup; collected reports persist in SQLite.
+completion. Collect eval reports before Job TTL cleanup; collected reports persist in Postgres.
 Repeated apply requests do not replay completed jobs. Create a new plan for each execution.
 
 Cleanup is explicit and deletes the plan's **whole namespace**, including its PVCs and Secrets:
@@ -372,7 +372,7 @@ uv sync --locked --extra training --dev
 uv run --extra training pytest -q
 ```
 
-- [Architecture and state boundaries](docs/architecture.md)
+- [Architecture and state boundaries](docs/architecture.md) · [Operator database](docs/database.md)
 - [Company learning and model portability](docs/company-learning.md)
 - [Training](docs/training.md) · [Training metrics](docs/training-metrics.md) · [Stage training inputs](docs/training-inputs.md) · [Evaluations](docs/evaluations.md)
 - [Cluster setup](docs/customer-cluster.md) · [Security](SECURITY.md)

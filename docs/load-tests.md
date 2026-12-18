@@ -77,7 +77,7 @@ limit. This is not a fixed arrival-rate workload. Warmup is reported separately 
 in total usage. The runner does not clear or independently verify provider caches.
 
 Per-batch p50/p95 latency includes the client request, parsing and grading. Completed requests
-per second includes scheduling and durable local journaling overhead, including SQLite writes.
+per second includes scheduling and durable local journaling overhead, including database writes.
 Accepted requests per second counts answers that pass the configured grader. Errors remain in
 the latency distribution when timing is known; inspect the error count alongside percentiles.
 A batch interrupted before its timing was recorded has unknown throughput, not zero.

@@ -1,7 +1,8 @@
 # Start the operator on AWS
 
 This first-host path uses one small CPU instance in an existing VPC/subnet. It
-provides Studio and its durable state without creating an EKS cluster. Training,
+provides Studio without creating an EKS cluster. Records live in an existing
+Postgres database (Neon in production); the instance keeps artifact files. Training,
 model inference and customer-system connections remain separate, explicit setup.
 
 **Current validation:** CloudFormation accepted the generated template, and
@@ -18,10 +19,11 @@ verified yet. Template validation does not establish a running cloud service.
 | Root disk | 20 GiB encrypted gp3; deleted with the instance |
 | Data disk | Separate 20 GiB encrypted gp3 in the subnet's AZ; retained on stack deletion |
 | Secret | A generated 64-character operator token in Secrets Manager; retained |
+| Database | Your existing secret holding the runtime role's Postgres URL; read at boot |
 | Source and backups | Private, encrypted, versioned S3 bucket; retained |
-| Network | One public IPv4 for outbound HTTPS; no inbound ports or SSH keys |
+| Network | One public IPv4 for outbound HTTPS and Postgres (TCP 5432); no inbound ports or SSH keys |
 | Access | IAM-authenticated Session Manager port forwarding plus the operator token |
-| Backup | Daily offline snapshot at approximately 03:00 UTC; current S3 backups expire after 30 days, noncurrent versions after 7 |
+| Backup | Daily offline snapshot of artifact files at approximately 03:00 UTC; current S3 backups expire after 30 days, noncurrent versions after 7. Records use the database's own point-in-time recovery |
 
 The host has no inbound web or SSH listener. Session Manager provides the
 [encrypted connection to localhost](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-sessions-start.html).
@@ -32,7 +34,7 @@ the subnet's routes. NACLs, organizational policies and quotas can still prevent
 startup and need live verification.
 
 The instance role uses AWS's standard `AmazonSSMManagedInstanceCore` policy, plus
-access to its own operator secret, the exact pinned source archive, and writes to
+access to its own operator secret and the database URL secret, the exact pinned source archive, and writes to
 its own backup prefix. The SSM managed policy has broader management API access;
 it is not a custom least-privilege SSM policy. No Bedrock or cluster permissions
 are granted. IMDSv2 is required with hop limit 1; the application also disables
@@ -61,11 +63,19 @@ Manager, role/instance-profile creation and role passing. The script never grant
 human access or changes a login profile. A root identity can inspect a plan but
 cannot create it.
 
+First create the database and its roles, run `faraday db migrate --runtime-role ...`
+with the owner URL, and store the runtime role's direct connection string as a
+Secrets Manager secret in the same account and Region (see
+[the operator database](database.md)). A secret encrypted with a customer-managed
+KMS key also needs `kms:Decrypt` for the instance role, which this template does
+not grant.
+
 ```sh
 aws sso login --profile faraday-sso
 python3 scripts/aws_operator.py prepare \
   --account YOUR_AWS_ACCOUNT --region us-east-2 --subnet YOUR_EXISTING_SUBNET \
-  --tenant faraday --output .faraday/aws-launch
+  --tenant faraday --database-url-secret YOUR_DATABASE_URL_SECRET_ARN \
+  --output .faraday/aws-launch
 ```
 
 `prepare` only reads AWS. It verifies the account and subnet route, resolves and
@@ -121,8 +131,10 @@ management require a separate private gateway and governance work.
 ## Check backup and recovery
 
 Run `/usr/local/sbin/faraday-backup` on the instance for the first backup. It stops
-the operator, takes a consistent local snapshot, restarts the operator and streams
-the archive to the private S3 backup prefix. A trap restarts the service on failure.
+the operator, takes a consistent local snapshot of the artifact files, restarts the
+operator and streams the archive to the private S3 backup prefix. Pair each snapshot
+with a database restore point from the same stop: on Neon, note the snapshot time
+and recover to it. A trap restarts the service on failure.
 It needs enough free disk space for an extra copy of the data plus 256 MiB; it
 refuses before stopping the operator if there is insufficient space. Successful
 local snapshots are removed only after upload; failed uploads retain their local
@@ -135,11 +147,12 @@ An enabled timer is not proof of a completed or recoverable backup.
 Before admitting customer data, download one snapshot with the authorized
 operator profile, extract it with Python's `tarfile` **data** extraction filter,
 and restore its snapshot directory into a fresh empty volume mounted at `/data`.
-Use the [host recovery procedure](hosting.md#back-up-and-recover) to validate its
-hashes and SQLite integrity, then replay the saved workflow and inspect budgets.
+Restore the database to the same time first. Use the
+[host recovery procedure](hosting.md#back-up-and-recover) to validate the file
+hashes, then replay the saved workflow and inspect budgets.
 Record the S3 object version, snapshot time, source revision and observed result.
 Reconcile later provider charges before enabling inference after an older restore.
 
 Deleting the CloudFormation stack intentionally retains the data volume, S3
-bucket and secret. They continue to incur storage/secret charges. Review and
+bucket and secret, and never touches the database. They continue to incur storage/secret charges. Review and
 remove them separately only after the ownership and recovery decision is settled.

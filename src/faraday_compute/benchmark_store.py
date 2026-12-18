@@ -13,17 +13,6 @@ class BenchmarkService:
     def __init__(self, settings: Settings):
         self.learning = LearningService(settings)  # Enforce the existing tenant owner boundary.
         self.store = self.learning.store
-        with self.store.connection() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS load_runs (
-                    id TEXT PRIMARY KEY, status TEXT NOT NULL, body TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS load_requests (
-                    run_id TEXT NOT NULL, sequence INTEGER NOT NULL,
-                    settled INTEGER NOT NULL, body TEXT NOT NULL,
-                    PRIMARY KEY(run_id, sequence)
-                );
-            """)
 
     def recorder(self, capability_id: str):
         capability = self.learning.capability(capability_id)

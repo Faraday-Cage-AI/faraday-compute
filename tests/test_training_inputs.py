@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from db_faults import add_fault, drop_fault
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
@@ -330,13 +331,13 @@ def test_exports_recheck_source_and_require_audit(settings, service, make_inputs
     )
     route = f"/v1/plans/{plan['id']}/training-inputs/download"
     with service.store.connection() as db:
-        db.execute("""CREATE TRIGGER fail_input_audit BEFORE INSERT ON events
-            WHEN NEW.action='training_inputs_exported'
-            BEGIN SELECT RAISE(ABORT,'private-audit-canary'); END""")
+        add_fault(
+            db, "fail_input_audit", "events", "private-audit-canary", "training_inputs_exported"
+        )
     response = client.get(route)
     assert response.status_code == 503 and "private-audit-canary" not in response.text
     with service.store.connection() as db:
-        db.execute("DROP TRIGGER fail_input_audit")
+        drop_fault(db, "fail_input_audit", "events")
     path = (
         settings.data_dir
         / settings.tenant

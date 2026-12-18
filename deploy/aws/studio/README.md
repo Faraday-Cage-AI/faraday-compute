@@ -35,12 +35,19 @@ uv run python deploy/aws/studio/build.py "$CONFIG" src/faraday_compute \
   "$LINUX_DEPENDENCIES" "$OUTPUT" --report "$REVIEWED_REPORT"
 ```
 
-5. On first installation, create a workspace archive from a stopped and reviewed
-   synthetic workspace. Use `runtime.freeze(Path(workspace))` with the root containing
-   `state.sqlite3` and the tenant directory. Include only this tenant's synthetic
-   sources, drafts and improvement records. Never use a general operator data directory.
-   Store the archive at the plan's `key` with AES256 encryption and `If-None-Match: *`.
-   Keep the existing workspace on upgrades.
+5. Records live in Postgres. Give the pilot its own database (or Neon branch),
+   run `faraday db migrate --runtime-role ...` with the owner URL, and pass the
+   runtime role's direct connection string as the stack's `DatabaseUrl` parameter.
+   It is a NoEcho parameter, but anyone who can read the function's configuration
+   can see it. `database_schema` in the release config selects the workspace
+   schema (default `home`).
+   On first installation, create a workspace archive of the files from a stopped and
+   reviewed synthetic workspace. Use `runtime.freeze(Path(workspace))` with the root
+   containing the tenant directory. Include only this tenant's synthetic sources,
+   drafts and improvement files. Never use a general operator data directory. An
+   archive containing a SQLite database is refused: import its records with
+   `faraday db import-sqlite` first. Store the archive at the plan's `key` with
+   AES256 encryption and `If-None-Match: *`. Keep the existing workspace on upgrades.
 6. Verify S3 public access blocking and bucket ownership. Upload `function.zip` to
    the plan's `code_key` with the same protections. Verify the checksum and review
    `template.json` before creating a CloudFormation stack named by `fn` using
@@ -64,8 +71,11 @@ for calls to other model providers.
 
 ## Limits and recovery
 
-The archive is limited to 24 MiB and 4,000 files. Writes use a conditional S3
-replacement. Edits require the current draft digest. Before a new submission,
+The archive is limited to 24 MiB and 4,000 files. Writes and progress polls hold a
+database lock for the whole request, so a second one at the same time gets a 409.
+Records commit to Postgres before the conditional S3 replacement of the files. If
+that replacement fails, the new records remain while their files are lost; review
+the draft or dataset before continuing. Edits require the current draft digest. Before a new submission,
 Studio saves the approved intent and recovery route. Polls persist changes in
 progress and billing. If a concurrent change wins, refresh. Check SageMaker by the fixed
 job name before retrying any ambiguous submission. No automatic job retries run.

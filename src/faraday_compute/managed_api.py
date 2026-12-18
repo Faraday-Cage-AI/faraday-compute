@@ -2,7 +2,6 @@
 
 import hashlib
 import os
-import sqlite3
 import stat
 from pathlib import Path
 from uuid import UUID
@@ -11,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
+from .db import DatabaseError
 from .managed_models import (
     ManagedDraftRunCreate,
     ManagedRunCreate,
@@ -31,7 +31,7 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     def call(fn, *args):
         try:
             return fn(*args)
-        except (sqlite3.Error, OSError):
+        except (DatabaseError, OSError):
             raise HTTPException(
                 503, "Could not confirm the operation. Check this run before retrying"
             ) from None

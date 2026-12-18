@@ -1,10 +1,10 @@
 """Server-recorded comparison provenance, separate from producer-supplied trace fields."""
 
 import json
-import sqlite3
 from typing import Literal
 from uuid import UUID
 
+from .db import DatabaseError
 from .learning_models import Contract, Digest
 from .portable_runtime import content_digest
 from .store import Conflict, now
@@ -23,7 +23,11 @@ class ComparisonSource(Contract):
 
 def _exists(db, table):
     return (
-        db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+        db.execute(
+            "SELECT 1 FROM information_schema.tables "
+            "WHERE table_schema=current_schema() AND table_name=?",
+            (table,),
+        ).fetchone()
         is not None
     )
 
@@ -68,25 +72,17 @@ def register(db, report):
             )
 
 
-def initialize(store):
-    """Index legacy journals once, atomically. Existing captures/digests are unchanged."""
-    with store.connection() as db:
-        db.execute("BEGIN IMMEDIATE")
-        if _exists(db, "comparison_trace_sources"):
-            return
-        db.execute(
-            "CREATE TABLE comparison_trace_sources "
-            "(request_id TEXT PRIMARY KEY, body TEXT NOT NULL, digest TEXT NOT NULL)"
-        )
-        if _exists(db, "environment_benchmarks"):
-            for row in db.execute("SELECT body FROM environment_benchmarks"):
-                try:
-                    report = json.loads(row["body"])
-                    register(db, report)
-                except (ValueError, TypeError, AttributeError, RecursionError):
-                    raise Conflict(
-                        "Repair the comparison journal before enabling trace reuse"
-                    ) from None
+def backfill(db):
+    """Index a legacy journal that predates comparison provenance. Run once, on import."""
+    if _exists(db, "environment_benchmarks"):
+        for row in db.execute("SELECT body FROM environment_benchmarks"):
+            try:
+                report = json.loads(row["body"])
+                register(db, report)
+            except (ValueError, TypeError, AttributeError, RecursionError):
+                raise Conflict(
+                    "Repair the comparison journal before enabling trace reuse"
+                ) from None
 
 
 def inspect(db, body):
@@ -111,7 +107,7 @@ def inspect(db, body):
                 if _exists(db, "environment_benchmarks"):
                     for legacy in db.execute(
                         "SELECT body FROM environment_benchmarks "
-                        "WHERE instr(body,?)>0 ORDER BY rowid",
+                        "WHERE strpos(body,?)>0 ORDER BY rowid",
                         (identifier,),
                     ):
                         report = json.loads(legacy["body"])
@@ -134,7 +130,7 @@ def inspect(db, body):
         if any(source != sources[0] for source in sources):
             raise ValueError()
         return {**sources[0], "state": "evaluation", "training_allowed": False, "reason": BOUNDARY}
-    except (sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+    except (DatabaseError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return {
             "state": "unavailable",
             "training_allowed": False,
@@ -144,9 +140,6 @@ def inspect(db, body):
 
 def captured_trace(db, request_id):
     """Return a link to host-captured evidence, never prompts, answers or a delivery claim."""
-    # Background capture can still be initializing the audit table on the first read.
-    if not _exists(db, "traces") or not _exists(db, "trace_events"):
-        return None
     rows = db.execute(
         "SELECT t.id,t.status,t.expires_at FROM traces t JOIN trace_events e "
         "ON e.trace_id=t.id AND e.action='captured' AND e.actor='host-inference' "

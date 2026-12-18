@@ -52,7 +52,11 @@ as base64-encoded JSON in `helm_overrides`. The top-level key must match
 `<app-name>-<service-name>`. Set `FARADAY_TENANT=faraday`,
 `FARADAY_APPLY_ENABLED=false`, and `AWS_EC2_METADATA_DISABLED=true` as variables.
 Generate a dedicated random token of at least 32 characters and supply
-`FARADAY_API_TOKEN` through Porter's secret field. Keep a protected copy outside
+`FARADAY_API_TOKEN` through Porter's secret field. Supply the runtime role's
+direct Postgres connection string as the `FARADAY_DATABASE_URL` secret, and run
+`faraday db migrate` with the owner role before each release (see
+[the operator database](database.md)). The NetworkPolicy must allow egress to the
+database on TCP 5432. Keep a protected copy outside
 the repository. Never put it in overrides, command arguments, URLs or receipts.
 
 Inspect the rendered manifests before starting the service. `porter app manifests`
@@ -69,7 +73,9 @@ displaying or sharing it. Confirm:
   Both routes require authentication and are not anonymous Kubernetes probes.
 - Pod termination grace is 360 seconds. Its exec pre-stop hook is
   `python -m faraday_compute.operator_drain`, with shell form disabled.
-- NetworkPolicy denies ingress and egress. Verify that the cluster enforces it.
+- NetworkPolicy denies all ingress, and all egress except cluster DNS and Postgres
+  on TCP 5432 (the instance metadata address is excluded). Narrow the 5432 rule to
+  your database address range where you can. Verify that the cluster enforces it.
 
 On the initial Porter deployment, specifying an advanced health-check `command`
 through the tool still rendered HTTP probes with a null path. Explicit Helm exec
@@ -232,9 +238,9 @@ on TCP 7844 and published Cloudflare addresses on TCP 443 for Access validation.
 The connector is forced to HTTP/2 and IPv4 to match those rules. Review the
 [tunnel firewall requirements](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/tunnel-with-firewall/)
 and [Cloudflare IPv4 list](https://www.cloudflare.com/ips-v4/) when upgrading.
-The base operator keeps internet egress disabled. Optional application-level
+The base operator allows egress only to cluster DNS and Postgres. Optional application-level
 company sign-in needs DNS and HTTPS to the team's Cloudflare signing-key endpoint.
-Copy only the DNS and TCP-443 Cloudflare rules from the gateway override into the
+Copy only the TCP-443 Cloudflare rule from the gateway override into the
 operator's `networkPolicy.isolation.egress`; keep all other destinations denied.
 These are IP-range rules, not hostname filtering. The application fixes its key
 URL from server configuration and never uses a URL supplied by an incoming JWT.
@@ -255,8 +261,8 @@ the Access setup above or an approved VPN before giving people a Studio URL; the
 domain Porter displays is not proof of a working route. Provider connectivity is
 separate. The default deployment has no model credentials or GPU workers.
 
-The operator uses one replica, local SQLite/runner locks and a single writable block
-volume. A pod replacement can interrupt Studio until the volume attaches and the
+The operator uses one replica and a single writable block volume for artifact
+files; records and runner locks are in Postgres. A pod replacement can interrupt Studio until the volume attaches and the
 replacement passes readiness checks. Inspect eviction, volume-attachment and readiness
 events when a gateway returns 502. Zero container restarts on the replacement pod does
 not establish continuous availability. Studio's bounded session/report read recovery
@@ -271,8 +277,9 @@ delete the app or its data claim while relying on a chart-created volume.
 Do not substitute the EFS add-on for the operator's block filesystem.
 
 Follow the [offline backup and restore procedure](hosting.md#back-up-and-recover).
-Stop every writer, copy the verified snapshot to encrypted off-host storage, and
-restore onto a fresh cloud volume. Observe the schedule and failure alerts before
+Stop every writer, take a database restore point and a verified file snapshot at
+the same stop, copy the snapshot to encrypted off-host storage, and restore onto a
+fresh cloud volume. Observe the schedule and failure alerts before
 claiming automated recovery. A healthy replacement pod proves restart persistence,
 not recovery from losing the disk. Porter's CLI may provide read-only Kubernetes
 access even to a project admin; app deployment permissions do not establish direct

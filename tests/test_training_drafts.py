@@ -1,15 +1,16 @@
 import json
-import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from uuid import uuid4
 
 import pytest
+from db_faults import add_fault, drop_fault
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 from faraday_compute.api import create_app
 from faraday_compute.cli import app
+from faraday_compute.db import DatabaseError
 from faraday_compute.environment_data import EnvironmentStore
 from faraday_compute.environment_demo import example
 from faraday_compute.service import Service
@@ -167,15 +168,15 @@ def test_concurrent_creates_edits_and_job_handoffs_are_not_duplicated(drafts, so
 def test_failed_handoff_rolls_back_plan_link_and_both_audits(drafts, sources, training):
     saved = drafts.create(TrainingDraftCreate(spec=choice(sources)))
     with drafts.store.connection() as db:
-        db.execute("""CREATE TRIGGER fail_handoff BEFORE INSERT ON training_draft_events
-            WHEN NEW.action='job_planned'
-            BEGIN SELECT RAISE(ABORT,'private-storage-error'); END""")
-    with pytest.raises(sqlite3.Error):
+        add_fault(
+            db, "fail_handoff", "training_draft_events", "private-storage-error", "job_planned"
+        )
+    with pytest.raises(DatabaseError):
         drafts.plan(saved["id"], planning(saved, training))
     assert not drafts.service.list() and drafts.get(saved["id"])["plan_id"] is None
     with drafts.store.connection() as db:
         assert db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
-        db.execute("DROP TRIGGER fail_handoff")
+        drop_fault(db, "fail_handoff", "training_draft_events")
     assert drafts.plan(saved["id"], planning(saved, training))["status"] == "draft"
 
 
@@ -338,9 +339,13 @@ def test_api_revision_conflict_and_storage_failure_do_not_leak_or_lose_choices(
         assert client.patch(route, json=stale).status_code == 409
         assert client.get(route).json() == second
         with drafts.store.connection() as db:
-            db.execute("""CREATE TRIGGER fail_public_handoff
-                BEFORE INSERT ON training_draft_events WHEN NEW.action='job_planned'
-                BEGIN SELECT RAISE(ABORT,'private-storage-canary'); END""")
+            add_fault(
+                db,
+                "fail_public_handoff",
+                "training_draft_events",
+                "private-storage-canary",
+                "job_planned",
+            )
         failed = client.post(
             route + "/plan", json=planning(second, training).model_dump(mode="json")
         )
@@ -349,7 +354,7 @@ def test_api_revision_conflict_and_storage_failure_do_not_leak_or_lose_choices(
         assert client.get(route).json() == second
         assert not drafts.service.list()
         with drafts.store.connection() as db:
-            db.execute("DROP TRIGGER fail_public_handoff")
+            drop_fault(db, "fail_public_handoff", "training_draft_events")
         assert (
             client.post(
                 route + "/plan", json=planning(second, training).model_dump(mode="json")

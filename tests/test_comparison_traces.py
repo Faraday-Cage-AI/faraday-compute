@@ -90,22 +90,20 @@ def approval(record):
     )
 
 
-def test_capture_link_waits_for_trace_schema_and_host_receipt(settings):
-    # A report can be read while the background capture initializes its tables.
+def test_capture_link_waits_for_host_receipt(settings):
     request_id = str(uuid4())
-    with Store(settings.data_dir).connection() as db:
+    with Store(settings).connection() as db:
         assert comparison_traces.captured_trace(db, request_id) is None
-        db.execute("CREATE TABLE traces(id TEXT,trace_id TEXT,status TEXT,expires_at TEXT)")
         db.execute(
-            "INSERT INTO traces VALUES(?,?,?,?)",
-            ("capture", request_id, "pending", "9999-01-01T00:00:00Z"),
+            "INSERT INTO traces(id,project,trace_id,digest,status,created_at,expires_at,body,"
+            "redactions) VALUES(?,?,?,?,?,?,?,?,0)",
+            ("capture", "p", request_id, "d", "pending", "t", "9999-01-01T00:00:00Z", "{}"),
         )
         assert comparison_traces.captured_trace(db, request_id) is None
-        db.execute("CREATE TABLE trace_events(trace_id TEXT,action TEXT,actor TEXT)")
+        event = "INSERT INTO trace_events(trace_id,at,action,actor,detail) VALUES(?,?,?,?,'{}')"
+        db.execute(event, ("capture", "t", "captured", "application"))
         assert comparison_traces.captured_trace(db, request_id) is None
-        db.execute("INSERT INTO trace_events VALUES('capture','captured','application')")
-        assert comparison_traces.captured_trace(db, request_id) is None
-        db.execute("INSERT INTO trace_events VALUES('capture','captured','host-inference')")
+        db.execute(event, ("capture", "t", "captured", "host-inference"))
         assert comparison_traces.captured_trace(db, request_id) == {
             "id": "capture",
             "status": "pending",
@@ -206,13 +204,13 @@ def test_saved_report_protects_prior_captures_and_never_rewrites_trace(captured_
     service, _, report, traces, record = captured_comparison
     with traces.store.connection() as db:
         if damage == "legacy-index":
-            db.execute("DROP TABLE comparison_trace_sources")
+            # A journal imported from before provenance existed is indexed by backfill.
+            db.execute("DELETE FROM comparison_trace_sources")
+            comparison_traces.backfill(db)
         elif damage == "missing-index-row":
             db.execute("DELETE FROM comparison_trace_sources")
         else:
             db.execute("UPDATE comparison_trace_sources SET digest=?", ("f" * 64,))
-    if damage == "legacy-index":
-        comparison_traces.initialize(traces.store)
     after = traces.get(record["id"])
     assert after["digest"] == record["digest"] and after["body"] == record["body"]
     assert after["comparison"]["training_allowed"] is False
@@ -248,13 +246,9 @@ def test_legacy_approved_exports_and_linked_artifacts_are_blocked(inbox, setting
     }
     with traces.store.connection() as db:
         db.execute(
-            "CREATE TABLE IF NOT EXISTS environment_benchmarks "
-            "(id TEXT PRIMARY KEY, body TEXT NOT NULL)"
-        )
-        db.execute(
             "INSERT INTO environment_benchmarks VALUES (?,?)", (legacy["id"], json.dumps(legacy))
         )
-        db.execute("DROP TABLE comparison_trace_sources")
+        comparison_traces.backfill(db)
     eligibility = SourceEligibility(settings)
     assert traces.get(records[0]["id"])["digest"] == records[0]["digest"]
     assert traces.get(records[0]["id"])["status"] == "approved"  # History is retained.
@@ -270,21 +264,15 @@ def test_legacy_approved_exports_and_linked_artifacts_are_blocked(inbox, setting
     assert builder.artifacts.load("environments", manifest["id"])["id"] == manifest["id"]
 
 
-def test_index_creation_rolls_back_on_unreadable_legacy_report(settings):
+def test_index_backfill_rolls_back_on_unreadable_legacy_report(settings):
     traces = TraceService(settings)
-    with traces.store.connection() as db:
-        db.execute("CREATE TABLE environment_benchmarks (id TEXT PRIMARY KEY, body TEXT NOT NULL)")
-        db.execute("INSERT INTO environment_benchmarks VALUES ('broken','not-json')")
-        db.execute("DROP TABLE comparison_trace_sources")
     with pytest.raises(Conflict, match="Repair the comparison journal"):
-        comparison_traces.initialize(traces.store)
+        with traces.store.connection() as db:
+            db.execute("INSERT INTO environment_benchmarks VALUES ('broken','not-json')")
+            comparison_traces.backfill(db)
     with traces.store.connection() as db:
-        assert (
-            db.execute(
-                "SELECT name FROM sqlite_master WHERE name='comparison_trace_sources'"
-            ).fetchone()
-            is None
-        )
+        assert db.execute("SELECT count(*) FROM environment_benchmarks").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM comparison_trace_sources").fetchone()[0] == 0
 
 
 def test_real_http_comparison_capture_links_without_replaying_or_extra_cost(

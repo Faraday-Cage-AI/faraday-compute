@@ -1,17 +1,18 @@
 import json
-import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from types import SimpleNamespace
 
 import pytest
+from db_faults import add_fault, drop_fault
 from fastapi.testclient import TestClient
 from test_traces import capture, review, selection, withdraw
 from typer.testing import CliRunner
 
 from faraday_compute.api import create_app
 from faraday_compute.cli import app
+from faraday_compute.db import DatabaseUnavailable
 from faraday_compute.store import Conflict
 from faraday_compute.trace_retention import RetentionUnavailable, TraceRetention
 from faraday_compute.traces import TraceService
@@ -141,9 +142,7 @@ def test_partial_failure_rolls_back_content_audit_and_checkpoint(settings, caplo
     records = [service.record(capture()) for _ in range(2)]
     make_due(service, *records)
     with service.store.connection() as db:
-        db.execute("""CREATE TRIGGER fail_cleanup BEFORE INSERT ON trace_events
-            WHEN NEW.action='expired'
-            BEGIN SELECT RAISE(ABORT,'private-failure-canary'); END""")
+        add_fault(db, "fail_cleanup", "trace_events", "private-failure-canary", "expired")
     worker = TraceRetention(service)
     with pytest.raises(RetentionUnavailable) as error:
         worker.sweep()
@@ -157,7 +156,7 @@ def test_partial_failure_rolls_back_content_audit_and_checkpoint(settings, caplo
             db.execute("SELECT COUNT(*) FROM trace_events WHERE action='expired'").fetchone()[0]
             == 0
         )
-        db.execute("DROP TRIGGER fail_cleanup")
+        drop_fault(db, "fail_cleanup", "trace_events")
     assert worker.sweep()["removed"] == 2
 
 
@@ -204,7 +203,7 @@ def test_api_lifespan_starts_cleanup_and_manual_checks_are_authenticated(setting
         )
 
         def unavailable(**kwargs):
-            raise sqlite3.OperationalError("private-failure-canary")
+            raise DatabaseUnavailable("private-failure-canary")
 
         monkeypatch.setattr(service, "purge", unavailable)
         failure = client.post("/v1/traces/retention/check")

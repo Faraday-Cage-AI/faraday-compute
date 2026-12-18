@@ -37,28 +37,16 @@ class TraceCredentialError(ValueError):
 class TraceCredentials:
     def __init__(self, settings):
         self.tenant = settings.tenant
-        self.store = Store(settings.data_dir)
+        self.store = Store(settings)
         with self.store.connection() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS trace_credential_owner (tenant TEXT PRIMARY KEY);
-                CREATE TABLE IF NOT EXISTS trace_credentials (
-                    id TEXT PRIMARY KEY, name TEXT NOT NULL, spec TEXT NOT NULL,
-                    digest TEXT NOT NULL, token_hash TEXT NOT NULL,
-                    created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
-                    created_by TEXT NOT NULL, revoked_at TEXT, revoked_by TEXT,
-                    used INTEGER NOT NULL DEFAULT 0, last_used_at TEXT,
-                    window TEXT NOT NULL DEFAULT '', window_used INTEGER NOT NULL DEFAULT 0
-                );
-                CREATE TABLE IF NOT EXISTS trace_credential_events (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT, credential_id TEXT NOT NULL,
-                    at TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL
-                );
-            """)
             db.execute("BEGIN IMMEDIATE")
             owner = db.execute("SELECT tenant FROM trace_credential_owner").fetchone()
             if owner and owner["tenant"] != self.tenant:
                 raise Conflict("Trace credentials belong to another tenant")
-            db.execute("INSERT OR IGNORE INTO trace_credential_owner VALUES (?)", (self.tenant,))
+            db.execute(
+                "INSERT INTO trace_credential_owner VALUES (?) ON CONFLICT DO NOTHING",
+                (self.tenant,),
+            )
 
     @staticmethod
     def _row(db, identifier):
@@ -287,7 +275,7 @@ class TraceCredentials:
         if count >= spec.records_per_minute:
             raise TraceCredentialError(429, "Credential rate limit reached; retry next minute")
         db.execute(
-            "UPDATE trace_credentials SET used=used+1,last_used_at=?,window=?,"
+            'UPDATE trace_credentials SET used=used+1,last_used_at=?,"window"=?,'
             "window_used=? WHERE id=?",
             (at, window, count + 1, str(identifier)),
         )

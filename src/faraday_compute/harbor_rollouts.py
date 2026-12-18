@@ -201,7 +201,7 @@ def _run(execution, dispatch):
                     str(root),
                     json.dumps(descriptors),
                 ],
-                env=harbor_bridge.worker_environment(root),
+                env=harbor_bridge.worker_environment(root, service.settings),
                 pass_fds=tuple(descriptors),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,

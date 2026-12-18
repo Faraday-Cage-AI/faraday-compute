@@ -130,3 +130,9 @@ def test_cloud_resources_keep_data_private_and_retained():
     encoded = json.dumps(policies)
     assert "bedrock:" not in encoded and "s3:DeleteObject" not in encoded
     assert "releases/${SourceCommit}.tar.gz" in encoded and "/backups/*" in encoded
+    secrets = policies[0]["PolicyDocument"]["Statement"][0]["Resource"]
+    assert secrets == [{"Ref": "OperatorToken"}, {"Ref": "DatabaseUrlSecret"}]
+    assert {rule["FromPort"] for rule in security["SecurityGroupEgress"]} == {443, 5432}
+    script = instance["UserData"]["Fn::Base64"]["Fn::Sub"]
+    assert "FARADAY_DATABASE_URL_FILE=/run/database-url" in script
+    assert "${DatabaseUrlSecret}" in script

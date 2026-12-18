@@ -1,4 +1,8 @@
-"""Offline recovery for a single operator's SQLite state and file artifacts."""
+"""Offline recovery for a single operator's file artifacts.
+
+Records live in Postgres and are backed up there (Neon point-in-time recovery or
+``pg_dump``). A backup taken here pairs with a database backup from the same stop.
+"""
 
 from __future__ import annotations
 
@@ -6,9 +10,7 @@ import hashlib
 import json
 import os
 import shutil
-import sqlite3
 import tempfile
-from contextlib import closing
 from pathlib import Path, PurePosixPath
 
 MANIFEST = "faraday-backup.json"
@@ -48,12 +50,6 @@ def inventory(directory: Path) -> dict[str, str]:
     return result
 
 
-def validate_database(file: Path):
-    with closing(sqlite3.connect(file.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
-        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-            raise ValueError("Backup database did not pass its integrity check")
-
-
 def verify_backup(source: Path) -> dict:
     if not source.is_absolute() or source.is_symlink():
         raise ValueError("Use an absolute backup directory without a symlink")
@@ -71,9 +67,6 @@ def verify_backup(source: Path) -> dict:
             raise ValueError("Unsafe path in backup manifest")
     if inventory(source) != manifest["files"]:
         raise ValueError("Backup files differ from the recorded hashes")
-    for name in manifest["files"]:
-        if name.endswith(".sqlite3"):
-            validate_database(source / name)
     return manifest
 
 
@@ -88,20 +81,9 @@ def create_backup(directory: Path, output: Path):
         staging = Path(temp) / "backup"
         staging.mkdir(mode=0o700)
         for name in files:
-            file = directory / name
-            if name.endswith((".sqlite3-wal", ".sqlite3-shm")):
-                continue
             target = staging / name
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            if name.endswith(".sqlite3"):
-                with (
-                    closing(sqlite3.connect(file.as_uri() + "?mode=ro", uri=True)) as source_db,
-                    closing(sqlite3.connect(target)) as target_db,
-                ):
-                    source_db.backup(target_db)
-                    target_db.execute("PRAGMA journal_mode=DELETE")
-            else:
-                shutil.copyfile(file, target)
+            shutil.copyfile(directory / name, target)
             target.chmod(0o600)
         manifest = {
             "format": "faraday-host-backup/1",

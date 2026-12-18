@@ -1,13 +1,12 @@
 """Write-only business evidence; operator detail supplies the separately protected history."""
 
-import sqlite3
-
 from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
 from .api_examples import OUTCOME_EXAMPLES
 from .api_schema import json_request
 from .connectors import strict_json
+from .db import DatabaseError
 from .trace_models import TraceOutcome
 
 
@@ -50,7 +49,7 @@ def trace_outcome_router(service):
         )
         try:
             return await run_in_threadpool(service.record, body, actor, credential_id)
-        except (sqlite3.Error, OSError):
+        except (DatabaseError, OSError):
             raise HTTPException(
                 503,
                 "Outcome storage is unavailable; retry with the same outcome ID",

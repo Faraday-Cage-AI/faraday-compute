@@ -1,6 +1,5 @@
 """Authenticated inference with operator or single-request provider credentials."""
 
-import sqlite3
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -10,6 +9,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import answer_checks as checks
 from .aws_inference import access_plan as aws_access_plan
+from .db import DatabaseError
 from .inference import InferenceService
 from .inference_aliases import AliasCreate, AliasPromote, AliasRollback, AliasState
 from .inference_budget import BudgetBinding, BudgetState, InferenceBudget, ReconcileCharge
@@ -45,7 +45,7 @@ def inference_router(service: InferenceService, draining, traces=None) -> APIRou
     def setup_call(fn, *args, **kwargs):
         try:
             return fn(*args, **kwargs)
-        except (sqlite3.Error, OSError):
+        except (DatabaseError, OSError):
             raise HTTPException(
                 503, "Could not confirm the save. Reopen the setup before retrying"
             ) from None
@@ -56,7 +56,7 @@ def inference_router(service: InferenceService, draining, traces=None) -> APIRou
     def alias_call(fn, *args):
         try:
             return fn(*args)
-        except (sqlite3.Error, OSError):
+        except (DatabaseError, OSError):
             raise HTTPException(
                 503, "Could not confirm the change. Reopen the model name before retrying"
             ) from None

@@ -1,7 +1,6 @@
 import asyncio
 import io
 import json
-import sqlite3
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -13,6 +12,7 @@ from pydantic import ValidationError
 from test_traces import capture, review, selection, withdraw
 
 from faraday_compute.api import create_app
+from faraday_compute.db import DatabaseUnavailable
 from faraday_compute.store import Conflict
 from faraday_compute.telemetry import DeliveryError, TraceClient
 from faraday_compute.trace_credentials import TraceCredentialError, TraceCredentialSpec
@@ -360,10 +360,10 @@ def test_validation_capacity_integrity_and_transaction_failure(inbox, settings, 
     original_event = service._event
 
     def unavailable(*args, **kwargs):
-        raise sqlite3.OperationalError("private-storage-canary")
+        raise DatabaseUnavailable("private-storage-canary")
 
     monkeypatch.setattr(service, "_event", unavailable)
-    with pytest.raises(sqlite3.OperationalError):
+    with pytest.raises(DatabaseUnavailable):
         service.outcomes.record(observation(data))
     assert service.get(parent["id"])["outcomes"]["items"] == []
     monkeypatch.setattr(service, "_event", original_event)
@@ -520,7 +520,7 @@ def test_outcome_storage_failure_response_is_generic_and_does_not_consume(
     from faraday_compute.trace_outcomes import TraceOutcomes
 
     def unavailable(*args, **kwargs):
-        raise sqlite3.OperationalError("private-outcome-path-canary")
+        raise DatabaseUnavailable("private-outcome-path-canary")
 
     monkeypatch.setattr(TraceOutcomes, "record", unavailable)
     with TestClient(create_app(settings)) as api:

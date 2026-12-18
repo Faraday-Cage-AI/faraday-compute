@@ -1,12 +1,12 @@
 """Saved setup is reviewable in Studio; only a host can approve a destination."""
 
 import json
-import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from uuid import uuid4
 
 import pytest
+from db_faults import add_fault, drop_fault
 from fastapi.testclient import TestClient
 from test_inference import config, request
 from test_inference import wire as _wire
@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 
 from faraday_compute.api import create_app
 from faraday_compute.cli import app
+from faraday_compute.db import DatabaseError
 from faraday_compute.inference import InferenceService
 from faraday_compute.inference_setups import InferenceSetups, SetupCreate, SetupReview, SetupUpdate
 from faraday_compute.portable_runtime import content_digest
@@ -131,11 +132,8 @@ def test_approval_and_edit_race_cannot_mix_versions(service, wire):
 def test_atomic_approval_rolls_back_destination_budget_binding_and_receipt(service, wire, table):
     saved = save(service, wire)
     with service.store.connection() as db:
-        db.execute(
-            f"CREATE TRIGGER fail_write BEFORE INSERT ON {table} "
-            "BEGIN SELECT RAISE(FAIL, 'fixture'); END"
-        )
-    with pytest.raises(sqlite3.Error):
+        add_fault(db, "fail_write", table, "fixture")
+    with pytest.raises(DatabaseError):
         service.setups.apply(saved["id"], review(saved), approve=True)
     assert not service.endpoints()
     assert service.setups.get(saved["id"])["receipt"] is None
@@ -216,16 +214,13 @@ def test_api_auth_no_approval_route_secret_screening_and_failed_save(service, se
         rejected = api.post("/v1/inference/setups", json=spec)
         assert rejected.status_code == 422 and "secret-canary" not in rejected.text
         with service.store.connection() as db:
-            db.execute(
-                "CREATE TRIGGER fail_save BEFORE INSERT ON inference_setup_events "
-                "BEGIN SELECT RAISE(FAIL, 'private-error'); END"
-            )
+            add_fault(db, "fail_save", "inference_setup_events", "private-error")
         spec = SetupCreate(config=config(wire)).model_dump(mode="json")
         failed = api.post("/v1/inference/setups", json=spec)
         assert failed.status_code == 503 and "private-error" not in failed.text
         assert api.get("/v1/inference/setups/" + spec["id"]).status_code == 404
         with service.store.connection() as db:
-            db.execute("DROP TRIGGER fail_save")
+            drop_fault(db, "fail_save", "inference_setup_events")
         created = api.post("/v1/inference/setups", json=spec)
         assert created.status_code == 201 and created.headers["Cache-Control"] == "no-store"
         edited = api.patch(

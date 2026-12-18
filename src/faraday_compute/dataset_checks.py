@@ -8,6 +8,7 @@ from threading import BoundedSemaphore
 from . import cpu_revisions, cpu_trial, harbor_bridge
 from .config import Settings
 from .dataset_environment import from_dataset
+from .db import scratch_schema
 from .environment_runtime import ReplaySession
 from .environment_service import EnvironmentService
 from .reviewed_uploads import ReviewedUpload, build_reviewed
@@ -118,12 +119,18 @@ class DatasetChecks:
             self.admission.release()
 
     def _check(self, dataset, retain, expected_dev_sha256, trial, can_train):
-        with TemporaryDirectory(prefix="faraday-eval-check-") as folder:
+        source = self.source.settings
+        with (
+            TemporaryDirectory(prefix="faraday-eval-check-") as folder,
+            scratch_schema(source.database_url) as schema,
+        ):
             scratch = EnvironmentService(
                 Settings(
                     data_dir=Path(folder),
                     tenant=self.source.tenant,
-                    workflow_engine=self.source.settings.workflow_engine,
+                    workflow_engine=source.workflow_engine,
+                    database_url=source.database_url,
+                    database_schema=schema,
                 )
             )
             try:

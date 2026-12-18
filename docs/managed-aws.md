@@ -885,7 +885,7 @@ UID 10000 and only then imports Torch. Stage each reviewed base snapshot under
 `FARADAY_APPLY_ENABLED=true` only after the installation is ready.
 
 The existing single-writer operator journal remains required. AWS resources survive
-an operator restart and are reconciled; this does not make SQLite multi-writer or
+an operator restart and are reconciled; this does not make the operator multi-writer or
 remove the deployment replacement gap.
 
 ## Cost and evidence

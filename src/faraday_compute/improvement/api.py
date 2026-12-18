@@ -14,6 +14,7 @@ from fastapi import APIRouter, Query
 from fastapi import Request as HTTPRequest
 
 from ..compute_policy import require_local_compute
+from ..db import child_environment
 from ..learning_models import Digest
 from ..source_data import encode
 from ..store import Conflict, now
@@ -27,7 +28,7 @@ from .report import report
 from .worker import fail, write
 
 
-def environment():
+def environment(settings):
     env = {
         key: os.environ[key]
         for key in ("PATH", "LANG", "TMPDIR", "CUDA_VISIBLE_DEVICES", "LD_LIBRARY_PATH")
@@ -50,6 +51,7 @@ def environment():
         OMP_NUM_THREADS="1",
         MKL_NUM_THREADS="1",
     )
+    env.update(child_environment(settings))
     return env
 
 
@@ -197,7 +199,7 @@ class Improvements:
                     self.settings.tenant,
                     plan.run_id,
                 ],
-                env=environment(),
+                env=environment(self.settings),
                 cwd=directory,
                 start_new_session=True,
                 pass_fds=(lock.fileno(),),

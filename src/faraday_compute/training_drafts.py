@@ -29,23 +29,6 @@ class TrainingDrafts:
         self.store = self.service.store
         self.eligibility = self.service.eligibility
         self.artifacts = SourceStore(settings.data_dir / settings.tenant / "sources")
-        with self.store.connection() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS training_drafts (
-                    id TEXT PRIMARY KEY, tenant TEXT NOT NULL,
-                    create_digest TEXT NOT NULL, body TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS training_draft_events (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT, draft_id TEXT NOT NULL,
-                    at TEXT NOT NULL, action TEXT NOT NULL,
-                    actor TEXT NOT NULL, detail TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS training_draft_plans (
-                    draft_id TEXT NOT NULL, draft_digest TEXT NOT NULL,
-                    setup_digest TEXT NOT NULL, plan_id TEXT NOT NULL UNIQUE,
-                    PRIMARY KEY (draft_id, draft_digest)
-                );
-            """)
 
     def _source(self, spec, db=None, *, verify_files=True):
         if spec.source is None:

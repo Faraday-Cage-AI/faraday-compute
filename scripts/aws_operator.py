@@ -177,6 +177,7 @@ def prepare(args):
             "SourceCommit": revision,
             "SourceSha256": file_digest(archive),
             "Tenant": args.tenant,
+            "DatabaseUrlSecret": args.database_url_secret,
         }
     )
     body = render_template()
@@ -442,6 +443,11 @@ def main():
     prep.add_argument("--subnet", required=True)
     prep.add_argument("--name", default="faraday-compute")
     prep.add_argument("--tenant", default="faraday")
+    prep.add_argument(
+        "--database-url-secret",
+        required=True,
+        help="Secrets Manager ARN holding the runtime role's Postgres connection string",
+    )
     prep.add_argument("--output", type=Path, required=True)
     for name in ["create", "status", "connect"]:
         cmd = commands.add_parser(name)

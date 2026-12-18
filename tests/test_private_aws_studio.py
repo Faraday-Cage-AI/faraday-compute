@@ -2,9 +2,7 @@ import base64
 import hashlib
 import io
 import json
-import sqlite3
 import zipfile
-from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -66,9 +64,23 @@ def test_role_only_grants_one_object_and_reviewed_version():
     read, write, invoke = policies[0]["PolicyDocument"]["Statement"]
     assert read["Resource"] == write["Resource"] == "arn:aws:s3:::test-private/pilot/workspace.zip"
     assert write["Condition"]["Null"] == {"s3:if-match": "false"}
+    variables = resources["Server"]["Properties"]["Environment"]["Variables"]
+    assert variables["FARADAY_DATABASE_URL"] == {"Ref": "DatabaseUrl"}
+    assert variables["FARADAY_DATABASE_SCHEMA"] == "home"
+    assert template["Parameters"]["DatabaseUrl"]["NoEcho"] is True
     assert invoke["Resource"] == [config.profiles[0].aws.function_arn]
     with pytest.raises(ValueError):
         build.targets(config.model_copy(update={"account": "999999999999"}))
+
+
+def test_package_ships_database_migrations(tmp_path):
+    import faraday_compute
+    from deploy.aws.studio import build
+
+    source = Path(faraday_compute.__file__).parent
+    names = {name for name, _ in build.package(release(), source, tmp_path, b"")}
+    assert "faraday_compute/migrations/control/0001_initial.sql" in names
+    assert "faraday_compute/migrations/workspace/0001_initial.sql" in names
 
 
 class Store:
@@ -99,8 +111,6 @@ def decoded(item):
 def test_snapshot_and_durable_synthetic_write(tmp_path, monkeypatch):
     from deploy.aws.studio import runtime
 
-    with closing(sqlite3.connect(tmp_path / "state.sqlite3")) as db:
-        db.execute("VACUUM")
     store = Store(runtime.freeze(tmp_path))
     monkeypatch.setattr(runtime, "storage", lambda: store)
     for name in ("BUCKET", "WORKSPACE", "TENANT"):
@@ -115,10 +125,6 @@ def test_snapshot_and_durable_synthetic_write(tmp_path, monkeypatch):
     assert runtime.handler(dict(event, if_match='"earlier"'), None)["status"] == 409
     assert store.writes == 0
     event["if_match"] = '"old"'
-    store.conflict = True
-    assert runtime.handler(event, None)["status"] == 409
-    assert store.writes == 0
-    store.conflict = False
     response = runtime.handler(event, None)
     assert response["status"] == 201 and store.writes == 1
     expected = json.loads(base64.b64decode(response["body"]))["dataset"]["id"]
@@ -127,6 +133,20 @@ def test_snapshot_and_durable_synthetic_write(tmp_path, monkeypatch):
     )
     assert expected in {item["id"] for item in ws["artifacts"]}
     assert not ws["errors"] and store.writes == 1
+    # An archive replaced outside this function is still reported as a conflict.
+    store.conflict = True
+    assert runtime.handler(event, None)["status"] == 409
+    assert store.writes == 1
+
+
+def test_concurrent_persisting_request_is_refused_before_reading(database_url, tmp_path):
+    from deploy.aws.studio import runtime
+    from faraday_compute.db import database
+
+    store = Store(runtime.freeze(tmp_path))
+    with database(database_url).session_lock("home", "aws-studio"):
+        result = runtime.api(event("POST", "/v1/data/demo"), store, {}, "test")
+    assert result["status"] == 409 and store.reads == 0
 
 
 @pytest.mark.parametrize(
@@ -146,6 +166,8 @@ def test_invalid_archive_cannot_escape(tmp_path):
         runtime.unpack(build.archive([("../escape", b"")]), tmp_path)
     with pytest.raises(zipfile.BadZipFile):
         runtime.unpack(b"invalid", tmp_path)
+    with pytest.raises(ValueError, match="SQLite"):
+        runtime.unpack(build.archive([("state.sqlite3", b"")]), tmp_path / "legacy")
 
 
 class Session:
@@ -212,8 +234,6 @@ def event(method, path, body=None):
 def test_draft_edit_uses_digest_and_survives_reopen(tmp_path):
     from deploy.aws.studio import bridge, runtime
 
-    with closing(sqlite3.connect(tmp_path / "state.sqlite3")) as db:
-        db.execute("VACUUM")
     store = Store(runtime.freeze(tmp_path))
     path = "/v1/training-drafts"
     created = runtime.api(event("POST", path, {"spec": {"name": "first"}}), store, {}, "test")
@@ -234,8 +254,6 @@ def test_draft_edit_uses_digest_and_survives_reopen(tmp_path):
 def test_poll_saves_changed_progress_only(tmp_path, monkeypatch):
     from deploy.aws.studio import runtime
 
-    with closing(sqlite3.connect(tmp_path / "state.sqlite3")) as db:
-        db.execute("VACUUM")
     run = "f" * 64
     path = Path("test") / "improvements" / run / "progress.json"
     (tmp_path / path).parent.mkdir(parents=True)

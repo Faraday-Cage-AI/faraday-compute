@@ -1,6 +1,26 @@
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from pathlib import Path
+
+
+def database_url_from_env() -> str:
+    """``FARADAY_DATABASE_URL``, or the contents of ``FARADAY_DATABASE_URL_FILE``."""
+    url = os.getenv("FARADAY_DATABASE_URL", "").strip()
+    url_file = os.getenv("FARADAY_DATABASE_URL_FILE", "").strip()
+    if not url_file:
+        return url
+    if url:
+        raise ValueError("Set either FARADAY_DATABASE_URL or FARADAY_DATABASE_URL_FILE, not both")
+    # The connection string carries a password. Never include its value in errors.
+    try:
+        with Path(url_file).open() as stream:
+            url = stream.read(4097)
+    except UnicodeError:
+        raise ValueError("Database URL file must contain UTF-8 text") from None
+    if len(url) > 4096:
+        raise ValueError("Database URL file exceeds 4096 characters")
+    return url.strip()
 
 
 @dataclass(frozen=True)
@@ -21,10 +41,16 @@ class Settings:
     local_dataset_lora: bool = False
     private_mcp: bool = False
     private_mcp_desktop: bool = False
+    database_url: str = field(default_factory=database_url_from_env, repr=False)
+    database_schema: str = field(
+        default_factory=lambda: os.getenv("FARADAY_DATABASE_SCHEMA", "").strip() or "home"
+    )
 
     def __post_init__(self):
         if self.workflow_engine not in {"recorded", "harbor"}:
             raise ValueError("FARADAY_WORKFLOW_ENGINE must be recorded or harbor")
+        if not re.fullmatch(r"home|ws_[0-9a-f]{16}|tmp_[0-9a-f]{16}", self.database_schema):
+            raise ValueError("Invalid workspace database schema")
 
     @classmethod
     def from_env(cls) -> "Settings":

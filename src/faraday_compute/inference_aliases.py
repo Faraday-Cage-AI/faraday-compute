@@ -50,16 +50,6 @@ class AliasState(Contract):
 class InferenceAliases:
     def __init__(self, inference):
         self.inference, self.store = inference, inference.store
-        with self.store.connection() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS inference_aliases (
-                    name TEXT PRIMARY KEY, body TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS inference_alias_events (
-                    name TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL,
-                    PRIMARY KEY(name, revision)
-                );
-            """)
 
     @staticmethod
     def _read(row, name):

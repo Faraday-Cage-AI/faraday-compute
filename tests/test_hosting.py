@@ -1,5 +1,4 @@
 import json
-import sqlite3
 
 import pytest
 from typer.testing import CliRunner
@@ -25,6 +24,19 @@ def test_secret_file_is_explicit_and_never_combined(tmp_path, monkeypatch):
         Settings.from_env()
 
 
+def test_database_url_file_is_explicit_and_never_combined(tmp_path, monkeypatch):
+    secret = tmp_path / "database-url"
+    secret.write_text("postgresql://faraday:synthetic@postgres/faraday\n")
+    monkeypatch.delenv("FARADAY_DATABASE_URL", raising=False)
+    monkeypatch.setenv("FARADAY_DATABASE_URL_FILE", str(secret))
+    settings = Settings(data_dir=tmp_path)
+    assert settings.database_url == "postgresql://faraday:synthetic@postgres/faraday"
+    assert "synthetic" not in repr(settings)
+    monkeypatch.setenv("FARADAY_DATABASE_URL", "postgresql://other")
+    with pytest.raises(ValueError, match="not both"):
+        Settings(data_dir=tmp_path)
+
+
 def test_host_rejects_ephemeral_directory_and_second_operator(tmp_path, monkeypatch):
     monkeypatch.setenv("FARADAY_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("FARADAY_API_TOKEN", "test" * 10)
@@ -38,28 +50,20 @@ def test_host_rejects_ephemeral_directory_and_second_operator(tmp_path, monkeypa
         check_storage(tmp_path)
 
 
-def test_backup_includes_wal_commits_and_artifacts_and_restores(tmp_path):
+def test_backup_copies_artifacts_and_restores(tmp_path):
     source = tmp_path / "data"
-    source.mkdir()
+    (source / "datasets").mkdir(parents=True)
     (source / "examples.jsonl").write_text('{"synthetic":true}\n')
-    db = sqlite3.connect(source / "state.sqlite3")
-    try:
-        db.execute("PRAGMA journal_mode=WAL")
-        db.execute("CREATE TABLE holds (amount INTEGER)")
-        db.execute("INSERT INTO holds VALUES (1250000)")
-        db.commit()
-        backup = tmp_path / "backup"
-        create_backup(source, backup)
-        assert "state.sqlite3-wal" not in verify_backup(backup)["files"]
-    finally:
-        db.close()
+    (source / "datasets" / "rows.jsonl").write_text('{"id":1}\n')
+    backup = tmp_path / "backup"
+    create_backup(source, backup)
+    assert set(verify_backup(backup)["files"]) == {"examples.jsonl", "datasets/rows.jsonl"}
     # A replacement mount has the same absolute path, with the original kept intact.
     source.rename(tmp_path / "original")
     source.mkdir()
     restore_backup(backup, source)
-    with sqlite3.connect(source / "state.sqlite3") as restored:
-        assert restored.execute("SELECT amount FROM holds").fetchone() == (1250000,)
     assert (source / "examples.jsonl").read_text() == '{"synthetic":true}\n'
+    assert (source / "datasets" / "rows.jsonl").read_text() == '{"id":1}\n'
     with pytest.raises(ValueError, match="empty data directory"):
         restore_backup(backup, source)
 

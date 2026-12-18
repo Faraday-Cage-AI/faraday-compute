@@ -148,7 +148,7 @@ The live Studio's browser sign-in alone does not prove a machine-access path.
   must exactly match the issued grant, including allowed uses, fields and retention.
   It cannot grant itself broader training rights or different reviewers.
 - A credential defaults to 24 hours, 1,000 new records and 60 new records per UTC
-  minute, shared by traces and outcomes. The limits are enforced in the same SQLite transaction as capture.
+  minute, shared by traces and outcomes. The limits are enforced in the same database transaction as capture.
   Identical retries from the same credential count once. They receive only a
   receipt; they never reveal saved content or a later human review.
 - Total capture exhaustion returns 409; minute limits return 429 with a 60-second

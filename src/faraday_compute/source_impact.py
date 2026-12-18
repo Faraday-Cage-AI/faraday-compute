@@ -98,7 +98,11 @@ def trace_impact(eligibility, identifier, limit=200):
             )
 
         tables = {
-            r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            r["name"]
+            for r in db.execute(
+                "SELECT table_name AS name FROM information_schema.tables "
+                "WHERE table_schema=current_schema()"
+            )
         }
         if "training_drafts" in tables:
             drafts = db.execute(

@@ -1,11 +1,11 @@
 import copy
 import io
 import json
-import sqlite3
 import zipfile
 from dataclasses import replace
 
 import pytest
+from db_faults import add_fault
 from fastapi.testclient import TestClient
 from test_environments import benchmark as benchmark
 from test_trace_credentials import specification
@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 
 from faraday_compute.api import create_app
 from faraday_compute.cli import app
+from faraday_compute.db import DatabaseUnavailable
 from faraday_compute.environment_demo import example
 from faraday_compute.environment_models import EnvironmentBenchmark, EnvironmentSpec
 from faraday_compute.environment_runs import ComparisonRuns
@@ -309,9 +310,13 @@ def test_authenticated_impact_and_downloads_reflect_withdrawal(pipeline, inbox, 
 def test_download_audit_failure_does_not_release_source_data(environment, settings, inbox):
     _, manifest, _, _ = environment
     with inbox[0].store.connection() as db:
-        db.execute("""CREATE TRIGGER fail_download BEFORE INSERT ON trace_events
-            WHEN NEW.action='artifact_download_authorized'
-            BEGIN SELECT RAISE(ABORT,'private-audit-canary'); END""")
+        add_fault(
+            db,
+            "fail_download",
+            "trace_events",
+            "private-audit-canary",
+            "artifact_download_authorized",
+        )
     with TestClient(create_app(settings)) as client:
         response = client.get(
             f"/v1/data/artifacts/environments/{manifest['id']}/files/train.sft.jsonl",
@@ -329,7 +334,7 @@ def test_source_storage_failure_stops_benchmark_before_any_call(benchmark, monke
     env, manifest, calls, _ = benchmark
 
     def unavailable(*_):
-        raise sqlite3.OperationalError("private-storage-canary")
+        raise DatabaseUnavailable("private-storage-canary")
 
     monkeypatch.setattr(env.eligibility, "_inspect", unavailable)
     assert env.detail(manifest["id"])["source_eligibility"]["state"] == "unavailable"

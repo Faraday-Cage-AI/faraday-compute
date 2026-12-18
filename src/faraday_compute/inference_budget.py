@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from decimal import ROUND_CEILING, Decimal
 from typing import Annotated
 
@@ -72,62 +71,23 @@ def ledger_totals(db, identifier, *, application=False):
             "LEFT JOIN inference_requests r ON r.id=b.request_id WHERE b.budget=?"
         )
     args = (str(identifier),)
-    try:
-        return db.execute(
-            """SELECT COUNT(*) AS requests,
+    # SUM over BIGINT yields NUMERIC in Postgres, so large historical totals cannot overflow.
+    return db.execute(
+        """SELECT COUNT(*) AS requests,
                       COUNT(*) FILTER (WHERE r.status='pending') AS pending,
                       COUNT(*) FILTER (WHERE b.estimated_usd IS NULL) AS unknown_estimates,
                       COUNT(*) FILTER (WHERE r.status IS NULL OR b.held_micro IS NULL) AS missing,
                       COALESCE(SUM(b.review_required), 0) AS reviews,
                       COALESCE(SUM(b.held_micro), 0) AS held,
                       COALESCE(SUM(b.charge_micro), 0) AS charged """
-            + source,
-            args,
-        ).fetchone()
-    except sqlite3.OperationalError as exc:
-        if str(exc) != "integer overflow":
-            raise
-    # Many large historical corrections can exceed SQLite's signed integer range.
-    # Recompute using Python integers rather than rounding money with TOTAL().
-    counts = dict(
-        held=0, charged=0, requests=0, unknown_estimates=0, reviews=0, pending=0, missing=0
-    )
-    for entry in db.execute("SELECT b.*, r.status " + source, args):
-        counts["held"] += entry["held_micro"] or 0
-        counts["charged"] += entry["charge_micro"] or 0
-        counts["requests"] += 1
-        counts["unknown_estimates"] += entry["estimated_usd"] is None
-        counts["reviews"] += entry["review_required"] or 0
-        counts["pending"] += entry["status"] == "pending"
-        counts["missing"] += entry["status"] is None or entry["held_micro"] is None
-    return counts
+        + source,
+        args,
+    ).fetchone()
 
 
 class BudgetLedger:
     def __init__(self, store):
         self.store = store
-        with store.connection() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS inference_budgets (
-                    name TEXT PRIMARY KEY, enabled INTEGER NOT NULL, body TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS inference_budget_bindings (
-                    endpoint TEXT PRIMARY KEY, budget TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS inference_budget_reservations (
-                    request_id TEXT PRIMARY KEY, budget TEXT NOT NULL,
-                    reserved_micro INTEGER NOT NULL, held_micro INTEGER NOT NULL,
-                    charge_micro INTEGER, estimated_usd TEXT,
-                    review_required INTEGER NOT NULL DEFAULT 0,
-                    revision INTEGER NOT NULL DEFAULT 0
-                );
-                CREATE INDEX IF NOT EXISTS inference_budget_requests
-                    ON inference_budget_reservations(budget);
-                CREATE TABLE IF NOT EXISTS inference_budget_events (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT, budget TEXT NOT NULL,
-                    request_id TEXT, at TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL
-                );
-            """)
 
     @staticmethod
     def event(db, budget, action, detail, request_id=None):
@@ -290,7 +250,7 @@ class BudgetLedger:
             return
         estimated = cost
         # Counts are bounded at 10**12 per field and rates at 10,000 USD/million.
-        # Their largest possible estimate fits SQLite's signed 64-bit integer.
+        # Their largest possible estimate fits a signed 64-bit BIGINT.
         exposure = int((estimated * 1_000_000).to_integral_value(rounding=ROUND_CEILING))
         overrun = exposure > row["reserved_micro"]
         db.execute(

@@ -426,7 +426,7 @@ def test_cli_create_attach_reconcile_and_safe_validation(setup, settings, monkey
 
 def test_large_reconciled_history_preserves_exact_microdollars(setup):
     service, _, _ = setup
-    # Each correction fits the public limit. The total exceeds SQLite's integer range.
+    # Each correction fits the public limit. The total exceeds the BIGINT range.
     n, amount = 10000, 10**15 - 1
     with service.store.connection() as db:
         db.executemany(

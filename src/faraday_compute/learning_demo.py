@@ -6,6 +6,7 @@ from pathlib import Path
 import yaml
 
 from .config import Settings
+from .db import create_scratch
 from .learning import LearningService
 from .learning_models import CapabilitySpec, ComparisonSpec, Correction, EvaluationSuite, Review
 from .portability import Completion, compare
@@ -121,7 +122,11 @@ def simulated_completion(target, messages: list[dict]) -> Completion:
 def run_demo(destination: Path) -> dict:
     destination = destination.resolve()
     destination.mkdir(parents=True, exist_ok=False, mode=0o700)
-    settings = Settings(data_dir=destination / "state", tenant="synthetic-demo")
+    # The demo state stays inspectable afterwards in its own schema, apart from real work.
+    schema = create_scratch(Settings(data_dir=destination / "state").database_url)
+    settings = Settings(
+        data_dir=destination / "state", tenant="synthetic-demo", database_schema=schema
+    )
     service = LearningService(settings)
     correction, suite, targets = demo_inputs()
     recorded = service.record(correction)
@@ -147,6 +152,7 @@ def run_demo(destination: Path) -> dict:
         "directory": str(destination),
         "data_dir": str(settings.data_dir),
         "tenant": settings.tenant,
+        "database_schema": schema,
         "capability_id": capability["id"],
         "capability_digest": capability["digest"],
         "report_id": report["id"],

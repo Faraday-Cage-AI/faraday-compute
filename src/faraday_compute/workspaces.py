@@ -9,6 +9,7 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import Field, field_validator
 
+from .db import CONTROL, workspace_schema
 from .learning_models import Contract
 from .store import Conflict, Store, now
 
@@ -53,7 +54,7 @@ def deny():
 
 class WorkspaceDirectory:
     def __init__(self, settings):
-        self.store = Store(settings.data_dir)
+        self.store = Store(settings, schema=CONTROL)
         self.settings = settings
         self.configured = tuple(dict.fromkeys(e.lower() for e in settings.access_emails))
         # Never carry invitations or privileges into another identity provider.
@@ -63,29 +64,14 @@ class WorkspaceDirectory:
             ).encode()
         ).hexdigest()
         with self.store.connection() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS workspaces (
-                    id TEXT PRIMARY KEY, name TEXT NOT NULL, normalized TEXT NOT NULL UNIQUE
-                );
-                CREATE TABLE IF NOT EXISTS workspace_members (
-                    realm TEXT NOT NULL, space TEXT NOT NULL, email TEXT NOT NULL,
-                    id TEXT NOT NULL UNIQUE, role TEXT NOT NULL, status TEXT NOT NULL,
-                    expires INTEGER, configured INTEGER NOT NULL,
-                    PRIMARY KEY (realm, space, email)
-                );
-                CREATE TABLE IF NOT EXISTS workspace_events (
-                    seq INTEGER PRIMARY KEY, at TEXT, space TEXT, actor TEXT,
-                    action TEXT, subject TEXT, role TEXT
-                );
-            """)
             db.execute(
-                "INSERT OR IGNORE INTO workspaces VALUES (?,?,?)",
+                "INSERT INTO workspaces VALUES (?,?,?) ON CONFLICT DO NOTHING",
                 (HOME, settings.tenant, settings.tenant.casefold()),
             )
             for email in self.configured:
                 db.execute(
-                    "INSERT OR IGNORE INTO workspace_members "
-                    "VALUES (?,?,?,?, 'admin','active',NULL,1)",
+                    "INSERT INTO workspace_members "
+                    "VALUES (?,?,?,?, 'admin','active',NULL,1) ON CONFLICT DO NOTHING",
                     (self.realm, HOME, email, secrets.token_hex(16)),
                 )
 
@@ -167,6 +153,7 @@ class WorkspaceDirectory:
                 raise Conflict("This installation has reached its workspace limit")
             space = "ws-" + secrets.token_hex(8)
             db.execute("INSERT INTO workspaces VALUES (?,?,?)", (space, name, name.casefold()))
+            db.execute("SELECT control.provision_workspace(?)", (workspace_schema(space),))
             if actor is not None:
                 db.execute(
                     "INSERT INTO workspace_members VALUES (?,?,?,?,'admin','active',NULL,0)",
@@ -220,7 +207,11 @@ class WorkspaceDirectory:
                 raise Conflict("This person is already a member or has a pending invite")
             invitation = secrets.token_hex(16)
             db.execute(
-                "INSERT OR REPLACE INTO workspace_members VALUES (?,?,?,?,?,'pending',?,?)",
+                "DELETE FROM workspace_members WHERE realm=? AND space=? AND email=?",
+                (self.realm, space, email),
+            )
+            db.execute(
+                "INSERT INTO workspace_members VALUES (?,?,?,?,?,'pending',?,?)",
                 (
                     self.realm,
                     space,

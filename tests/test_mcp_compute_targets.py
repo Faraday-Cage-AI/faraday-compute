@@ -46,9 +46,21 @@ def target(api, settings, limit=None):
     return spec
 
 
-def test_parallel_discovery_isolated_previews_and_per_target_approvals(settings, wire):
-    other = replace(settings, data_dir=settings.data_dir / "second", token="canary" + "b" * 40)
-    wrong = replace(settings, data_dir=settings.data_dir / "third", tenant="wrong")
+def test_parallel_discovery_isolated_previews_and_per_target_approvals(
+    settings, wire, another_database
+):
+    other = replace(
+        settings,
+        data_dir=settings.data_dir / "second",
+        token="canary" + "b" * 40,
+        database_url=another_database(),
+    )
+    wrong = replace(
+        settings,
+        data_dir=settings.data_dir / "third",
+        tenant="wrong",
+        database_url=another_database(),
+    )
     service = InferenceService(settings)
     service.register(config(wire))
     service.close()

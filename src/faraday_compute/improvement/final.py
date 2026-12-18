@@ -397,7 +397,7 @@ class FinalTests:
                         self.tenant,
                         key,
                     ],
-                    env=environment(),
+                    env=environment(self.service.settings),
                     cwd=directory,
                     start_new_session=True,
                     pass_fds=(lock.fileno(),),

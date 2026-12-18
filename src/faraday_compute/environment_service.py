@@ -33,12 +33,6 @@ class EnvironmentService:
         self.store = self.inference.store
         self.eligibility = SourceEligibility(settings, self.store)
         self.artifacts = EnvironmentStore(settings.data_dir / settings.tenant / "sources")
-        with self.store.connection() as db:
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS environment_benchmarks "
-                "(id TEXT PRIMARY KEY, body TEXT NOT NULL)"
-            )
-        comparison_traces.initialize(self.store)
         from .workflow_evaluations import WorkflowEvaluations
 
         self.evaluations = WorkflowEvaluations(self)

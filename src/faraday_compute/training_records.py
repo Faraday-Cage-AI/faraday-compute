@@ -6,13 +6,13 @@ never creates a managed run, registers an endpoint or qualifies a release.
 """
 
 import json
-import sqlite3
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import AwareDatetime, Field, model_validator
 
+from .db import DatabaseError
 from .inference_budget import USD
 from .learning_models import Digest
 from .models import Slug, StrictModel, TrainingMethod
@@ -90,12 +90,7 @@ class TrainingRecord(StrictModel):
 class TrainingRecords:
     def __init__(self, settings):
         self.settings = settings
-        self.store = Store(settings.data_dir)
-        with self.store.connection() as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS training_records (
-                id TEXT PRIMARY KEY, tenant TEXT NOT NULL,
-                digest TEXT NOT NULL, body TEXT NOT NULL
-            )""")
+        self.store = Store(settings)
 
     def identity(self, spec):
         return sha(
@@ -192,7 +187,7 @@ def training_record_router(service):
     def call(fn, *args):
         try:
             return fn(*args)
-        except (sqlite3.Error, OSError):
+        except (DatabaseError, OSError):
             raise HTTPException(
                 503, "Training records are unavailable; check saved state"
             ) from None

@@ -1,0 +1,522 @@
+"""Postgres access with the transaction semantics the stores were written against.
+
+The stores were written for SQLite, so this layer keeps SQLite's observable behavior:
+``?`` placeholders, rows readable by index or column name, a write lock held from the
+first write (or ``BEGIN IMMEDIATE``) until commit, and a snapshot for ``BEGIN``.
+Each workspace lives in its own schema; a connection only ever sees one schema.
+"""
+
+from __future__ import annotations
+
+import atexit
+import os
+import re
+import secrets
+import threading
+from contextlib import contextmanager
+from decimal import Decimal
+from functools import lru_cache
+from importlib import resources
+from urllib.parse import urlsplit
+
+import psycopg
+import psycopg.sql
+from psycopg import pq
+from psycopg.adapt import Dumper, Loader
+from psycopg_pool import ConnectionPool
+
+Error = DatabaseError = psycopg.Error
+OperationalError = DatabaseUnavailable = psycopg.OperationalError
+IntegrityError = psycopg.IntegrityError
+
+
+class LockBusy(Exception):
+    """Another session holds a named lock."""
+
+
+CONTROL = "control"
+HOME_SCHEMA = "home"
+RUNTIME_ROLE = "faraday_runtime"
+SCHEMA = re.compile(r"control|home|ws_[0-9a-f]{16}|tmp_[0-9a-f]{16}")
+_MIGRATION_LOCK = 0x46415241_44415900  # Constant key shared by every migration runner.
+
+_BEGIN = re.compile(
+    r"\s*BEGIN(?:\s+(DEFERRED|IMMEDIATE|EXCLUSIVE))?(?:\s+TRANSACTION)?\s*;?\s*", re.I
+)
+_WRITE = re.compile(r"\s*(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)\b", re.I)
+_WITH_WRITE = re.compile(r"\s*WITH\b.*\b(?:INSERT|UPDATE|DELETE)\b", re.I | re.S)
+_SELECT_LIST = re.compile(r"\bSELECT\b(.*?)\bFROM\b", re.I | re.S)
+_EXPLICIT_ROWID = re.compile(r"(?<![.\w])rowid\b(?!\s+AS\b)", re.I)
+
+
+def workspace_schema(space: str) -> str:
+    """The Postgres schema that holds one workspace's state."""
+    if space == "home":
+        return HOME_SCHEMA
+    if not re.fullmatch(r"ws-[0-9a-f]{16}", space):
+        raise ValueError("Invalid workspace identifier")
+    return space.replace("-", "_")
+
+
+class Row:
+    """Index and column-name access, like ``sqlite3.Row``."""
+
+    __slots__ = ("_keys", "_values")
+
+    def __init__(self, keys, values):
+        self._keys = keys
+        self._values = values
+
+    def __getitem__(self, key):
+        if isinstance(key, (int, slice)):
+            return self._values[key]
+        try:
+            return self._values[self._keys[key]]
+        except KeyError:
+            return self._values[self._keys[key.lower()]]
+
+    def keys(self):
+        return list(self._keys)
+
+    def __iter__(self):
+        return iter(self._values)
+
+    def __len__(self):
+        return len(self._values)
+
+    def __eq__(self, other):
+        if isinstance(other, Row):
+            return self._values == other._values and self.keys() == other.keys()
+        if isinstance(other, tuple):
+            return tuple(self._values) == other
+        return NotImplemented
+
+    def __hash__(self):
+        return hash(tuple(self._values))
+
+    def __repr__(self):
+        return f"Row({dict(zip(self._keys, self._values, strict=False))!r})"
+
+
+@lru_cache(maxsize=4096)
+def _translate(query: str) -> str:
+    """Rewrite ``?`` placeholders outside literals and escape ``%`` for psycopg."""
+    out, quote = [], None
+    for char in query:
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+        elif char == "?":
+            out.append("%s")
+            continue
+        out.append("%%" if char == "%" else char)
+    return "".join(out)
+
+
+@lru_cache(maxsize=4096)
+def _keeps_rowid(query: str) -> bool:
+    # Every table carries a ``rowid`` identity column so that SQLite-era ordering and
+    # cursors keep working. ``SELECT *`` must not expose it, as SQLite never did.
+    match = _SELECT_LIST.search(query)
+    return bool(match and _EXPLICIT_ROWID.search(match[1]))
+
+
+def _row_factory(query):
+    keep = _keeps_rowid(query)
+
+    def factory(cursor):
+        description = cursor.description
+        if description is None:
+            return lambda values: values
+        positions, keys, seen_rowid = [], {}, False
+        for index, column in enumerate(description):
+            name = column.name
+            if name == "rowid":
+                if not keep or seen_rowid:
+                    continue
+                seen_rowid = True
+            keys.setdefault(name, len(positions))
+            positions.append(index)
+        if len(positions) == len(description):
+            return lambda values: Row(keys, values)
+        return lambda values: Row(keys, tuple(values[i] for i in positions))
+
+    return factory
+
+
+class _IntBoolLoader(Loader):
+    def load(self, data):
+        return 1 if bytes(data) == b"t" else 0
+
+
+class _BoolDumper(Dumper):
+    oid = psycopg.adapters.types["int8"].oid
+
+    def dump(self, obj):
+        return b"1" if obj else b"0"
+
+
+class _NumberLoader(Loader):
+    # SUM over BIGINT yields NUMERIC. SQLite returned Python integers for integral totals.
+    def load(self, data):
+        value = Decimal(bytes(data).decode())
+        return int(value) if value == value.to_integral_value() else float(value)
+
+
+def _configure(conn):
+    conn.adapters.register_dumper(bool, _BoolDumper)
+    conn.adapters.register_loader("bool", _IntBoolLoader)
+    conn.adapters.register_loader("numeric", _NumberLoader)
+
+
+class Connection:
+    """One checked-out connection bound to a single schema."""
+
+    def __init__(self, raw, schema):
+        self.raw = raw
+        self.schema = schema
+        self._transaction = False
+        self._locked = False
+
+    def _begin(self, isolation):
+        if self._transaction:
+            raise OperationalError("cannot start a transaction within a transaction")
+        self.raw.execute(f"BEGIN ISOLATION LEVEL {isolation}")
+        self._transaction = True
+
+    def _lock(self):
+        if not self._locked:
+            self.raw.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", ("faraday:" + self.schema,)
+            )
+            self._locked = True
+
+    def _prepare_write(self):
+        if not self._transaction:
+            self._begin("READ COMMITTED")
+        self._lock()
+
+    def execute(self, query, params=None):
+        begin = _BEGIN.fullmatch(query)
+        if begin:
+            mode = (begin[1] or "DEFERRED").upper()
+            if mode == "DEFERRED":
+                self._begin("REPEATABLE READ")
+            else:
+                self._begin("READ COMMITTED")
+                self._lock()
+            return self.raw.cursor()
+        if _WRITE.match(query) or _WITH_WRITE.match(query):
+            self._prepare_write()
+        cursor = self.raw.cursor(row_factory=_row_factory(query))
+        if params is None:
+            cursor.execute(query)
+        else:
+            cursor.execute(_translate(query), tuple(params))
+        return cursor
+
+    def executemany(self, query, seq):
+        self._prepare_write()
+        cursor = self.raw.cursor(row_factory=_row_factory(query))
+        cursor.executemany(_translate(query), [tuple(p) for p in seq])
+        return cursor
+
+    def executescript(self, script):
+        self._prepare_write()
+        self.raw.execute(script)
+
+    def commit(self):
+        if self._transaction:
+            self._transaction = self._locked = False
+            self.raw.execute("COMMIT")
+
+    def rollback(self):
+        if self._transaction:
+            self._transaction = self._locked = False
+            self.raw.execute("ROLLBACK")
+
+    def iterdump(self):
+        """Every row of this schema as text, for checks that secrets never reach storage."""
+        tables = self.raw.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema=%s AND table_type='BASE TABLE' ORDER BY table_name",
+            (self.schema,),
+        ).fetchall()
+        for (table,) in tables:
+            yield f"-- {table}"
+            identifier = psycopg.sql.Identifier(self.schema, table)
+            for row in self.raw.execute(psycopg.sql.SQL("SELECT * FROM {}").format(identifier)):
+                yield repr(tuple(row))
+
+    @property
+    def in_transaction(self):
+        return self._transaction
+
+
+def _check_url(url):
+    if not url:
+        raise RuntimeError("Set FARADAY_DATABASE_URL to a Postgres connection string")
+    parts = urlsplit(url)
+    if parts.scheme not in {"postgres", "postgresql"}:
+        raise RuntimeError("FARADAY_DATABASE_URL must be a postgres:// connection string")
+    if parts.hostname and "-pooler." in parts.hostname:
+        # Transaction pooling does not keep a connection's search_path between
+        # statements, which would let a query run against another workspace's schema.
+        raise RuntimeError("Use Neon's direct endpoint, not the -pooler endpoint")
+
+
+class Database:
+    def __init__(self, url):
+        _check_url(url)
+        self.url = url
+        self._locks = None
+        self._lock_guard = threading.Lock()
+        self.pool = ConnectionPool(
+            url,
+            min_size=1,
+            max_size=int(os.getenv("FARADAY_DATABASE_POOL_SIZE", "10")),
+            max_idle=60,
+            kwargs={"autocommit": True, "prepare_threshold": None},
+            configure=_configure,
+            check=ConnectionPool.check_connection,
+            name="faraday",
+            open=True,
+        )
+        try:
+            check_schema(self)
+        except BaseException:
+            self.pool.close()
+            raise
+
+    @contextmanager
+    def connect(self, schema, *, timeout=10):
+        if not SCHEMA.fullmatch(schema):
+            raise ValueError("Invalid database schema")
+        with self.pool.connection() as raw:
+            raw.execute(
+                "SELECT set_config('search_path', %s, false), "
+                "set_config('lock_timeout', %s, false)",
+                (schema, f"{max(1, int(timeout * 1000))}ms"),
+            )
+            db = Connection(raw, schema)
+            try:
+                yield db
+            except BaseException:
+                if raw.info.transaction_status != pq.TransactionStatus.UNKNOWN:
+                    db.rollback()
+                raise
+            else:
+                db.commit()
+
+    def _lock_pool(self):
+        with self._lock_guard:
+            if self._locks is None:
+                self._locks = ConnectionPool(
+                    self.url,
+                    min_size=0,
+                    max_size=int(os.getenv("FARADAY_DATABASE_LOCK_POOL_SIZE", "32")),
+                    max_idle=60,
+                    kwargs={"autocommit": True, "prepare_threshold": None},
+                    check=ConnectionPool.check_connection,
+                    name="faraday-locks",
+                    open=True,
+                )
+            return self._locks
+
+    @contextmanager
+    def session_lock(self, schema, name, *, timeout=5):
+        """Hold a named lock across transactions and processes, for a runner's lifetime.
+
+        Raises ``LockBusy`` at once when another session holds it. Losing the
+        connection releases the lock, as a dead process released its file lock.
+        """
+        if not SCHEMA.fullmatch(schema):
+            raise ValueError("Invalid database schema")
+        key = f"faraday:{schema}:{name}"
+        with self._lock_pool().connection(timeout=timeout) as raw:
+            held = raw.execute(
+                "SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", (key,)
+            ).fetchone()[0]
+            if not held:
+                raise LockBusy(name)
+            try:
+                yield
+            finally:
+                try:
+                    raw.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (key,))
+                except psycopg.Error:
+                    pass  # A broken session has already released the lock.
+
+    def close(self):
+        with self._lock_guard:
+            locks, self._locks = self._locks, None
+        if locks is not None:
+            locks.close()
+        self.pool.close()
+
+
+def create_scratch(url):
+    """Provision a private, empty workspace schema and return its name."""
+    name = "tmp_" + secrets.token_hex(8)
+    with database(url).pool.connection() as raw:
+        raw.execute("SELECT control.provision_workspace(%s)", (name,))
+    return name
+
+
+@contextmanager
+def scratch_schema(url):
+    """A private, empty workspace schema that is dropped on exit."""
+    name = create_scratch(url)
+    db = database(url)
+    try:
+        yield name
+    finally:
+        with db.pool.connection() as raw:
+            raw.execute("SELECT control.drop_scratch(%s)", (name,))
+
+
+def child_environment(settings) -> dict[str, str]:
+    """What a worker subprocess needs to open the same workspace state."""
+    return {
+        "FARADAY_DATABASE_URL": settings.database_url,
+        "FARADAY_DATABASE_URL_FILE": "",
+        "FARADAY_DATABASE_SCHEMA": settings.database_schema,
+    }
+
+
+_databases: dict[str, Database] = {}
+_databases_lock = threading.Lock()
+
+
+def database(url) -> Database:
+    with _databases_lock:
+        found = _databases.get(url)
+        if found is None:
+            found = _databases[url] = Database(url)
+        return found
+
+
+def close_database(url):
+    with _databases_lock:
+        found = _databases.pop(url, None)
+    if found:
+        found.close()
+
+
+@atexit.register
+def close_all():
+    with _databases_lock:
+        found = list(_databases.values())
+        _databases.clear()
+    for item in found:
+        item.close()
+
+
+# Migrations ------------------------------------------------------------------------
+
+
+def _migrations(kind):
+    folder = resources.files("faraday_compute") / "migrations" / kind
+    files = sorted(f for f in folder.iterdir() if f.name.endswith(".sql"))
+    return [(f.name.removesuffix(".sql"), f.read_text()) for f in files]
+
+
+def latest_control_version():
+    return _migrations(CONTROL)[-1][0]
+
+
+def check_schema(db: Database):
+    with db.pool.connection() as raw:
+        found = raw.execute(
+            "SELECT to_regclass('control.schema_migrations') IS NOT NULL"
+        ).fetchone()[0]
+        current = (
+            raw.execute("SELECT max(version) FROM control.schema_migrations").fetchone()[0]
+            if found
+            else None
+        )
+    if current != latest_control_version():
+        raise RuntimeError("The database schema is not up to date. Run `faraday db migrate` first.")
+
+
+def migrate(url, *, runtime_login=None):
+    """Apply pending migrations and provision every known workspace schema."""
+    _check_url(url)
+    applied = []
+    with psycopg.connect(url, autocommit=True, prepare_threshold=None) as conn:
+        conn.execute("SELECT pg_advisory_lock(%s)", (_MIGRATION_LOCK,))
+        try:
+            conn.execute("CREATE SCHEMA IF NOT EXISTS control")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS control.schema_migrations ("
+                "version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())"
+            )
+            done = {r[0] for r in conn.execute("SELECT version FROM control.schema_migrations")}
+            for version, body in _migrations(CONTROL):
+                if version in done:
+                    continue
+                with conn.transaction():
+                    conn.execute("SET LOCAL search_path TO control")
+                    conn.execute(body)
+                    conn.execute(
+                        "INSERT INTO control.schema_migrations(version) VALUES (%s)", (version,)
+                    )
+                applied.append(f"control/{version}")
+            for version, body in _migrations("workspace"):
+                stored = conn.execute(
+                    "SELECT body FROM control.workspace_migrations WHERE version=%s", (version,)
+                ).fetchone()
+                if stored is None:
+                    conn.execute(
+                        "INSERT INTO control.workspace_migrations(version, body) VALUES (%s,%s)",
+                        (version, body),
+                    )
+                elif stored[0] != body:
+                    raise RuntimeError(f"Released workspace migration {version} was edited")
+            exists = conn.execute(
+                "SELECT 1 FROM pg_roles WHERE rolname=%s", (RUNTIME_ROLE,)
+            ).fetchone()
+            if not exists:
+                conn.execute(f"CREATE ROLE {RUNTIME_ROLE} NOLOGIN")
+            conn.execute(f"GRANT USAGE ON SCHEMA control TO {RUNTIME_ROLE}")
+            conn.execute(
+                "GRANT SELECT, INSERT, UPDATE, DELETE ON control.workspaces, "
+                f"control.workspace_members, control.workspace_events TO {RUNTIME_ROLE}"
+            )
+            conn.execute(
+                f"GRANT SELECT ON control.schema_migrations, control.workspace_schema_versions "
+                f"TO {RUNTIME_ROLE}"
+            )
+            conn.execute(
+                f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA control TO {RUNTIME_ROLE}"
+            )
+            conn.execute(
+                "GRANT EXECUTE ON FUNCTION control.provision_workspace(text), "
+                f"control.drop_scratch(text) TO {RUNTIME_ROLE}"
+            )
+            if runtime_login:
+                if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", runtime_login):
+                    raise ValueError("Runtime role must be a plain lowercase Postgres role name")
+                conn.execute(f"GRANT {RUNTIME_ROLE} TO {runtime_login}")
+            spaces = [HOME_SCHEMA] + [
+                workspace_schema(r[0])
+                for r in conn.execute("SELECT id FROM control.workspaces WHERE id <> 'home'")
+            ]
+            for schema in spaces:
+                before = conn.execute(
+                    "SELECT count(*) FROM control.workspace_schema_versions WHERE schema_name=%s",
+                    (schema,),
+                ).fetchone()[0]
+                with conn.transaction():
+                    conn.execute("SELECT control.provision_workspace(%s)", (schema,))
+                after = conn.execute(
+                    "SELECT count(*) FROM control.workspace_schema_versions WHERE schema_name=%s",
+                    (schema,),
+                ).fetchone()[0]
+                if after != before:
+                    applied.append(f"{schema}: {after - before} migration(s)")
+        finally:
+            conn.execute("SELECT pg_advisory_unlock(%s)", (_MIGRATION_LOCK,))
+    return applied

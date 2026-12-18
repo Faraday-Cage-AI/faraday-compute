@@ -29,26 +29,6 @@ class InferenceService:
     def __init__(self, settings: Settings):
         self.learning = LearningService(settings)  # Existing tenant-owner boundary.
         self.store = self.learning.store
-        with self.store.connection() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS inference_endpoints (
-                    name TEXT PRIMARY KEY, enabled INTEGER NOT NULL, body TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS inference_answer_checks (
-                    endpoint TEXT PRIMARY KEY, body TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS inference_requests (
-                    id TEXT PRIMARY KEY, endpoint TEXT NOT NULL,
-                    status TEXT NOT NULL, body TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS inference_endpoint_requests
-                    ON inference_requests(endpoint, status);
-                CREATE INDEX IF NOT EXISTS inference_recent_requests
-                    ON inference_requests(endpoint);
-                CREATE TABLE IF NOT EXISTS managed_endpoints (
-                    endpoint TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE
-                );
-            """)
         self.budgets = BudgetLedger(self.store)
         self.traces = InferenceTraces(settings)
         self.recovery = InferenceRecovery(self)
@@ -114,7 +94,7 @@ class InferenceService:
             # always reads usage again inside the write transaction.
             return {**body, "budget": budget, "enabled": bool(row["enabled"])}
         counts = db.execute(
-            "SELECT COUNT(*) AS used, COALESCE(SUM(status='pending'), 0) AS pending "
+            "SELECT COUNT(*) AS used, COUNT(*) FILTER (WHERE status='pending') AS pending "
             "FROM inference_requests WHERE endpoint=?",
             (config.name,),
         ).fetchone()
@@ -295,7 +275,7 @@ class InferenceService:
             if batch:
                 body["batch_id"], body["batch_size"] = ids[0], size
             if guarded:
-                body["runner_tracking"] = "file-lock-v1"
+                body["runner_tracking"] = "advisory-lock-v1"
             if alias:
                 body["alias_revision"] = alias["revision"]
                 body["alias_digest"] = alias["digest"]

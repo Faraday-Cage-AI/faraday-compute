@@ -1,7 +1,6 @@
 """Authenticated data workspace. Browser imports accept content, never server paths."""
 
 import re
-import sqlite3
 import tempfile
 from pathlib import Path
 from typing import Annotated, Literal
@@ -17,6 +16,7 @@ from .api_schema import json_request
 from .config import Settings
 from .connectors import strict_json
 from .dataset_checks import DatasetChecks
+from .db import DatabaseError
 from .environment_api import comparison_keys
 from .environment_models import DatasetBenchmark
 from .environment_runs import ComparisonRuns
@@ -361,7 +361,7 @@ def data_router(
                 eligibility.authorize_download(
                     manifest, filename, request.state.principal.get("email") or "operator-token", db
                 )
-        except sqlite3.Error:
+        except DatabaseError:
             raise HTTPException(
                 503, "Could not authorize the download; check operator storage"
             ) from None

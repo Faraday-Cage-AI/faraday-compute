@@ -131,12 +131,20 @@ def test_named_workspace_does_not_displace_chat_session(team):
         )
 
 
-def test_member_access_is_scoped_to_tenant_and_access_application(team, tmp_path, access):
+def test_member_access_is_scoped_to_tenant_and_access_application(
+    team, tmp_path, access, another_database
+):
     settings, _, api, headers = team
     assert grant(team).status_code == 201
     one = headers("one@example.com")
     assert api.get("/v1/session", headers=one).status_code == 200
-    other = replace(settings, tenant="other", data_dir=tmp_path / "other", access_audience="b" * 64)
+    other = replace(
+        settings,
+        tenant="other",
+        data_dir=tmp_path / "other",
+        access_audience="b" * 64,
+        database_url=another_database(),
+    )
     with TestClient(create_app(other)) as separate:
         assert separate.get("/v1/session", headers=one).status_code == 401
         new = {

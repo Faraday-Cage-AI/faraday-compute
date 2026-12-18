@@ -32,7 +32,7 @@ can require another sign-in. There is no desktop relay, stored IAM user key or p
    Before each allowed edit, the backup role writes and reads back the exact new S3 version
    and verifies its SHA-256. Noncurrent copies expire after seven days. To recover, pause
    writes, restore the selected version into an isolated copy, verify the archive and
-   SQLite integrity, then switch only after operator review. Never restore a stale budget
+   restore the database to the same point in time, then switch only after operator review. Never restore a stale budget
    over active reservations. The recovery bucket and identity pool survive stack removal.
 
 ## Connections

@@ -1,4 +1,4 @@
-"""Workload monitoring touches real SQLite and loopback fixtures only."""
+"""Workload monitoring touches a real database and loopback fixtures only."""
 
 import asyncio
 import json

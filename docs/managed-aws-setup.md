@@ -56,7 +56,7 @@ point, GPU pool, model download or training run, and they do not enable executio
 The bundle connects an existing encrypted EFS access point to the operator and a
 dedicated worker namespace. Each namespace gets its own bound PV/PVC pair, both
 referencing that access point. A PVC cannot be mounted across namespaces. The
-operator's SQLite journal stays on its existing block volume. The EFS CSI driver
+operator's records stay in Postgres. The EFS CSI driver
 must already be installed and healthy; do not install another copy for this app.
 
 ## Prepare the bundle

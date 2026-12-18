@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
+
+from .db import database
 
 
 class Conflict(ValueError):
@@ -17,41 +17,22 @@ def now() -> str:
 
 
 class Store:
-    """Single-host durable state. State transitions and audit entries commit together."""
+    """One workspace's durable state. State transitions and audit entries commit together."""
 
-    def __init__(self, directory: Path):
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.path = directory / "state.sqlite3"
-        with self.connection() as db:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS plans (
-                    id TEXT PRIMARY KEY, status TEXT NOT NULL, body TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS events (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT, plan_id TEXT NOT NULL,
-                    at TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS improvement_final_tests (
-                    tenant TEXT NOT NULL, source_id TEXT PRIMARY KEY, test_sha256 TEXT NOT NULL,
-                    run_id TEXT NOT NULL UNIQUE, test_id TEXT NOT NULL, actor TEXT NOT NULL,
-                    started TEXT NOT NULL, body TEXT NOT NULL, UNIQUE (tenant, test_sha256)
-                );
-                CREATE TABLE IF NOT EXISTS reports (
-                    plan_id TEXT PRIMARY KEY, body TEXT NOT NULL
-                );
-            """)
-        self.path.chmod(0o600)
+    def __init__(self, settings, *, schema: str | None = None):
+        # Artifacts still live under the data directory; only state moved to Postgres.
+        settings.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.database = database(settings.database_url)
+        self.schema = schema or settings.database_schema
 
     @contextmanager
     def connection(self, *, timeout=10):
-        db = sqlite3.connect(self.path, timeout=timeout)
-        db.row_factory = sqlite3.Row
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+        with self.database.connect(self.schema, timeout=timeout) as db:
+            yield db
+
+    def lock(self, name: str):
+        """A named lock held across transactions; raises ``LockBusy`` when taken."""
+        return self.database.session_lock(self.schema, name)
 
     def create(self, plan: dict[str, Any]) -> dict[str, Any]:
         with self.connection() as db:
@@ -105,7 +86,8 @@ class Store:
     def save_report(self, plan_id: str, report: dict) -> dict:
         with self.connection() as db:
             inserted = db.execute(
-                "INSERT OR IGNORE INTO reports VALUES (?, ?)", (plan_id, json.dumps(report))
+                "INSERT INTO reports VALUES (?, ?) ON CONFLICT DO NOTHING",
+                (plan_id, json.dumps(report)),
             )
             if inserted.rowcount:
                 self._event(
