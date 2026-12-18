@@ -91,6 +91,15 @@ it("only trains on click and reconciles an uncertain write without resubmission"
     await button("Refresh run").click();
     await button(/Review results/).click();
     await expect.element(view.getByText(/released one order/)).toBeVisible();
+    await expect
+        .element(view.getByRole("heading", { name: "Same accuracy" }))
+        .toBeVisible();
+    await expect
+        .element(view.getByText(/1 fixed · 1 regression/))
+        .toBeVisible();
+    await button(/Changed · 2/).click();
+    await expect.element(view.getByText("Order 1 is blocked.")).toBeVisible();
+    await expect.element(view.getByText("Order 2 is ready.")).toBeVisible();
     await button(/Regressions · 1/).click();
     await expect.element(view.getByText("Order 1 is blocked.")).toBeVisible();
     await button(/Fixed · 1/).click();

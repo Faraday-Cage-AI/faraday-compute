@@ -139,7 +139,7 @@
             <PlusIcon data-icon="inline-start" />
             New run
         </ActionButton>
-    {:else}
+    {:else if models.length || inventory.query || inventory.error || inventory.errors.length}
         <a href={resolve("/(app)/training")} class={buttonVariants()}>
             View training
         </a>
@@ -201,7 +201,10 @@
             {/if}
         </div>
 
-        <Card.Root size="sm">
+        <Card.Root
+            size="sm"
+            class={!models.length && !inventory.query ? "ring-0" : undefined}
+        >
             <Card.Content>
                 <div bind:this={table} aria-busy={inventory.loading}>
                     {#if models.length}
@@ -416,14 +419,17 @@
                     {:else}
                         <EmptyState
                             title="No trained models yet"
+                            artwork="model"
                             description="Your weights and evaluation results will appear here after training."
-                            icon={BoxIcon}
                         >
                             {#snippet action()}
                                 <a
                                     href={resolve("/(app)/training")}
                                     class={buttonVariants({
-                                        variant: "outline",
+                                        variant: catalog?.available
+                                            ? "outline"
+                                            : "default",
+                                        class: "rounded-full px-4",
                                     })}
                                 >
                                     View training

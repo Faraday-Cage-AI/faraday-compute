@@ -118,7 +118,7 @@
 </script>
 
 {#snippet actions()}
-    <McpLauncher goal={managed.items.length ? "runs" : "train"} />
+    <McpLauncher quiet goal={managed.items.length ? "runs" : "train"} />
     {#if studio.workspace?.workspace_role !== "viewer"}
         <Button
             variant={createRun ? "outline" : "default"}
@@ -163,11 +163,14 @@
         </Alert.Root>
     {:else if availability.kind === "setup"}
         <div
-            class="flex flex-wrap items-center gap-2 rounded-lg bg-muted px-3 py-2"
+            class="flex flex-wrap items-center gap-1 text-sm text-muted-foreground"
         >
-            <Badge variant="secondary">{availability.status}</Badge>
+            <span class="inline-flex items-center gap-2">
+                <span class="size-2 rounded-full bg-muted-foreground/60"
+                ></span>{availability.status}
+            </span>
             <Button
-                variant="outline"
+                variant="link"
                 size="sm"
                 href={resolve("/(app)/deployment")}
             >
@@ -179,7 +182,7 @@
                 <Collapsible.Trigger
                     class={cn(
                         buttonVariants({ variant: "ghost", size: "sm" }),
-                        "group/setup",
+                        "group/setup max-sm:px-1",
                     )}
                 >
                     <ChevronRightIcon
@@ -231,17 +234,19 @@
 {/snippet}
 
 {#if uploading && editor}
+    <h1 class="sr-only">Training</h1>
     <div bind:this={editorRoot} tabindex="-1" class="outline-none">
         <UploadTrainer initialOrders={editor.sample} close={closeUpload} />
     </div>
 {/if}
 <div class={uploading ? "hidden" : "flex flex-col gap-4"}>
+    <PageHeading title="Training" {actions} />
     <Tabs.Root
         bind:value={() => managed.tab, (value) => selectTab(value)}
         class="gap-3"
     >
-        <div class="flex flex-wrap items-center justify-between gap-3">
-            <Tabs.List aria-label="Training views">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b">
+            <Tabs.List variant="line" aria-label="Training views">
                 <Tabs.Trigger value="runs">
                     Runs
                     {#if !managed.catalog?.local_lora}
@@ -263,7 +268,6 @@
                     </Badge>
                 </Tabs.Trigger>
             </Tabs.List>
-            <PageHeading title="Training" {actions} />
         </div>
 
         <Tabs.Content value="runs" class="flex flex-col gap-3">
@@ -272,16 +276,34 @@
                     <LocalLora />
                 {/key}
             {/if}
-            {#if managed.catalog?.local_lora && availability.kind === "local"}
-                <h2 class="mt-3 text-base font-semibold tracking-tight">
-                    CPU runs
-                </h2>
-            {:else}
-                {@render availabilityNotice()}
-            {/if}
+            <div class="flex flex-wrap items-center justify-between gap-1">
+                {#if managed.catalog?.local_lora && availability.kind === "local"}
+                    <h2 class="text-base font-semibold tracking-tight">
+                        CPU runs
+                    </h2>
+                {:else}
+                    <div class="min-w-0 flex-1">
+                        {@render availabilityNotice()}
+                    </div>
+                {/if}
+                <div class="ml-auto flex items-center gap-1">
+                    <span class="text-xs text-muted-foreground max-sm:sr-only">
+                        {managedCheckedTime(managed.checkedAt)}
+                    </span>
+                    <ActionButton
+                        variant="ghost"
+                        size="icon"
+                        aria-label="Refresh training runs"
+                        title="Refresh training runs"
+                        action={() => refreshManagedRuns(studio)}
+                    >
+                        <RefreshIcon />
+                    </ActionButton>
+                </div>
+            </div>
             {@render pendingNotice()}
-            <div class="flex flex-wrap items-center gap-2">
-                {#if showFilters}
+            {#if showFilters}
+                <div class="flex flex-wrap items-center gap-2">
                     <div
                         role="group"
                         aria-label="Run status"
@@ -320,22 +342,7 @@
                     <div class="w-full sm:w-64">
                         <FilterInput placeholder="Search runs" />
                     </div>
-                {/if}
-                <div class="ml-auto flex items-center gap-1">
-                    <span class="text-xs text-muted-foreground">
-                        {managedCheckedTime(managed.checkedAt)}
-                    </span>
-                    <ActionButton
-                        variant="ghost"
-                        size="icon"
-                        aria-label="Refresh training runs"
-                        title="Refresh training runs"
-                        action={() => refreshManagedRuns(studio)}
-                    >
-                        <RefreshIcon />
-                    </ActionButton>
-                </div>
-            </div>
+                </div>{/if}
             {#if !showFilters}
                 {#if managed.catalog?.local_lora && !managed.error && !pending}
                     <div
@@ -358,7 +365,7 @@
                 {:else if !managed.error && !pending}
                     <section
                         aria-labelledby="no-runs"
-                        class="mx-auto flex w-full max-w-lg flex-col items-center gap-3 py-10 text-center sm:py-16"
+                        class="studio-appear mx-auto flex w-full max-w-lg flex-col items-center gap-3 py-10 text-center sm:py-16"
                     >
                         <TrainingFiles compact />
                         <h2
@@ -469,7 +476,7 @@
                 </Card.Root>
                 <div
                     role="status"
-                    class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
+                    class="flex flex-wrap items-center gap-1 text-sm text-muted-foreground"
                 >
                     <span>{summary.text}</span>
                     {#if summary.filtered}

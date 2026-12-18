@@ -91,7 +91,7 @@
     />
 {:else}
     <EmptyState
-        icon={ChartIcon}
+        artwork="evaluation"
         title="No comparisons yet"
         description="Run your model and frontier baselines on the same tasks."
     >

@@ -88,20 +88,21 @@
     >
         Generate data
     </Button>
-    <ActionButton variant="outline" action={() => loadSampleData(studio)}>
-        Load sample
-    </ActionButton>
-    <Button variant="ghost" href={resolve("/(app)/developer")}>
-        Connector commands
-    </Button>
-    <Button onclick={create}>
-        <PlusIcon data-icon="inline-start" />
-        {datasets ? "Build dataset" : "Import source"}
-    </Button>
+    {#if !emptyWorkspace}
+        <ActionButton variant="ghost" action={() => loadSampleData(studio)}>
+            Load sample
+        </ActionButton>
+    {/if}
+    {#if total}
+        <Button variant="outline" onclick={create}>
+            <PlusIcon data-icon="inline-start" />
+            {datasets ? "Build dataset" : "Import source"}
+        </Button>
+    {/if}
 {/snippet}
 
 {#snippet list()}
-    <Card.Root size="sm">
+    <Card.Root size="sm" class={!total ? "ring-0" : undefined}>
         <Card.Content>
             {#if items.length}
                 <Table.Root>
@@ -179,7 +180,7 @@
                 />
             {:else}
                 <EmptyState
-                    icon={DatabaseIcon}
+                    artwork="files"
                     title={datasets ? "No datasets yet" : "No sources yet"}
                     description={datasets
                         ? "Select source snapshots and map the fields to create a dataset."
@@ -187,7 +188,10 @@
                 >
                     {#snippet action()}
                         <div class="flex flex-wrap justify-center gap-2">
-                            <Button variant="outline" onclick={create}>
+                            <Button
+                                class="bg-foreground text-background hover:bg-foreground/85"
+                                onclick={create}
+                            >
                                 {datasets ? "Build dataset" : "Import source"}
                             </Button>
                             {#if emptyWorkspace}
@@ -207,6 +211,7 @@
 {/snippet}
 
 {#if uploading}
+    <h1 class="sr-only">Data</h1>
     {#key studio.epoch}
         <UploadTrainer
             {generate}
@@ -218,17 +223,15 @@
     {/key}
 {/if}
 <div class={uploading ? "hidden" : "flex flex-col gap-4"}>
-    <PageHeading
-        title="Data"
-        description="Import approved sources and build versioned datasets."
-        {actions}
-    />
+    <PageHeading title="Data" {actions} />
     <Tabs.Root
         bind:value={() => tab, (value) => selectDataTab(studio, value)}
         class="gap-3"
     >
-        <div class="flex flex-wrap items-center justify-between gap-3">
-            <Tabs.List aria-label="Data views">
+        <div
+            class="flex flex-wrap items-center justify-between gap-3 border-b max-sm:pb-2"
+        >
+            <Tabs.List variant="line" aria-label="Data views">
                 <Tabs.Trigger value="snapshots">
                     Sources
                     <Badge variant="secondary">{snapshotCount}</Badge>
@@ -238,30 +241,34 @@
                     <Badge variant="secondary">{datasetCount}</Badge>
                 </Tabs.Trigger>
             </Tabs.List>
-            <div class="flex w-full flex-wrap gap-2 sm:w-auto">
-                <div class="min-w-0 flex-1 sm:w-64 sm:flex-none">
-                    <FilterInput
-                        placeholder={datasets
-                            ? "Search datasets"
-                            : "Search sources"}
-                    />
-                </div>
-                <label class="sr-only" for={projectId}>Filter by project</label>
-                <NativeSelect.Root
-                    id={projectId}
-                    class="w-full sm:w-48"
-                    bind:value={studio.consoleLists.data.project}
+            {#if !emptyWorkspace || filtering}<div
+                    class="flex w-full flex-wrap gap-2 sm:w-auto"
                 >
-                    <NativeSelect.Option value="">
-                        All projects
-                    </NativeSelect.Option>
-                    {#each projects as name (name)}
-                        <NativeSelect.Option value={name}>
-                            {name}
+                    <div class="min-w-0 flex-1 sm:w-64 sm:flex-none">
+                        <FilterInput
+                            placeholder={datasets
+                                ? "Search datasets"
+                                : "Search sources"}
+                        />
+                    </div>
+                    <label class="sr-only" for={projectId}>
+                        Filter by project
+                    </label>
+                    <NativeSelect.Root
+                        id={projectId}
+                        class="w-full sm:w-48"
+                        bind:value={studio.consoleLists.data.project}
+                    >
+                        <NativeSelect.Option value="">
+                            All projects
                         </NativeSelect.Option>
-                    {/each}
-                </NativeSelect.Root>
-            </div>
+                        {#each projects as name (name)}
+                            <NativeSelect.Option value={name}>
+                                {name}
+                            </NativeSelect.Option>
+                        {/each}
+                    </NativeSelect.Root>
+                </div>{/if}
         </div>
         <Tabs.Content value="snapshots">
             {#if tab === "snapshots"}{@render list()}{/if}
@@ -270,25 +277,35 @@
             {#if tab === "datasets"}{@render list()}{/if}
         </Tabs.Content>
     </Tabs.Root>
-    <div
-        role="status"
-        class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
-    >
-        <span>
-            {items.length}
-            {noun}{items.length === 1 ? "" : "s"}{filtering
-                ? ` of ${total}`
-                : ""}
-        </span>
-        {#if filtering}
-            <Button
-                variant="link"
-                size="sm"
-                class="h-auto p-0"
-                onclick={() => clearDataFilters(studio)}
-            >
-                Clear filters
-            </Button>
-        {/if}
+    <div class="flex items-center justify-between gap-3 border-t pt-3">
+        <div
+            role="status"
+            class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
+        >
+            <span>
+                {items.length}
+                {noun}{items.length === 1 ? "" : "s"}{filtering
+                    ? ` of ${total}`
+                    : ""}
+            </span>
+            {#if filtering}
+                <Button
+                    variant="link"
+                    size="sm"
+                    class="h-auto p-0"
+                    onclick={() => clearDataFilters(studio)}
+                >
+                    Clear filters
+                </Button>
+            {/if}
+        </div>
+        <Button
+            variant="ghost"
+            size="sm"
+            class="text-muted-foreground"
+            href={resolve("/(app)/developer")}
+        >
+            Connector commands
+        </Button>
     </div>
 </div>

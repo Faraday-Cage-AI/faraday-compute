@@ -1,4 +1,5 @@
 <script lang="ts">
+    import PageHeading from "#lib/components/studio/page-heading.svelte";
     import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
     import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
     import PlusIcon from "@lucide/svelte/icons/plus";
@@ -38,6 +39,7 @@
 
 {#snippet actions()}
     <McpLauncher
+        quiet
         goal={view === "benchmarks"
             ? "performance"
             : view === "monitor"
@@ -76,16 +78,18 @@
 {/snippet}
 
 <div class="flex flex-col gap-4">
+    <PageHeading title="Inference" {actions} />
     <Tabs.Root
         bind:value={() => view, (value) => selectInferenceView(studio, value)}
         class="gap-3"
     >
         <div
-            class="flex min-w-0 flex-wrap items-center justify-between gap-3 border-b pb-4"
+            class="flex min-w-0 flex-wrap items-center justify-between gap-3 border-b"
         >
             <Tabs.List
+                variant="line"
                 aria-label="Inference views"
-                class="max-w-full overflow-x-auto"
+                class="max-w-full pb-1"
             >
                 <Tabs.Trigger value="models">Models</Tabs.Trigger>
                 <Tabs.Trigger value="browse">Browse</Tabs.Trigger>
@@ -93,13 +97,6 @@
                 <Tabs.Trigger value="monitor">Monitor</Tabs.Trigger>
                 <Tabs.Trigger value="benchmarks">Benchmarks</Tabs.Trigger>
             </Tabs.List>
-            <div
-                role="group"
-                aria-label="Inference actions"
-                class="flex flex-wrap items-center gap-2"
-            >
-                {@render actions()}
-            </div>
         </div>
         <Tabs.Content value="models">
             {#if view === "models"}<Catalog />{/if}

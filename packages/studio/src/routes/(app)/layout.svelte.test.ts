@@ -43,8 +43,8 @@ it("links every page under /studio and marks the current one", async () => {
         .element(screen.getByRole("link", { name: "Overview", exact: true }))
         .not.toHaveAttribute("aria-current");
     await expect
-        .element(screen.getByRole("heading", { level: 1 }))
-        .toHaveTextContent("Training");
+        .element(screen.getByRole("link", { name: "Back to overview" }))
+        .toHaveAttribute("href", "/studio/");
 });
 
 it("groups the sidebar navigation in the original order", async () => {

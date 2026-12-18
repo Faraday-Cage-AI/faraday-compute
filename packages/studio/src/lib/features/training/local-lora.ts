@@ -76,6 +76,7 @@ export function trialProgress({ progress, recipe }: Trial) {
 
 export function breakdown(rows: Order[]) {
     return {
+        Changed: rows.filter((x) => x.base !== x.tuned),
         Misses: rows.filter((x) => x.tuned !== x.expected),
         "False releases": rows.filter(
             (x) => x.tuned === "release" && x.expected === "hold",

@@ -21,7 +21,6 @@
     import { budgetMoney } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { openInferenceAlias } from "../open.ts";
-    import { startInferenceSetup } from "../playground/playground.ts";
     import { refreshInference } from "../state.ts";
     import {
         clearCatalogSearch,
@@ -55,17 +54,26 @@
 
 <div class="flex flex-col gap-4">
     <div class="flex flex-wrap items-center gap-2">
-        <label class="sr-only" for="{id}-search">Search models</label>
-        <Input
-            id="{id}-search"
-            type="search"
-            placeholder="Search models"
-            maxlength={120}
-            class="min-w-0 flex-1 sm:w-72 sm:flex-none"
-            bind:ref={search}
-            bind:value={studio.inference.catalogQuery}
-        />
-        <ActionButton variant="outline" action={() => refreshInference(studio)}>
+        {#if total || query}<label class="sr-only" for="{id}-search">
+                Search models
+            </label>
+            <Input
+                id="{id}-search"
+                type="search"
+                placeholder="Search models"
+                maxlength={120}
+                class="min-w-0 flex-1 sm:w-72 sm:flex-none"
+                bind:ref={search}
+                bind:value={studio.inference.catalogQuery}
+            />
+        {/if}
+        <ActionButton
+            variant={total || query ? "outline" : "ghost"}
+            class={!total && !query
+                ? "ml-auto text-muted-foreground"
+                : undefined}
+            action={() => refreshInference(studio)}
+        >
             <RefreshCwIcon data-icon="inline-start" />
             Refresh
         </ActionButton>
@@ -246,13 +254,11 @@
     {:else}
         <EmptyState
             title="Connect your first model"
+            artwork="inference"
             description="Add an existing endpoint or train a model."
         >
             {#snippet action()}
                 <div class="flex flex-wrap justify-center gap-2">
-                    <ActionButton action={() => startInferenceSetup(studio)}>
-                        Add endpoint
-                    </ActionButton>
                     <Button variant="outline" href={resolve("/(app)/training")}>
                         View training
                     </Button>

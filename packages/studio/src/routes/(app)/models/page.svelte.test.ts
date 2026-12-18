@@ -98,10 +98,8 @@ it("shows the empty inventory with the search box and the way to training", asyn
         .element(page.getByText(/^0 models shown · Checked /))
         .toBeVisible();
     const links = page.getByRole("link", { name: "View training" });
-    expect(links.elements()).toHaveLength(2);
-    await expect
-        .element(links.first())
-        .toHaveAttribute("href", "/studio/training");
+    expect(links.elements()).toHaveLength(1);
+    await expect.element(links).toHaveAttribute("href", "/studio/training");
     await expect
         .element(page.getByRole("link", { name: "Inference" }))
         .toHaveAttribute("href", "/studio/inference");

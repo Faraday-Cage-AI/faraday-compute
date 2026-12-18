@@ -116,19 +116,19 @@
 />
 <section
     aria-label="Local LoRA"
-    class="flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4 text-card-foreground shadow-xs sm:p-5"
+    class="studio-appear flex min-w-0 flex-col gap-4 rounded-2xl border bg-card p-4 text-card-foreground shadow-xs sm:p-6"
 >
     <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="grid gap-1.5">
             <div class="flex flex-wrap items-center gap-2">
-                <h2 class="text-base font-semibold tracking-tight">
+                <h2 class="text-xl font-semibold tracking-tight">
                     Qwen3-4B · LoRA
                 </h2>
                 <Badge variant="secondary">Local GPU</Badge>
             </div>
             {#if trial}
                 <p class="text-sm text-muted-foreground">
-                    Train on {trial.recipe.train} synthetic orders. Compare both models
+                    Train on {trial.recipe.train} synthetic orders. Test both models
                     on {trial.recipe.cases} others.
                 </p>
             {/if}
@@ -162,6 +162,7 @@
             {:else if trial?.ready && !issue && studio.workspace?.workspace_role !== "viewer"}
                 <Button
                     size="sm"
+                    class="h-10 rounded-full px-4"
                     variant={trial.result ? "outline" : "default"}
                     disabled={writing || downloading}
                     onclick={() => update("start")}
@@ -205,8 +206,10 @@
 
     {#if trial}
         <details class="text-xs text-muted-foreground">
-            <summary class="cursor-pointer">
-                Apple GPU · No provider charges · View training examples
+            <summary class="cursor-pointer py-1">
+                <span class="font-medium text-foreground">
+                    View training examples
+                </span> · Apple GPU · No provider charges
             </summary>
             <div class="mt-3 grid gap-2 rounded-lg bg-muted/50 p-3">
                 {#each trial.sample as [prompt, label] (prompt)}
@@ -232,6 +235,7 @@
                 <Button
                     size="sm"
                     variant="secondary"
+                    class="rounded-full px-4"
                     aria-expanded={expanded}
                     onclick={() => (expanded = !expanded)}
                 >
@@ -268,7 +272,7 @@
                 {#if attempt?.run_id === id}Completed in {attempt.seconds.toFixed(
                         1,
                     )}s.{:else}Last completed run.{/if}
-                A successful run replaces these files.
+                Save both files before the next successful run replaces them.
             </p>
             {#if expanded}
                 {#key id}<Results {result} />{/key}

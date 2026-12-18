@@ -1,7 +1,6 @@
 <!--
     @component
-    The description and action row under a page's title. The page `<h1>` lives in the
-    shell's top bar. Renders nothing when there is neither a description nor actions.
+    Connected pages own their title. Overview and the signed-out shell use the top bar.
 -->
 <script lang="ts">
     import type { Snippet } from "svelte";
@@ -18,20 +17,42 @@
 </script>
 
 {#if description || actions}
-    <div class="flex flex-wrap items-center justify-between gap-3">
-        {#if description}
-            <p class="max-w-prose text-[1.02rem] text-muted-foreground">
-                {description}
-            </p>
-        {/if}
+    <div
+        class="flex flex-wrap items-center justify-between gap-x-6 gap-y-4 pb-2 sm:pb-4"
+    >
+        <div class="min-w-0 flex-1 basis-[15rem]">
+            <h1 class="studio-title">{title}</h1>
+            {#if description}
+                <p class="mt-1.5 max-w-prose text-base text-muted-foreground">
+                    {description}
+                </p>
+            {/if}
+        </div>
         {#if actions}
             <div
                 role="group"
                 aria-label="{title} actions"
-                class="flex flex-wrap items-center gap-2"
+                class="studio-actions flex max-w-full flex-wrap items-center gap-2"
             >
                 {@render actions()}
             </div>
         {/if}
     </div>
 {/if}
+
+<style>
+    .studio-actions :global([data-slot="button"]),
+    .studio-actions :global(a),
+    .studio-actions :global([data-slot="dropdown-menu-trigger"]) {
+        min-height: 2.5rem;
+        padding-inline: 1rem;
+        border-radius: 99px;
+    }
+    @media (max-width: 40rem) {
+        .studio-actions :global([data-slot="button"]),
+        .studio-actions :global(a),
+        .studio-actions :global([data-slot="dropdown-menu-trigger"]) {
+            padding-inline: 0.78rem;
+        }
+    }
+</style>

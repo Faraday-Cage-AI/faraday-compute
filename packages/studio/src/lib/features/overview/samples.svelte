@@ -10,11 +10,16 @@
     let {
         edit,
         preview,
+        excluded = $bindable(),
         toggle,
     }: {
         preview: boolean;
+        excluded: boolean;
         toggle: () => void;
-        edit: (start: "orders" | "sample" | "generate") => Promise<void>;
+        edit: (
+            start: "orders" | "sample" | "generate",
+            options?: { repair: number },
+        ) => Promise<void>;
     } = $props();
     const samples = [
         {
@@ -89,5 +94,9 @@
             {/each}
         </div>
     </div>
-    {#if preview}<OrderPreview open={() => edit("orders")} />{/if}
+    {#if preview}<OrderPreview
+            bind:excluded
+            open={() => edit("orders")}
+            fix={(row) => edit("orders", { repair: row })}
+        />{/if}
 </section>

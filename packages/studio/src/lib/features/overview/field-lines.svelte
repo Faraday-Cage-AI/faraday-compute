@@ -1,25 +1,36 @@
-<!-- A winding of the Faraday coil. The curves share a waist and open at the ends. -->
+<script lang="ts" module>
+    // Project a closed winding onto the page. Draw the back turns first.
+    const turns = Array.from({ length: 84 }, (_, i) => {
+        const angle = (i / 84) * Math.PI * 2;
+        const depth = Math.sin(angle);
+        const twist = angle * 2 + Math.PI / 8;
+        return {
+            x: 200 + 130 * Math.cos(angle),
+            y: 92 + 28 * depth - 22 * Math.sin(twist),
+            rx: 18 + 14 * Math.cos(twist),
+            ry: 49 + 12 * Math.sin(twist),
+            rotation: 63 * Math.cos(angle + Math.PI / 8),
+            depth,
+        };
+    }).sort((a, b) => a.depth - b.depth);
+</script>
+
 <svg
     aria-hidden="true"
-    viewBox="0 0 398 184"
+    viewBox="0 0 400 185"
     fill="none"
     class="block w-full overflow-visible"
-    stroke-width=".85"
 >
-    {#each Array.from({ length: 53 }, (_, i) => i) as i (i)}
-        {@const t = i / 52}
-        {@const u = Math.sin(t * Math.PI)}
-        {@const x = 68 + t * 265}
-        {@const y = 93 + 27 * Math.sin(2 * Math.PI * t - 0.25)}
+    {#each turns as turn (turn)}
         <ellipse
-            cx={x}
-            cy={y}
-            rx={22 + 19 * u}
-            ry={51 + 28 * Math.cos(2 * Math.PI * t) ** 2}
-            transform={`rotate(${48 - t * 94} ${x} ${y})`}
-            stroke="#264cce"
-            stroke-opacity={0.24 + 0.53 * u}
-            style:--offset={`${(i - 26) * 0.22}px`}
+            cx={turn.x}
+            cy={turn.y}
+            rx={turn.rx}
+            ry={turn.ry}
+            transform={`rotate(${turn.rotation} ${turn.x} ${turn.y})`}
+            stroke={`rgb(${75 - 60 * turn.depth} ${110 - 60 * turn.depth} 215)`}
+            stroke-width={1.16 + turn.depth * 0.13}
+            style:--offset={`${turn.depth * 9}px`}
         />
     {/each}
 </svg>
@@ -27,9 +38,8 @@
 <style>
     @media (prefers-reduced-motion: no-preference) {
         ellipse {
-            transition: translate 650ms cubic-bezier(0.16, 1, 0.3, 1);
+            transition: translate 540ms cubic-bezier(0.22, 0.7, 0.25, 1);
         }
-        svg:hover ellipse,
         :global(label:is(:hover, :focus-within)) svg ellipse {
             translate: 0 var(--offset);
         }

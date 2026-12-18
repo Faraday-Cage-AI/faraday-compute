@@ -24,7 +24,7 @@
 
 {#snippet actions()}
     <McpLauncher setup />
-    <Button variant="outline" href={resolve("/(app)/inference")}>
+    <Button variant="ghost" href={resolve("/(app)/inference")}>
         Try inference
     </Button>
     <Button variant="outline" onclick={() => newTraceCredential(studio)}>
@@ -35,7 +35,7 @@
         Set up model providers
     </ActionButton>
     <Button
-        variant="outline"
+        variant="ghost"
         href="/docs"
         target="_blank"
         rel="external noreferrer"

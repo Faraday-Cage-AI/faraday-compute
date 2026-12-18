@@ -12,7 +12,15 @@
         suggest,
     } from "#lib/features/data/upload.ts";
 
-    let { open }: { open: () => Promise<void> } = $props();
+    let {
+        open,
+        fix,
+        excluded = $bindable(),
+    }: {
+        open: () => Promise<void>;
+        fix: (row: number) => Promise<void>;
+        excluded: boolean;
+    } = $props();
 
     // Use exactly the file and mapping the reviewer will open. This preview
     // only reads the built-in synthetic fixture, never a workspace upload.
@@ -20,7 +28,6 @@
     const review = cleanUpload(file, suggest(file.columns), new Set());
     const skippedRows = new Set(review?.skipped.map((item) => item.row));
     const size = 5;
-    let excluded = $state(false);
     let offset = $state(0);
     const rows = $derived((excluded ? review?.skipped : review?.rows) ?? []);
 
@@ -73,7 +80,7 @@
                         {excluded ? "Excluded" : "Ready"} sample orders
                     </caption>
                     <thead
-                        class="border-y bg-muted/75 text-xs text-muted-foreground"
+                        class="border-y bg-muted/60 text-xs text-muted-foreground"
                     >
                         <tr>
                             <th
@@ -82,15 +89,15 @@
                             >
                                 Row
                             </th>
-                            <th scope="col" class="border-l px-3 font-medium">
+                            <th scope="col" class="px-3 font-medium">
                                 {excluded ? "Reason" : "Question"}
                             </th>
-                            {#if !excluded}<th
-                                    scope="col"
-                                    class="w-[26%] border-l px-3 font-medium sm:w-36"
-                                >
-                                    Answer
-                                </th>{/if}
+                            <th
+                                scope="col"
+                                class="w-[26%] px-3 font-medium sm:w-36"
+                            >
+                                {excluded ? "Review" : "Answer"}
+                            </th>
                         </tr>
                     </thead>
                     <tbody>
@@ -104,20 +111,30 @@
                                     {row.row}
                                 </td>
                                 {#if "reason" in row}
-                                    <td
-                                        class="border-l border-border/70 px-3 py-2"
-                                    >
+                                    <td class="px-3 py-2">
                                         {row.reason}
                                     </td>
+                                    <td class="pl-2">
+                                        <ActionButton
+                                            data-repair-row={row.row}
+                                            aria-label={"Fix row " + row.row}
+                                            variant="ghost"
+                                            size="sm"
+                                            class="group gap-1 rounded-full text-primary hover:text-primary"
+                                            action={() => fix(row.row)}
+                                        >
+                                            Fix <ArrowRight
+                                                class="size-3.5 group-hover:translate-x-0.5 motion-safe:transition-transform"
+                                            />
+                                        </ActionButton>
+                                    </td>
                                 {:else}
-                                    <td
-                                        class="border-l border-border/70 px-3 py-2 leading-snug"
-                                    >
+                                    <td class="px-3 py-2 leading-snug">
                                         {row.prompt}
                                     </td>
-                                    <td class="border-l border-border/70 px-3">
+                                    <td class="px-3">
                                         <span
-                                            class="inline-flex items-center gap-1.5 text-xs"
+                                            class="inline-flex items-center gap-1.5 text-sm"
                                         >
                                             <span
                                                 class={[

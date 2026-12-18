@@ -66,9 +66,7 @@
 >
     <div class="flex min-w-0 flex-1 flex-col items-start gap-4">
         {#if pending}
-            <h2
-                class="font-serif text-[clamp(2.5rem,5.2cqw,3.8rem)] leading-[1.1] tracking-[-.045em]"
-            >
+            <h2 class="studio-title text-[clamp(2.3rem,5cqw,3.65rem)]">
                 Check your last submission
             </h2>
             <p class="text-sm text-muted-foreground">
@@ -86,7 +84,7 @@
                 {managedMethodLabel(run)}
             </div>
             <h2
-                class="max-w-full font-serif text-[clamp(2.5rem,5.2cqw,3.8rem)] leading-[1.1] tracking-[-.045em] wrap-anywhere"
+                class="studio-title max-w-full text-[clamp(2.3rem,5cqw,3.65rem)] wrap-anywhere"
             >
                 {run.request?.name || run.id}
             </h2>
@@ -100,9 +98,7 @@
                 View run <ArrowRightIcon data-icon="inline-end" />
             </Button>
         {:else if viewer}
-            <h2
-                class="font-serif text-[clamp(2.5rem,5.2cqw,3.8rem)] leading-[1.1] tracking-[-.045em]"
-            >
+            <h2 class="studio-title text-[clamp(2.3rem,5cqw,3.65rem)]">
                 Workspace activity
             </h2>
             <Button href={resolve("/(app)/evals")}>
@@ -111,7 +107,7 @@
         {:else}
             <div class="flex flex-col gap-2">
                 <h2
-                    class="font-serif text-[clamp(2.35rem,5.2cqw,3.8rem)] leading-[1.1] tracking-[-.045em] @max-[40rem]:pr-23 @max-[24rem]:pr-16"
+                    class="studio-title text-[clamp(2.15rem,5cqw,3.65rem)] @max-[40rem]:pr-23 @max-[24rem]:pr-16"
                 >
                     {prepared
                         ? available
@@ -124,7 +120,7 @@
                             : "Train a model"}
                 </h2>
                 <p
-                    class="max-w-[30rem] text-[1.04rem] leading-relaxed text-muted-foreground"
+                    class="max-w-[30rem] text-[1.08rem] leading-relaxed text-muted-foreground"
                 >
                     {prepared
                         ? available
@@ -189,7 +185,7 @@
 
     <div
         class={[
-            "shrink-0 basis-[32%] @min-[40rem]:block",
+            "shrink-0 basis-[34%] @min-[40rem]:block",
             viewer || pending || current
                 ? "hidden"
                 : "@max-[40rem]:absolute @max-[40rem]:top-0 @max-[40rem]:right-0 @max-[40rem]:w-22 @max-[24rem]:w-14",
@@ -204,7 +200,7 @@
             >
                 <FieldLines />
                 <span
-                    class="pointer-events-none absolute right-[8%] bottom-[7%] grid size-8 place-items-center rounded-full bg-background text-primary shadow-sm ring-1 ring-border transition-colors group-hover:bg-primary group-hover:text-primary-foreground @max-[40rem]:hidden"
+                    class="pointer-events-none absolute right-[5%] bottom-[1%] grid size-8 place-items-center rounded-full bg-background text-primary shadow-sm ring-1 ring-border transition-colors group-hover:bg-primary group-hover:text-primary-foreground @max-[40rem]:hidden"
                 >
                     <PlusIcon class="size-4" />
                 </span>

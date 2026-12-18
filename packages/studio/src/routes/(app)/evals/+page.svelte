@@ -64,7 +64,7 @@
 </script>
 
 {#snippet actions()}
-    <McpLauncher goal="compare" />
+    <McpLauncher quiet goal="compare" />
     <Button variant="outline" onclick={() => (uploading = true)}>
         Upload and train
     </Button>
@@ -96,7 +96,12 @@
 {/snippet}
 
 {#snippet list()}
-    <Card.Root size="sm">
+    <Card.Root
+        size="sm"
+        class={tab === "workflows" && !studio.environmentReports.length
+            ? "ring-0"
+            : undefined}
+    >
         <Card.Content>
             {#if tab === "workflows"}
                 <ComparisonTable
@@ -119,6 +124,7 @@
 {/snippet}
 
 {#if uploading}
+    <h1 class="sr-only">Evaluations</h1>
     {#key studio.epoch}
         <UploadTrainer
             {generate}
@@ -136,8 +142,10 @@
         bind:value={() => tab, (value) => selectEvaluationTab(studio, value)}
         class="gap-3"
     >
-        <div class="flex flex-wrap items-center justify-between gap-3">
-            <Tabs.List aria-label="Evaluation views">
+        <div
+            class="flex flex-wrap items-center justify-between gap-3 border-b max-sm:pb-2"
+        >
+            <Tabs.List variant="line" aria-label="Evaluation views">
                 <Tabs.Trigger value="workflows">
                     Workflow runs
                     <Badge variant="secondary" class="max-sm:sr-only">

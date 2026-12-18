@@ -1,7 +1,6 @@
 <script lang="ts">
     import { resolve } from "$app/paths";
-    import HomeIcon from "@lucide/svelte/icons/house";
-    import ChevronRight from "@lucide/svelte/icons/chevron-right";
+    import ChevronLeft from "@lucide/svelte/icons/chevron-left";
     import Chevrons from "@lucide/svelte/icons/chevrons-up-down";
     import Building from "@lucide/svelte/icons/building-2";
     import MenuIcon from "@lucide/svelte/icons/menu";
@@ -56,19 +55,16 @@
                 href={resolve("/(app)")}
                 aria-label="Back to overview"
                 title="Back to overview"
-                class="-ml-1 hidden size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 md:flex"
+                class="-ml-1.5 inline-flex min-h-9 items-center gap-1 rounded-lg px-1.5 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2"
             >
-                <HomeIcon class="size-4" />
+                <ChevronLeft class="size-4" />
+                Overview
             </a>
-            <ChevronRight
-                class="hidden size-3.5 text-muted-foreground md:block"
-            />
+        {:else}
+            <h1 class="truncate text-[1.06rem] font-medium tracking-[-.015em]">
+                {title}
+            </h1>
         {/if}
-        <h1
-            class="truncate text-[1.06rem] leading-tight font-medium tracking-[-.015em]"
-        >
-            {title}
-        </h1>
     </div>
     <Button
         variant="ghost"
