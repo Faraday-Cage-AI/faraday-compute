@@ -28,6 +28,8 @@
         refresh: () => void;
     } = $props();
 
+    const orderExample =
+        "Return ship only if QA is A or B and Stock minus Reserved covers the Order. Otherwise return hold. Label only.\nOrder 10 | Reserved 3 | Stock 12 | QA B";
     const studio = useStudio();
     const original = untrack(() => report);
     const saved = original.settings.rule;
@@ -289,7 +291,7 @@
                 next line. Other formats are skipped.
             </p>
             <pre
-                class="rounded-md bg-muted p-3 text-xs whitespace-pre-wrap">{"Return ship only if QA is A or B and Stock minus Reserved covers the Order. Otherwise return hold. Label only.\nOrder 10 | Reserved 3 | Stock 12 | QA B"}</pre>
+                class="rounded-md bg-muted p-3 text-xs whitespace-pre-wrap">{orderExample}</pre>
         </details>
     {:else if mode === "labels"}
         <label class="grid gap-1 text-xs text-muted-foreground">
