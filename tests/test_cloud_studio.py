@@ -1,0 +1,296 @@
+"""Checks for the hosted Studio release. No network or operator credentials required."""
+
+import base64
+import io
+import json
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from botocore.exceptions import ClientError
+
+USER = "operator@example.invalid"
+SUB = "a" * 36
+DOMAIN = "studio.example.invalid"
+ROLE = "arn:aws:sts::123456789012:assumed-role/Compute"
+
+
+@pytest.fixture
+def cloud(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from deploy.aws.cloud import gateway
+
+    for k, v in dict(
+        OPERATORS=json.dumps({SUB: USER}),
+        DOMAIN=DOMAIN,
+        POOL="us-east-1_pool",
+        CLIENT="client",
+        TENANT="test",
+        AWS_REGION="us-east-1",
+        MCP_ROLE=ROLE,
+    ).items():
+        monkeypatch.setenv(k, v)
+
+    def unexpected(*args, **kw):
+        raise AssertionError("Unexpected access")
+
+    monkeypatch.setattr(gateway.access, "aws", unexpected)
+    monkeypatch.setattr(gateway, "invoke", unexpected)
+    return gateway
+
+
+def event(path, method="GET", body="", **headers):
+    return dict(
+        requestContext=dict(domainName=DOMAIN, http={"method": method}),
+        rawPath=path,
+        headers={
+            "host": DOMAIN,
+            "origin": "https://" + DOMAIN,
+            "x-faraday-csrf": "1",
+            "content-type": "application/json",
+            **headers,
+        },
+        body=body,
+    )
+
+
+def decoded(response):
+    return base64.b64decode(response["body"], validate=True)
+
+
+def actor(monkeypatch, cloud):
+    monkeypatch.setattr(cloud.access, "identify", lambda _: dict(email=USER, role="operator"))
+
+
+def test_login_and_session_binding(cloud, monkeypatch):
+    auth = cloud.access
+    claims = dict(
+        sub=SUB,
+        iss="https://cognito-idp.us-east-1.amazonaws.com/us-east-1_pool",
+        token_use="access",
+        client_id="client",
+        exp=int(time.time()) + 300,
+    )
+
+    def token(**kw):
+        return "header." + auth.pack(json.dumps({**claims, **kw}).encode()) + ".sig"
+
+    monkeypatch.setattr(auth, "secret", lambda: b"test-only")
+    calls = []
+
+    class Cognito:
+        def initiate_auth(self, **args):
+            calls.append("start")
+            assert args["AuthParameters"]["PREFERRED_CHALLENGE"] == "EMAIL_OTP"
+            return dict(Session="opaque", ChallengeName="EMAIL_OTP")
+
+        def respond_to_auth_challenge(self, **args):
+            calls.append("verify")
+            assert args["Session"] == "opaque"
+            return {"AuthenticationResult": {"AccessToken": token()}}
+
+        def get_user(self, AccessToken):
+            assert AccessToken == token()
+            calls.append("verify-token")
+            return {
+                "UserAttributes": [
+                    {"Name": k, "Value": v}
+                    for k, v in dict(sub=SUB, email_verified="true", email=USER).items()
+                ]
+            }
+
+    monkeypatch.setattr(auth, "aws", lambda _: Cognito())
+    auth.begin("elsewhere@example.invalid")
+    assert not calls
+    cookie = auth.begin(USER)
+    challenge = auth.cookies([cookie])[auth.CHALLENGE]
+    assert auth.finish(challenge + "x", "123456") is None
+    session = auth.finish(challenge, "123456")
+    assert all(s in session for s in ("HttpOnly", "Secure", "Path=/", "SameSite=Lax"))
+    assert auth.cookies([session, session]) == {}
+    assert calls == ["start", "verify", "verify-token"]
+    for params in [
+        dict(token_use="id"),
+        dict(client_id="other"),
+        dict(iss="wrong"),
+        dict(exp=1),
+        dict(sub="wrong"),
+    ]:
+        assert auth.identify(token(**params)) is None
+    assert len(calls) == 3
+    monkeypatch.setenv("OPERATORS", json.dumps({SUB: "new@example.invalid"}))
+    assert auth.identify(token()) is None
+
+
+def test_auth_and_request_boundaries(cloud, monkeypatch):
+    for path in ["/", "/studio/training", "/reports/benchmark"]:
+        result = cloud.dispatch(event(path))
+        assert b"Sign in to Studio" in decoded(result)
+        assert result["headers"]["cache-control"] == "private, no-store"
+    for path in ["/v1/data/workspace", "/v1/session", "/cloud/targets", "/cloud/snapshot"]:
+        assert cloud.dispatch(event(path))["statusCode"] == 401
+    actor(monkeypatch, cloud)
+    for request in [
+        event("/studio/_app/../200.html"),
+        event("/studio/%2e%2e/secret"),
+        event("/v1/session", host="other.example"),
+        event("/v1/session", authorization="Bearer x"),
+        event("/v1/data/demo", "POST", origin="https://evil.invalid"),
+        event("/v1/data/demo", "POST", **{"x-faraday-csrf": "0"}),
+        event("/v1/data/demo", "POST", **{"content-type": "text/plain"}),
+        event("/v1/improvements", "POST"),
+        event("/v1/training-jobs", "POST"),
+        event("/v1/inference/requests", "POST"),
+        event("/v1/data/demo", "DELETE"),
+        event("/login/start", "POST", origin="null"),
+        event("/sign-out", **{"sec-fetch-site": "cross-site"}),
+    ]:
+        assert cloud.dispatch(request)["statusCode"] in (403, 405)
+
+
+def test_writes_require_recoverable_state_and_never_retry(cloud, monkeypatch):
+    actor(monkeypatch, cloud)
+    calls = []
+
+    def invoke(target, payload):
+        calls.append(target)
+        if target == "BACKUP":
+            return {"verified": len(calls) > 1}
+        return dict(status=409, body="e30=")
+
+    monkeypatch.setattr(cloud, "invoke", invoke)
+    request = event("/v1/data/demo", "POST", "{}")
+    assert cloud.dispatch(request)["statusCode"] == 503
+    assert calls == ["BACKUP"]
+    assert cloud.dispatch(request)["statusCode"] == 409
+    assert calls == ["BACKUP", "BACKUP", "STUDIO"]
+
+
+def test_snapshot_contains_only_synthetic_workspace(cloud, monkeypatch):
+    actor(monkeypatch, cloud)
+    for flag, code in [(False, 503), (True, 200)]:
+        body = base64.b64encode(json.dumps({"synthetic_only": flag}).encode()).decode()
+        monkeypatch.setattr(
+            cloud,
+            "invoke",
+            lambda *_, body=body: dict(initial={"/v1/data/workspace": dict(status=200, body=body)}),
+        )
+        assert cloud.dispatch(event("/cloud/snapshot"))["statusCode"] == code
+
+
+def test_backup_checks_version_integrity(cloud, monkeypatch):
+    from deploy.aws.cloud import backup
+
+    for name in ("RECOVERY", "SOURCE", "WORKSPACE"):
+        monkeypatch.setenv(name, name)
+
+    class Storage:
+        restore = b"corrupt"
+
+        def get_object(self, **kwargs):
+            if kwargs["Bucket"] == "RECOVERY":
+                assert kwargs["VersionId"] == "saved"
+                body = self.restore
+            else:
+                body = b"workspace"
+            return dict(Body=io.BytesIO(body), ServerSideEncryption="AES256", ETag="e")
+
+        def put_object(self, **kwargs):
+            assert kwargs["Bucket"] == "RECOVERY" and kwargs["Body"] == b"workspace"
+            return dict(VersionId="saved")
+
+    s = Storage()
+    monkeypatch.setattr(backup, "aws", lambda _: s)
+    assert not backup.handler({"action": "snapshot"}, None)["verified"]
+    s.restore = b"workspace"
+    assert backup.handler({"action": "snapshot"}, None)["verified"]
+
+
+def test_mcp_requires_exact_iam_role_even_on_default_route(cloud, monkeypatch):
+    payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    req = event("/mcp", "POST")
+    req["headers"].pop("origin")
+
+    def call():
+        req["body"] = json.dumps(payload)
+        return cloud.dispatch(req)
+
+    ctx = req["requestContext"]
+    ctx["authorizer"] = {"iam": {"userArn": ROLE + "/session"}}
+    assert call()["statusCode"] == 403
+    ctx["routeKey"] = "POST /mcp"
+    assert len(json.loads(decoded(call()))["result"]["tools"]) == 2
+    payload.update(method="tools/call", params={"name": "start_training"})
+    assert json.loads(decoded(call()))["error"]["code"] == -32602
+    ctx["authorizer"]["iam"]["userArn"] = ROLE + "Other/session"
+    assert call()["statusCode"] == 403
+
+
+def test_provider_detection_never_returns_keys(cloud, monkeypatch):
+    targets = cloud.targets
+
+    def missing(**kwargs):
+        raise ClientError({"Error": {"Code": "ParameterNotFound"}}, "read")
+
+    monkeypatch.setattr(targets, "aws", lambda _: SimpleNamespace(get_parameter=missing))
+    assert targets.check("shadeform")["status"] == "missing"
+    cfg = dict(host="wrong.invalid", key="never-return-me", secret="proxy-secret")
+    monkeypatch.setattr(targets, "parameter", lambda _: cfg)
+    calls = []
+
+    def read(host, path, headers):
+        calls.append(host)
+        if not headers:
+            return 401, {}
+        if host == "api.shadeform.ai":
+            return 200, {
+                "instance_types": [
+                    {
+                        "configuration": {"gpu_type": "A10"},
+                        "availability": [dict(available=True, rental_type="on_demand")],
+                    }
+                ]
+            }
+        return 200, dict(service="faraday-probe", version=1, gpu=False)
+
+    monkeypatch.setattr(targets, "read", read)
+    assert targets.check("modal", True)["status"] == "unverified"
+    assert not calls
+    cfg["host"] = "test--faraday-probe-check.modal.run"
+    output = targets.check("modal", True)
+    assert output["status"] == "authenticated" and len(calls) == 2
+    assert targets.check("shadeform", True)["gpus"] == ["A10"]
+    assert cfg["key"] not in str(output) and cfg["secret"] not in str(output)
+    monkeypatch.setattr(targets, "read", lambda *_: (302, {}))
+    assert targets.check("modal", True)["status"] == "unverified"
+    assert targets.check("shadeform", True)["status"] == "unverified"
+
+
+def test_gateway_roles_and_api_routes(cloud):
+    from deploy.aws.cloud_stack import template
+
+    arn = "arn:aws:lambda:us-east-1:123456789012:function:faraday-studio-aabbccddeeff:1"
+    plan = dict(arn=arn, asset="c" * 64, key="one/workspace.zip", bucket="private")
+
+    def build():
+        return template(
+            plan,
+            dict(Pool="us-east-1_pool", Client="client"),
+            {SUB: USER},
+            "lab",
+            "Reader",
+            "a" * 64,
+        )
+
+    resources = build()["Resources"]
+    assert resources["Mcp"]["Properties"]["AuthorizationType"] == "AWS_IAM"
+    assert resources["Recovery"]["DeletionPolicy"] == "Retain"
+    assert resources["Recovery"]["Properties"]["VersioningConfiguration"]["Status"] == "Enabled"
+    assert "s3:" not in str(resources["GatewayRole"])
+    assert "lambda:InvokeFunction" not in str(resources["BackupRole"])
+    assert all(i["Type"] != "AWS::Lambda::Url" for i in resources.values())
+    assert "sagemaker:" not in str(resources)
+    plan["arn"] = arn[:-1] + "$LATEST"
+    with pytest.raises(ValueError):
+        build()
