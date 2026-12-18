@@ -33,6 +33,11 @@ from .workflow_training import (
 def train(config: dict) -> dict:
     if config.get("method") not in ("sft", "sft_env", "dpo", "reward", "grpo", "grpo_env"):
         raise ValueError("Training method must be sft, sft_env, dpo, reward, grpo or grpo_env")
+    recipe = config.get("order_balance")
+    if recipe is not None and (
+        recipe != "v1" or config["method"] != "sft" or config.get("enable_thinking") is not False
+    ):
+        raise ValueError("Order balance v1 requires supervised training with thinking disabled")
     binding = None
     if "artifact_binding" in config:
         binding = TrainingBinding.model_validate(config["artifact_binding"])
@@ -77,6 +82,10 @@ def train(config: dict) -> dict:
     rows, digest = read_dataset(
         Path(config["dataset_path"]), config["method"], config["dataset_sha256"]
     )
+    if recipe:
+        from .local_lora.orders import format_order
+
+        rows = [{**row, "prompt": format_order(row["prompt"])} for row in rows]
     method = config["method"]
     environment_rows = rows if method in ("sft_env", "grpo_env") else None
     environment_tasks = [row["task"] for row in rows] if environment_rows else None
@@ -357,6 +366,8 @@ def train(config: dict) -> dict:
         "training_loss": result.training_loss,
         "status": "completed_pending_evaluation",
     }
+    if recipe:
+        report["order_balance"] = recipe
     if model_snapshot:
         report["base_model_sha256"] = model_snapshot["sha256"]
     if provenance:

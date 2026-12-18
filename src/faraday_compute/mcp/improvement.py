@@ -51,6 +51,8 @@ async def improvement_drafts(op, args):
 async def preview_improvement(op, args: Request):
     """Preview LoRA trials without starting compute. Show the exact plan, AWS hold and limits.
     Use aws_preset when listed. Only development cases are scored.
+    Optional order_balance="v1" adds Stock minus Reserved minus Order to structured
+    order inputs for supervised exact match trials and subsequent inference.
     """
     data = args.model_dump(mode="json")
     plan = Plan.model_validate(await op.request("improvements/preview", data))

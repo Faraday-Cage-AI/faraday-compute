@@ -30,6 +30,13 @@ class TrainingBinding(StrictModel):
     dataset_sha256: str = Field(pattern=DIGEST)
     base_model_sha256: str = Field(pattern=DIGEST)
     max_steps: int = Field(strict=True, ge=1, le=10000)
+    order_balance: Literal["v1"] | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def check_recipe(self):
+        if self.order_balance and self.method != "sft":
+            raise ValueError("Order balance requires supervised training")
+        return self
 
 
 class TrainingEvidence(StrictModel):
@@ -49,6 +56,7 @@ class TrainingEvidence(StrictModel):
     environment_spec_sha256: str | None = Field(default=None, pattern=DIGEST)
     chat_template_sha256: str | None = Field(default=None, pattern=DIGEST)
     evidence_kind: Literal["synthetic", "customer"] | None = None
+    order_balance: Literal["v1"] | None = Field(default=None, exclude_if=lambda v: v is None)
     workflow_counts: dict[str, int] | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
@@ -83,6 +91,7 @@ def binding_for(plan_id: str, spec: dict) -> TrainingBinding:
         dataset_sha256=spec["dataset_sha256"],
         base_model_sha256=spec["base_model_sha256"],
         max_steps=spec["max_steps"],
+        order_balance=spec.get("order_balance"),
     )
 
 
@@ -114,6 +123,7 @@ def _matches(binding: TrainingBinding, training: dict):
             training[key] != getattr(binding, key)
             for key in ("method", "dataset_sha256", "base_model_sha256")
         )
+        or training.get("order_balance") != binding.order_balance
         or training["steps"] > binding.max_steps
     ):
         raise ValueError("Training evidence does not match the authorized inputs and step limit")

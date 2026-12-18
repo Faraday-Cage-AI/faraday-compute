@@ -1,5 +1,11 @@
 import type { ManagedCatalog } from "./types.ts";
 
+export function acceleratorLabel(instance: string) {
+    if (instance.startsWith("ml.g6.")) return "L4";
+    if (instance.startsWith("ml.g5.")) return "A10G";
+    return "GPU";
+}
+
 /** Display the operator's approved placements, even when per-device prices are unavailable. */
 export function gpuOptions(catalog?: ManagedCatalog | null) {
     const rate = catalog?.compute_rate;
@@ -13,11 +19,7 @@ export function gpuOptions(catalog?: ManagedCatalog | null) {
                 : "Automatic · workspace order",
         },
         ...rate.instance_types.map((value) => {
-            const gpu = value.startsWith("ml.g6.")
-                ? "L4"
-                : value.startsWith("ml.g5.")
-                  ? "A10G"
-                  : "GPU";
+            const gpu = acceleratorLabel(value);
             const hourly = rate.gpu_rates?.training[value];
             return {
                 value,

@@ -8,10 +8,28 @@ It never submits a replacement automatically. A recommended adapter still
 requires evaluation and a separate deployment decision.
 
 The AWS path supports a single prepared **synthetic LoRA SFT** draft on one
-`ml.g5.4xlarge`. Other profiles keep the [local workflow](auto-improve.md).
+`ml.g5.4xlarge` (A10G, default) or `ml.g6.2xlarge` (L4). Set the preset job's
+`instance_type` and verify the matching regional hourly training price before
+building the package. Other profiles keep the [local workflow](auto-improve.md).
 Studio calls a private, versioned Lambda through IAM. SageMaker runs the search
 in one network-isolated job. Studio needs no Kubernetes access. No public
 function URL, inbound network listener or permanent GPU is required.
+
+## Optional order inputs
+
+Set `"order_balance": "v1"` in both the request and the operator's AWS preset for
+supervised order decisions with exact match scoring. Studio shows the preset on
+review. The MCP preview accepts the same field. Leave it out for normal text.
+
+Each prompt must contain exactly four fields, for example
+`Stock 12 | Reserved 2 | Order 6 | QA B` or the equivalent JSON object.
+The input keeps the four fields and adds the signed balance (+4 here).
+The base model and every candidate get the same inputs. Labels stay separate.
+Review rejects ambiguous inputs and equivalent orders repeated across training
+and development. The final test set stays out of the job. The artifact records
+the recipe so Faraday's trained model server applies it to one raw order per
+user message with thinking off. External adapter consumers must apply the same
+format using `faraday_compute.local_lora.orders.format_order`.
 
 ## Prepare the operator
 

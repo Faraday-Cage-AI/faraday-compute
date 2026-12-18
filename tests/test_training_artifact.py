@@ -170,3 +170,15 @@ def test_aws_adapter_export_verifies_receipt_without_copying_merged_weights(
     (root / "adapter/adapter_model.safetensors").write_text("changed")
     with pytest.raises(ValueError, match="files changed"):
         export_adapter(root, tmp_path / "rejected", binding, artifact["sha256"])
+
+
+def test_order_recipe_is_bound_to_training_evidence(output):
+    root, binding, report = output
+    assert "order_balance" not in binding.model_dump()
+    configured = binding.model_copy(update={"order_balance": "v1"})
+    with pytest.raises(ValueError, match="authorized"):
+        finalize(root, configured, report)
+    manifest = finalize(root, configured, {**report, "order_balance": "v1"})
+    assert manifest["binding"]["order_balance"] == manifest["training"]["order_balance"] == "v1"
+    with pytest.raises(ValueError):
+        verify(root, binding, manifest["sha256"])
