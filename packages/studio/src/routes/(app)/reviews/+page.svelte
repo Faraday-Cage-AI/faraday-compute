@@ -76,7 +76,7 @@
             <Card.Root size="sm">
                 <Card.Content>
                     {#if corrections.length}
-                        <Table.Root>
+                        <Table.Root data-stacked>
                             <Table.Header>
                                 <Table.Row>
                                     <Table.Head>Correction</Table.Head>
@@ -93,7 +93,7 @@
                                     {@const key =
                                         correction.content?.lesson_key ?? ""}
                                     <Table.Row>
-                                        <Table.Cell>
+                                        <Table.Cell data-wide>
                                             <div
                                                 class="flex flex-col items-start"
                                             >
@@ -118,16 +118,16 @@
                                                 </small>
                                             </div>
                                         </Table.Cell>
-                                        <Table.Cell>
+                                        <Table.Cell data-label="Submitted by">
                                             {correction.content?.submitted_by ??
                                                 ""}
                                         </Table.Cell>
-                                        <Table.Cell>
+                                        <Table.Cell data-label="State">
                                             <StatusBadge
                                                 status={correction.status}
                                             />
                                         </Table.Cell>
-                                        <Table.Cell>
+                                        <Table.Cell data-label="Created">
                                             {date(correction.created_at)}
                                         </Table.Cell>
                                         <Table.Cell class="text-right">
@@ -167,7 +167,7 @@
             <Card.Root size="sm">
                 <Card.Content>
                     {#if capabilities.length}
-                        <Table.Root>
+                        <Table.Root data-stacked>
                             <Table.Header>
                                 <Table.Row>
                                     <Table.Head>Lesson set</Table.Head>
@@ -184,7 +184,7 @@
                                     {@const name =
                                         capability.content?.name ?? ""}
                                     <Table.Row>
-                                        <Table.Cell>
+                                        <Table.Cell data-wide>
                                             <div
                                                 class="flex flex-col items-start"
                                             >
@@ -207,14 +207,14 @@
                                                 </small>
                                             </div>
                                         </Table.Cell>
-                                        <Table.Cell>
+                                        <Table.Cell data-label="Version">
                                             v{capability.content?.version ?? ""}
                                         </Table.Cell>
-                                        <Table.Cell>
+                                        <Table.Cell data-label="Lessons">
                                             {capability.content?.lessons
                                                 ?.length ?? 0}
                                         </Table.Cell>
-                                        <Table.Cell>
+                                        <Table.Cell data-label="State">
                                             <StatusBadge
                                                 status={capability.status}
                                             />

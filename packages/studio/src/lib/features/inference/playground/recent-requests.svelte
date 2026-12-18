@@ -43,7 +43,7 @@
     </Card.Header>
     <Card.Content>
         {#if rows.length}
-            <Table.Root>
+            <Table.Root data-stacked>
                 <Table.Header>
                     <Table.Row>
                         <Table.Head>Request</Table.Head>
@@ -56,7 +56,7 @@
                 <Table.Body>
                     {#each rows as r (r.id)}
                         <Table.Row>
-                            <Table.Cell>
+                            <Table.Cell data-wide>
                                 <div class="flex flex-col items-start">
                                     <Button
                                         variant="link"
@@ -74,16 +74,16 @@
                                     </small>
                                 </div>
                             </Table.Cell>
-                            <Table.Cell>
+                            <Table.Cell data-label="Status">
                                 <StatusBadge status={r.status} />
                             </Table.Cell>
-                            <Table.Cell>
+                            <Table.Cell data-label="Time">
                                 {inferenceSeconds(r.elapsed_ms)}
                             </Table.Cell>
-                            <Table.Cell>
+                            <Table.Cell data-label="Tokens">
                                 {r.usage?.total_tokens ?? "Unknown"}
                             </Table.Cell>
-                            <Table.Cell>
+                            <Table.Cell data-label="Est. token cost">
                                 {inferenceCost(r.estimated_token_cost_usd)}
                             </Table.Cell>
                         </Table.Row>

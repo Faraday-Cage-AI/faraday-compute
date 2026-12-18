@@ -32,7 +32,7 @@
 </script>
 
 {#if plans.length}
-    <Table.Root>
+    <Table.Root data-stacked>
         <Table.Header>
             <Table.Row>
                 <Table.Head>Name</Table.Head>
@@ -47,7 +47,7 @@
         <Table.Body>
             {#each plans as plan (plan.id)}
                 <Table.Row>
-                    <Table.Cell>
+                    <Table.Cell data-wide>
                         <div class="flex flex-col items-start">
                             <Button
                                 variant="link"
@@ -64,12 +64,16 @@
                         </div>
                     </Table.Cell>
                     {#if showKind}
-                        <Table.Cell>{plan.spec.kind}</Table.Cell>
+                        <Table.Cell data-label="Type">
+                            {plan.spec.kind}
+                        </Table.Cell>
                     {/if}
-                    <Table.Cell>
+                    <Table.Cell data-label="State">
                         <StatusBadge status={plan.status} />
                     </Table.Cell>
-                    <Table.Cell>{date(plan.created_at)}</Table.Cell>
+                    <Table.Cell data-label="Created">
+                        {date(plan.created_at)}
+                    </Table.Cell>
                     <Table.Cell class="text-right">
                         <Button
                             variant="ghost"

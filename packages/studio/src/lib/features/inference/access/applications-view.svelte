@@ -101,7 +101,7 @@
             </Alert.Root>
         {/each}
         {#if records.items.length}
-            <Table.Root>
+            <Table.Root data-stacked>
                 <Table.Header>
                     <Table.Row>
                         <Table.Head>Name</Table.Head>
@@ -113,7 +113,7 @@
                 <Table.Body>
                     {#each records.items as record (record.id)}
                         <Table.Row>
-                            <Table.Cell>
+                            <Table.Cell data-wide>
                                 <div class="flex flex-col items-start">
                                     <Button
                                         variant="link"
@@ -133,7 +133,7 @@
                                     </small>
                                 </div>
                             </Table.Cell>
-                            <Table.Cell>
+                            <Table.Cell data-label="Models">
                                 <div class="flex flex-col items-start gap-1">
                                     <StatusBadge status={record.status} />
                                     <small
@@ -145,7 +145,7 @@
                                     </small>
                                 </div>
                             </Table.Cell>
-                            <Table.Cell>
+                            <Table.Cell data-label="Allowance">
                                 <div class="flex flex-col">
                                     <span>
                                         {record.used} / {record.max_requests}
@@ -157,7 +157,9 @@
                                     </small>
                                 </div>
                             </Table.Cell>
-                            <Table.Cell>{date(record.expires_at)}</Table.Cell>
+                            <Table.Cell data-label="Expires">
+                                {date(record.expires_at)}
+                            </Table.Cell>
                         </Table.Row>
                     {/each}
                 </Table.Body>

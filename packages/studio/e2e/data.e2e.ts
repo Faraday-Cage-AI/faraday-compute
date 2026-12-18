@@ -38,7 +38,20 @@ test("import, build and download data", async ({ page }) => {
         page.getByRole("tabpanel").getByText("synthetic").first(),
     ).toBeVisible();
 
+    const checkTable = async () => {
+        const panel = page.getByRole("tabpanel");
+        await expect(
+            panel.getByRole("button", { name: /^Open / }).first(),
+        ).toBeVisible();
+        // Playwright clicks auto-scroll. Check the actual available width first.
+        const table = panel.locator('[data-slot="table-container"]');
+        await expect
+            .poll(() => table.evaluate((el) => el.scrollWidth - el.clientWidth))
+            .toBe(0);
+    };
+    await checkTable();
     await page.getByRole("tab", { name: /^Sources/ }).click();
+    await checkTable();
     await actions.getByRole("button", { name: "Import source" }).click();
     const importForm = page.getByRole("dialog", { name: "Import source" });
     await importForm.getByLabel("Source file").setInputFiles({

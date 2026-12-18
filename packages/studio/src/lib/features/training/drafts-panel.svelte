@@ -49,7 +49,7 @@
         </p>
     {/if}
     {#if drafts.length}
-        <Table.Root>
+        <Table.Root data-stacked>
             <Table.Header>
                 <Table.Row>
                     <Table.Head>Learning draft</Table.Head>
@@ -63,7 +63,7 @@
             <Table.Body>
                 {#each drafts as d (d.id)}
                     <Table.Row>
-                        <Table.Cell>
+                        <Table.Cell data-wide>
                             <div class="flex flex-col items-start">
                                 <Button
                                     variant="link"
@@ -79,7 +79,7 @@
                                 </small>
                             </div>
                         </Table.Cell>
-                        <Table.Cell>
+                        <Table.Cell data-label="Method & model">
                             <div class="flex flex-col">
                                 <span>{draftMethodName(d.spec.method)}</span>
                                 <small
@@ -90,10 +90,13 @@
                                 </small>
                             </div>
                         </Table.Cell>
-                        <Table.Cell class="whitespace-normal">
+                        <Table.Cell
+                            data-label="Next step"
+                            class="whitespace-normal"
+                        >
                             {draftNextStep(d, studio.managed.catalog)}
                         </Table.Cell>
-                        <Table.Cell class="text-right">
+                        <Table.Cell data-wide class="text-right">
                             <Button
                                 variant="ghost"
                                 size="sm"

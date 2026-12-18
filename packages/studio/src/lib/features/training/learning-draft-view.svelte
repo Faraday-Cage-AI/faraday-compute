@@ -274,7 +274,7 @@
                     {hasTrials ? "Managed training runs" : "Training runs"}
                 </h3>
                 {#if runs.runs.length}
-                    <Table.Root>
+                    <Table.Root data-stacked>
                         <Table.Header>
                             <Table.Row>
                                 <Table.Head>Run</Table.Head>
@@ -285,7 +285,7 @@
                         <Table.Body>
                             {#each runs.runs as row (row.run.id)}
                                 <Table.Row>
-                                    <Table.Cell>
+                                    <Table.Cell data-wide>
                                         <div class="flex flex-col items-start">
                                             <Button
                                                 variant="link"
@@ -308,13 +308,13 @@
                                             </small>
                                         </div>
                                     </Table.Cell>
-                                    <Table.Cell>
+                                    <Table.Cell data-label="Status">
                                         <StatusBadge
                                             status={managedStatusLabel(row.run)}
                                             tone={managedStatusTone(row.run)}
                                         />
                                     </Table.Cell>
-                                    <Table.Cell>
+                                    <Table.Cell data-label="Draft revision">
                                         {row.revision}{row.earlier
                                             ? " · Earlier choices"
                                             : ""}

@@ -149,3 +149,64 @@ section[aria-label="Upload and train"] > h2 {
         text-wrap: balance;
     }
 }
+
+/* A sidebar or a dialog can leave a table with phone-sized space on a wide screen. */
+[data-slot="table-container"]:has(> table[data-stacked]) {
+    container: studio-table / inline-size;
+}
+@container studio-table (width <= 570px) {
+    table[data-stacked] {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+    table[data-stacked] :is(button, a) {
+        white-space: normal;
+        max-width: 100%;
+        overflow-wrap: anywhere;
+        height: auto;
+    }
+    table[data-stacked] td[data-wide] button {
+        text-align: left;
+    }
+    table[data-stacked] td[data-label]::before {
+        font-size: var(--text-xs, 0.835rem);
+    }
+    /* Below 600px the base layout already stacks these rows. */
+    @media (width > 600px) {
+        table[data-stacked],
+        table[data-stacked] tbody {
+            display: block;
+        }
+        table[data-stacked] thead {
+            display: none;
+        }
+        table[data-stacked] tr {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 1rem 0.75rem;
+            padding: 1rem;
+        }
+        table[data-stacked] td {
+            display: block;
+            min-width: 0;
+            padding: 0;
+            white-space: normal;
+            text-align: left;
+        }
+        table[data-stacked] td[data-wide] {
+            grid-column: 1 / -1;
+        }
+        table[data-stacked] td[data-label]::before {
+            display: block;
+            margin-bottom: 0.375rem;
+            color: var(--muted-foreground);
+            content: attr(data-label);
+        }
+    }
+}
+@media (height < 500px) {
+    [data-slot="dialog-content"] form > div:first-child,
+    [data-slot="dialog-content"] form [data-slot="dialog-footer"] {
+        padding-block: 0.8rem;
+    }
+}

@@ -270,7 +270,7 @@
             >
                 {#if picker}
                     <div
-                        class="min-w-0 px-5 py-5 sm:sticky sm:top-0 sm:self-start lg:px-7"
+                        class="min-w-0 px-5 py-5 sm:top-0 sm:self-start lg:px-7 sm:[@media(min-height:600px)]:sticky"
                     >
                         {@render picker.content(current.values)}
                     </div>
