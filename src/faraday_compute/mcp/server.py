@@ -27,6 +27,7 @@ from . import (
     economics,
     guide,
     inference,
+    local_lora,
     prompts,
     revisions,
     serving,
@@ -99,6 +100,12 @@ async def capabilities(op, args):
                 "environment_status",
                 "verify_environment",
             ],
+            "local_lora": [
+                "local_lora_status",
+                "quote_local_lora",
+                "start_local_lora",
+                "stop_local_lora",
+            ],
             "train": [
                 "training_catalog",
                 "quote_training",
@@ -147,6 +154,8 @@ async def capabilities(op, args):
 
 
 READS = {
+    "local_lora_status": (Contract, local_lora.local_lora_status),
+    "quote_local_lora": (Contract, local_lora.quote_local_lora),
     "next_step": (guide.Guide, guide.next_step),
     "quote_checkpoint_transfer": (checkpoints.Route, checkpoints.quote_checkpoint_transfer),
     "checkpoint_status": (checkpoints.Route, checkpoints.checkpoint_status),
@@ -203,6 +212,8 @@ READS = {
     "list_runs": (benchmarks.History, benchmarks.list_runs),
 }
 WRITES = {
+    "start_local_lora": (Start, local_lora.start_local_lora),
+    "stop_local_lora": (Stop, local_lora.stop_local_lora),
     "save_answer_checks": (checks.Approval, checks.save),
     "transfer_checkpoint": (checkpoints.Approval, checkpoints.transfer_checkpoint),
     "start_local_documents": (Start, study.start_local_documents),

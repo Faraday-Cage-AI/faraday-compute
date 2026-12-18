@@ -59,9 +59,12 @@ not reduce the token's privileges outside this process.
   Previewing, saving approved data and reading results do not require this setting.
 - Require human confirmation in your client for `save_data`, `retain_evaluation`,
   `build_trace_environment`, `train_table_model`, `train_cpu_trial`, `start_training`, `start_serving`,
-  `start_inference`, `start_benchmark`, `stop_training` and `stop_benchmark`.
+  `start_local_lora`, `stop_local_lora`, `start_inference`, `start_benchmark`, `stop_training` and `stop_benchmark`.
   Approval fields record the caller's
   assertion. The MCP server cannot authenticate a person sitting at the client.
+
+For the optional [Apple GPU exercise](local-lora.md), read `local_lora_status` or preview
+with `quote_local_lora` before starting. A successful trial replaces the previous export.
 
 Call `workspace` to check the ID, tenant, name, available datasets and environments.
 Call [`find_open_models`](open-models.md) with a family like `Inkling` or an exact

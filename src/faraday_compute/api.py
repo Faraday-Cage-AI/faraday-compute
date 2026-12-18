@@ -32,6 +32,7 @@ from .inference_credentials import InferenceCredentialError
 from .kubernetes import ClusterError
 from .learning import LearningService
 from .learning_api import learning_router
+from .local_lora.runs import LocalRuns, local_router
 from .managed_api import managed_router
 from .managed_controller import ManagedController
 from .managed_files import read_file
@@ -113,6 +114,14 @@ def create_app(
         )
     managed = ManagedRuns(settings, managed_profile, inference)
     controller = ManagedController(managed)
+    lab = (
+        LocalRuns(settings, controller)
+        if home
+        and settings.local_lora_python
+        and managed_profile
+        and managed_profile.compute.backend == "local-qualification"
+        else None
+    )
     draining = _draining or Event()
     children = WorkspaceApps(directory, create_app, draining) if home else None
 
@@ -126,7 +135,11 @@ def create_app(
                 yield
         finally:
             try:
-                await run_in_threadpool(controller.close)
+                try:
+                    if lab:
+                        await run_in_threadpool(lab.close)
+                finally:
+                    await run_in_threadpool(controller.close)
             finally:
                 try:
                     await run_in_threadpool(comparisons.close)
@@ -345,7 +358,9 @@ def create_app(
     api.include_router(trace_outcome_router(traces.outcomes))
     api.include_router(training_draft_router(training_drafts))
     api.include_router(training_record_router(TrainingRecords(settings)))
-    api.include_router(managed_router(managed))
+    api.include_router(managed_router(managed, local_lora=bool(lab)))
+    if lab:
+        api.include_router(local_router(lab))
     api.include_router(model_inventory_router(managed))
     api.include_router(training_input_router(service))
     api.include_router(data_router(settings, environments, comparisons))

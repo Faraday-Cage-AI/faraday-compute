@@ -62,6 +62,7 @@ export interface ManagedComputeRate {
 }
 
 export interface ManagedCatalog {
+    local_lora?: boolean;
     save_after_evaluation?: boolean;
     idle_limit_seconds?: number;
     short_answers?: boolean;

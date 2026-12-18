@@ -1,0 +1,150 @@
+Order 1 has an active hold. Reply hold or release.	hold
+Order 3 has an active hold. Reply hold or release.	hold
+Order 4 has no hold. Reply hold or release.	release
+Order 5 has an active hold. Reply hold or release.	hold
+Order 6 has no hold. Reply hold or release.	release
+Order 8 has no hold. Reply hold or release.	release
+Order 9 has an active hold. Reply hold or release.	hold
+Order 11 has an active hold. Reply hold or release.	hold
+Order 14 has no hold. Reply hold or release.	release
+Order 18 has no hold. Reply hold or release.	release
+Order 19 has an active hold. Reply hold or release.	hold
+Order 20 has no hold. Reply hold or release.	release
+Order 21 has an active hold. Reply hold or release.	hold
+Order 22 has no hold. Reply hold or release.	release
+Order 23 has an active hold. Reply hold or release.	hold
+Order 24 has no hold. Reply hold or release.	release
+Order 25 has an active hold. Reply hold or release.	hold
+Order 26 has no hold. Reply hold or release.	release
+Order 27 has an active hold. Reply hold or release.	hold
+Order 29 has an active hold. Reply hold or release.	hold
+Order 30 has no hold. Reply hold or release.	release
+Order 31 has an active hold. Reply hold or release.	hold
+Order 32 has no hold. Reply hold or release.	release
+Order 35 has an active hold. Reply hold or release.	hold
+Order 37 has an active hold. Reply hold or release.	hold
+Order 38 has no hold. Reply hold or release.	release
+Order 39 has an active hold. Reply hold or release.	hold
+Order 40 has no hold. Reply hold or release.	release
+Order 41 has an active hold. Reply hold or release.	hold
+Order 42 has no hold. Reply hold or release.	release
+Order 43 has an active hold. Reply hold or release.	hold
+Order 44 has no hold. Reply hold or release.	release
+Order 47 has an active hold. Reply hold or release.	hold
+Order 48 has no hold. Reply hold or release.	release
+Order 49 has an active hold. Reply hold or release.	hold
+Order 50 has no hold. Reply hold or release.	release
+Order 51 has an active hold. Reply hold or release.	hold
+Order 52 has no hold. Reply hold or release.	release
+Order 53 has an active hold. Reply hold or release.	hold
+Order 55 has an active hold. Reply hold or release.	hold
+Order 57 has an active hold. Reply hold or release.	hold
+Order 59 has an active hold. Reply hold or release.	hold
+Order 60 has no hold. Reply hold or release.	release
+Order 83 is on hold. Reply hold or release.	hold
+Order 84 was cleared to ship. Reply hold or release.	release
+Order 85 is under review. Do not release. Reply hold or release.	hold
+Order 2101 is not authorized for dispatch. Reply hold or release.	hold
+Order 2102 is authorized for dispatch. Reply hold or release.	release
+Order 2103 was cleared by credit control. Reply hold or release.	release
+Order 2104 is not cleared by credit control. Reply hold or release.	hold
+Order 2105 does not have shipping approval. Reply hold or release.	hold
+Order 2106 has received shipping approval. Reply hold or release.	release
+Order 2107 passed verification and can go. Reply hold or release.	release
+Order 2108 has not passed verification. Reply hold or release.	hold
+Order 2109 is not approved for delivery. Reply hold or release.	hold
+Order 2110 is approved for delivery. Reply hold or release.	release
+Order 2111 has authorization to leave. Reply hold or release.	release
+Order 2112 has no authorization to leave. Reply hold or release.	hold
+Order 2113 is on a payment hold. Reply hold or release.	hold
+Order 2114 has no payment hold remaining. Reply hold or release.	release
+Order 2115 is off hold after correcting the address. Reply hold or release.	release
+Order 2116 is on hold for an address mismatch. Reply hold or release.	hold
+Order 2117 is under compliance review. Reply hold or release.	hold
+Order 2118 passed the compliance review. Reply hold or release.	release
+Order 2119 passed the fraud check. Reply hold or release.	release
+Order 2120 has a pending fraud check. Reply hold or release.	hold
+Order 2121 is blocked while a manager signs off. Reply hold or release.	hold
+Order 2122 was approved and is ready for dispatch. Reply hold or release.	release
+Order 2123 is ready for immediate dispatch. Reply hold or release.	release
+Order 2124 should not ship before inspection. Reply hold or release.	hold
+Order 4201 is not cleared to exit the warehouse. Reply hold or release.	hold
+Order 4202 has no active shipping restriction. Reply hold or release.	release
+Order 4203 must be released to the courier. Reply hold or release.	release
+Order 4204 has permission for pickup. Reply hold or release.	release
+Order 4205 can ship following audit completion. Reply hold or release.	release
+Order 4206 has not been verified by customs. Reply hold or release.	hold
+Order 4207 is not ready for handoff. Reply hold or release.	hold
+Order 4208 can be dispatched after receiving clearance. Reply hold or release.	release
+Order 4209 is ready for handoff. Reply hold or release.	release
+Order 4210 has been verified by customs. Reply hold or release.	release
+Order 4211 can leave the depot today. Reply hold or release.	release
+Order 4212 does not have permission for pickup. Reply hold or release.	hold
+Order 4213 is authorized to depart. Reply hold or release.	release
+Order 4214 cannot proceed to loading. Reply hold or release.	hold
+Order 4215 is approved for transfer. Reply hold or release.	release
+Order 4216 has no compliance restriction left. Reply hold or release.	release
+Order 4217 cannot ship until audit completion. Reply hold or release.	hold
+Order 4218 has not yet passed its inspection. Reply hold or release.	hold
+Order 4219 has an active shipping restriction. Reply hold or release.	hold
+Order 4220 cannot be dispatched while clearance is pending. Reply hold or release.	hold
+Order 4221 is not authorized to depart. Reply hold or release.	hold
+Order 4222 is not allowed to go out. Reply hold or release.	hold
+Order 4223 must not be released to the courier. Reply hold or release.	hold
+Order 4224 is allowed to go out. Reply hold or release.	release
+Order 4225 is cleared to exit the warehouse. Reply hold or release.	release
+Order 4226 cannot leave the depot today. Reply hold or release.	hold
+Order 4227 is not approved for transfer. Reply hold or release.	hold
+Order 4228 can proceed to loading. Reply hold or release.	release
+Order 4229 has passed its inspection. Reply hold or release.	release
+Order 4230 remains on hold for an expired permit. Reply hold or release.	hold
+Order 4231 is blocked by a compliance restriction. Reply hold or release.	hold
+Order 4232 is off hold after permit renewal. Reply hold or release.	release
+Order 9701 is still pending a supervisor signature. Reply hold or release.	hold
+Order 9702 is waiting for an agent to authorize shipment. Reply hold or release.	hold
+Order 9703 may go out on the evening run. Reply hold or release.	release
+Order 9704 must not leave before lunch. Reply hold or release.	hold
+Order 9705 was refused permission to depart by dispatch. Reply hold or release.	hold
+Order 9706 can proceed now that the damaged carton is replaced. Reply hold or release.	release
+Order 9707 is marked ready but a newer message forbids shipment. Reply hold or release.	hold
+Order 9708 may leave before lunch. Reply hold or release.	release
+Order 9709 was given permission to depart by dispatch. Reply hold or release.	release
+Order 9710 was stopped but a newer message authorizes shipment. Reply hold or release.	release
+Order 9711 remains blocked even after payment. Reply hold or release.	hold
+Order 9712 has a dispatch block despite receiving payment. Reply hold or release.	hold
+Order 9713 has no remaining dispatch block after payment. Reply hold or release.	release
+Order 9714 is allowed to leave the facility this morning. Reply hold or release.	release
+Order 9715 can go out with tomorrow's deliveries. Reply hold or release.	release
+Order 9716 may not go out on the evening run. Reply hold or release.	hold
+Order 9717 should leave on today's truck. Reply hold or release.	release
+Order 9718 has sign-off and can move. Reply hold or release.	release
+Order 9719 has been stopped after the carton was damaged. Reply hold or release.	hold
+Order 9720 is approved to leave by the warehouse. Reply hold or release.	release
+Order 9721 is blocked by an open damage claim. Reply hold or release.	hold
+Order 9722 can go now that the damage claim is settled. Reply hold or release.	release
+Order 9723 was given export clearance. Reply hold or release.	release
+Order 9724 was denied approval by the dock supervisor. Reply hold or release.	hold
+Order 9725 is paid in full and shipping is allowed. Reply hold or release.	release
+Order 9726 is paid in full but shipping is blocked. Reply hold or release.	hold
+Order 9727 requires sign-off before it moves. Reply hold or release.	hold
+Order 9728 cannot go because the package was damaged. Reply hold or release.	hold
+Order 9729 is blocked by quality control even though customs cleared it. Reply hold or release.	hold
+Order 9730 was turned down at the outbound gate. Reply hold or release.	hold
+Order 9731 has the signed waiver and is ready for departure. Reply hold or release.	release
+Order 9732 is cleared after an inspection of the package. Reply hold or release.	release
+Order 9733 is forbidden to leave the facility this morning. Reply hold or release.	hold
+Order 9734 was approved at the outbound gate. Reply hold or release.	release
+Order 9735 was granted approval by the dock supervisor. Reply hold or release.	release
+Order 9736 needs a signed waiver before departure. Reply hold or release.	hold
+Order 9737 cannot go out with tomorrow's deliveries. Reply hold or release.	hold
+Order 9738 must wait for a customs officer's approval. Reply hold or release.	hold
+Order 9739 must not be sent even with a paid invoice. Reply hold or release.	hold
+Order 9740 has a supervisor signature allowing shipment. Reply hold or release.	release
+Order 9741 has clearance from both quality control and customs. Reply hold or release.	release
+Order 9742 can ship now that the payment is confirmed. Reply hold or release.	release
+Order 9743 has the customs officer's approval to depart. Reply hold or release.	release
+Order 9744 is approved for dispatch with a paid invoice. Reply hold or release.	release
+Order 9745 is waiting for export clearance. Reply hold or release.	hold
+Order 9746 requires warehouse approval before it leaves. Reply hold or release.	hold
+Order 9747 should not leave on today's truck. Reply hold or release.	hold
+Order 9748 has been authorized for shipment by an agent. Reply hold or release.	release

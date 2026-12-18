@@ -214,6 +214,10 @@ to preserve their live source-permission link.
 Search names and IDs with the header search or Cmd/Ctrl+K. Tables have filters; the sidebar collapses
 on narrow screens. The logo and favicon use the existing Faraday website's `logo-mark-blue.svg` asset.
 
+**[Local LoRA](local-lora.md)** adds an optional Qwen3-4B run in Training on an Apple GPU.
+Compare a fresh adapter with the base on the same synthetic orders, inspect mistakes and
+save both the report and the adapter.
+
 ## Existing functionality coverage
 
 | Existing operation | Studio control | Boundary |
