@@ -1,3 +1,4 @@
+import { workspaceFetch } from "./snapshot.ts";
 import { rememberWorkspace } from "#lib/storage.ts";
 import { locationLabel } from "#lib/format/index.ts";
 import { ApiError, transportError, type ValidationIssue } from "./errors.ts";
@@ -60,7 +61,8 @@ export async function apiRequest<T = unknown>(
     const timeout = AbortSignal.timeout(timeoutMs);
     let response: Response;
     try {
-        response = await client.env.fetch(
+        response = await workspaceFetch(
+            client,
             workspacePath(client.workspaceId ?? "home", path),
             {
                 ...(method === undefined ? {} : { method }),

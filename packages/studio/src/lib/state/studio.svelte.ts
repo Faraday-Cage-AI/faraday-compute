@@ -1,6 +1,7 @@
 import { tick } from "svelte";
 import { SvelteURLSearchParams } from "svelte/reactivity";
 import { currentWorkspace, rememberWorkspace } from "#lib/storage.ts";
+import { startSnapshot } from "#lib/api/snapshot.ts";
 import { defaultFetch } from "#lib/api/fetch.ts";
 import { api, type ApiOptions } from "#lib/api/request.ts";
 import { json } from "#lib/format/index.ts";
@@ -446,6 +447,8 @@ export class Studio {
 
     /** Reads every workspace record. Rejects if any required read fails. */
     async refresh(): Promise<void> {
+        if (this.session?.method === "cognito" && this.workspaceId === "home")
+            startSnapshot(this);
         const epoch = this.epoch;
         const inference = this.inference;
         const inferenceVersion = (inference.readVersion =

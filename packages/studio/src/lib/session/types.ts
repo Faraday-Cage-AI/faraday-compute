@@ -15,7 +15,8 @@ export function isCompanySession(value: unknown): value is CompanySession {
         unknown
     >;
     return (
-        (session.method === "cloudflare_access" || session.method === "cognito") &&
+        (session.method === "cloudflare_access" ||
+            session.method === "cognito") &&
         typeof session.email === "string" &&
         typeof session.tenant === "string" &&
         (session.role === "operator" ||
