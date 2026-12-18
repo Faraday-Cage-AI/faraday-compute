@@ -29,7 +29,8 @@
         ellipse {
             transition: translate 650ms cubic-bezier(0.16, 1, 0.3, 1);
         }
-        svg:hover ellipse {
+        svg:hover ellipse,
+        :global(label:is(:hover, :focus-within)) svg ellipse {
             translate: 0 var(--offset);
         }
     }

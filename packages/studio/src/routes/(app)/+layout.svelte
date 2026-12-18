@@ -80,7 +80,7 @@
             {/if}
         </main>
         <footer
-            class="flex justify-between gap-4 border-t px-4 py-3.5 text-xs text-muted-foreground md:px-6"
+            class="flex justify-between gap-4 px-4 py-4 text-xs text-muted-foreground md:px-6"
         >
             <span>{updatedLabel(studio.updated)}</span>
             <a

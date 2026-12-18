@@ -35,7 +35,7 @@
 </script>
 
 <header
-    class="flex min-h-15 shrink-0 items-center gap-2 border-b border-border/75 bg-background px-4 md:px-7 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,37%)_minmax(0,1fr)] xl:px-10"
+    class="flex min-h-16 shrink-0 items-center gap-2 bg-background px-4 md:px-7 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,42%)_minmax(0,1fr)] xl:px-10"
 >
     <div class="flex min-w-0 flex-1 items-center gap-2">
         {#if sidebar.isMobile}
@@ -65,20 +65,22 @@
             />
         {/if}
         <h1
-            class="truncate text-[1.18rem] leading-tight font-semibold tracking-[-.03em]"
+            class="truncate text-[1.06rem] leading-tight font-medium tracking-[-.015em]"
         >
             {title}
         </h1>
     </div>
     <Button
         variant="ghost"
-        class="h-9 min-w-9 rounded-full text-muted-foreground sm:w-52 sm:justify-start sm:border-border/85 sm:bg-muted/85 sm:px-3 sm:hover:border-input sm:hover:bg-background sm:hover:shadow-xs lg:w-full"
+        class="h-10 min-w-10 rounded-full text-muted-foreground sm:w-52 sm:justify-start sm:border-border/85 sm:bg-muted sm:px-3 sm:hover:border-input sm:hover:bg-background sm:hover:shadow-xs lg:w-full"
         aria-keyshortcuts="Meta+K Control+K"
         onclick={onsearch}
     >
         <SearchIcon class="size-4" />
         <span class="font-normal max-sm:sr-only">Search workspace</span>
-        <Kbd class="ml-auto bg-transparent font-sans text-xs max-sm:hidden">
+        <Kbd
+            class="ml-auto rounded-md bg-secondary px-1.5 font-sans text-xs max-sm:hidden"
+        >
             ⌘ K
         </Kbd>
     </Button>

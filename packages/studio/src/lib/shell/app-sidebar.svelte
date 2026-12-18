@@ -68,13 +68,13 @@
 
 {#snippet menu(section: (typeof sections)[number])}
     <nav aria-label={section.navigation}>
-        <Sidebar.Menu class="gap-1">
+        <Sidebar.Menu class="gap-0.5">
             {#each pages.filter((item) => item.section === section.id) as item (item.id)}
                 {@const Icon = pageIcons[item.id]}
                 {@const count = counts[item.id]}
                 <Sidebar.MenuItem data-page={item.id}>
                     <Sidebar.MenuButton
-                        class="h-10 gap-3 rounded-lg px-2.5 text-[.98rem] data-active:bg-background data-active:shadow-[0_1px_3px_#14171c0a,0_0_0_1px_#14171c0a] [&_svg]:size-[1.08rem] [&_svg]:stroke-[1.65] data-active:[&_svg]:text-primary"
+                        class="h-11 gap-3 rounded-lg px-3 text-[.97rem] md:h-9.5 data-active:bg-foreground/[.075] data-active:text-foreground [&_svg]:size-[1.08rem] [&_svg]:stroke-[1.65] data-active:[&_svg]:text-primary"
                         isActive={item.id === current?.id}
                         tooltipContent={item.label}
                     >
@@ -109,9 +109,14 @@
     </nav>
 {/snippet}
 
-<Sidebar.Root collapsible="icon" onMobileCloseAutoFocus={sheetClosed}>
+<Sidebar.Root
+    variant="floating"
+    class="md:p-3 md:pr-1 md:**:data-[slot=sidebar-inner]:rounded-2xl md:**:data-[slot=sidebar-inner]:shadow-none"
+    collapsible="icon"
+    onMobileCloseAutoFocus={sheetClosed}
+>
     <Sidebar.Header
-        class="flex-row items-center gap-1 py-3 group-data-[collapsible=icon]:flex-col"
+        class="flex-row items-center gap-1 p-3 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:px-1"
     >
         <a
             href={resolve("/(app)")}
@@ -163,10 +168,10 @@
 
     <Sidebar.Content>
         {#each sections.filter((section) => section.id !== "resources") as section (section.id)}
-            <Sidebar.Group class="py-2">
+            <Sidebar.Group class="py-1.5">
                 {#if section.label}
                     <Sidebar.GroupLabel
-                        class="text-[0.84rem] font-medium text-muted-foreground"
+                        class="mb-1 px-3 text-[.84rem] font-medium text-muted-foreground group-data-[collapsible=icon]:mb-0"
                     >
                         {section.label}
                     </Sidebar.GroupLabel>
@@ -176,7 +181,7 @@
         {/each}
     </Sidebar.Content>
 
-    <Sidebar.Footer class="gap-3 pb-3">
+    <Sidebar.Footer class="gap-2 pb-3">
         {#each sections.filter((section) => section.id === "resources") as section (section.id)}
             {@render menu(section)}
         {/each}
@@ -184,7 +189,7 @@
         <div class="flex min-w-0 items-center gap-2 px-1">
             <span
                 aria-hidden="true"
-                class="flex size-6 shrink-0 items-center justify-center rounded-md bg-accent text-xs font-semibold text-accent-foreground"
+                class="flex size-7 shrink-0 items-center justify-center rounded-full bg-background text-xs font-semibold text-foreground ring-1 ring-sidebar-border"
             >
                 {(
                     studio.workspace?.workspace_name ||

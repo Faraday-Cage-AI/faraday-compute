@@ -1,7 +1,7 @@
 <script lang="ts">
     import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
     import UploadIcon from "@lucide/svelte/icons/upload";
-    import TrainingFiles from "#lib/components/studio/training-files.svelte";
+    import PasteIcon from "@lucide/svelte/icons/clipboard-paste";
     import FieldLines from "./field-lines.svelte";
     import PlusIcon from "@lucide/svelte/icons/plus";
     import { resolve } from "$app/paths";
@@ -26,7 +26,9 @@
     let {
         upload,
         choose,
-    }: { upload: () => void; choose: (file: File) => void } = $props();
+        paste,
+    }: { upload: () => void; paste: () => void; choose: (file: File) => void } =
+        $props();
     const studio = useStudio();
     const current = $derived(
         studio.managed.error
@@ -60,12 +62,12 @@
 
 <section
     aria-label="Next step"
-    class="@container relative flex min-w-0 items-center justify-between gap-3 py-3 sm:py-5"
+    class="@container relative flex min-w-0 items-center justify-between gap-3 py-1 sm:py-2"
 >
-    <div class="flex min-w-0 flex-1 flex-col items-start gap-6">
+    <div class="flex min-w-0 flex-1 flex-col items-start gap-4">
         {#if pending}
             <h2
-                class="text-[clamp(2.25rem,3.6vw,3.75rem)] leading-[1.06] font-semibold tracking-[-0.038em]"
+                class="font-serif text-[clamp(2.5rem,5.2cqw,3.8rem)] leading-[1.1] tracking-[-.045em]"
             >
                 Check your last submission
             </h2>
@@ -84,7 +86,7 @@
                 {managedMethodLabel(run)}
             </div>
             <h2
-                class="max-w-full text-[clamp(2.25rem,3.6vw,3.75rem)] leading-[1.06] font-semibold tracking-[-0.038em] wrap-anywhere"
+                class="max-w-full font-serif text-[clamp(2.5rem,5.2cqw,3.8rem)] leading-[1.1] tracking-[-.045em] wrap-anywhere"
             >
                 {run.request?.name || run.id}
             </h2>
@@ -99,7 +101,7 @@
             </Button>
         {:else if viewer}
             <h2
-                class="text-[clamp(2.25rem,3.6vw,3.75rem)] leading-[1.06] font-semibold tracking-[-0.038em]"
+                class="font-serif text-[clamp(2.5rem,5.2cqw,3.8rem)] leading-[1.1] tracking-[-.045em]"
             >
                 Workspace activity
             </h2>
@@ -107,9 +109,9 @@
                 View evaluations <ArrowRightIcon data-icon="inline-end" />
             </Button>
         {:else}
-            <div class="flex flex-col gap-3">
+            <div class="flex flex-col gap-2">
                 <h2
-                    class="text-[clamp(2.25rem,3.6vw,3.75rem)] leading-[1.06] font-semibold tracking-[-0.038em]"
+                    class="font-serif text-[clamp(2.35rem,5.2cqw,3.8rem)] leading-[1.1] tracking-[-.045em] @max-[40rem]:pr-23 @max-[24rem]:pr-16"
                 >
                     {prepared
                         ? available
@@ -133,7 +135,7 @@
                           : "Drop a CSV, TSV, JSON or JSONL file here."}
                 </p>
             </div>
-            <div class="flex flex-wrap items-center gap-2">
+            <div class="flex flex-wrap items-center gap-1 sm:gap-2">
                 {#if prepared && available}
                     <ActionButton action={() => openManagedRunForm(studio)}>
                         <PlusIcon data-icon="inline-start" /> New run
@@ -146,23 +148,39 @@
                 <Button
                     variant={prepared || drafts ? "outline" : "default"}
                     class={[
-                        "h-11 rounded-full px-5 text-[.98rem] has-data-[icon=inline-start]:pl-4",
+                        "h-11 rounded-full px-5 text-[.98rem] has-data-[icon=inline-start]:pl-4 @max-[24rem]:px-3 @max-[24rem]:has-data-[icon=inline-start]:pl-3",
                         !prepared &&
                             !drafts &&
-                            "bg-foreground text-background hover:bg-foreground/85",
+                            "bg-primary text-primary-foreground hover:bg-primary-hover",
                     ]}
                     data-quick="upload"
                     onclick={upload}
                 >
                     <UploadIcon data-icon="inline-start" /> Upload and train
                 </Button>
+                <Button
+                    data-quick="paste"
+                    variant="ghost"
+                    class="h-11 rounded-full text-[.97rem] text-foreground @max-[24rem]:px-2 @max-[24rem]:has-data-[icon=inline-start]:pl-2"
+                    onclick={paste}
+                >
+                    <PasteIcon
+                        data-icon="inline-start"
+                        class="@max-[24rem]:hidden"
+                    /> Paste rows
+                </Button>
                 {#if !prepared && !drafts}
                     <Button
                         variant="ghost"
-                        class="h-11 rounded-full text-[.98rem] text-muted-foreground"
+                        class="h-11 rounded-full text-[.97rem] text-muted-foreground @max-[28rem]:w-10 @max-[28rem]:px-0"
+                        title="New draft"
                         onclick={() => openNewLearningDraft(studio)}
                     >
-                        <PlusIcon data-icon="inline-start" /> New draft
+                        <PlusIcon data-icon="inline-start" /><span
+                            class="@max-[28rem]:sr-only"
+                        >
+                            New draft
+                        </span>
                     </Button>
                 {/if}
             </div>
@@ -171,19 +189,25 @@
 
     <div
         class={[
-            "shrink-0 basis-[42%] @min-[40rem]:block",
+            "shrink-0 basis-[32%] @min-[40rem]:block",
             viewer || pending || current
                 ? "hidden"
-                : "max-[380px]:hidden @max-[40rem]:absolute @max-[40rem]:top-0 @max-[40rem]:right-1 @max-[40rem]:w-23",
+                : "@max-[40rem]:absolute @max-[40rem]:top-0 @max-[40rem]:right-0 @max-[40rem]:w-22 @max-[24rem]:w-14",
         ]}
     >
         {#if viewer || pending || current}
             <FieldLines />
         {:else}
             <label
-                class="relative block cursor-pointer rounded-2xl focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-4"
+                title="Choose a training file"
+                class="group relative block cursor-pointer rounded-2xl focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-4"
             >
-                <TrainingFiles />
+                <FieldLines />
+                <span
+                    class="pointer-events-none absolute right-[8%] bottom-[7%] grid size-8 place-items-center rounded-full bg-background text-primary shadow-sm ring-1 ring-border transition-colors group-hover:bg-primary group-hover:text-primary-foreground @max-[40rem]:hidden"
+                >
+                    <PlusIcon class="size-4" />
+                </span>
                 <input
                     type="file"
                     data-quick="picker"

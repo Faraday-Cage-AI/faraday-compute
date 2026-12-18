@@ -52,6 +52,25 @@
     const recorded = $derived(
         trainingRecordItems(studio.trainingRecords).slice(0, 5),
     );
+    const viewer = $derived(studio.workspace?.workspace_role === "viewer");
+    const emptyWorkspace = $derived(
+        !viewer &&
+            !studio.managed.pending &&
+            !runs.length &&
+            !recorded.length &&
+            !studio.trainingDrafts.items.length &&
+            !studio.endpoints.length &&
+            stats[0].value === "0",
+    );
+    let previewChoice = $state<{ epoch: number; open: boolean }>();
+    const preview = $derived(
+        previewChoice?.epoch === studio.epoch
+            ? previewChoice.open
+            : emptyWorkspace,
+    );
+    function togglePreview() {
+        previewChoice = { epoch: studio.epoch, open: !preview };
+    }
     const readiness = $derived(trainingReadiness(studio.managed));
 
     const destinations = [
@@ -60,7 +79,7 @@
         { label: "Evaluation reports", route: "/(app)/evals" },
         { label: "Try inference", route: "/(app)/inference" },
     ] as const;
-    type Start = "upload" | "sample" | "orders" | "generate";
+    type Start = "paste" | "upload" | "sample" | "orders" | "generate";
     let editor = $state.raw<{
         start: Start;
         picker: boolean;
@@ -118,7 +137,9 @@
             return;
         editor = { epoch, start, stock, file, picker };
         await tick();
-        target?.focus({ preventScroll: true });
+        const focus =
+            start === "paste" ? target?.querySelector("textarea") : target;
+        (focus ?? target)?.focus({ preventScroll: true });
         window.scrollTo({ top: 0 });
     }
 
@@ -192,6 +213,7 @@
         <UploadTrainer
             stock={editor.stock}
             initialFile={editor.file}
+            initialPaste={editor.start === "paste"}
             generate={editor.start === "generate" || !!editor.stock}
             initialOrders={editor.start === "orders"}
             close={closeEditor}
@@ -201,18 +223,22 @@
     <div
         bind:this={home}
         tabindex="-1"
-        class="mx-auto max-w-[68rem] min-w-0 pt-1 outline-none sm:pt-3 lg:pt-6"
+        class="@container mx-auto max-w-[72rem] min-w-0 pt-1 outline-none sm:pt-3 lg:pt-5"
     >
-        <div class="flex min-w-0 flex-col gap-8 sm:gap-10">
+        <div class="flex min-w-0 flex-col gap-7 sm:gap-9">
             <QuickStart
                 upload={() => void edit()}
+                paste={() => void edit("paste")}
                 choose={(file) => void edit("upload", file, true)}
             />
+            {#if emptyWorkspace}
+                <Samples {edit} {preview} toggle={togglePreview} />
+            {/if}
             <div>
                 <div
-                    class="mb-3 flex flex-wrap items-center justify-between gap-2"
+                    class="mb-1 flex flex-wrap items-center justify-between gap-2"
                 >
-                    <h2 class="text-[1.28rem] font-semibold tracking-[-.025em]">
+                    <h2 class="text-[1.08rem] font-medium tracking-[-.015em]">
                         Workspace
                     </h2>
                     <div
@@ -247,7 +273,7 @@
                         aria-label="Workspace summary"
                         class={studio.folderList
                             ? "divide-y border-y"
-                            : "grid grid-cols-2 gap-y-1 sm:grid-cols-4 sm:gap-3"}
+                            : "grid grid-cols-2 gap-y-1 @min-[27rem]:grid-cols-4 @min-[44rem]:gap-2"}
                     >
                         {#each stats as stat, index (stat.label)}
                             {@const Icon = statIcons[index]}
@@ -278,12 +304,12 @@
                     <RecentRecords records={recorded} />
                 </Panel>
             {/if}
-            {#if studio.workspace?.workspace_role !== "viewer"}
-                <Samples {edit} />
+            {#if !viewer && !emptyWorkspace}
+                <Samples {edit} {preview} toggle={togglePreview} />
             {/if}
         </div>
 
-        <aside aria-label="Workspace details" class="mt-6 border-t pt-3">
+        <aside aria-label="Workspace details" class="mt-4 border-t pt-3">
             <div
                 class="flex flex-wrap items-center justify-between gap-2 text-muted-foreground"
             >

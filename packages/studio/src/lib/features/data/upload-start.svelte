@@ -14,12 +14,14 @@
     let {
         busy,
         feedback,
+        initialPaste,
         generate,
         pick,
         load,
     }: {
         busy: boolean;
         feedback: boolean;
+        initialPaste: boolean;
         generate: boolean;
         pick: (e: Event & { currentTarget: HTMLInputElement }) => void;
         load: (
@@ -69,8 +71,55 @@
     ];
 </script>
 
+{#snippet pasteRows()}
+    <label class="mt-3 block text-sm text-muted-foreground">
+        Paste rows with column names, a JSON array or JSONL.
+        <textarea
+            rows={initialPaste ? 10 : 5}
+            onkeydown={(event) => {
+                if (
+                    event.key === "Enter" &&
+                    (event.ctrlKey || event.metaKey) &&
+                    !event.isComposing
+                ) {
+                    event.preventDefault();
+                    paste();
+                }
+            }}
+            spellcheck="false"
+            autocapitalize="off"
+            autocomplete="off"
+            autocorrect="off"
+            class="mt-3 block w-full rounded-xl border bg-background p-4 font-mono text-sm leading-relaxed text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            bind:value={text}
+            disabled={busy}
+            placeholder="ID,Question,Answer&#10;1,Status of order 42?,Ready"
+        ></textarea>
+    </label>
+    <div class="mt-3 flex flex-wrap items-center justify-between gap-3">
+        <span class="text-xs text-muted-foreground">
+            Review in your browser before saving.
+        </span>
+        <button
+            aria-keyshortcuts="Meta+Enter Control+Enter"
+            type="button"
+            class="inline-flex cursor-pointer items-center gap-3 rounded-full bg-primary px-5 py-2.5 text-sm font-medium text-primary-foreground disabled:cursor-default disabled:opacity-50"
+            disabled={busy || !text.trim()}
+            onclick={paste}
+        >
+            Review pasted rows <span
+                aria-hidden="true"
+                class="hidden text-xs sm:inline"
+            >
+                ⌘ ↵
+            </span>
+        </button>
+    </div>
+{/snippet}
 {#if generate}
     <SyntheticGenerator {busy} {load} {feedback} startOpen />
+{:else if initialPaste}
+    {@render pasteRows()}
 {:else}
     <p class="mt-1 text-sm text-muted-foreground">
         Include an input and an approved answer in each row. Review changes in
@@ -104,25 +153,7 @@
         <summary class="cursor-pointer font-medium">
             Paste a table or JSON
         </summary>
-        <label class="mt-3 block text-xs text-muted-foreground">
-            Paste rows with column names, a JSON array or JSONL. Review them
-            before saving.
-            <textarea
-                rows={5}
-                class="mt-2 block w-full rounded-lg border bg-background p-3 font-mono text-xs text-foreground"
-                bind:value={text}
-                disabled={busy}
-                placeholder="ID,Question,Answer&#10;1,Status of order 42?,Ready"
-            ></textarea>
-        </label>
-        <button
-            type="button"
-            class="mt-2 rounded-md bg-primary px-3 py-2 text-primary-foreground disabled:opacity-50"
-            disabled={busy || !text.trim()}
-            onclick={paste}
-        >
-            Review pasted rows
-        </button>
+        {@render pasteRows()}
     </details>
     <SyntheticGenerator {busy} {load} {feedback} />
     <h3 class="mt-6 mb-3 text-sm font-medium">Start with sample data</h3>

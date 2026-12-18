@@ -205,3 +205,80 @@ test("folder layout survives navigation and sample previews stay local", async (
     await expect(button("Generate synthetic data")).toBeFocused();
     expect(writes).toEqual([]);
 });
+
+test("inspect synthetic rows and open the same local review from Overview", async ({
+    page,
+}) => {
+    await page.goto(url("/"));
+    await connect(page);
+    const writes: string[] = [];
+    page.on("request", (r) => {
+        if (r.method() === "POST") writes.push(new URL(r.url()).pathname);
+    });
+    const examples = page.getByRole("button", {
+        name: "Examples",
+        exact: true,
+    });
+    // Other tests can already have saved runs in the shared workspace.
+    if ((await examples.getAttribute("aria-expanded")) === "false")
+        await examples.click();
+    const sheet = page.getByRole("table", { name: "Ready sample orders" });
+    await expect(sheet.getByText(/Order 1 has/)).toBeVisible();
+    await page.getByRole("button", { name: "Next sample rows" }).click();
+    await expect(sheet.getByText(/Order 6 has/)).toBeVisible();
+    await page.getByRole("button", { name: "Why 5 were excluded" }).click();
+    const skipped = page.getByRole("table", { name: "Excluded sample orders" });
+    await expect(skipped.getByRole("row")).toHaveCount(6);
+    await expect(skipped.getByText("Duplicate question")).toBeVisible();
+    await expect(skipped.getByText("Conflicting answer or group")).toHaveCount(
+        2,
+    );
+    await expect(
+        page.getByRole("button", { name: "Next sample rows" }),
+    ).toBeDisabled();
+    await page.getByRole("button", { name: /^Ready 60/ }).click();
+    await expect(sheet.getByText(/Order 1 has/)).toBeVisible();
+    await examples.click();
+    await expect(sheet).toBeHidden();
+    await examples.click();
+    const review = page.getByRole("button", { name: /^Review messy orders/ });
+    await review.click();
+    const editor = page.getByRole("region", { name: "Upload and train" });
+    await expect(editor.getByText("60 ready", { exact: true })).toBeVisible();
+    await expect(editor.getByText("5 excluded", { exact: true })).toBeVisible();
+    await editor.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(review).toBeFocused();
+    expect(writes).toEqual([]);
+});
+
+test("paste from Overview focuses an empty local editor and keeps approval explicit", async ({
+    page,
+}) => {
+    await page.goto(url("/"));
+    await connect(page);
+    const writes: string[] = [];
+    page.on("request", (r) => {
+        if (r.method() === "POST") writes.push(new URL(r.url()).pathname);
+    });
+    const start = page.getByRole("button", { name: "Paste rows", exact: true });
+    await start.click();
+    const editor = page.getByRole("region", { name: "Upload and train" });
+    const text = editor.getByLabel(/Paste rows with column names/);
+    await expect(text).toBeFocused();
+    await expect(text).toHaveValue("");
+    await text.fill(
+        "ID\tQuestion\tAnswer\n1\tOne?\tA\n2\tTwo?\tB\n3\tThree?\tC",
+    );
+    await text.press("Control+Enter");
+    await expect(editor.getByText("pasted.tsv")).toBeVisible();
+    await expect(editor.getByText("3 ready", { exact: true })).toBeVisible();
+    await expect(editor.getByRole("checkbox").first()).not.toBeChecked();
+    await editor.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(start).toBeFocused();
+    await start.click();
+    await expect(text).toHaveValue("");
+    await expect(
+        editor.getByRole("button", { name: "Review pasted rows" }),
+    ).toBeDisabled();
+    expect(writes).toEqual([]);
+});
