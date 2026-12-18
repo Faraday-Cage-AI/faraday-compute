@@ -624,3 +624,81 @@ def test_cloud_lora_rejects_substitution_and_wrong_archive(batch):
     final = batch.call("get_job", job_id=job["job_id"])["job"]
     assert final["state"] == "failed" and "result" not in final
     assert len(batch.rows) == 1
+
+
+def test_worker_release_preserves_receipts_and_refuses_unfinished_jobs(env, monkeypatch):
+    from deploy.aws.cloud_stack import deployment_guard
+
+    outputs = dict(Execution="fn", Recovery="test")
+    storage = env.store
+    write = storage.put_object
+
+    def put(**kw):
+        return dict(write(**kw), ETag=str(storage.revision))
+
+    monkeypatch.setattr(storage, "put_object", put)
+    for state in ("queued", "submitting", "submitted", "running", "unconfirmed", "stopping"):
+        jobs = {"one": dict(state=state, hold_cents=100)}
+        env.e.ledger.save(jobs, str(storage.revision))
+        before = storage.raw
+        with (
+            pytest.raises(RuntimeError, match="Reconcile"),
+            deployment_guard(storage, "test", outputs),
+        ):
+            pytest.fail("Cannot update an active worker")
+        assert before == storage.raw
+    jobs = {"one": dict(state="completed", hold_cents=100)}
+    env.e.ledger.save(jobs, str(storage.revision))
+    stale = str(storage.revision)
+    with deployment_guard(storage, "test", outputs):
+        with pytest.raises(ValueError):
+            env.e.ledger.load()
+        with pytest.raises(env.e.ledger.Conflict):
+            env.e.ledger.save({}, stale)
+    with pytest.raises(env.e.ledger.Conflict):
+        env.e.ledger.save({}, stale)
+    assert env.e.ledger.load()[0] == jobs
+    assert env.e.ledger.committed(jobs) == 100
+    with pytest.raises(TimeoutError), deployment_guard(storage, "test", outputs):
+        raise TimeoutError("lost contact during deployment")
+    with pytest.raises(ValueError):
+        env.e.ledger.load()
+
+
+def test_worker_role_access_is_scoped(batch):
+    from deploy.aws.cloud_stack import template
+
+    region = "us-east-1"
+    account = "123456789012"
+    image = f"{account}.dkr.ecr.{region}.amazonaws.com/faraday-training@sha256:" + "a" * 64
+    cfg = dict(
+        image=image, worker_sha="f" * 64, model_prefix="pilot/inputs/qwen4b/" + "c" * 40 + "/"
+    )
+
+    def stack():
+        return template(
+            dict(
+                arn=f"arn:aws:lambda:{region}:{account}:function:faraday-studio-aabbccddeeff:1",
+                asset="a" * 64,
+                bucket="test",
+                key="a/b",
+            ),
+            dict(Pool="us-east-1_test", Client="test"),
+            {"b" * 36: "operator@example.invalid"},
+            "lab",
+            "Admin",
+            "c" * 64,
+            [batch.work],
+            dict(batch.policy, lora=cfg),
+        )["Resources"]
+
+    resources = stack()
+    worker = str(resources["BatchWorker"])
+    assert "logs:CreateLogGroup" in worker
+    assert "ssm:" not in worker and "iam:PassRole" not in worker
+    assert "training-job/fc-batch-*" in worker and "s3:prefix" in worker
+    assert "studio-cloud/results/fc-batch-*/output/model.tar.gz" in str(resources["ExecutionRole"])
+    assert "sagemaker:CreateTrainingJob" not in str(resources["GatewayRole"])
+    cfg["model_prefix"] = "private/other/"
+    with pytest.raises(ValueError):
+        stack()

@@ -194,3 +194,48 @@ in-flight handlers. Match each job ID to the provider record, confirm terminatio
 billing, preserve the existing receipts and record the accounting decision. Leave unknown
 costs reserved. Keep the same provider permissions and image bindings while jobs run.
 Never erase a receipt to repeat a job.
+
+### Qwen3-4B LoRA on SageMaker
+
+The private workload ID is `qwen3-4b-lora-balance-v1`. Open **Workspace → Review
+Qwen3-4B LoRA run**. For a signed MCP client, call `list_jobs`, then `preview_job`
+with that workload. Inspect every GPU choice, rate, estimated cost, time limit and
+hold in the preview. Submit the exact approved quote once. A new preview never
+extends an old quote. The browser and MCP use the same reservation and receipt.
+
+This job trains on 256 synthetic orders with the inventory balance supplied. It
+chooses a checkpoint on 48 separate examples and tests a fresh reload on 96
+other examples. **Check status** and `get_job` report the selected GPU, stage,
+billable seconds and estimated compute cost. A completed receipt includes the
+checkpoint digest, test digest, base and adapter scores, unsafe approvals and
+warm model latency. The job ends after evaluation. It publishes no endpoint.
+Treat this as an infrastructure test. The supplied inventory calculation makes
+it a different task from interpreting raw orders.
+
+For a private deployment, add an `execution.lora` object to the release policy
+above instead of `execution.role`. Use an `image` pinned to the same-account
+`faraday-training` ECR repository, the SHA-256 of the release's
+`deploy/qualification/gpu.py` as `worker_sha`, and the existing, verified
+`<pilot>/inputs/qwen4b/<revision>/` object prefix as `model_prefix` in the
+release bucket. The deployer stages only the hash-checked worker from the CI
+bundle. The stack creates a dedicated SageMaker role. The controller reads only
+the job archive, checks the model and adapter hashes and recomputes scores from
+the submitted predictions. See [GPU qualification](../../qualification/README.md)
+for the source of the model and split digests.
+
+Bind each approved training profile to the same image and worker SHA, a
+measured option with this workload ID, a 300–1,200 second runtime and a hold
+that covers the most expensive approved choice. The preview groups only
+independently eligible L4 and A10G options with identical constraints. One
+SageMaker request asks for one instance, preferring the cheapest measured run.
+A queued request is recoverable until its quote expires. A claimed request is
+never automatically submitted twice. When a response is lost, reconcile by
+`fc-batch-<job_id>`. Keep the hold until billing reconciliation.
+
+Stack updates require all existing jobs to be terminal. The deployer conditionally
+locks the versioned ledger during replacement and preserves the receipts. If
+an update is interrupted, check CloudFormation for completion or rollback,
+confirm the live worker policy and verify no active job before clearing the
+`deploying` marker. Restore only the version field to 1 with a fresh release
+nonce and an If-Match write against the inspected ETag. Never overwrite a
+newer ledger version.

@@ -4,7 +4,9 @@ import base64
 import hashlib
 import json
 import re
+import secrets
 import zlib
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -55,6 +57,7 @@ def lora_role(add, config, bucket, region, account, grants):
             f"arn:aws:ecr:{region}:{account}:repository/faraday-training",
         ),
         allow(["logs:CreateLogStream", "logs:PutLogEvents"], logs + ":log-stream:fc-batch-*"),
+        allow("logs:CreateLogGroup", [logs, logs + ":*"]),
         allow("logs:DescribeLogStreams", logs + ":*"),
     ]
     add(
@@ -495,6 +498,50 @@ def release_policy(policy):
     return raw
 
 
+@contextmanager
+def deployment_guard(storage, account, outputs):
+    """Drain before replacing a worker. Serialize releases with the same CAS as admission."""
+    if "Execution" not in outputs:
+        yield
+        return
+    location = dict(
+        Bucket=outputs["Recovery"], Key="execution/ledger.json", ExpectedBucketOwner=account
+    )
+    obj = storage.get_object(**location)
+    with obj["Body"] as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024 or obj.get("VersionId") in (None, "null", ""):
+        raise RuntimeError("Expected a bounded versioned ledger")
+    data = json.loads(raw)
+    if data.get("version") != 1 or not isinstance(data.get("jobs"), dict):
+        raise RuntimeError("Check the current release and ledger first")
+    if any(
+        job.get("state") not in ("stopped", "completed", "failed") for job in data["jobs"].values()
+    ):
+        raise RuntimeError("Reconcile active GPU jobs before changing the deployment")
+
+    # Old and new executors both reject this version. An in-flight reservation cannot
+    # win the same ETag, even after unlock, because the release nonce changes.
+    def write(version, etag):
+        body = json.dumps(
+            dict(data, version=version, release_nonce=secrets.token_hex(16)), sort_keys=True
+        ).encode()
+        if len(body) > 1024 * 1024:
+            raise RuntimeError("Archive job history before deployment")
+        return storage.put_object(
+            **location,
+            IfMatch=etag,
+            ServerSideEncryption="AES256",
+            ContentType="application/json",
+            Body=body,
+        )["ETag"]
+
+    locked = write("deploying", obj["ETag"])
+    # An interrupted update must remain closed until the stack state is reconciled.
+    yield
+    write(1, locked)
+
+
 def deploy(config, release):
     import boto3
     from botocore.exceptions import ClientError
@@ -562,16 +609,21 @@ def deploy(config, release):
         mode = "create"
         initialize = True
     else:
-        try:
-            cf.update_stack(**args)
-        except ClientError as exc:
-            if "No updates are to be performed" not in exc.response["Error"]["Message"]:
-                raise
-            return
         mode = "update"
-    cf.get_waiter("stack_" + mode + "_complete").wait(
-        StackName=config["stack"], WaiterConfig={"Delay": 5, "MaxAttempts": 140}
+    outputs = (
+        {o["OutputKey"]: o["OutputValue"] for o in prior["Outputs"]} if mode == "update" else {}
     )
+    with deployment_guard(storage, account, outputs):
+        if mode == "update":
+            try:
+                cf.update_stack(**args)
+            except ClientError as exc:
+                if "No updates are to be performed" not in exc.response["Error"]["Message"]:
+                    raise
+                return
+        cf.get_waiter("stack_" + mode + "_complete").wait(
+            StackName=config["stack"], WaiterConfig={"Delay": 5, "MaxAttempts": 140}
+        )
 
     if initialize:
         outputs = cf.describe_stacks(StackName=config["stack"])["Stacks"][0]["Outputs"]
