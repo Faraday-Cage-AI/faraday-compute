@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
     import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
     import PlusIcon from "@lucide/svelte/icons/plus";
@@ -29,6 +30,7 @@
     import { cn } from "#lib/utils.js";
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     let uploading = $state(false);
     let generate = $state(false);
 
@@ -43,6 +45,8 @@
             studio.environmentReports,
             studio.environments,
             studio.filter,
+            "",
+            modelLabel,
         ),
     );
     const modelReports = $derived(
@@ -63,8 +67,7 @@
     );
 </script>
 
-{#snippet actions()}
-    <McpLauncher quiet goal="compare" />
+{#snippet prepareData()}
     <Button variant="outline" onclick={() => (uploading = true)}>
         Upload and train
     </Button>
@@ -78,6 +81,12 @@
     >
         Generate data
     </Button>
+{/snippet}
+{#snippet actions()}
+    <McpLauncher quiet goal="compare" />
+    {#if tab !== "workflows" || studio.environmentReports.length}
+        {@render prepareData()}
+    {/if}
     {#if tab === "plans"}
         <ActionButton
             action={() => openNewPlan(studio, { kind: "evaluation" })}
@@ -105,6 +114,7 @@
         <Card.Content>
             {#if tab === "workflows"}
                 <ComparisonTable
+                    {prepareData}
                     reports={workflowReports}
                     total={studio.environmentReports.length}
                     environments={studio.environments}

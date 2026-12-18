@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
     import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
     import PlusIcon from "@lucide/svelte/icons/plus";
@@ -40,6 +41,7 @@
     import { cn } from "#lib/utils.js";
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const filterId = $props.id();
 
     const view = $derived(studio.consoleLists.environments);
@@ -56,6 +58,7 @@
             environments,
             studio.filter,
             view.status,
+            modelLabel,
         ),
     );
     const summary = $derived(

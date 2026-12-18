@@ -89,6 +89,8 @@ it("lists model names and endpoints with unset prices, escaped names and status"
     await expect
         .element(card("orders-v1").getByText("Configured"))
         .toBeVisible();
+    await expect.element(card("paused-v1")).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Show paused (1)" }).click();
     await expect
         .element(card("paused-v1").getByText("Paused", { exact: true }))
         .toBeVisible();

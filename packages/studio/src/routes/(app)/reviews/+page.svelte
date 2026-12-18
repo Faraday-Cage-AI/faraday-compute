@@ -158,16 +158,7 @@
                                 ? "No matching corrections"
                                 : "No corrections yet"}
                             description="Record an incorrect answer, the corrected answer and when the correction applies."
-                        >
-                            {#snippet action()}
-                                <Button
-                                    variant="outline"
-                                    onclick={() => newCorrection(studio)}
-                                >
-                                    Record correction
-                                </Button>
-                            {/snippet}
-                        </EmptyState>
+                        />
                     {/if}
                 </Card.Content>
             </Card.Root>
@@ -252,16 +243,7 @@
                                 ? "No matching lesson sets"
                                 : "No lesson sets yet"}
                             description="Build a version from approved corrections."
-                        >
-                            {#snippet action()}
-                                <Button
-                                    variant="outline"
-                                    onclick={() => buildCapability(studio)}
-                                >
-                                    Build lesson set
-                                </Button>
-                            {/snippet}
-                        </EmptyState>
+                        />
                     {/if}
                 </Card.Content>
             </Card.Root>

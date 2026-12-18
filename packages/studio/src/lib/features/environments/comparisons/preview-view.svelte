@@ -6,6 +6,8 @@
     are cleared together as soon as the run is submitted.
 -->
 <script lang="ts">
+    import RefreshCw from "@lucide/svelte/icons/refresh-cw";
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { untrack } from "svelte";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import KeyValues from "#lib/components/studio/key-values.svelte";
@@ -41,6 +43,7 @@
     let { detail }: DetailViewProps = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const runId = untrack(() => detail.params?.run ?? "");
 
     const preview = $derived(
@@ -52,6 +55,12 @@
     const spec = $derived(plan.spec ?? {});
     const providers = $derived(spec.personal_providers ?? []);
     const blockers = $derived(plan.blockers ?? []);
+    const accepting = $derived(
+        plan.worker?.running &&
+            plan.worker.accepting &&
+            !plan.worker.last_error,
+    );
+    const ready = $derived(!blockers.length && !plan.test_used && accepting);
     const issues = $derived(Array.isArray(plan.issues) ? plan.issues : []);
     const destinations = $derived(
         (spec.models ?? []).flatMap((name) => {
@@ -62,10 +71,6 @@
         }),
     );
     const facts = $derived<[string, string | number | undefined][]>([
-        [
-            "Tasks per model",
-            plan.unique_tasks_per_model ?? plan.cases_per_model,
-        ],
         ...(environmentLoadTest(spec)
             ? ([
                   ["Measured trials per model", plan.measured_cases_per_model],
@@ -87,9 +92,15 @@
                   ],
               ] as [string, string][])
             : []),
-        ["Partition", spec.split],
+        [
+            "Task split",
+            spec.split === "dev"
+                ? "Development"
+                : spec.split === "test"
+                  ? "Held-out test"
+                  : spec.split,
+        ],
         ["Tool protocol", environmentProtocol(spec.protocol)],
-        ["Maximum model requests", plan.maximum_model_requests],
         ["Data origin", plan.evidence_kind],
     ]);
 
@@ -182,20 +193,79 @@
             {/if}
         {/if}
 
-        <ReadinessCard worker={plan.worker} />
+        <section
+            aria-label="Budget allowance"
+            class="flex flex-col gap-2 rounded-xl bg-muted p-4"
+        >
+            <div class="flex flex-wrap items-baseline justify-between gap-1">
+                <h3 class="font-medium">Budget allowance</h3>
+                <span class="text-xs text-muted-foreground tabular-nums">
+                    {plan.unique_tasks_per_model ?? plan.cases_per_model ?? "–"} tasks
+                    per model · {plan.maximum_model_requests ?? "–"} requests max
+                </span>
+            </div>
+            {#each Object.entries(plan.budgets ?? {}) as [name, budget] (name)}
+                <div
+                    class="flex flex-wrap items-baseline justify-between gap-1 border-t pt-2"
+                >
+                    <span class="text-lg font-medium tabular-nums">
+                        Up to {budgetMoney(budget.reserved_usd)} held
+                    </span>
+                    <span class="text-xs text-muted-foreground">
+                        {name} · {budgetMoney(budget.available_usd)} available
+                    </span>
+                </div>
+            {:else}
+                <span class="text-muted-foreground">
+                    No workspace hold listed. Check provider charges before
+                    running.
+                </span>
+            {/each}
+            <p class="text-xs text-muted-foreground">
+                A hold reserves budget. See Inference for actual charges.
+            </p>
+        </section>
+        {#if !accepting}
+            <ReadinessCard worker={plan.worker} />
+        {/if}
         {#if spec.prompt_search}<PromptSearch {plan} />{/if}
-        <KeyValues entries={facts} />
+        <details class="flex flex-col gap-3">
+            <summary class="cursor-pointer text-sm font-medium">
+                Run settings{spec.split === "test"
+                    ? " · Held-out test"
+                    : spec.split === "dev"
+                      ? " · Development"
+                      : ""}
+            </summary>
+            <div class="flex flex-col gap-3 pt-2">
+                <KeyValues entries={facts} />
+                {#if accepting}
+                    <ReadinessCard worker={plan.worker} />
+                {/if}
+            </div>
+        </details>
         <RulesPreview {plan} />
         <Contracts {plan} />
-        <CaptureSettings {plan} />
 
         <section aria-label="Data goes to" class="flex flex-col gap-2">
             <h3 class="font-medium">Data goes to</h3>
             {#each destinations as destination, index (index)}
                 <div class="flex flex-col gap-0.5 rounded-lg border p-2">
                     <strong class="font-medium">
-                        {destination.name} · {destination.model}
+                        {modelLabel(destination.name, destination.model)}
                     </strong>
+                    {#if modelLabel(destination.name) !== destination.name}
+                        <details class="text-xs text-muted-foreground">
+                            <summary
+                                class="cursor-pointer hover:text-foreground"
+                            >
+                                Endpoint ID
+                            </summary>
+                            <code class="wrap-anywhere select-all">
+                                {destination.name}
+                            </code>
+                        </details>
+                    {/if}
                     <small class="text-xs text-muted-foreground">
                         {destination.base_url}
                     </small>
@@ -214,30 +284,15 @@
             {/each}
         </section>
 
-        <section aria-label="Budget allowance" class="flex flex-col gap-1">
-            <h3 class="font-medium">Budget allowance</h3>
-            {#each Object.entries(plan.budgets ?? {}) as [name, budget] (name)}
-                <p>
-                    <strong>{name}</strong>: up to {budgetMoney(
-                        budget.reserved_usd,
-                    )} held · {budgetMoney(budget.available_usd)} currently available
-                </p>
-            {/each}
-            <p class="text-xs text-muted-foreground">
-                Holds are conservative allowances, not quoted prices. Usage
-                estimates do not release funds. Review provider charges in
-                Inference.
-            </p>
-        </section>
-        <p class="text-muted-foreground">
-            These are local configuration checks, not a network or model test.
-            The selected endpoints receive task inputs, tool definitions and
-            revealed recorded results. Reference answers stay on this instance.
-            Confirm that each destination is permitted for this data.
+        <p class="text-xs leading-relaxed text-muted-foreground">
+            Each destination receives task inputs, tool definitions and revealed
+            results. Reference answers stay in this workspace. Confirm you can
+            share this data.
         </p>
 
+        <CaptureSettings {plan} />
         {#if !blockers.length && !plan.test_used}
-            {#if !plan.worker?.accepting}
+            {#if !accepting}
                 <p class="text-muted-foreground">
                     Refresh the preview when the worker has a free slot. Nothing
                     has been submitted.
@@ -293,32 +348,39 @@
                         request allowance.
                     </Label>
                 </div>
-                <div>
-                    <ActionButton
-                        disabled={p.started || p.needsReview}
-                        action={run}
-                    >
-                        Run comparison
-                    </ActionButton>
-                </div>
             {/if}
         {/if}
 
-        <div class="flex flex-wrap gap-2">
+        <div
+            class="sticky bottom-0 flex flex-wrap items-center gap-2 border-t bg-card pt-3 pb-1 shadow-[0_-6px_10px_#ffffff]"
+        >
             <ActionButton
-                variant="outline"
+                variant="ghost"
+                size="icon"
+                aria-label="Refresh preview"
+                title="Refresh preview"
                 disabled={p.started}
                 action={() => recheckPreview(studio, p)}
             >
-                Refresh preview
+                <RefreshCw />
             </ActionButton>
             <Button
                 variant="outline"
+                aria-label="Edit comparison"
                 disabled={p.started}
                 onclick={() => editPreview(studio, p)}
             >
-                Edit comparison
+                Edit <span class="max-sm:hidden">comparison</span>
             </Button>
+            {#if ready}
+                <ActionButton
+                    class="ml-auto"
+                    disabled={!approved || p.started || p.needsReview}
+                    action={run}
+                >
+                    Run comparison
+                </ActionButton>
+            {/if}
         </div>
     </div>
 {/if}

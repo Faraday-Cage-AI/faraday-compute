@@ -50,7 +50,7 @@
     {#if action}
         <Empty.Content
             class={artwork
-                ? "[&_[data-slot=button]]:rounded-full [&_[data-slot=button]]:px-4"
+                ? "[&_[data-slot=button]]:min-h-10 [&_[data-slot=button]]:rounded-lg [&_[data-slot=button]]:px-4"
                 : undefined}
         >
             {@render action()}

@@ -23,25 +23,32 @@
 </script>
 
 {#snippet actions()}
-    <McpLauncher setup />
-    <Button variant="ghost" href={resolve("/(app)/inference")}>
-        Try inference
-    </Button>
-    <Button variant="outline" onclick={() => newTraceCredential(studio)}>
-        <KeyRoundIcon data-icon="inline-start" />
-        Connect an application
-    </Button>
-    <ActionButton variant="outline" action={() => openProviderSetup(studio)}>
-        Set up model providers
-    </ActionButton>
-    <Button
-        variant="ghost"
-        href="/docs"
-        target="_blank"
-        rel="external noreferrer"
-    >
-        API reference <span aria-hidden="true">↗</span>
-    </Button>
+    <div class="flex flex-wrap items-center gap-1">
+        <McpLauncher setup />
+        <Button variant="ghost" href={resolve("/(app)/inference")}>
+            Try inference
+        </Button>
+        <Button
+            variant="ghost"
+            href="/docs"
+            target="_blank"
+            rel="external noreferrer"
+        >
+            API reference <span aria-hidden="true">↗</span>
+        </Button>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+        <Button variant="outline" onclick={() => newTraceCredential(studio)}>
+            <KeyRoundIcon data-icon="inline-start" />
+            Connect an application
+        </Button>
+        <ActionButton
+            variant="outline"
+            action={() => openProviderSetup(studio)}
+        >
+            Set up model providers
+        </ActionButton>
+    </div>
 {/snippet}
 
 <div class="flex flex-col gap-4">

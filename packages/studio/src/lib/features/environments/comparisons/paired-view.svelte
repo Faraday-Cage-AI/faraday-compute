@@ -6,6 +6,7 @@
     view closed, another view opened or the connection changed are dropped.
 -->
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
     import { onMount, untrack } from "svelte";
     import * as Alert from "#lib/components/ui/alert/index.js";
@@ -30,6 +31,7 @@
     let { detail }: DetailViewProps = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const runId = untrack(() => detail.params?.id ?? "");
     const key = untrack(() => detail.key);
     const epoch = untrack(() => studio.epoch);
@@ -130,7 +132,7 @@
                 >
                     {#each d.models ?? [] as model (model)}
                         <NativeSelect.Option value={model}>
-                            {model}
+                            {modelLabel(model)}
                         </NativeSelect.Option>
                     {/each}
                 </NativeSelect.Root>
@@ -158,10 +160,14 @@
             {/if}
             {#each d.rows ?? [] as row, index (index)}
                 <section
-                    aria-label="{row.candidate} vs {d.baseline}"
+                    aria-label="{modelLabel(row.candidate)} vs {modelLabel(
+                        d.baseline,
+                    )}"
                     class="flex flex-col gap-2"
                 >
-                    <h3 class="font-medium">{row.candidate} vs {d.baseline}</h3>
+                    <h3 class="font-medium">
+                        {modelLabel(row.candidate)} vs {modelLabel(d.baseline)}
+                    </h3>
                     <Table.Root data-stacked>
                         <Table.Header>
                             <Table.Row>

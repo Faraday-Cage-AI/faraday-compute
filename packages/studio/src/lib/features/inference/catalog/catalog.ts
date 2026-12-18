@@ -1,3 +1,4 @@
+import { modelChoices } from "../model-labels.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import { inferenceKeyProvider } from "../key-provider.ts";
 import { openInferenceQuickstart } from "../open.ts";
@@ -65,8 +66,9 @@ export function matchingCatalogEntries(
     query: string,
 ): CatalogEntry[] {
     const needle = query.trim().toLowerCase();
+    const models = new Map(modelChoices(studio).map((m) => [m.name, m.search]));
     return inferenceCatalogEntries(studio).filter((e) =>
-        `${e.name} ${e.endpoint?.config.model ?? ""} ${e.endpoint?.config.provider ?? ""}`
+        `${models.get(e.name) ?? ""} ${e.name} ${e.endpoint?.config.model ?? ""} ${e.endpoint?.config.provider ?? ""}`
             .toLowerCase()
             .includes(needle),
     );
