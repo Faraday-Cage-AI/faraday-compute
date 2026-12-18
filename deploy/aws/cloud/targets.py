@@ -12,6 +12,9 @@ from .access import aws
 
 PARAMS = {"modal": "/faraday/studio/modal", "shadeform": "/faraday/studio/shadeform"}
 MAX_SIZE = 4 * 1024**2
+# Keep the exact deployed function names and region allowlist before attaching proxy tokens.
+MODAL_SUFFIX = r"(?:\.us-east)?\.modal\.run"
+MODAL_PROBE = r"[a-z0-9][a-z0-9-]{0,37}--faraday-probe-check" + MODAL_SUFFIX
 
 
 def parameter(provider):
@@ -96,7 +99,7 @@ def modal(config):
             status="authenticated",
             detail="Private batch controller verified. Check job eligibility.",
         )
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,37}--faraday-probe-check\.modal\.run", host):
+    if not re.fullmatch(MODAL_PROBE, host):
         raise ValueError("Unknown Modal host")
     if read(host, "/", {})[0] != 401:
         raise ValueError("Proxy authorization is required")
@@ -107,7 +110,9 @@ def modal(config):
     )
     if status != 200 or data != {"service": "faraday-probe", "version": 1, "gpu": False}:
         raise ValueError("Unexpected Modal probe")
-    return dict(status="authenticated", detail="Private CPU probe verified. GPU test pending.")
+    return dict(
+        status="authenticated", detail="Private CPU probe verified. This check uses no GPU."
+    )
 
 
 def shadeform(config):

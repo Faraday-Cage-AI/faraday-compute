@@ -274,6 +274,14 @@ def test_provider_detection_never_returns_keys(cloud, monkeypatch):
     monkeypatch.setattr(targets, "read", read)
     assert targets.check("modal", True)["status"] == "unverified"
     assert not calls
+    for suffix in ["us-east.modal.run.example.org", "us-east.invalid", "unknown.modal.run"]:
+        cfg["host"] = "test--faraday-probe-check." + suffix
+        assert targets.check("modal", True)["status"] == "unverified"
+    assert not calls
+    cfg["host"] = "test--faraday-probe-check.us-east.modal.run"
+    assert targets.check("modal", True)["status"] == "authenticated"
+    assert calls == [cfg["host"], cfg["host"]]
+    calls.clear()
     cfg["host"] = "test--faraday-probe-check.modal.run"
     output = targets.check("modal", True)
     assert output["status"] == "authenticated" and len(calls) == 2
