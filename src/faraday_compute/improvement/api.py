@@ -128,14 +128,6 @@ class Improvements:
             raise Conflict("This workspace only runs synthetic examples")
         return inputs
 
-    def plan(self, request, synthetic_only, *, coverage=False):
-        inputs = self.inputs(request, synthetic_only)
-        if inputs.plan.aws:
-            dispatch.preview(inputs)
-        if coverage and inputs.order_coverage:
-            return ReviewPlan(**inputs.plan.model_dump(), order_coverage=inputs.order_coverage)
-        return inputs.plan
-
     def describe(self, run, synthetic_only, *, explain, coverage):
         # Never re-dispatch, re-read training data on every poll, or derive evidence
         # from a newer draft. Old runs must remain readable after the source expires.
@@ -152,6 +144,14 @@ class Improvements:
             if inputs and inputs.plan == run.plan and inputs.order_coverage:
                 run = RunStatus(**run.model_dump(), order_coverage=inputs.order_coverage)
         return report(run) if explain else run
+
+    def plan(self, request, synthetic_only, *, coverage=False):
+        inputs = self.inputs(request, synthetic_only)
+        if inputs.plan.aws:
+            dispatch.preview(inputs)
+        if coverage and inputs.order_coverage:
+            return ReviewPlan(**inputs.plan.model_dump(), order_coverage=inputs.order_coverage)
+        return inputs.plan
 
     def start(self, body, synthetic_only, actor):
         inputs = self.inputs(body.request, synthetic_only)

@@ -986,6 +986,10 @@ def test_order_recipe_is_explicit_and_preflight_validates_raw_inputs(workspace):
     data = resolve(drafts, req)
     assert data.plan.order_balance == "v1"
     assert data.plan.order_grades == "B"
+    assert data.order_coverage.model_dump() == {
+        "single_example_grades": "",
+        "missing_confirmation_grades": "",
+    }
     assert (
         data.plan.run_id
         != resolve(drafts, req.model_copy(update={"order_balance": None})).plan.run_id
