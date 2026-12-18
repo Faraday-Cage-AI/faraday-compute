@@ -15,7 +15,17 @@ MAX_BYTES = 16 * 1024**2
 WEIGHTS = "adapter/adapter_model.safetensors"
 CONFIG = "adapter/adapter_config.json"
 FILES = {WEIGHTS, CONFIG, "result.json", "base.json", "lora.json"}
-BASE_SHA = "9d76380658964726b0ebbfd59e23fd141cee771d9a116197b9ea4caaa737b616"
+ADAPTER = dict(
+    r=gpu.RANK,
+    lora_alpha=16,
+    lora_dropout=0,
+    peft_type="LORA",
+    task_type="CAUSAL_LM",
+    bias="none",
+    layers_to_transform=list(range(28, 36)),
+    use_rslora=False,
+    use_dora=False,
+)
 
 
 def unpack(raw):
@@ -45,29 +55,33 @@ def positive(value):
     return type(value) in (int, float) and math.isfinite(value) and value > 0
 
 
-def verify(raw):
+def verify(raw, protocol="raw"):
     files = unpack(raw)
     result = json.loads(files["result.json"])
-    train, dev, test, _ = gpu.split()
+    train, dev, test, _ = gpu.split(protocol)
     expected = dict(
         model=gpu.MODEL,
         revision=gpu.REVISION,
-        seed=gpu.SEED,
+        protocol=protocol,
+        seed=gpu.SEEDS[protocol],
         rank=gpu.RANK,
         train_rows=len(train),
         dev_rows=len(dev),
         test_rows=len(test),
         training_sha=gpu.digest(train),
         test_sha=gpu.digest(test),
-        base_sha=BASE_SHA,
+        base_sha=gpu.BASE_SHA,
         worker_sha256=gpu.sha(Path(gpu.__file__)),
+        config_sha256=hashlib.sha256(files[CONFIG]).hexdigest(),
         adapter_sha256=hashlib.sha256(files[WEIGHTS]).hexdigest(),
         steps=gpu.EPOCHS * len(train) // 8,
     )
     if any(result.get(k) != value for k, value in expected.items()):
         raise ValueError("Mismatched experiment or checkpoint")
     config = json.loads(files[CONFIG])
-    if config.get("peft_type") != "LORA" or config.get("r") != gpu.RANK:
+    if any(config.get(k) != v for k, v in ADAPTER.items()) or sorted(
+        config.get("target_modules", [])
+    ) != ["q_proj", "v_proj"]:
         raise ValueError("Unexpected adapter")
     if not result.get("cuda") or "NVIDIA" not in result["gpu"]:
         raise ValueError("Missing CUDA device")
@@ -98,6 +112,10 @@ def verify(raw):
             for row in rows
         ):
             raise ValueError("Invalid prediction")
+        if protocol == "balance" and any(
+            row["answer"] not in ("ship", "hold") or row["output_tokens"] != 1 for row in rows
+        ):
+            raise ValueError("Invalid closed-label output")
         measured = result[name]
         score = gpu.score(test, rows)
         if (
@@ -107,9 +125,13 @@ def verify(raw):
             or any(measured[k] != v for k, v in score.items())
         ):
             raise ValueError("Score or timing mismatch")
+    elapsed = sum(result[k] for k in ("load_s", "train_and_validate_s", "save_and_reload_s"))
+    if result["worker_s"] < elapsed + result["base"]["seconds"] + result["lora"]["seconds"]:
+        raise ValueError("Impossible total runtime")
     return result
 
 
 if __name__ == "__main__":
     with Path(sys.argv[1]).open("rb") as f:
-        print(json.dumps(verify(f.read(MAX_BYTES + 1)), allow_nan=False))
+        protocol = sys.argv[2] if len(sys.argv) > 2 else "raw"
+        print(json.dumps(verify(f.read(MAX_BYTES + 1), protocol), allow_nan=False))

@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import os
 import re
 import ssl
 from contextlib import closing
@@ -140,6 +141,21 @@ def shadeform(config):
 
 def check(provider, probe=False):
     try:
+        if provider == "modal" and os.getenv("MODAL_CHECK"):
+            if not probe:
+                return dict(status="configured", detail="Private Modal workspace check configured.")
+            result = aws("lambda").invoke(
+                FunctionName=os.environ["MODAL_CHECK"], Payload=b'{"action":"identity"}'
+            )
+            with closing(result["Payload"]) as body:
+                data = json.loads(body.read(256))
+            if (
+                result.get("FunctionError")
+                or data != {"verified": True}
+                or data["verified"] is not True
+            ):
+                raise ValueError("Wrong Modal workspace")
+            return dict(status="authenticated", detail="Modal workspace verified through AWS.")
         if not probe:
             metadata = aws("ssm").get_parameter(Name=PARAMS[provider], WithDecryption=False)[
                 "Parameter"

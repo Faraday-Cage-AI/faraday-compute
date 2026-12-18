@@ -26,3 +26,21 @@ invalid and incorrect. Always report invalid outputs and false releases alongsid
 match. A strict-format failure cannot establish the base model's reasoning quality.
 Latency is warm, single-request model time including tokenization and decoding. Separate
 queue time, startup, training and shutdown from that figure. No endpoint remains running.
+
+## Balance experiment
+
+The default `raw` protocol uses the free-generation test described above.
+For an independent, structured test set `ORDER_PROTOCOL=balance` in the worker
+and pass `balance` after the archive path in the verification command. This
+uses a different seed and computes the signed inventory balance from the input
+fields. The model receives the raw fields, balance and policy. Inference takes
+the higher of two single-token logits. Both the base and adapter receive the
+same information. Do not attribute the difference across protocols to training.
+A deterministic rule can solve this synthetic policy exactly.
+
+For Modal, a cloud controller with an approved cost hold and deployment credentials
+can call `deploy.qualification.modal_job.run_once(protocol)`. It creates one
+ephemeral L4 app and returns the archive bytes and validated report. The worker
+receives no deployment keys and has outbound networking blocked. It streams a
+digest and 256 KiB chunks to avoid a separate storage connection. The controller
+owns durable private storage, billing reconciliation and checking app termination.

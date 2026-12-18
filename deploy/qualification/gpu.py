@@ -12,7 +12,8 @@ from pathlib import Path
 
 MODEL = "Qwen/Qwen3-4B"
 REVISION = "1cfa9a7208912126459214e8b04321603b3df60c"
-SEED = 261218054
+SEEDS = {"raw": 261218054, "balance": 261218056}
+BASE_SHA = "9d76380658964726b0ebbfd59e23fd141cee771d9a116197b9ea4caaa737b616"
 RANK = 8
 EPOCHS = 4
 
@@ -26,9 +27,22 @@ def sha(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def split():
+def base_identity(base):
+    # Only the two non-model documents may sit outside the pinned model manifest.
+    files = {}
+    for path in base.iterdir():
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Unexpected model entry")
+        if path.name not in ("LICENSE", "README.md"):
+            files[path.name] = sha(path)
+    if digest(files) != BASE_SHA:
+        raise ValueError("Unexpected model contents")
+    return BASE_SHA
+
+
+def split(protocol="raw"):
     """Separate orders before shuffling fields. Balance approvals in every slice."""
-    rng = random.Random(SEED)
+    rng = random.Random(SEEDS[protocol])
     seen = set()
 
     def orders(count):
@@ -59,6 +73,13 @@ def split():
                 "Return ship only if QA is A or B and Stock minus Reserved covers the Order. "
                 "Otherwise return hold. Label only.\n" + " | ".join(fields)
             )
+            if protocol == "balance":
+                balance = stock - reserved - order
+                fields.append(f"Balance {balance:+d}")
+                task = (
+                    "Return ship only if QA is A or B and Balance is zero or positive. "
+                    "Otherwise return hold. Label only.\n" + " | ".join(fields)
+                )
             rows.append(
                 dict(
                     id=digest(key)[:20],
@@ -91,7 +112,7 @@ def score(rows, predictions):
     )
 
 
-def run(base, root):
+def run(base, root, protocol="raw"):
     start = time.monotonic()
     import peft
     import torch
@@ -106,7 +127,7 @@ def run(base, root):
     ):
         raise RuntimeError("Exactly one BF16 CUDA GPU required")
     root.mkdir(exist_ok=True, parents=True)
-    torch.manual_seed(SEED)
+    torch.manual_seed(SEEDS[protocol])
     torch.set_num_threads(4)
 
     def now():
@@ -116,11 +137,12 @@ def run(base, root):
     def log(stage, **fields):
         print(json.dumps(dict(stage=stage, elapsed=round(now() - start, 3), **fields)), flush=True)
 
-    train, dev, test, warm = split()
+    train, dev, test, warm = split(protocol)
     report = dict(
         model=MODEL,
         revision=REVISION,
-        seed=SEED,
+        protocol=protocol,
+        seed=SEEDS[protocol],
         rank=RANK,
         train_rows=len(train),
         dev_rows=len(dev),
@@ -135,15 +157,7 @@ def run(base, root):
         worker_sha256=sha(Path(__file__)),
     )
     log("cuda", gpu=report["gpu"])
-    # All three providers must use the same tokenizer, config, and weights.
-    files = {
-        p.name: sha(p)
-        for p in base.iterdir()
-        if p.is_file() and p.suffix in (".safetensors", ".json", ".txt")
-    }
-    if len([k for k in files if k.endswith(".safetensors")]) != 3:
-        raise ValueError("Unexpected weight files")
-    report["base_sha"] = digest(files)
+    report["base_sha"] = base_identity(base)
     t = now()
     tok = AutoTokenizer.from_pretrained(base, local_files_only=True, trust_remote_code=False)
 
@@ -172,6 +186,13 @@ def run(base, root):
             enable_thinking=False,
         )
 
+    labels = ["ship", "hold"]
+    if protocol == "balance":
+        targets = [tok.encode(s, add_special_tokens=False) for s in labels]
+        if any(len(v) != 1 for v in targets) or targets[0] == targets[1]:
+            raise ValueError("Two single-token labels are required")
+        choices = torch.tensor([v[0] for v in targets], device="cuda")
+
     @torch.inference_mode()
     def predict(model, inputs, batch):
         model.eval()
@@ -182,6 +203,26 @@ def run(base, root):
             ids = [prompt(q["prompt"]) for q in block]
             n = max(map(len, ids))
             x = torch.tensor([[pad] * (n - len(a)) + a for a in ids], device="cuda")
+            if protocol == "balance":
+                logits = (
+                    model(
+                        input_ids=x,
+                        attention_mask=x.ne(pad).long(),
+                        use_cache=False,
+                        logits_to_keep=1,
+                    )
+                    .logits[:, -1, :]
+                    .index_select(1, choices)
+                )
+                if not torch.isfinite(logits).all():
+                    raise ValueError("Invalid logits")
+                answers = [labels[z] for z in logits.argmax(dim=-1).tolist()]
+                elapsed = round((now() - t) * 1000, 3)
+                for q, a, c in zip(block, ids, answers, strict=True):
+                    rows.append(
+                        dict(id=q["id"], answer=c, ms=elapsed, input_tokens=len(a), output_tokens=1)
+                    )
+                continue
             y = model.generate(
                 input_ids=x,
                 attention_mask=x.ne(pad).long(),
@@ -238,7 +279,7 @@ def run(base, root):
         ids = prompt(row["prompt"])
         target = tok.encode(row["answer"], add_special_tokens=False) + [eos]
         samples.append((ids + target, [-100] * len(ids) + target))
-    rng = random.Random(SEED)
+    rng = random.Random(SEEDS[protocol])
     history = []
     best = None
     chosen = None
@@ -291,6 +332,7 @@ def run(base, root):
     adapter = root / "adapter"
     model.save_pretrained(adapter, safe_serialization=True, save_embedding_layers=False)
     report["adapter_sha256"] = sha(adapter / "adapter_model.safetensors")
+    report["config_sha256"] = sha(adapter / "adapter_config.json")
     del net, model, params, opt, chosen, loss
     gc.collect()
     torch.cuda.empty_cache()
@@ -322,4 +364,5 @@ if __name__ == "__main__":
     run(
         Path(os.getenv("MODEL_DIR", "/opt/ml/input/data/model")),
         Path(os.getenv("RESULT_DIR", "/opt/ml/model")),
+        os.getenv("ORDER_PROTOCOL", "raw"),
     )

@@ -497,3 +497,58 @@ def test_import_locks_repeats_to_the_same_gpu_and_counts_overhead_once(cloud):
     data["models"]["4b"] = dict(job, name="different", instance="other")
     with pytest.raises(ValueError, match="Incompatible"):
         extract(data, {"jobs": []}, "2026-12-17", "2026-12-18")
+
+
+def test_modal_identity_only(cloud, monkeypatch):
+    from deploy.aws.cloud import modalcheck, targets
+    from deploy.aws.cloud_stack import template
+
+    monkeypatch.setenv("WORKSPACE", "team")
+
+    def get_parameter(**kwargs):
+        assert kwargs == {"Name": "/faraday/studio/modal-team-deploy", "WithDecryption": True}
+        return {"Parameter": {"Type": "SecureString", "Value": '{"token_secret":"never-return"}'}}
+
+    monkeypatch.setattr(modalcheck, "aws", lambda _: SimpleNamespace(get_parameter=get_parameter))
+    monkeypatch.setattr(modalcheck, "workspace", lambda _: "other")
+    assert modalcheck.handler({"action": "identity"}, None) == {"verified": False}
+    monkeypatch.setattr(modalcheck, "workspace", lambda _: "team")
+    assert modalcheck.handler({"action": "identity", "workspace": "team"}, None) == {
+        "verified": False
+    }
+    assert modalcheck.handler({"action": "identity"}, None) == {"verified": True}
+    monkeypatch.setenv("MODAL_CHECK", "private:2")
+
+    def invoke(**kwargs):
+        assert kwargs == dict(FunctionName="private:2", Payload=b'{"action":"identity"}')
+        return {"Payload": io.BytesIO(json.dumps(reply).encode())}
+
+    monkeypatch.setattr(targets, "aws", lambda _: SimpleNamespace(invoke=invoke))
+    assert targets.check("modal")["status"] == "configured"
+    for reply in ({"verified": 1}, {"verified": False}, {"verified": True, "key": "bad"}):
+        assert targets.check("modal", True)["status"] == "unverified"
+    reply = {"verified": True}
+    assert targets.check("modal", True)["status"] == "authenticated"
+    arn = "arn:aws:lambda:us-east-1:123456789012:function:faraday-studio-aabbccddeeff:1"
+    layer = "arn:aws:lambda:us-east-1:123456789012:layer:faraday-modal-sdk:1"
+    plan = dict(arn=arn, asset="c" * 64, key="one/workspace.zip", bucket="private")
+
+    def build(layer_arn):
+        plan["modal_sdk"] = dict(workspace="team", layer=layer_arn)
+        return template(
+            plan,
+            dict(Pool="us-east-1_pool", Client="client"),
+            {SUB: USER},
+            "lab",
+            "Reader",
+            "a" * 64,
+        )["Resources"]
+
+    resources = build(layer)
+    assert resources["ModalCheck"]["Properties"]["Layers"] == [layer]
+    assert "modal-team-deploy" in str(resources["ModalCheckRole"])
+    for name in ("TargetsRole", "GatewayRole", "ExecutionRole"):
+        assert "modal-team-deploy" not in str(resources[name])
+    assert "ssm:" not in str(resources["GatewayRole"])
+    with pytest.raises(ValueError):
+        build(layer.replace("123456789012", "000000000000"))

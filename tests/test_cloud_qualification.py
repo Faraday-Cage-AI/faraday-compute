@@ -54,14 +54,17 @@ def files(qualification):
     ]
     measured = dict(gpu.score(test, rows), seconds=5, concurrency=1)
     sample = b"fixture"
+    config = json.dumps(dict(verify.ADAPTER, target_modules=["q_proj", "v_proj"])).encode()
     report = dict(
+        protocol="raw",
+        config_sha256=hashlib.sha256(config).hexdigest(),
         gpu="NVIDIA fixture",
         cuda="test",
         model=gpu.MODEL,
         revision=gpu.REVISION,
         worker_sha256=gpu.sha(Path(gpu.__file__)),
-        base_sha=verify.BASE_SHA,
-        seed=gpu.SEED,
+        base_sha=gpu.BASE_SHA,
+        seed=gpu.SEEDS["raw"],
         rank=gpu.RANK,
         train_rows=len(train),
         dev_rows=len(dev),
@@ -81,7 +84,7 @@ def files(qualification):
         epoch=4,
     )
     return {
-        verify.CONFIG: json.dumps(dict(peft_type="LORA", r=gpu.RANK)).encode(),
+        verify.CONFIG: config,
         verify.WEIGHTS: sample,
         "result.json": json.dumps(report).encode(),
         "base.json": json.dumps(rows).encode(),
@@ -95,7 +98,13 @@ def test_recompute_results_and_check_input_identity(files, qualification):
     assert result["lora"]["correct"] == 48
     assert result["base"]["p50_ms"] == 48
     assert result["base"]["p95_ms"] == 92
-    for key, value in [("epoch", 1), ("base_sha", "wrong"), ("steps", 0), ("save_and_reload_s", 0)]:
+    for key, value in [
+        ("worker_s", 10),
+        ("epoch", 1),
+        ("base_sha", "wrong"),
+        ("steps", 0),
+        ("save_and_reload_s", 0),
+    ]:
         changed = json.dumps({**result, key: value}).encode()
         with pytest.raises(ValueError):
             verify.verify(archive({**files, "result.json": changed}))
@@ -120,3 +129,34 @@ def test_rejects_unknown_files_and_changed_weights(files, qualification):
     for name in ("../result.json", "adapter/model.pkl", verify.WEIGHTS):
         with pytest.raises(ValueError):
             verify.verify(archive({**files, name: b"other"}))
+
+
+def test_declared_adapter_and_input_files(qualification, files, tmp_path, monkeypatch):
+    gpu, verify = qualification
+    config = json.loads(files[verify.CONFIG])
+    config["lora_alpha"] = 32
+    files[verify.CONFIG] = json.dumps(config).encode()
+    result = json.loads(files["result.json"])
+    result["config_sha256"] = hashlib.sha256(files[verify.CONFIG]).hexdigest()
+    files["result.json"] = json.dumps(result).encode()
+    with pytest.raises(ValueError, match="adapter"):
+        verify.verify(archive(files))
+    monkeypatch.setattr(gpu, "BASE_SHA", gpu.digest({}))
+    assert gpu.base_identity(tmp_path) == gpu.BASE_SHA
+    (tmp_path / "chat_template.jinja").write_text("different")
+    with pytest.raises(ValueError, match="model contents"):
+        gpu.base_identity(tmp_path)
+
+
+def test_balance_is_independent_of_release_label(qualification):
+    gpu, _ = qualification
+    raw = {q["id"] for group in gpu.split() for q in group}
+    for group in gpu.split("balance"):
+        for row in group:
+            assert row["id"] not in raw
+            fields = dict(x.split() for x in row["prompt"].splitlines()[-1].split(" | "))
+            assert int(fields["Balance"]) == (
+                int(fields["Stock"]) - int(fields["Reserved"]) - int(fields["Order"])
+            )
+            release = fields["QA"] != "C" and int(fields["Balance"]) >= 0
+            assert row["answer"] == ("ship" if release else "hold")
