@@ -69,3 +69,45 @@ it("separates public choices from old fields", () => {
     expect(() => draftRule("labels", fields, "A,A")).toThrow();
     expect(() => draftRule("json", [...fields, ...fields], "")).toThrow();
 });
+
+it("binds preview approval to the input format, field order and both decisions", () => {
+    const numeric = {
+        task: "compare",
+        input_format: "json",
+        left: "Budget",
+        right: "Expense",
+        yes: "approve",
+        no: "defer",
+    } as const;
+    const rule = draftRule(
+        "numeric",
+        [{ name: "ignored", kind: "text" }],
+        "a,b",
+        numeric,
+    );
+    expect(rule).toEqual({ mode: "numeric", fields: {}, labels: [], numeric });
+    expect(describe(rule)).toBe(
+        "JSON input · Budget ≥ Expense → approve, otherwise defer",
+    );
+    expect(sameRule(rule, { ...rule, numeric: { ...numeric } })).toBe(true);
+    for (const change of [
+        { left: "Expense", right: "Budget" },
+        { no: "stop" },
+        { input_format: "worksheet" },
+        { task: "difference" },
+    ] as const)
+        expect(
+            sameRule(rule, { ...rule, numeric: { ...numeric, ...change } }),
+        ).toBe(false);
+    expect(sameRule(rule, { ...rule, numeric: null })).toBe(false);
+    for (const change of [
+        { left: "Expense" },
+        { no: "Approve" },
+        { left: "api key" },
+        { task: "extract" },
+    ] as const)
+        expect(() =>
+            draftRule("numeric", [], "", { ...numeric, ...change }),
+        ).toThrow();
+    expect(draftRule("labels", [], "a,b", numeric).numeric).toBeUndefined();
+});

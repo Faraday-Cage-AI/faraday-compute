@@ -193,7 +193,7 @@ def _review(db, traces, cfg, request_id, at, tally=None, *, previous=False):
     ):
         prompt = None
         if (
-            tally.rule.mode == "order_release"
+            tally.rule.mode in ("order_release", "numeric")
             and "input" in fields
             and "input" in ((policy.get("consent") or {}).get("fields", []))
         ):

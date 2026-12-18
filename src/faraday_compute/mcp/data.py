@@ -24,6 +24,7 @@ from ..reviewed_uploads import (
     partition,
 )
 from ..source_data import encode, normalize, sha
+from ..synthetic_examples import synthetic_examples
 from ..trace_redaction import redact
 from .operator import Page, Problem, fields
 
@@ -191,10 +192,17 @@ async def preview_paste(op, args):
 
 async def preview_synthetic(op, args):
     """Preview synthetic examples without saving or calling a model. Compare uses left >= right.
+    To practice a numeric check, copy only settings.rule.numeric and choose a fresh seed.
+    Use input_format json for bare two-field compare or difference inputs on a dedicated model.
     For order_release, supply task, seed and count. Every 48 orders cover QA A–Z. Only A/B
     with Stock minus Reserved covering Order can ship. Review the split before training.
     """
-    preview = await op.request("data/synthetic-examples", args.model_dump())
+    body = args.model_dump()
+    if args.input_format == "worksheet":
+        body.pop("input_format")  # Default, also supported by earlier operators.
+    preview = await op.request("data/synthetic-examples", body)
+    if args.input_format == "json" and encode(preview) != encode(synthetic_examples(args)):
+        raise Problem("The JSON practice cases did not match the approved recipe.")
     rows = TypeAdapter(list[Example]).validate_python(preview["rows"])
     if len(rows) != args.count or preview["evidence_kind"] != "synthetic":
         raise Problem("Unexpected generator response.")

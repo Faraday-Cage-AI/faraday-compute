@@ -52,6 +52,8 @@ async def monitor_inference(op, args):
     Answer checks compare the current and prior windows. Flags and reported
     failures are review signals, never labels or permission to retrain.
     Offer preview_record_practice for suggested practice_tasks with a fresh seed.
+    To practice a configured numeric rule, pass answer_checks.settings.rule.numeric to
+    preview_synthetic with a fresh seed. Never copy a captured input or answer.
     """
     result = Monitor.model_validate(
         await op.request(

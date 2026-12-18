@@ -11,6 +11,7 @@ from pydantic import Field, StrictBool, model_validator
 from .connectors import strict_json
 from .evaluator import score_answer
 from .learning_models import Contract, Digest, Name
+from .numeric_checks import NumericCheck, numeric_issue, operands
 from .order_practice import order_decision
 from .portable_runtime import content_digest
 from .store import Conflict, now
@@ -25,16 +26,23 @@ Issue = Literal[
     "wrong_type",
     "unexpected_label",
     "wrong_order_decision",
+    "wrong_decision",
+    "wrong_difference",
+    "wrong_extraction",
 ]
 
 
 class AnswerCheckRule(Contract):
-    mode: Literal["off", "json", "labels", "order_release"]
+    mode: Literal["off", "json", "labels", "order_release", "numeric"]
+    # Preserve existing rules on the wire and in approval digests.
+    numeric: NumericCheck | None = Field(default=None, exclude_if=lambda v: v is None)
     fields: dict[Identifier, Kind] = Field(default_factory=dict, max_length=16)
     labels: list[Identifier] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")
     def valid(self):
+        if (self.mode == "numeric") != (self.numeric is not None):
+            raise ValueError("Provide a numeric rule only for numeric checks")
         if self.mode != "json" and self.fields:
             raise ValueError("Only JSON checks use required fields")
         if self.mode == "labels":
@@ -148,10 +156,10 @@ def verify(tenant, profile, current, change):
     if change.rule.mode != "off" and scope(profile["config"]) != "available":
         raise Conflict("This endpoint needs output capture and evaluation permission.")
     if (
-        change.rule.mode == "order_release"
+        change.rule.mode in ("order_release", "numeric")
         and "input" not in profile["config"]["trace"]["consent"]["fields"]
     ):
-        raise Conflict("Order decisions require input capture for evaluation.")
+        raise Conflict("Decision checks require input capture for evaluation.")
     return content_digest(
         {
             "action": "set_answer_checks",
@@ -213,10 +221,15 @@ def finite(value):
     return not isinstance(value, float) or math.isfinite(value)
 
 
-def check(rule, answer, *, decision=None):
+def check(rule, answer, *, decision=None, values=None):
     """Report one primary problem per reply, independent of configuration key order."""
     if rule.mode == "off":
         return None
+    if rule.mode == "numeric":
+        if values is None:
+            raise ValueError("Verified inputs are required")
+        problem = numeric_issue(rule.numeric, values, answer)
+        return (problem, None) if problem else None
     if rule.mode == "order_release":
         if decision is None:
             raise ValueError("A verified order is required")
@@ -257,12 +270,17 @@ class Tally:
         if self.rule.mode == "off":
             return
         decision = None
+        values = None
+        if self.rule.mode == "numeric":
+            values = operands(self.rule.numeric, prompt)
+            if values is None:
+                return
         if self.rule.mode == "order_release":
             decision = order_decision(prompt) if isinstance(prompt, str) else None
             if decision is None:
                 return  # An unrecognized or unavailable worksheet is outside coverage.
         bucket = self.previous if previous else self.current
-        issue = check(self.rule, answer, decision=decision)
+        issue = check(self.rule, answer, decision=decision, values=values)
         bucket.checked += 1
         if issue:
             bucket.flagged += 1

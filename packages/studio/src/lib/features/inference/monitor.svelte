@@ -348,6 +348,8 @@
                         <AnswerChecks
                             bind:this={panel}
                             report={r.answer_checks}
+                            practice={(value) =>
+                                (practice = { epoch: studio.epoch, value })}
                             {limit}
                             refresh={() => refresh++}
                         />

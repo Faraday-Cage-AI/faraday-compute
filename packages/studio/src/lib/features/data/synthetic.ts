@@ -9,6 +9,7 @@ export type Rule = {
     no: string;
 };
 export type Recipe = Rule & {
+    input_format?: "json" | "worksheet";
     count: number;
     edge_percent: number;
     seed: number;
@@ -28,7 +29,7 @@ export type PracticeRecipe = {
     count: number;
     seed: number;
 };
-export type PracticeSet = { recipe: PracticeRecipe; data: Generated };
+export type PracticeSet = { recipe: PracticeRecipe | Recipe; data: Generated };
 export function matchedOrders(recipe: Recipe | PracticeRecipe | undefined) {
     return recipe?.task === "order_release" && !("pairs" in recipe);
 }
@@ -94,7 +95,7 @@ export async function requestExamples(
     const data = await studio.post<
         Generated & {
             version?: string;
-            recipe?: PracticeRecipe & { offset: number };
+            recipe?: Record<string, unknown>;
         }
     >(practice ? "/v1/data/record-practice" : generationPath, {
         ...recipe,
@@ -106,6 +107,16 @@ export async function requestExamples(
         data.model_requests !== 0 ||
         data.count !== count ||
         data.rows?.length !== count ||
+        (!practice &&
+            recipe.input_format &&
+            (data.version !==
+                (recipe.input_format === "json"
+                    ? "numeric-json-v1"
+                    : "numeric-v1") ||
+                data.recipe?.offset !== offset ||
+                !Object.entries(recipe).every(
+                    ([k, v]) => data.recipe?.[k] === v,
+                ))) ||
         data.edge_cases !== edges(offset + count) - edges(offset) ||
         data.metric !==
             ((practice && !matched) || task === "extract"

@@ -39,6 +39,11 @@
         <span class="text-sm">
             {counts.checked} of {counts.requests} checked
         </span>
+        {#if counts.requests > counts.checked}
+            <span class="text-xs text-muted-foreground">
+                {counts.requests - counts.checked} skipped
+            </span>
+        {/if}
         {#if counts.checked}
             <span class="text-xs text-muted-foreground">
                 {percent(counts.flagged, counts.checked)} flagged{#if previous && shift !== null}

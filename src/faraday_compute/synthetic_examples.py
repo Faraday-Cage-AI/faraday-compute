@@ -1,5 +1,6 @@
 """Generate reviewable cases by sampling inputs and computing labels from explicit rules."""
 
+import json
 from collections import Counter
 from random import Random
 from typing import Literal
@@ -13,7 +14,7 @@ from .learning_models import Contract, Digest, Name
 from .reviewed_uploads import CONTACT, CONTROL, Example
 from .source_data import encode, normalize, sha
 from .store import Conflict
-from .trace_redaction import MARKER, redact
+from .trace_redaction import KEY, MARKER, redact
 
 
 def clean(value):
@@ -50,6 +51,15 @@ class Recipe(Contract):
 class SyntheticExamples(Recipe):
     model_config = ConfigDict(
         json_schema_extra={
+            "allOf": [
+                {
+                    "if": {
+                        "required": ["input_format"],
+                        "properties": {"input_format": {"const": "json"}},
+                    },
+                    "then": {"properties": {"task": {"enum": ["compare", "difference"]}}},
+                }
+            ],
             "if": {"properties": {"task": {"const": "order_release"}}},
             "then": {
                 "properties": {
@@ -63,6 +73,10 @@ class SyntheticExamples(Recipe):
         }
     )
     task: Literal["compare", "difference", "extract", "order_release"]
+    input_format: Literal["worksheet", "json"] = Field(
+        default="worksheet",
+        description="Use json for a bare two-integer object on a dedicated endpoint.",
+    )
     left: str = Field(
         default_factory=lambda: "Stock",
         min_length=1,
@@ -83,6 +97,12 @@ class SyntheticExamples(Recipe):
 
     @model_validator(mode="after")
     def check_page(self):
+        if self.input_format == "json" and self.task not in ("compare", "difference"):
+            raise ValueError("JSON inputs support comparisons and differences only")
+        if self.input_format == "json" and any(
+            KEY.search(name) for name in (self.left, self.right, self.yes, self.no)
+        ):
+            raise ValueError("Use public names for JSON inputs")
         if self.task == "order_release":
             if (self.left, self.right, self.yes, self.no) != ("Stock", "Order", "ship", "hold"):
                 raise ValueError("Order release uses Stock, Order and the labels ship and hold")
@@ -93,28 +113,41 @@ class SyntheticExamples(Recipe):
         return self
 
 
+def instruction(spec: Recipe) -> str:
+    """The worksheet heading is part of the task. Never infer a rule from operands alone."""
+    a, b = spec.left, spec.right
+    if spec.task == "compare":
+        return f"Return {spec.yes} when {a} is at least {b}, otherwise {spec.no}. Label only."
+    if spec.task == "difference":
+        return f"Subtract {b} from {a}. Return only the signed integer, without a leading plus."
+    return f"Extract {a} and {b} as integers. Return only JSON with these exact keys."
+
+
+SEPARATORS = [(" = ", ", "), (": ", "\n"), (" ", " | ")]
+
+
 def _example(spec, x, y, i, style):
     a, b = spec.left, spec.right
     # Change order and format independently of the answer.
     fields = [(a, x), (b, y)]
     if style % 2:
         fields.reverse()
-    sep, joiner = [(" = ", ", "), (": ", "\n"), (" ", " | ")][style // 2]
-    prompt = joiner.join(k + sep + str(v) for k, v in fields)
+    if spec.input_format == "json":
+        prompt = json.dumps(dict(fields), ensure_ascii=False, separators=(",", ":"))
+    else:
+        sep, joiner = SEPARATORS[style // 2]
+        prompt = instruction(spec) + "\n" + joiner.join(k + sep + str(v) for k, v in fields)
     if spec.task == "compare":
-        rule = f"Return {spec.yes} when {a} is at least {b}, otherwise {spec.no}. Label only."
         answer, wrong = (spec.yes, spec.no) if x >= y else (spec.no, spec.yes)
     elif spec.task == "difference":
-        rule = f"Subtract {b} from {a}. Return only the signed integer, without a leading plus."
         answer, wrong = str(x - y), str(x - y + 1)
     else:
-        rule = f"Extract {a} and {b} as integers. Return only JSON with these exact keys."
         answer = encode({a: x, b: y}).decode()
         wrong = encode({a: x + 1, b: y}).decode()
     return Example(
         row=i + 1,
         group=sha(encode([a, x, b, y])),
-        prompt=rule + "\n" + prompt,
+        prompt=prompt,
         answer=answer,
         rejected=wrong if spec.pairs else None,
     )
@@ -208,9 +241,10 @@ def synthetic_examples(spec: SyntheticExamples):
         rows = _numeric_examples(spec, rng, anchors, edges_at)
     if len({normalize(row.prompt) for row in rows}) != spec.count:
         raise Conflict("Repeated examples detected. Change the seed.")
+    version = "numeric-json-v1" if spec.input_format == "json" else "numeric-v1"
     return {
         "recipe": spec.model_dump(),
-        "version": "order-release-v1" if spec.task == "order_release" else "numeric-v1",
+        "version": "order-release-v1" if spec.task == "order_release" else version,
         "evidence_kind": "synthetic",
         "count": len(rows),
         "edge_cases": edges,
