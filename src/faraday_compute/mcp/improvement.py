@@ -22,6 +22,7 @@ class Draft(Contract):
     step_limit: int = Field(ge=1, le=10000)
     trial_limit: int = Field(ge=2, le=12)
     latest_run_id: Digest | None
+    aws_preset: Request | None = None
 
 
 class Catalog(Contract):
@@ -32,6 +33,7 @@ class Catalog(Contract):
 class Approval(Contract):
     review_id: UUID
     approved_run_id: Digest
+    approved_hold_cents: int | None = Field(default=None, strict=True, gt=0)
     approved: StrictBool
 
 
@@ -40,14 +42,14 @@ class Status(Contract):
 
 
 async def improvement_drafts(op, args):
-    """List saved drafts matching local improvement profiles, with revisions and limits."""
+    """List saved drafts matching operator improvement profiles, with revisions and limits."""
     catalog = Catalog.model_validate(await op.request("improvements"))
     return {**args.select(catalog.model_dump(mode="json")["items"]), "truncated": catalog.truncated}
 
 
 async def preview_improvement(op, args: Request):
-    """Preview automatic local LoRA trials on a saved draft. Show the exact plan and limits.
-    Only development cases are scored. Uses the operator host, never provisions compute.
+    """Preview LoRA trials without starting compute. Show the exact plan, AWS hold and limits.
+    Use aws_preset when listed. Only development cases are scored.
     """
     data = args.model_dump(mode="json")
     plan = Plan.model_validate(await op.request("improvements/preview", data))
@@ -58,14 +60,20 @@ async def preview_improvement(op, args: Request):
 
 
 async def start_improvement(op, args):
-    """After explicit approval of this preview, train locally within its trial and time limits.
-    The result is a candidate for review. No deployment or paid provider call.
+    """Start the exact approved preview. AWS starts incur charges and require approval
+    of approved_hold_cents matching plan.aws.hold_cents. No deployment.
     """
     request, plan = op.review("improve", args.review_id)
     if op.max_hold is None or not args.approved or args.approved_run_id != plan.run_id:
-        raise Problem("Enable starts and approve this exact local improvement preview.")
+        raise Problem("Enable starts and approve this exact improvement preview.")
+    if args.approved_hold_cents != (plan.aws.hold_cents if plan.aws else None):
+        raise Problem("Approve the exact hold shown in the preview.")
+    if plan.aws and plan.aws.hold_cents > op.max_hold * 100:
+        raise Problem("AWS hold exceeds the configured per-action limit.")
     op.pending.pop(args.review_id)
-    body = Start(request=request, approved_run_id=plan.run_id)
+    body = Start(
+        request=request, approved_run_id=plan.run_id, approved_hold_cents=args.approved_hold_cents
+    )
     result = Run.model_validate(await op.request("improvements", body.model_dump(mode="json")))
     if result.plan != plan:
         raise Problem("Unexpected improvement plan. Check Studio.")

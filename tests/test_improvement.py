@@ -323,3 +323,194 @@ def test_mcp_requires_the_exact_unconsumed_preview_and_enabled_starts(settings, 
             assert status.structured_content == replay.structured_content
 
     asyncio.run(exercise())
+
+
+@pytest.fixture
+def aws_workspace(workspace):
+    drafts, req, profile, path = workspace
+    name = "fc-auto-" + "f" * 20
+    profile.update(
+        source_id=resolve(drafts, req).plan.source_id,
+        base_model_path="/opt/ml/input/data/model",
+        aws=dict(
+            function_arn=f"arn:aws:lambda:us-east-1:123456789012:function:{name}:1",
+            job=dict(region="us-east-1", job_name=name, hold_cents=73, runtime_seconds=1050),
+            preset=req.model_dump(mode="json"),
+        ),
+    )
+    path.write_text(json.dumps([profile]))
+    return drafts, req, profile, path
+
+
+def test_paid_preview_bound_to_draft_and_cost_and_recovered_after_restart(
+    aws_workspace, monkeypatch
+):
+    from faraday_compute.improvement import dispatch
+
+    drafts, req, profile, path = aws_workspace
+    calls = []
+
+    def invoke(route, plan, action):
+        calls.append(action)
+        assert route.preset == req
+        if action == "preview":
+            return {"state": "ready"}
+        if action == "start":
+            raise Conflict("Lost acknowledgement")
+        return {"state": "training"}
+
+    monkeypatch.setattr(dispatch, "invoke", invoke)
+    monkeypatch.setattr(
+        subprocess, "Popen", lambda *a, **kw: pytest.fail("AWS fell through to local")
+    )
+    service = Improvements(drafts)
+    assert service.catalog(True)["items"][0]["aws_preset"] == req.model_dump(mode="json")
+    with pytest.raises(Conflict):
+        service.plan(req.model_copy(update={"min_accuracy_pct": 1}), True)
+    plan = service.plan(req, True)
+    assert "arn:" not in plan.model_dump_json() and plan.aws.hold_cents == 73
+    start = Start(request=req, approved_run_id=plan.run_id)
+    for cost in (None, 72, 74):
+        with pytest.raises(Conflict):
+            service.start(start.model_copy(update={"approved_hold_cents": cost}), True, "tester")
+    assert calls == ["preview"]
+    start.approved_hold_cents = 73
+    assert service.start(start, True, "tester").phase == "checking"
+    assert Improvements(drafts).start(start, True, "tester").phase == "training"
+    assert calls.count("start") == 1
+    final = optimize(Run(plan=plan), Candidates(["0" * plan.search_count] * 4), lambda _: None)
+    final.billable_seconds = 111
+
+    def completed(*_):
+        return {"state": "completed", "result": final.model_dump(mode="json")}
+
+    monkeypatch.setattr(dispatch, "invoke", completed)
+    final.plan = final.plan.model_copy(update={"run_id": "a" * 64})
+    with pytest.raises(Conflict):
+        service.status(plan.run_id)
+    final.plan = plan
+    assert service.status(plan.run_id) == final
+    monkeypatch.setattr(dispatch, "invoke", lambda *_: pytest.fail("re-polled final"))
+    assert Improvements(drafts).status(plan.run_id) == final
+    profile["aws"]["job"]["hold_cents"] = 79
+    path.write_text(json.dumps([profile]))
+    with pytest.raises(Conflict):
+        service.start(start, True, "tester")
+
+
+def test_aws_job_package_contains_no_test_rows_or_start_override(
+    aws_workspace, tmp_path, monkeypatch
+):
+    from io import BytesIO
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from botocore.session import get_session
+    from botocore.validate import validate_parameters
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from deploy.aws.improvement.build import Deployment, build
+    from deploy.aws.improvement.dispatcher import dispatch
+
+    drafts, req, _, _ = aws_workspace
+    inputs = resolve(drafts, req)
+    account = "123456789012"
+    options = Deployment(
+        bucket="private-test",
+        prefix="pilot/",
+        model_prefix="staged/model/",
+        image=f"{account}.dkr.ecr.us-east-1.amazonaws.com/training@sha256:" + "5" * 64,
+        training_role=f"arn:aws:iam::{account}:role/training",
+        hourly_usd="2.03",
+    )
+    package = tmp_path / "faraday_compute"
+    (package / "improvement").mkdir(parents=True)
+    (package / "improvement/search.py").write_text("# verified training module")
+    (package / "sensitive.env").write_text("exclude")
+    target = tmp_path / "build"
+    with pytest.raises(ValueError, match="reservation"):
+        build(inputs, options.model_copy(update={"hourly_usd": 5}), package, target)
+    spec = build(inputs, options, package, target)
+    job = spec["request"]
+    assert job["EnableNetworkIsolation"] and job["ResourceConfig"]["InstanceCount"] == 1
+    shape = get_session().get_service_model("sagemaker").operation_model("CreateTrainingJob")
+    validate_parameters(job, shape.input_shape)
+    template = (target / "template.json").read_text()
+    assert "AWS::Lambda::Url" not in template and '"Resource":"*"' not in template
+    assert "iam:PassRole" in template and "sagemaker:NetworkIsolation" in template
+    artifacts = target / "objects"
+    payload = json.loads(next(artifacts.rglob("inputs.json")).read_text())
+    assert payload["search"] == inputs.search and payload["confirmation"] == inputs.confirmation
+    assert "test" not in payload and "function_arn" not in json.dumps(payload)
+
+    def get_object(*, Bucket, Key):
+        blob = (artifacts / Key).read_bytes()
+        return {"Body": BytesIO(blob), "ContentLength": len(blob)}
+
+    storage = SimpleNamespace(get_object=get_object)
+    sm = Mock()
+    event = {"action": "preview", "run_id": inputs.plan.run_id}
+    assert dispatch(event, spec, sm, storage)["state"] == "ready"
+    start = dict(event, action="start", approved_hold_cents=73)
+    for change in (dict(approved_hold_cents=72), dict(role="custom"), dict(run_id="x" * 64)):
+        with pytest.raises(ValueError):
+            dispatch({**start, **change}, spec, sm, storage)
+    sm.create_training_job.assert_not_called()
+    sm.create_training_job.return_value = {"TrainingJobArn": "test/" + job["TrainingJobName"]}
+    assert dispatch(start, spec, sm, storage)["state"] == "submitted"
+    sm.create_training_job.assert_called_once_with(**job)
+    next(artifacts.rglob("train.sft.jsonl")).write_text("changed")
+    with pytest.raises(ValueError):
+        dispatch(start, spec, sm, storage)
+    assert sm.create_training_job.call_count == 1
+
+
+def test_aws_mcp_requires_exact_cents_and_server_limit(settings, aws_workspace, monkeypatch):
+    import asyncio
+
+    import httpx
+
+    from faraday_compute.improvement import dispatch
+    from faraday_compute.mcp.operator import Operator
+    from faraday_compute.mcp.server import call
+
+    _, req, _, _ = aws_workspace
+    calls = []
+
+    def invoke(route, plan, action):
+        calls.append(action)
+        return {"state": "ready" if action == "preview" else "submitted"}
+
+    monkeypatch.setattr(dispatch, "invoke", invoke)
+
+    async def exercise():
+        op = Operator(
+            "http://127.0.0.1",
+            settings.token,
+            "home",
+            max_hold="0.01",
+            transport=httpx.ASGITransport(app=create_app(settings)),
+        )
+        async with op.http:
+            catalog = await call(op, "improvement_drafts", {})
+            args = catalog.structured_content["items"][0]["aws_preset"]
+            assert args == req.model_dump(mode="json")
+            preview = (await call(op, "preview_improvement", args)).structured_content
+            start = dict(
+                review_id=preview["review_id"],
+                approved_run_id=preview["plan"]["run_id"],
+                approved=True,
+                approved_hold_cents=73,
+            )
+            assert (await call(op, "start_improvement", start)).is_error
+            op.max_hold = 1
+            assert (
+                await call(op, "start_improvement", dict(start, approved_hold_cents=72))
+            ).is_error
+            assert calls == ["preview"]
+            assert not (await call(op, "start_improvement", start)).is_error
+            assert (await call(op, "start_improvement", start)).is_error
+            assert calls.count("start") == 1
+
+    asyncio.run(exercise())

@@ -1,0 +1,109 @@
+# Auto improve on AWS
+
+Open **Training → Drafts**, resume a draft labeled **AWS SageMaker**, then select
+**Review trials**. Check the GPU, region, time limits, trial settings and dollar
+hold. **Start paid AWS trials** submits one job. Reopen the draft to follow it.
+If an acknowledgement is lost, Studio checks the same job after restart.
+It never submits a replacement automatically. A recommended adapter still
+requires evaluation and a separate deployment decision.
+
+The AWS path supports a single prepared **synthetic LoRA SFT** draft on one
+`ml.g5.4xlarge`. Other profiles keep the [local workflow](auto-improve.md).
+Studio calls a private, versioned Lambda through IAM. SageMaker runs the search
+in one network-isolated job. Studio needs no Kubernetes access. No public
+function URL, inbound network listener or permanent GPU is required.
+
+## Prepare the operator
+
+Start from a clean, reviewed checkout. Use a private staging directory outside
+the repository. Configure `FARADAY_DATA_DIR`, `FARADAY_TENANT` and
+`FARADAY_IMPROVEMENT_PROFILES`. Choose one existing synthetic dataset draft.
+Use its current ID and digest in a request file, for example
+
+```json
+{
+  "draft_id": "11111111-1111-4111-8111-111111111111",
+  "draft_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "trials": 3,
+  "patience": 3,
+  "min_accuracy_pct": 80,
+  "max_p95_ms": null
+}
+```
+
+Add a source-specific SFT profile with the exact model choice, tenant, project,
+dataset ID and verified base model SHA-256. Set `base_model_path` to
+`/opt/ml/input/data/model`. Use a fresh job name with 20 random lowercase
+hex digits following `fc-auto-`. The function has the same name and version 1.
+Set the profile's `aws` field as follows, substituting the actual account,
+job and the entire request object for the empty preset.
+
+```json
+{
+  "function_arn": "arn:aws:lambda:us-east-1:123456789012:function:fc-auto-0123456789abcdef0123:1",
+  "job": {
+    "region": "us-east-1",
+    "job_name": "fc-auto-0123456789abcdef0123",
+    "runtime_seconds": 1050,
+    "hold_cents": 73
+  },
+  "preset": {}
+}
+```
+
+Allow at least 60 seconds between the profile worker timeout and the AWS
+runtime limit. Confirm the current price, account quota, storage overhead
+and remaining budget before preparing the job. Reserve the hold in the
+operator's budget ledger before deploying the stack. The builder checks
+the provided rate and a buffer. It cannot check the actual invoice, enforce
+an account-wide budget or guarantee capacity. Provisioning time and storage
+can add cost.
+
+Create a separate deployment file with these operator-owned fields.
+
+| Field | Value |
+| --- | --- |
+| `bucket` | Same-region private S3 bucket with public access blocked |
+| `prefix` | Slash-terminated staging namespace, e.g. `pilot/` |
+| `model_prefix` | Separate slash-terminated prefix containing only the pinned model files |
+| `image` | Digest-pinned training image in the account's regional ECR registry |
+| `training_role` | Existing SageMaker execution role ARN scoped to the image, model, inputs and outputs |
+| `hourly_usd` | Current on-demand SageMaker training price for this instance and region |
+
+```sh
+umask 077
+uv run python deploy/aws/improvement/build.py request.json deployment.json /private/path/job
+```
+
+The builder reads only the selected training file and development cases for
+the payload. Final test examples stay out. Review the packaged source, inputs,
+`spec.json`, IAM statements and `template.json`. Confirm the training role can
+read the pinned model, training code and data, and write the configured outputs.
+
+## Deploy and verify
+
+1. Upload the contents of `objects/` to the private bucket with relative keys
+   preserved, server-side encryption, and conditional creates. Check the hashes.
+   Restrict writes to the deployment identity. Never overwrite a staged job.
+2. Validate and create the generated CloudFormation stack in the job's region
+   with `CAPABILITY_IAM`. The new Lambda role can read these exact input and
+   result objects, pass the one training role to SageMaker and create, tag and
+   describe one named job. Verify the pinned version ARN and code digest against
+   the release. A deployment alone starts no training.
+3. Give the Studio service identity only `lambda:InvokeFunction` for that
+   version. A workstation can select an existing AWS profile with
+   `FARADAY_IMPROVEMENT_AWS_PROFILE`. Credentials stay with the operator.
+   An expired workstation login pauses remote reads. The job keeps its AWS
+   time limit and can be checked after reauthentication.
+4. Test the draft preview through Studio or MCP before approving a paid run.
+   The AWS dispatcher accepts only the preconfigured run ID and exact hold.
+   A credential with direct invoke access is itself an operator credential.
+5. Check the terminal state in SageMaker. Reconcile billable seconds against
+   the hold and AWS billing. Preserve verified output under your retention policy.
+   The result contains aggregate trial history and, on recommendation, the
+   selected adapter. Treat its digest as the training receipt's checkpoint
+   identity. Verify the exported adapter separately before reuse.
+6. Remove the staged job inputs by exact version after completion. The stack
+   can be retired after Studio caches the terminal record. Retire the matching
+   profile or replace it with a freshly reviewed preset for another run.
+   Never reuse a job name or repoint a pinned function.
