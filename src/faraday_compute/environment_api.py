@@ -11,6 +11,7 @@ from .api_examples import ENVIRONMENT_EXAMPLES
 from .api_schema import json_request
 from .company_example import CompanyExample, company_example, preview
 from .connectors import strict_json
+from .dataset_changes import changes
 from .dataset_environment import from_dataset
 from .dataset_history import history
 from .environment_checks import ComparisonAdmission
@@ -66,6 +67,22 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
         """Read this dataset version's saved scores and charges. Makes no model requests."""
         try:
             return history(service, dataset_id, offset, limit)
+        except FileNotFoundError:
+            raise HTTPException(404, "Dataset unavailable") from None
+
+    @router.get("/datasets/{dataset_id}/benchmarks/changes")
+    def dataset_changes(
+        dataset_id: Digest,
+        run_id: UUID,
+        baseline: Name,
+        candidate_run_id: UUID,
+        candidate: Name,
+    ):
+        """Compare two saved scores by measured task and repeat. Does not call a model."""
+        try:
+            return changes(
+                service, dataset_id, str(run_id), baseline, str(candidate_run_id), candidate
+            )
         except FileNotFoundError:
             raise HTTPException(404, "Dataset unavailable") from None
 

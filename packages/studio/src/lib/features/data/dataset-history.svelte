@@ -1,4 +1,5 @@
 <script lang="ts">
+    import DatasetChanges from "./dataset-changes.svelte";
     import { onMount } from "svelte";
     import { SvelteMap } from "svelte/reactivity";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -228,6 +229,9 @@
                         {/each}
                     </Table.Body>
                 </Table.Root>
+                {#key group}
+                    <DatasetChanges {dataset} runs={group} />
+                {/key}
             </div>
         {/each}
         {#if runs.length}

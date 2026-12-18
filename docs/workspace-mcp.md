@@ -639,6 +639,12 @@ Use `compare_results` with `run_id` and a `baseline` endpoint name for paired
 differences. Inspect or stop runs in the same Studio workspace. On any timeout
 or unclear response, look up the original ID or saved dataset before retrying.
 
+To see which trials changed, call `compare_results` with the same `run_id`
+and `baseline` plus `dataset_id`, `candidate_run_id` and `candidate`. Use the
+endpoint names from `list_runs(kind="benchmark", dataset_id=...)`. Choose
+complete results with matching `comparison_group` values. The response includes
+fixes, regressions, shared misses and shared passes. There is no provider call.
+
 ### Continue a comparison after an operator restart
 
 `benchmark_status` reports `continuation_available` for an eligible interrupted
