@@ -84,6 +84,10 @@ class TestReport(StrictModel):
         return self
 
 
+def reserved_file(metric):
+    return "test.tasks.jsonl" if metric == "replay" else "test.eval.jsonl"
+
+
 def prepare(service, key, synthetic_only):
     from .api import read
 
@@ -107,7 +111,7 @@ def prepare(service, key, synthetic_only):
         raise Conflict("The reviewed source or profile has changed")
     kind = inputs.training.parent.parent.name
     manifest = service.drafts.artifacts.metadata(kind, p.source_id)
-    filename = "test.tasks.jsonl" if p.metric == "replay" else "test.eval.jsonl"
+    filename = reserved_file(p.metric)
     plan = TestPlan(
         run_id=key,
         source_id=p.source_id,
@@ -253,6 +257,22 @@ class FinalTests:
                     return self.finish(TestReport(plan=record.plan, state="failed"))
         return record
 
+    def reserved_digest(self, plan):
+        # Training variants can keep the same test file. Look it up by the
+        # immutable source ID, even after a draft edit or profile removal.
+        for kind in ("datasets", "environments"):
+            try:
+                manifest = self.service.drafts.artifacts.metadata(kind, plan.source_id)
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                raise Conflict("Check the reserved test manifest") from None
+            value = manifest["files"].get(reserved_file(plan.metric))
+            if not isinstance(value, str):
+                raise Conflict("Check the reserved test manifest")
+            return value
+        return None
+
     def history(self, key):
         from .api import read
 
@@ -261,15 +281,19 @@ class FinalTests:
             return {"test": report}
         run = read(self.service.root / key)
         source_id = run.plan.source_id
+        reserved = self.reserved_digest(run.plan)
         with self.store.connection() as db:
             row = db.execute(
-                "SELECT run_id FROM improvement_final_tests WHERE source_id=? AND tenant=?",
-                (source_id, self.tenant),
+                "SELECT run_id FROM improvement_final_tests WHERE tenant=? "
+                "AND (source_id=? OR test_sha256=?) ORDER BY (source_id=?) DESC LIMIT 1",
+                (self.tenant, source_id, reserved, source_id),
             ).fetchone()
             used = WorkflowEvaluations.used(db, source_id)
         if row:
             other = self.status(row["run_id"])
-            if not other or other.plan.source_id != source_id:
+            if not other or (
+                other.plan.source_id != source_id and other.plan.test_sha256 != reserved
+            ):
                 raise Conflict("Check the saved test record")
             if other.plan.run_id == key:
                 return {"test": other}

@@ -236,10 +236,14 @@ def test_mcp_requires_review_and_checks_saved_result(settings, recommended, monk
     asyncio.run(exercise())
 
 
-def test_later_improvement_keeps_earlier_scores_separate(workspace, recommended):
+@pytest.mark.parametrize("variant", [False, True])
+def test_later_improvement_keeps_earlier_scores_separate(workspace, recommended, variant):
     finals, run = recommended
     key = run.plan.run_id
     plan = finals.preview(key, False)["plan"]
+    if variant:
+        # The earlier training source had a different ID but the same test file.
+        plan = plan.model_copy(update={"source_id": "d" * 64})
     prior = Report(
         plan=plan,
         state="completed",
