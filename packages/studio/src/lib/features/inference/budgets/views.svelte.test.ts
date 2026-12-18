@@ -377,7 +377,9 @@ it("keeps long batches of holds readable and paginates without a second read", a
         name: "Requests with held funds",
     });
     await expect.element(list.getByText("1–10 of 12 loaded")).toBeVisible();
-    expect(list.getByRole("row").elements()).toHaveLength(11);
+    expect(
+        list.getByRole("button", { name: /^Open request/ }).elements(),
+    ).toHaveLength(10);
     expect(list.element().textContent).not.toContain(endpoint);
     const calls = h.calls.length;
     await list.getByRole("button", { name: "Next", exact: true }).click();
