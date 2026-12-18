@@ -313,7 +313,7 @@ it("the budget review pages held requests and opens each with the comparison", a
     mountHosts(h);
     openInferenceBudget(h.studio, "pilot", "run-a");
     await expect
-        .element(detail().getByText(/Token\s+estimates do not release funds/))
+        .element(detail().getByText("Token estimates do not release funds."))
         .toBeVisible();
     await expect
         .element(
