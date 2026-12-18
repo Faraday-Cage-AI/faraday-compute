@@ -240,11 +240,9 @@ def test_direct_label_menu_requires_one_shared_single_token_choice_set():
         assert _single_token_menu(tok, menus) is None
 
 
-@pytest.mark.parametrize("tied", [True, False])
-def test_direct_scores_match_qwen3_with_padding_and_a_partial_batch(tied, monkeypatch):
+def _label_model(tied):
     mx = pytest.importorskip("mlx.core")
     qwen = pytest.importorskip("mlx_lm.models.qwen3")
-    from faraday_compute import mlx_batch
 
     mx.random.seed(317)
     model = qwen.Model(
@@ -264,6 +262,54 @@ def test_direct_scores_match_qwen3_with_padding_and_a_partial_batch(tied, monkey
         )
     )
     model.eval()
+    return model
+
+
+def _worker_model(monkeypatch, tied):
+    model = _label_model(tied)
+    from faraday_compute.local_lora import worker
+
+    # Supply only the tiny weights. Exercise the actual worker precision and layer selection.
+    monkeypatch.setattr(worker, "snapshot", lambda: None)
+    monkeypatch.setattr(worker, "load_model", lambda *args, **kwargs: (model, None))
+    result = worker.load()
+    assert result.model.embed_tokens.weight.dtype == worker.mx.float16
+    assert isinstance(result.layers[0].self_attn.q_proj, worker.nn.QuantizedLinear)
+    return result
+
+
+def test_direct_labels_use_worker_precision_for_ties_and_close_scores(monkeypatch):
+    mx = pytest.importorskip("mlx.core")
+    model = _worker_model(monkeypatch, tied=False)
+    tok = Tokenizer()
+    tok.pad_token_id = 20
+    data = [_chat("14")]
+    opts = dict(max_tokens=4, allowed_answers=[("9", "3")])
+    prompt = mx.array([[1, 4]])
+    last = model.model(prompt)[0, -1]
+    # Only token 9 has a nonzero weight. A tiny lead disappears when normalizing
+    # the half-precision logits. The decoder then picks the smaller token ID.
+    for lead, answer in [(0.0, "3"), (2**-14, "3"), (2**-7, "9")]:
+        weight = mx.zeros_like(model.lm_head.weight)
+        weight[9] = last * (lead / last.size)
+        model.lm_head.weight = weight
+        logits = model(prompt)[0, -1]
+        assert logits.dtype == mx.float16
+        assert (logits[9] > logits[3]).item() == bool(lead)
+        normalized = logits - mx.logsumexp(logits)
+        assert (normalized[9] == normalized[3]).item() == (answer == "3")
+        reference = generate_local(model, tok, data, **opts)
+        actual = generate_local(model, tok, data, direct_labels=True, **opts)
+        assert reference.rows[0].text == answer
+        assert actual.rows == reference.rows
+
+
+@pytest.mark.parametrize("quantized", [True, False])
+@pytest.mark.parametrize("tied", [True, False])
+def test_direct_scores_match_qwen3_with_padding_and_a_partial_batch(tied, quantized, monkeypatch):
+    from faraday_compute import mlx_batch
+
+    model = _worker_model(monkeypatch, tied) if quantized else _label_model(tied)
     tok = Tokenizer()
     tok.pad_token_id = 20
     data = [_chat(s) for s in ("111111", "2", "143", "87912", "01")]
