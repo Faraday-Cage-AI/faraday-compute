@@ -97,14 +97,12 @@ def valid_failure_counts(report: dict) -> bool:
     )
 
 
-class _InvalidCompletion(ValueError):
+class EvaluationFailure(ValueError):
+    """Carry an aggregate category through callbacks without parsing provider messages."""
+
     def __init__(self, kind, message):
         super().__init__(message)
-        self.kind = kind
-
-
-class _IncompleteBatch(ValueError):
-    pass
+        self.kind = kind if kind in _FAILURE_KINDS else "request_failed"
 
 
 def completed_answer(result: dict) -> str:
@@ -120,7 +118,7 @@ def completed_answer(result: dict) -> str:
             kind = "length_limit"
         elif reason in ("tool_calls", "function_call", "content_filter"):
             kind = "non_text"
-        raise _InvalidCompletion(kind, "Completion did not finish normally")
+        raise EvaluationFailure(kind, "Completion did not finish normally")
     message = choice.get("message")
     if not isinstance(message, dict) or message.get("role") != "assistant":
         raise ValueError("Expected an assistant completion")
@@ -129,10 +127,10 @@ def completed_answer(result: dict) -> str:
         or message.get("function_call") is not None
         or message.get("refusal") not in (None, "")
     ):
-        raise _InvalidCompletion("non_text", "Expected a completed text answer")
+        raise EvaluationFailure("non_text", "Expected a completed text answer")
     answer = message.get("content")
     if not isinstance(answer, str) or not answer.strip():
-        raise _InvalidCompletion("empty_reply", "Expected a nonempty text completion")
+        raise EvaluationFailure("empty_reply", "Expected a nonempty text completion")
     return answer
 
 
@@ -220,7 +218,7 @@ def evaluate(
         if len(group) > 1:
             responses = completion(bodies)
             if not isinstance(responses, list) or len(responses) != len(group):
-                raise _IncompleteBatch("Incomplete evaluation batch")
+                raise EvaluationFailure("incomplete_batch", "Incomplete evaluation batch")
             return responses
         if completion is not None:
             return [completion(bodies[0])]
@@ -250,8 +248,10 @@ def evaluate(
         except failures as exc:
             # Never retry a batch whose execution is unknown, including as individual prompts.
             kind = "request_failed"
-            if isinstance(exc, _IncompleteBatch):
-                kind = "incomplete_batch"
+            if isinstance(exc, EvaluationFailure):
+                kind = exc.kind
+            elif isinstance(exc, json.JSONDecodeError):
+                kind = "invalid_response"
             elif isinstance(exc, TimeoutError) or isinstance(
                 getattr(exc, "reason", None), TimeoutError
             ):
@@ -280,11 +280,11 @@ def evaluate(
                 if usage is None:
                     usage = {}
                 if not isinstance(usage, dict):
-                    raise _InvalidCompletion("invalid_usage", "Invalid token usage")
+                    raise EvaluationFailure("invalid_usage", "Invalid token usage")
                 prompt = usage.get("prompt_tokens", 0)
                 output_tokens = usage.get("completion_tokens", 0)
                 if any(type(n) is not int or n < 0 for n in (prompt, output_tokens)):
-                    raise _InvalidCompletion("invalid_usage", "Invalid token usage")
+                    raise EvaluationFailure("invalid_usage", "Invalid token usage")
                 # A rejected/truncated reply can still consume tokens. Keep valid usage
                 # even when the completion below cannot qualify for the release gate.
                 complete_usage &= prompt > 0 and output_tokens > 0
@@ -292,7 +292,7 @@ def evaluate(
                 completion_tokens += output_tokens
                 answer = completed_answer(result)
                 passed += int(score_answer(answer, case["expected"], metric))
-            except _InvalidCompletion as exc:
+            except EvaluationFailure as exc:
                 failure_counts[exc.kind] += 1
             except failures:
                 failure_counts["invalid_response"] += 1

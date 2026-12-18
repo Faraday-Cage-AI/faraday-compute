@@ -86,6 +86,56 @@ def reviewed(hosted):
     return endpoint(result["model_access"]["deployment_sha256"])
 
 
+@pytest.mark.parametrize(
+    "status,kind",
+    [(408, "timeout"), (504, "timeout"), (503, "request_failed"), (None, "incomplete_batch")],
+)
+def test_signed_runtime_failures_are_counted_once_per_case(
+    hosted, monkeypatch, tmp_path, status, kind
+):
+    from hashlib import sha256
+
+    from faraday_compute.aws_inference import AwsCompleter
+    from faraday_compute.evaluator import evaluate
+    from faraday_compute.portability import CompletionSettings
+
+    config = reviewed(hosted)
+    client = AwsCompleter(CompletionSettings((config,), 12, 30))
+    sent = []
+
+    class Stub:
+        def open(self, request, *, timeout):
+            assert request.get_header("Authorization").startswith("AWS4-HMAC-SHA256")
+            sent.append(request)
+            if status:
+                raise urllib.error.HTTPError(
+                    "private-url", status, "private-message", {}, io.BytesIO(b"private-body")
+                )
+            return io.BytesIO(b'{"results":[]}')
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_: Stub())
+    path = tmp_path / "dev.jsonl"
+    path.write_text(
+        "".join(
+            json.dumps({"id": str(i), "input": "private-" + str(i), "expected": "yes"}) + "\n"
+            for i in range(2)
+        )
+    )
+    result = evaluate(
+        path,
+        sha256(path.read_bytes()).hexdigest(),
+        config.base_url,
+        config.model,
+        "",
+        min_score=0,
+        batch_size=2,
+        completion=lambda bodies: client.evaluate_batch(config, bodies, explicit=True),
+    )
+    assert len(sent) == 1 and result["failure_counts"] == {kind: 2}
+    assert result["errors"] == 2 and not result["gate_passed"]
+    assert "private-" not in json.dumps(result)
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("explicit", [True, False])
 def test_prefix_reuse_requires_both_pinned_deployment_and_explicit_batch(

@@ -26,7 +26,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from botocore.httpsession import URLLib3Session
 from botocore.loaders import create_loader
 
-from .evaluator import MAX_RESPONSE_BYTES, NoRedirect
+from .evaluator import MAX_RESPONSE_BYTES, EvaluationFailure, NoRedirect
 from .inference_models import InferenceEndpoint
 from .portability import HTTPCompleter
 from .store import now
@@ -56,10 +56,11 @@ MESSAGES = {
 }
 
 
-class AwsFailure(ValueError):
+class AwsFailure(EvaluationFailure):
     def __init__(self, code):
         self.code = code
-        super().__init__(MESSAGES[code])
+        kind = "timeout" if code == "runtime_timeout" else "request_failed"
+        super().__init__(kind, MESSAGES[code])
 
 
 def aws_failure(exc):
@@ -462,29 +463,29 @@ class AwsCompleter(HTTPCompleter):
         with self.open_request(request) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
         if len(raw) > MAX_RESPONSE_BYTES:
-            raise ValueError("Evaluation batch response exceeds limit")
+            raise EvaluationFailure("invalid_response", "Evaluation batch response exceeds limit")
         result = json.loads(raw)
         rows = result.get("results") if isinstance(result, dict) else None
         if not isinstance(rows, list) or len(rows) != len(cases):
-            raise ValueError("Incomplete evaluation batch")
+            raise EvaluationFailure("incomplete_batch", "Incomplete evaluation batch")
         replies = []
         for case, row in zip(cases, rows, strict=True):
             if not isinstance(row, dict) or row.get("id") != case["id"]:
-                raise ValueError("Unmatched evaluation response")
+                raise EvaluationFailure("invalid_response", "Unmatched evaluation response")
             reply = row.get("response")
             if not isinstance(reply, dict) or reply.get("model") != target.model:
-                raise ValueError("Unexpected evaluation model")
+                raise EvaluationFailure("invalid_response", "Unexpected evaluation model")
             usage = reply.get("usage")
             if not isinstance(usage, dict) or any(
                 type(usage.get(key)) is not int or usage[key] < 1
                 for key in ("prompt_tokens", "completion_tokens", "total_tokens")
             ):
-                raise ValueError("Missing batch token usage")
+                raise EvaluationFailure("invalid_usage", "Missing batch token usage")
             if (
                 usage["completion_tokens"] > self.spec.max_tokens
                 or usage["prompt_tokens"] + usage["completion_tokens"] != usage["total_tokens"]
             ):
-                raise ValueError("Inconsistent batch token usage")
+                raise EvaluationFailure("invalid_usage", "Inconsistent batch token usage")
             replies.append(reply)
         return replies
 
