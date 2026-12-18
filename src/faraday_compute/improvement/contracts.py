@@ -54,10 +54,21 @@ class AWSRoute(StrictModel):
         return self
 
 
+class RequiredCase(StrictModel):
+    """Operator-reviewed regression case, kept out of public plans and receipts."""
+
+    evidence_kind: Literal["synthetic", "customer"]
+    input: str = Field(min_length=1, max_length=4096, pattern=r"\S")
+    expected: str = Field(min_length=1, max_length=1024, pattern=r"\S")
+
+
 class Profile(StrictModel):
     """Only read from operator configuration. Never use paths from clients."""
 
     aws: AWSRoute | None = None
+    required_cases: list[RequiredCase] | None = Field(
+        default=None, min_length=1, max_length=64, repr=False, exclude_if=lambda v: v is None
+    )
     tenant: Slug
     project: Name
     model_choice: str = Field(min_length=1, max_length=300)
@@ -81,6 +92,10 @@ class Profile(StrictModel):
 
     @model_validator(mode="after")
     def valid(self):
+        if self.required_cases and (self.method != "sft" or not self.source_id):
+            raise ValueError("Bind required cases to a specific supervised dataset")
+        if self.aws and any(c.evidence_kind != "synthetic" for c in self.required_cases or []):
+            raise ValueError("Use only synthetic required cases on AWS")
         if self.aws and (
             self.method != "sft"
             or not self.source_id
@@ -109,6 +124,9 @@ class Profile(StrictModel):
 
 
 class Plan(Request):
+    required_count: int | None = Field(
+        default=None, ge=1, le=64, strict=True, exclude_if=lambda v: v is None
+    )
     order_grades: str | None = Field(
         default=None, pattern=r"^[A-Z]{1,26}$", exclude_if=lambda v: v is None
     )
@@ -154,6 +172,7 @@ Decision = Literal[
     "too_slow",
     "below_target",
     "no_reward_signal",
+    "required_miss",
 ]
 
 
@@ -174,6 +193,7 @@ class Trial(StrictModel):
 
 
 class Confirmation(StrictModel):
+    required: Score | None = Field(default=None, exclude_if=lambda v: v is None)
     challenger: int
     baseline: Score
     candidate: Score
@@ -220,3 +240,28 @@ class Run(StrictModel):
     confirmation: Confirmation | None = None
     recommended_trial: int | None = None
     artifact_sha256: Digest | None = None
+
+    @model_validator(mode="after")
+    def required_evidence(self):
+        count = self.plan.required_count
+        evidence = self.confirmation
+        observed = evidence.required if evidence else None
+        if evidence and (observed.total if observed else None) != count:
+            raise ValueError("Required checks do not match the plan")
+        if observed and observed.correct > observed.total:
+            raise ValueError("Invalid required score")
+        passed = observed and observed.correct == count
+        if evidence and evidence.decision == "required_miss" and (not observed or passed):
+            raise ValueError("Missing evidence of a required miss")
+        if (
+            count
+            and not passed
+            and (
+                self.state == "recommended"
+                or self.recommended_trial is not None
+                or self.artifact_sha256 is not None
+                or (evidence and evidence.decision == "improved")
+            )
+        ):
+            raise ValueError("Cannot recommend without passing every required case")
+        return self

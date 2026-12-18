@@ -30,6 +30,7 @@
     interface Plan {
         order_balance?: "v1";
         order_grades?: string;
+        required_count?: number;
         draft_digest: string;
         run_id: string;
         aws?: {
@@ -95,6 +96,7 @@
         confirmation: {
             baseline: Score;
             candidate: Score;
+            required?: Score;
             decision: string;
             regressions: number;
         } | null;
@@ -262,6 +264,7 @@
     const labels: Record<string, string> = {
         no_reward_signal: "No reward signal",
         regression: "Lost cases",
+        required_miss: "A required check failed.",
         no_gain: "No gain",
         too_slow: "Above p95 limit",
         below_target: "Below minimum accuracy",
@@ -316,6 +319,16 @@
                     {/if}
                 {:else}
                     QA coverage was not recorded. Rebuild before serving.
+                {/if}
+            </p>
+        {/if}
+        {#if reviewed?.required_count && !run?.confirmation?.required}
+            <p class="text-xs font-medium">
+                Required checks · {reviewed.required_count}
+                {#if run && run.state !== "running"}
+                    · Not scored
+                {:else}
+                    · Every case must pass at confirmation
                 {/if}
             </p>
         {/if}
@@ -480,6 +493,15 @@
                     {#if run.confirmation.regressions}
                         · {run.confirmation.regressions} lost{/if}
                 </p>
+                {#if run.confirmation.required}
+                    {@const score = run.confirmation.required}
+                    <p class="text-xs font-medium">
+                        Required checks · {fraction(score)} passed
+                        {#if score.correct !== score.total}
+                            · Review these cases before trying again.
+                        {/if}
+                    </p>
+                {/if}
             {/if}
             <details class="text-xs text-muted-foreground">
                 <summary class="cursor-pointer">Settings and evidence</summary>

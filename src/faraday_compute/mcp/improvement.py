@@ -50,7 +50,8 @@ async def improvement_drafts(op, args):
 
 async def preview_improvement(op, args: Request):
     """Preview LoRA trials without starting compute. Show the exact plan, AWS hold and limits.
-    Use aws_preset when listed. Only development cases are scored.
+    Use aws_preset when listed. Show required_count if present. All required
+    cases must pass separately at confirmation. Final test cases stay reserved.
     Optional order_balance="v1" adds Stock minus Reserved minus Order to structured
     order inputs for supervised exact match trials and subsequent inference.
     Show order_grades as the QA grades covered by training. Others require human review.
@@ -85,7 +86,7 @@ async def start_improvement(op, args):
 
 
 async def improvement_status(op, args):
-    """Read trial scores, RL evidence, regressions, confirmation and any accuracy shortfall."""
+    """Read scores, RL evidence, regressions, confirmation, required checks and accuracy gaps."""
     run = Run.model_validate(await op.request(f"improvements/{args.run_id}"))
     if run.plan.run_id != args.run_id:
         raise Problem("Unexpected improvement run.")

@@ -528,7 +528,11 @@ def test_aws_job_package_contains_no_test_rows_or_start_override(
     drafts, req, profile, path = aws_workspace
     if l4:
         req = order_request(drafts, path.parent)
-        profile.update(source_id=drafts.get(req.draft_id)["source"]["id"], timeout_seconds=395)
+        profile.update(
+            source_id=drafts.get(req.draft_id)["source"]["id"],
+            timeout_seconds=395,
+            required_cases=[required_order()],
+        )
         profile["aws"]["preset"] = req.model_dump(mode="json")
         profile["aws"]["job"].update(
             instance_type="ml.g6.2xlarge", hold_cents=26, runtime_seconds=460, hourly_usd="1.222"
@@ -568,6 +572,17 @@ def test_aws_job_package_contains_no_test_rows_or_start_override(
     artifacts = target / "objects"
     payload = json.loads(next(artifacts.rglob("inputs.json")).read_text())
     assert payload["plan"].get("order_balance") == ("v1" if l4 else None)
+    if l4:
+        assert payload["profile"]["required_cases"] == [required_order()]
+        assert payload["plan"]["required_count"] == 1
+        assert "Stock 200" not in json.dumps(spec)
+        inputs.profile.required_cases[0].expected = "hold"
+        with pytest.raises(ValueError, match="synthetic AWS preset"):
+            build(inputs, options, package, tmp_path / "changed")
+        profile["required_cases"][0]["evidence_kind"] = "customer"
+        path.write_text(json.dumps([profile]))
+        with pytest.raises(Conflict, match="profiles"):
+            resolve(drafts, req)
     assert payload["search"] == inputs.search and payload["confirmation"] == inputs.confirmation
     assert "test" not in payload and "function_arn" not in json.dumps(payload)
 
@@ -735,6 +750,126 @@ def order_request(drafts, root, *, duplicate=False):
     return Request(draft_id=draft["id"], draft_digest=draft["digest"], order_balance="v1")
 
 
+class CheckedCandidates(Candidates):
+    def __init__(self, checks):
+        super().__init__(["1000", "1111"], {0: "000", 1: "111"})
+        self.checks = checks
+
+    def measure(self, number, *, confirmation):
+        result = super().measure(number, confirmation=confirmation)
+        if confirmation and number and self.checks:
+            return Measurement(result.passed, result.score, score(self.checks, ms=211).score)
+        return result
+
+
+@pytest.mark.parametrize("checks,expected", [("111", "recommended"), ("110", "kept")])
+def test_required_cases_can_veto_a_perfect_confirmation(checks, expected):
+    c = CheckedCandidates(checks)
+    run = optimize(Run(plan=plan(required_count=3, max_p95_ms=20)), c, lambda _: None)
+    assert c.checked == [0, 1] and run.state == expected
+    assert run.confirmation.candidate == score("111").score
+    assert run.confirmation.required == score(checks, ms=211).score
+    assert Run.model_validate_json(run.model_dump_json()) == run
+    if expected == "kept":
+        assert run.confirmation.decision == "required_miss"
+        assert run.recommended_trial is None and run.artifact_sha256 is None
+    else:
+        assert run.confirmation.decision == "improved"
+        assert run.recommended_trial == 1 and run.artifact_sha256
+    # The same validation runs on results returned by the AWS dispatcher.
+    for evidence in [None, score("11").score, score("110").score]:
+        bad = run.model_dump()
+        bad["state"] = "recommended"
+        bad["confirmation"].update(required=evidence, decision="improved")
+        with pytest.raises(ValueError, match="required|Required"):
+            Run.model_validate(bad)
+    bad = run.model_dump()
+    bad["confirmation"].update(required=score("111").score, decision="required_miss")
+    with pytest.raises(ValueError, match="required miss"):
+        Run.model_validate(bad)
+
+
+@pytest.mark.parametrize("count,checks", [(3, None), (2, "111"), (None, "111")])
+def test_required_checks_must_match_approval(count, checks):
+    with pytest.raises(ValueError, match="Incomplete required"):
+        optimize(Run(plan=plan(required_count=count)), CheckedCandidates(checks), lambda _: None)
+
+
+def required_order(grade="B", stock=200):
+    return dict(
+        input=f"Stock {stock} | Reserved 1 | Order 2 | QA {grade}",
+        expected="ship",
+        evidence_kind="synthetic",
+    )
+
+
+def test_required_cases_bound_to_source_and_review(workspace):
+    from faraday_compute.improvement.local import Local
+
+    drafts, _, profile, path = workspace
+    req = order_request(drafts, path.parent)
+    plain = resolve(drafts, req)
+    assert "required_count" not in plain.plan.model_dump()
+    profile.update(required_cases=[required_order()])
+    path.write_text(json.dumps([profile]))
+    with pytest.raises(Conflict, match="profiles"):
+        resolve(drafts, req)
+    profile.update(source_id=plain.plan.source_id)
+    path.write_text(json.dumps([profile]))
+    approved = resolve(drafts, req)
+    assert approved.plan.required_count == 1 and approved.plan.run_id != plain.plan.run_id
+    assert "Stock 200" not in approved.plan.model_dump_json()
+    assert approved.search == plain.search and approved.confirmation == plain.confirmation
+    approved.profile.required_cases[0].expected = "hold"
+    with pytest.raises(ValueError, match="after review"):
+        Local(approved, path.parent, lambda: None)
+    profile["required_cases"][0]["expected"] = "hold"
+    path.write_text(json.dumps([profile]))
+    assert resolve(drafts, req).plan.run_id != approved.plan.run_id
+    with pytest.raises(Conflict):
+        Improvements(drafts).start(
+            Start(request=req, approved_run_id=approved.plan.run_id), True, "tester"
+        )
+    assert not Improvements(drafts).root.exists()
+    for cases, match in [
+        ([], "profiles"),
+        ([dict(required_order(), expected="  ")], "profiles"),
+        ([required_order()] * 65, "profiles"),
+        ([dict(required_order(), evidence_kind="customer")], "evidence kind"),
+        ([required_order("D")], "no training examples"),
+        (
+            [
+                required_order(),
+                dict(required_order(), input='{"qa":"B","order":2,"stock":200,"reserved":1}'),
+            ],
+            "duplicate",
+        ),
+    ]:
+        path.write_text(json.dumps([dict(profile, required_cases=cases)]))
+        with pytest.raises(Conflict, match=match):
+            resolve(drafts, req)
+
+
+def test_required_cases_cannot_overlap_any_split(workspace):
+    from faraday_compute.local_lora.orders import require_order
+
+    drafts, _, profile, path = workspace
+    req = order_request(drafts, path.parent)
+    data = resolve(drafts, req)
+    profile.update(source_id=data.plan.source_id)
+    for filename, key in (
+        ("train.sft.jsonl", "prompt"),
+        ("dev.eval.jsonl", "input"),
+        ("test.eval.jsonl", "input"),
+    ):
+        raw = json.loads((data.training.parent / filename).read_bytes().splitlines()[0])[key]
+        alias = json.dumps(dict(qa="B", order=2, stock=require_order(raw).stock, reserved=1))
+        profile.update(required_cases=[dict(required_order(), input=alias)])
+        path.write_text(json.dumps([profile]))
+        with pytest.raises(Conflict, match="separate from the dataset"):
+            resolve(drafts, req)
+
+
 def test_order_recipe_is_explicit_and_preflight_validates_raw_inputs(workspace):
     drafts, plain, _, file = workspace
     assert "order_balance" not in plain.model_dump()
@@ -776,10 +911,19 @@ def test_trained_order_receipt_replays_the_same_inputs(workspace, offline_model_
         max_length=96,
         max_completion_length=4,
     )
+    req = order_request(drafts, file.parent)
+    profile.update(
+        source_id=drafts.get(req.draft_id)["source"]["id"], required_cases=[required_order()]
+    )
     file.write_text(json.dumps([profile]))
-    inputs = resolve(drafts, order_request(drafts, file.parent))
+    inputs = resolve(drafts, req)
     runner = Local(inputs, file.parent, lambda: None)
     runner.fit(1, inputs.plan.start)
+    assert runner.measure(0, confirmation=True).required is None
+    assert runner.measure(1, confirmation=False).required is None
+    confirmed = runner.measure(1, confirmation=True)
+    assert confirmed.required.total == 1
+    assert confirmed.score.total == inputs.plan.confirmation_count
     digest = runner.verify(1)
     binding = runner.receipts[1][0]
     assert binding.order_balance == "v1"

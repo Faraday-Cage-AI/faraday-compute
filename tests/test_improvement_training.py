@@ -38,6 +38,15 @@ def test_real_lora_search_and_rl_on_grouped_drafts(tmp_path, monkeypatch, offlin
         for t in run.history:
             if t.score:
                 assert t.score.total == inputs.plan.search_count and t.score.p95_ms > 0
+        if method == "sft":
+            assert run.plan.required_count == 2
+            assert "priority" not in run.model_dump_json()
+            if run.confirmation:
+                assert run.confirmation.required.total == 2
+                if run.confirmation.required.correct < 2:
+                    assert run.state == "kept"
+        else:
+            assert "required_count" not in run.plan.model_dump()
         if method == "grpo_env":
             assert any((t.policy_updates or 0) > 0 for t in run.history)
         elif method == "grpo":

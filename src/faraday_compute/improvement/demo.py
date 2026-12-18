@@ -193,6 +193,12 @@ def prepare(root):
             max_rank=8,
             start=dict(learning_rate=0.002, lora_rank=4),
             timeout_seconds=180,
+            required_cases=[
+                dict(input="priority low ", expected="hold", evidence_kind="synthetic"),
+                dict(input="priority full ", expected="ship", evidence_kind="synthetic"),
+            ]
+            if method == "sft"
+            else None,
             **(
                 dict(
                     reward_model_path=str(reward_path / "merged"),
