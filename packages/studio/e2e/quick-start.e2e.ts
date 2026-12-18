@@ -82,6 +82,7 @@ test("choosing a file on Overview previews it locally and restores focus", async
             writes.push(new URL(request.url()).pathname);
     });
     const input = page.getByLabel("Choose a training file");
+    await expect(input).toBeVisible();
     await input.setInputFiles({
         name: "orders.csv",
         mimeType: "text/csv",

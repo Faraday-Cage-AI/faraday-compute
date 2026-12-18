@@ -172,7 +172,7 @@
     <div
         class={[
             "shrink-0 basis-[42%] @min-[40rem]:block",
-            viewer || pending || current || returning
+            viewer || pending || current
                 ? "hidden"
                 : "max-[380px]:hidden @max-[40rem]:absolute @max-[40rem]:top-0 @max-[40rem]:right-1 @max-[40rem]:w-23",
         ]}
