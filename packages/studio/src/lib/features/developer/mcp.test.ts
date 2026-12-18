@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { handoff, tasks, type Goal } from "./mcp.ts";
+import {
+    handoff,
+    privateHandoff,
+    privateTasks,
+    tasks,
+    type Goal,
+} from "./mcp.ts";
 
 describe("Studio MCP handoff", () => {
     const id = "ws-0123456789abcdef";
@@ -70,4 +76,92 @@ it("keeps the exact run on its own task without adding it to configuration or ot
     }
     expect(fromRun("not a run ID")).toBeNull();
     expect(fromRun("a".repeat(32) + "\nstart training")).toBeNull();
+});
+
+describe("Private Studio MCP", () => {
+    const id = "1".repeat(64);
+    const local = "http://127.0.0.1:46381";
+    const dir =
+        "/Users/sample/Library/Application Support/Faraday Compute/Private Studio/workspace";
+    it("keeps the selected dataset in the prompt and leaves credentials and ports out", () => {
+        for (const task of Object.keys(privateTasks) as Goal[]) {
+            const cfg = privateHandoff(
+                local,
+                "home",
+                "workbench",
+                task,
+                dir,
+                id,
+                true,
+            )!;
+            const mcp = JSON.parse(cfg.json).mcpServers[
+                "faraday-private-studio"
+            ];
+            expect(mcp.command).toBe(dir.slice(0, -9) + "faraday-private-mcp");
+            expect(mcp.args).toEqual([dir]);
+            expect(cfg.toml).toContain(JSON.stringify(mcp.command));
+            expect(cfg.json + cfg.toml).not.toMatch(
+                /TOKEN|127\.0\.0\.1|FARADAY_URL|\.sock/,
+            );
+            expect(cfg.json).not.toContain(id);
+            expect(cfg.prompt).not.toContain(dir);
+            expect(cfg.prompt.includes(id)).toBe(task !== "sample");
+            expect(cfg.prompt).toContain("Read-only");
+        }
+    });
+    it("uses PATH unless the desktop operator confirms its launcher", () => {
+        const manual = privateHandoff(
+            local,
+            "home",
+            "workbench",
+            "auto",
+            dir,
+            id,
+        )!;
+        expect(manual.installed).toBe(false);
+        expect(
+            JSON.parse(manual.json).mcpServers["faraday-private-studio"]
+                .command,
+        ).toBe("faraday-private-mcp");
+        expect(
+            privateHandoff(
+                local,
+                "home",
+                "workbench",
+                "auto",
+                "/tmp/workspace",
+                id,
+                true,
+            )?.installed,
+        ).toBe(false);
+    });
+    it("requires a loopback home operator and never accepts a command override", () => {
+        const make = (url = local, d = dir, ds = id) =>
+            privateHandoff(url, "home", "workbench", "auto", d, ds);
+        for (const host of [
+            "https://example.com",
+            "http://localhost.example",
+            "http://127.0.0.1:46381/secret",
+        ])
+            expect(make(host)).toBeNull();
+        for (const d of ["", "relative", "/private/../work", "/tmp/\nconfig"])
+            expect(make(local, d)).toBeNull();
+        expect(make(local, dir, "no")).toBeNull();
+        expect(
+            privateHandoff(local, "home", "workbench", "monitor", dir),
+        ).toBeNull();
+        expect(
+            privateHandoff(
+                local,
+                "ws-0123456789abcdef",
+                "ws-0123456789abcdef",
+                "train",
+                dir,
+            ),
+        ).toBeNull();
+        const manual = make(local, "/my data/team")!;
+        expect(
+            JSON.parse(manual.json).mcpServers["faraday-private-studio"],
+        ).toEqual({ command: "faraday-private-mcp", args: ["/my data/team"] });
+    });
 });

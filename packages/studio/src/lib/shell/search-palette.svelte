@@ -2,6 +2,7 @@
     import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
     import {
         matchingTasks,
+        privateTasks,
         tasks,
         type Goal,
     } from "#lib/features/developer/mcp.ts";
@@ -21,7 +22,15 @@
     let open = $state(false);
     let query = $state("");
     let launcher: McpLauncher;
-    const shortcuts = $derived(open ? matchingTasks(query) : []);
+    const shortcuts = $derived(
+        open
+            ? matchingTasks(query).filter(
+                  (task) =>
+                      !studio.workspace?.private_mcp_directory ||
+                      task in privateTasks,
+              )
+            : [],
+    );
     function selectTask(goal: Goal) {
         const epoch = studio.epoch;
         pending = () => {

@@ -252,6 +252,28 @@ WRITES = {
 }
 TOOLS = READS | WRITES
 
+# The in-process Mac connection exposes only the reviewed data and local GPU workflow.
+# Enforce this at dispatch too. MCP hosts can call tools without listing them first.
+PRIVATE_TOOLS = frozenset(
+    {
+        "list_compute_targets",
+        "next_step",
+        "workspace",
+        "preview_synthetic",
+        "preview_paste",
+        "review_data",
+        "save_data",
+        "check_dataset",
+        "local_lora_status",
+        "quote_local_lora",
+        "start_local_lora",
+        "stop_local_lora",
+        "select_local_lora",
+        "predict_local_lora",
+        "evaluate_local_lora",
+    }
+)
+
 
 def failure(message):
     return types.CallToolResult(
@@ -260,7 +282,7 @@ def failure(message):
 
 
 async def call(op, name, arguments):
-    if name not in TOOLS:
+    if name not in TOOLS or (op.private_studio and name not in PRIVATE_TOOLS):
         return failure("Unknown Faraday tool.")
     model, action = TOOLS[name]
     discovery = name == "list_compute_targets"
@@ -338,16 +360,17 @@ def create_server(op):
                     ),
                 )
                 for name, (model, action) in TOOLS.items()
+                if not op.private_studio or name in PRIVATE_TOOLS
             ]
         )
 
     async def invoke(ctx, params):
         return await call(op, params.name, params.arguments or {})
 
-    list_prompts, get_prompt = prompts.handlers(op)
+    list_prompts, get_prompt = (None, None) if op.private_studio else prompts.handlers(op)
     return Server(
         "faraday-compute",
-        title="Faraday Compute",
+        title="Faraday Private Studio" if op.private_studio else "Faraday Compute",
         on_list_prompts=list_prompts,
         on_get_prompt=get_prompt,
         version=__version__,

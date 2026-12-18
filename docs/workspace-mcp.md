@@ -9,7 +9,62 @@ changing the Studio selection leaves the MCP process pinned to its original work
 For an IAM-only benchmark deployment with a frozen budget and workload, see
 [Private comparison MCP](private-comparison-mcp.md).
 
-## Connect
+## Connect to the open Private Studio on a Mac
+
+This optional connection shares the running Studio operator, its home datasets and
+the current MLX worker. Both clients see the same run and active adapter. It
+does not create another operator, open a network port or share an installation
+token. Keep Studio open while training. A client can disconnect and look up
+the run again. Closing Studio stops the link and can interrupt a running trial.
+
+1. Install the wheel with the MCP extra. Follow [local dataset setup](local-lora.md#train-on-a-reviewed-file).
+   Use an absolute data directory owned by your login with mode `0700`.
+   Set `FARADAY_PRIVATE_MCP=true` before starting the standalone operator
+   bound to `127.0.0.1`. Leave managed and company access profiles unset.
+2. Open a saved dataset in **Data**. Select **Use MCP → Connect a client**.
+   Copy JSON or Codex TOML to a trusted client on this Mac and restart the client.
+   For a source installation put `faraday-private-mcp` on the client's PATH.
+   It accepts exactly one argument, the absolute Studio data directory.
+   Studio copies an absolute executable path only when the desktop app confirms
+   that its fixed, owner-controlled launcher is installed and executable.
+3. Copy **Ask your agent** to check the selected dataset. The prompt includes
+   the dataset ID and workspace, with no row text. For a new dataset, call
+   `list_compute_targets` and `next_step` or start with `preview_paste`.
+4. Check `local_lora_status` and `quote_local_lora` for the saved dataset.
+   Review any replacement and the exact training recipe before starting.
+   After training, check `active_model` before predicting, grading or switching.
+   A model can be available locally while managed training is unavailable.
+
+Only enable this on a trusted, single-user machine. While it is enabled, other
+processes with access to your login can use the private socket to read previews,
+save approved data, train, stop or select local adapters, and run local inference.
+The connection exposes the local dataset and LoRA tools only. It has a zero
+provider budget, no remote targets and no automatic retries. The client you
+choose may send tool inputs and outputs to an outside service. Keep sensitive
+rows out of chat. Use Studio to upload them directly and use dataset IDs in MCP.
+
+Each client session owns its pending previews and approvals. After reconnecting,
+read status before requesting a new preview. To disable the link, close Studio
+and reopen it without the opt-in. If the OS rejects the socket path length,
+use a shorter private directory when setting up a new installation.
+
+### Preview a messy file
+
+Use `preview_paste` with `clean: true` and explicit column names for an
+approved, sanitized CSV, TSV, JSON or JSONL export. The default is strict.
+For example, map `group_column` to `group` if that is your group header.
+The optional cleanup mode skips incomplete records and keeps the first of
+identical examples. If a normalized prompt has different answers, rejected
+answers or groups, it excludes every conflicting record. Unsupported types,
+malformed input or detected private content in mapped values still fail the
+preview. Unmapped fields and original group names are discarded.
+
+Review `excluded_records` by reason. Record numbers start at one after the
+header. Use `review_data` to page through all retained examples before approving
+`save_data`. Saving in standalone Studio uses project `workspace` with a
+separately approved evaluation copy. The original file is unchanged.
+
+## Connect to an existing operator by URL
 
 Use Python 3.11+ and a trusted computer. From a checkout, install the optional
 dependencies and start the process through your MCP client.

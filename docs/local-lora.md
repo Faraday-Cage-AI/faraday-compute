@@ -74,6 +74,9 @@ Removing the environment variable and restarting disables the feature.
 
 ## Train on a reviewed file
 
+To work on the same saved datasets from a trusted agent, see
+[Private Studio MCP](workspace-mcp.md#connect-to-the-open-private-studio-on-a-mac).
+
 For company examples, use a standalone home operator on a trusted Mac with the MLX
 worker above. This is a separate opt-in. Use a private data directory, a fresh operator
 token and no managed profile. Keep access to operator credentials and local storage

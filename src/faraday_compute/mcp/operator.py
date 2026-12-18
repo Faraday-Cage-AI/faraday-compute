@@ -22,6 +22,10 @@ class Problem(Exception):
     """Only messages safe for the MCP client belong here."""
 
 
+class OperatorConflict(Problem):
+    """The selected resource exists but its current state blocks the request."""
+
+
 class Page(Contract):
     offset: int = Field(default=0, ge=0, strict=True)
     limit: int = Field(default=20, ge=1, le=50, strict=True)
@@ -53,7 +57,9 @@ def fields(record, names):
 
 
 class Operator:
-    def __init__(self, origin, token, workspace, max_hold=None, *, transport=None):
+    def __init__(
+        self, origin, token, workspace, max_hold=None, *, transport=None, private_studio=False
+    ):
         if not re.fullmatch(r"home|ws-[0-9a-f]{16}", workspace):
             raise ValueError("Invalid workspace")
         url = httpx.URL(origin)
@@ -66,6 +72,7 @@ class Operator:
             raise ValueError("Use a trusted HTTPS origin or loopback HTTP")
         if not re.fullmatch(r"[!-~]{32,4096}", token):
             raise ValueError("Missing or invalid operator token")
+        self.private_studio = private_studio
         self.target = "default"
         self.targets = {self.target: self}
         self.workspace = workspace
@@ -137,7 +144,8 @@ class Operator:
                     413: "Reduce the input size.",
                     422: "Check the fields and operator version.",
                 }.get(response.status_code, "Check the operator connection and health.")
-                raise Problem(f"Operator HTTP {response.status_code}. {hint}")
+                error = OperatorConflict if response.status_code == 409 else Problem
+                raise error(f"Operator HTTP {response.status_code}. {hint}")
             raw = bytearray()
             async for chunk in response.aiter_bytes():
                 if len(raw) + len(chunk) > 16 * 1024 * 1024:

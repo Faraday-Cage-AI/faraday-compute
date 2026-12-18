@@ -6,6 +6,7 @@
     import { Progress } from "#lib/components/ui/progress/index.js";
     import { ApiError } from "#lib/api/errors.ts";
     import { useStudio } from "#lib/state/context.ts";
+    import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
     import ModelReview from "./local-choice.svelte";
     import { modelChoice } from "./local-choice.ts";
     import LabelNames from "./local-label-names.svelte";
@@ -376,6 +377,9 @@
                     Qwen3-4B · LoRA
                 </h2>
                 <Badge variant="secondary">Local GPU</Badge>
+                {#if dataset && studio.workspace?.private_mcp_directory}
+                    <McpLauncher datasetId={dataset} quiet />
+                {/if}
             </div>
             {#if trial}
                 <p class="text-sm text-muted-foreground">

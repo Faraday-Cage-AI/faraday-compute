@@ -10,6 +10,7 @@ from pydantic import Field
 from ..connectors import strict_json
 from ..inference_budget import USD
 from ..learning_models import Name
+from ..local_lora.recipe import RECIPE
 from ..models import Slug, StrictModel
 from . import training
 from .checkpoint_io import Store
@@ -117,10 +118,20 @@ async def describe(op):
         async with asyncio.timeout(10):
             await op.check_session()
             catalog = await training.training_catalog(op, None)
+            local = {}
+            if catalog.get("local_dataset_lora") is True or catalog.get("local_lora") is True:
+                local["local_training"] = {
+                    **fields(RECIPE, "device model rank provider_charges_usd"),
+                    "saved_datasets": catalog.get("local_dataset_lora") is True,
+                    "built_in_example": catalog.get("local_lora") is True,
+                    "check": "local_lora_status",
+                }
             return {
                 **base,
                 "connected": True,
-                "training_available": catalog["available"],
+                "training_available": catalog["available"] is True or bool(local),
+                "managed_training_available": catalog["available"] is True,
+                **local,
                 **fields(
                     catalog,
                     "execution profile project synthetic_only customer_sft_only "

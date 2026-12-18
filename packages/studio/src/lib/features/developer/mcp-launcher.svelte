@@ -7,7 +7,14 @@
     import CheckIcon from "@lucide/svelte/icons/check";
     import CopyIcon from "@lucide/svelte/icons/copy";
     import TerminalIcon from "@lucide/svelte/icons/terminal";
-    import { handoff, tasks, type Goal, type Format } from "./mcp.ts";
+    import {
+        handoff,
+        privateHandoff,
+        privateTasks,
+        tasks,
+        type Goal,
+        type Format,
+    } from "./mcp.ts";
 
     let {
         goal = "auto",
@@ -15,12 +22,14 @@
         palette = false,
         quiet = false,
         runId,
+        datasetId,
     }: {
         goal?: Goal;
         setup?: boolean;
         palette?: boolean;
         quiet?: boolean;
         runId?: string;
+        datasetId?: string;
     } = $props();
     const studio = useStudio();
     let epoch = $state<number>();
@@ -30,20 +39,31 @@
     let format = $state<Format>("json");
     let copied = $state("");
     let failed = $state("");
+    const directory = $derived(studio.workspace?.private_mcp_directory);
     const config = $derived(
-        handoff(
-            window.location.origin,
-            studio.workspaceId,
-            studio.workspace?.tenant ?? "",
-            selected,
-            runId,
-        ),
+        directory
+            ? privateHandoff(
+                  window.location.origin,
+                  studio.workspaceId,
+                  studio.workspace?.tenant ?? "",
+                  selected,
+                  directory,
+                  datasetId,
+                  studio.workspace?.private_mcp_desktop === true,
+              )
+            : handoff(
+                  window.location.origin,
+                  studio.workspaceId,
+                  studio.workspace?.tenant ?? "",
+                  selected,
+                  runId,
+              ),
     );
     const text = $derived(
         config ? (mode === "prompt" ? config.prompt : config[format]) : "",
     );
     export function show(task: Goal) {
-        selected = task;
+        selected = directory && !(task in privateTasks) ? "auto" : task;
         mode = setup ? "setup" : "prompt";
         copied = failed = "";
         reveal = false;
@@ -93,7 +113,7 @@
                 <Dialog.Title
                     class="font-sans text-2xl font-semibold tracking-tight"
                 >
-                    Faraday MCP
+                    {directory ? "Private Studio MCP" : "Faraday MCP"}
                 </Dialog.Title>
                 <Dialog.Description class="wrap-anywhere">
                     Workspace · {studio.workspace?.workspace_name ??
@@ -120,7 +140,7 @@
                                 class="h-9 w-full min-w-0 rounded-md border border-input bg-background px-2 font-normal"
                                 bind:value={selected}
                             >
-                                {#each Object.entries(tasks) as [key, task] (key)}
+                                {#each Object.entries(directory ? privateTasks : tasks) as [key, task] (key)}
                                     <option value={key}>{task[0]}</option>
                                 {/each}
                             </select>
@@ -136,7 +156,14 @@
                                 Read only · No model calls or charges
                             </p>
                         </div>
-                        {#if config.args.run_id}
+                        {#if directory}
+                            <p class="text-sm text-muted-foreground">
+                                {datasetId && selected !== "sample"
+                                    ? "Uses this dataset. "
+                                    : ""}Keep Private Studio open while your
+                                client is connected.
+                            </p>
+                        {:else if config.args.run_id}
                             <p class="text-sm text-muted-foreground">
                                 Run ID
                                 <code
@@ -165,25 +192,46 @@
                         </details>
                     </Tabs.Content>
                     <Tabs.Content value="setup" class="grid min-w-0 gap-3">
-                        <ol class="list-decimal space-y-1 pl-5 text-sm">
-                            <li>
-                                Install <code>faraday-mcp</code> on the client's PATH.
-                            </li>
-                            <li>
-                                Copy the configuration into a trusted client.
-                            </li>
-                            <li>
-                                Replace the token file path and restart the
-                                client.
-                            </li>
-                        </ol>
-                        <p
-                            class="text-xs leading-relaxed text-muted-foreground"
-                        >
-                            Never paste a token. It has operator access across
-                            workspaces. Paid starts require a separate spending
-                            limit.
-                        </p>
+                        {#if directory}
+                            <p class="text-sm leading-relaxed">
+                                Copy this into a trusted client on this Mac and
+                                restart the client. Keep this window open. No
+                                token file is needed.
+                            </p>
+                            <p
+                                class="text-xs leading-relaxed text-muted-foreground"
+                            >
+                                {#if "installed" in config && !config.installed}Install
+                                    <code>faraday-private-mcp</code> on the client's
+                                    PATH.
+                                {/if}
+                                Apps running as you can use this connection to manage
+                                local datasets and models. Close Studio to disconnect
+                                them.
+                            </p>
+                        {:else}
+                            <ol class="list-decimal space-y-1 pl-5 text-sm">
+                                <li>
+                                    Install <code>faraday-mcp</code> on the client's
+                                    PATH.
+                                </li>
+                                <li>
+                                    Copy the configuration into a trusted
+                                    client.
+                                </li>
+                                <li>
+                                    Replace the token file path and restart the
+                                    client.
+                                </li>
+                            </ol>
+                            <p
+                                class="text-xs leading-relaxed text-muted-foreground"
+                            >
+                                Never paste a token. It has operator access
+                                across workspaces. Paid starts require a
+                                separate spending limit.
+                            </p>
+                        {/if}
                         <label
                             class="flex flex-wrap items-center gap-2 font-medium"
                         >
