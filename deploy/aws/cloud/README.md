@@ -256,7 +256,10 @@ when the regional VM price changes. Only a confirmed refusal advances to another
 approved route. An ambiguous response, failed quality check or cancellation
 cannot automatically rent a substitute. The explicit **comparison** mode
 continues to the other quoted providers after a verified result and records each
-receipt. A failed provider makes the comparison incomplete.
+receipt. A failed provider makes the comparison incomplete. A stopped rental ends
+the job in both modes, including a provider timeout. The study deadline bounds
+each GPU runtime and the entire normal job. A comparison combines one deadline
+per provider, up to one hour in total.
 
 Only the fixed synthetic recipe is eligible. The worker may never receive
 customer data. The Shadeform VM downloads public model weights and receives

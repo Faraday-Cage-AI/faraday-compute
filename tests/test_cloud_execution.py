@@ -723,6 +723,7 @@ def routed(batch, monkeypatch):
     study = dict(
         batch.work,
         id=q,
+        deadline_s=1200,
         regions=["us-east-1", "auto", "desmoines-usa-1"],
         options=[
             dict(common, id="a", hourly_usd=1.5),
@@ -913,3 +914,53 @@ def test_routed_no_automatic_switch_on_cancel(routed, monkeypatch):
     monkeypatch.setattr(r.fleet, "external", lambda *_: ("stopped", dict(stage="Released")))
     assert r.get()["state"] == "stopped"
     assert r.calls == ["shadeform"]
+
+
+def test_routed_deadline_limits_and_visible_rates(routed):
+    from deploy.aws.cloud import views
+
+    r = routed
+    q = r.preview()
+    assert q["runtime_s"] == 1200
+    assert "$0.98/hour · 960 seconds maximum" in views.job(q)
+    r.cfg["study"]["deadline_s"] = 950
+    smaller = r.preview()
+    assert smaller["runtime_s"] == 950
+    assert [a["provider"] for a in smaller["routes"]] == ["aws"]
+    assert "error" in r.submit(q) and not r.calls
+    r.cfg["study"]["deadline_s"] = 300
+    assert not r.preview()["launch_enabled"]
+    r.cfg["qualify_all"] = True
+    r.cfg["study"]["deadline_s"] = 950
+    assert not r.preview()["launch_enabled"]
+    r.cfg["study"]["deadline_s"] = 1200
+    assert r.preview()["runtime_s"] == 3600
+
+
+def test_routed_stop_after_allocation_cannot_advance(routed, monkeypatch):
+    r = routed
+    r.cfg["study"]["options"][0]["hourly_usd"] = 0.90
+    monkeypatch.setattr(r.lora, "inspect", lambda *_: ("stopped", dict(stage="Job stopped")))
+    assert r.submit(r.preview())["job"]["state"] == "running"
+    assert r.get()["state"] == "stopped"
+    assert r.get()["state"] == "stopped" and r.calls == ["aws"]
+    for mode in (True, False):
+        job = dict(routes=[{}, {}], qualify_all=mode)
+        assert r.fleet.next_state(job, [dict(state="stopped")], False) == "stopped"
+        assert r.fleet.next_state(job, [dict(state="invalid")], False) == "unconfirmed"
+
+
+def test_routed_receipt_matches_active_and_selected_route(routed, monkeypatch):
+    from deploy.aws.cloud import views
+
+    r = routed
+    r.submit(r.preview())
+    monkeypatch.setattr(r.fleet, "external", lambda *_: ("unavailable", dict(stage="No GPU")))
+    assert r.get()["attempts"][0]["state"] == "unavailable"
+    active = r.get()
+    assert "modal · L4 · running" in views.job_line(active)
+    receipt = dict(active, state="completed", selected_provider="modal", selected_sku="L4")
+    receipt["attempts"].append(dict(provider="aws", sku="ml.g5.4xlarge", stage="Done"))
+    html = views.job(dict(job=receipt))
+    assert "modal · L4 · completed" in html and "b · $3.30 reserved" in html
+    assert "Verify the model output separately" not in html

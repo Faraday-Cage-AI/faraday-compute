@@ -32,6 +32,8 @@ def rank(cfg, today=None):
         study["id"] != WORK
         or study["operation"] != "train"
         or study["samples"] != 96
+        or type(study["deadline_s"]) is not int
+        or study["deadline_s"] <= 0
         or not 90 <= study["min_correct"] <= 96
         or not 0 <= study["max_unsafe"] <= 3
         or type(cfg["qualify_all"]) is not bool
@@ -47,7 +49,8 @@ def rank(cfg, today=None):
         ] != gpu.digest(gpu.split("balance")[0]):
             raise ValueError("Mismatched splits")
         if (
-            not study["min_correct"] <= item["best_correct"] <= 96
+            LIMITS[p] > study["deadline_s"]
+            or not study["min_correct"] <= item["best_correct"] <= 96
             or not 0 <= item["unsafe"] <= study["max_unsafe"]
             or not 0 < item["p95_ms"] <= study["max_p95_ms"]
         ):
@@ -124,6 +127,8 @@ def preview(cfg, jobs, left, now, fingerprint):
     hold = sum(x["hold_cents"] for x in routes)
     if hold > left:
         return dict(report, reason="Insufficient budget for the approved routes"), None
+    # Only an explicit comparison can combine multiple single-provider deadlines.
+    windows = len(routes) if cfg["qualify_all"] else 1
     plan = dict(
         job_id=job_id,
         workload=WORK,
@@ -134,7 +139,7 @@ def preview(cfg, jobs, left, now, fingerprint):
         region=routes[0]["region"],
         sku=routes[0]["sku"],
         hold_cents=hold,
-        runtime_s=3600,
+        runtime_s=min(3600, cfg["study"]["deadline_s"] * windows),
         routes=routes,
         qualify_all=cfg["qualify_all"],
         attempts=[],
@@ -232,12 +237,12 @@ def next_state(job, attempts, cancel):
         return "unconfirmed"
     if last == "running":
         return "stopping" if cancel else "running"
-    if cancel:
+    if cancel or last == "stopped":
         return "stopped"
-    if last == "failed" and not job["qualify_all"]:
-        return "failed"
-    if last == "completed" and not job["qualify_all"]:
-        return "completed"
+    if last not in ("unavailable", "completed", "failed"):
+        return "unconfirmed"
+    if not job["qualify_all"] and last != "unavailable":
+        return last
     if len(attempts) < len(job["routes"]):
         return "running"
     return "completed" if all(a["state"] == "completed" for a in attempts) else "failed"
@@ -253,6 +258,11 @@ def advance(job, stop=False):
             job["job_id"], job, state="stopping", cancel=True, updated=now, stage="Stop requested"
         )
     attempts = [a.copy() for a in job["attempts"]]
+    # Recheck persisted decisions too, including jobs written by older releases.
+    if attempts and attempts[-1]["state"] in FINISHED:
+        terminal = next_state(job, attempts, cancel)
+        if terminal in FINISHED:
+            return ledger.transition(job["job_id"], job, state=terminal, updated=now)
     launching = not attempts or attempts[-1]["state"] in FINISHED | {"unavailable"}
     if launching:
         if cancel:
@@ -262,7 +272,7 @@ def advance(job, stop=False):
         route = job["routes"][len(attempts)]
         p = route["provider"]
         if (
-            job["stop_at"] - now < route["runtime_s"] + 30
+            job["stop_at"] - now < route["runtime_s"]
             or job["policy"] != os.environ["POLICY_SHA"]
             or (not attempts and now >= job["dispatch_before"])
         ):
