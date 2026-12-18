@@ -170,7 +170,7 @@ it.each(["search", "confirmation"])(
             await expect
                 .element(section)
                 .toHaveTextContent(
-                    "Trial 1 got 20/32 correct in search. It needed 6 more to reach 80% (26/32).",
+                    "Trial 1 · Search · 20/32 correct 80% target 6 more correct answers needed (26/32).",
                 );
             await expect
                 .element(section)
@@ -179,7 +179,7 @@ it.each(["search", "confirmation"])(
             await expect
                 .element(section)
                 .toHaveTextContent(
-                    "Trial 1 got 12/16 correct in confirmation. It needed 1 more to reach 80% (13/16).",
+                    "Trial 1 · Confirmation · 12/16 correct 80% target 1 more correct answer needed (13/16).",
                 );
             await expect
                 .element(section)

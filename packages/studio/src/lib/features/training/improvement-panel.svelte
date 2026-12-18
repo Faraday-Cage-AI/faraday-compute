@@ -300,12 +300,43 @@
                     <strong>Kept the baseline</strong>
                     {#if run.accuracy_gap}
                         {@const gap = run.accuracy_gap}
-                        <p class="mt-1">
-                            Trial {gap.trial} got {fraction(gap)} correct in {gap.stage}.
-                            It needed <strong>{gap.short_by} more</strong> to
-                            reach
-                            {run.plan.min_accuracy_pct}% ({gap.required}/{gap.total}).
-                        </p>
+                        {@const percent = (100 * gap.correct) / gap.total}
+                        <div class="my-2 flex flex-col gap-1.5">
+                            <div
+                                class="flex flex-wrap items-baseline justify-between gap-x-3 text-xs tabular-nums"
+                            >
+                                <span>
+                                    Trial {gap.trial} · {gap.stage === "search"
+                                        ? "Search"
+                                        : "Confirmation"} ·
+                                    {fraction(gap)} correct
+                                </span>
+                                <span class="text-muted-foreground">
+                                    {run.plan.min_accuracy_pct}% target
+                                </span>
+                            </div>
+                            <div
+                                aria-hidden="true"
+                                class="relative h-1.5 rounded-full bg-muted"
+                            >
+                                <div
+                                    class="h-full rounded-full bg-primary"
+                                    style:width={percent + "%"}
+                                ></div>
+                                <span
+                                    class="absolute -top-0.5 h-2.5 w-0.5 -translate-x-full rounded-full bg-foreground"
+                                    style:left={run.plan.min_accuracy_pct + "%"}
+                                ></span>
+                            </div>
+                            <p>
+                                <strong class="whitespace-nowrap">
+                                    {gap.short_by} more
+                                </strong>
+                                correct {gap.short_by === 1
+                                    ? "answer"
+                                    : "answers"} needed ({gap.required}/{gap.total}).
+                            </p>
+                        </div>
                         {#if gap.stage === "search"}
                             <p class="text-xs text-muted-foreground">
                                 Confirmation skipped · {gap.unused_confirmation_cases}
@@ -328,15 +359,21 @@
                 {/if}
             </div>
             {#if run.plan.aws}
-                <p class="text-xs break-all text-muted-foreground">
-                    {run.plan.aws.job_name} · {run.plan.aws.region}
+                <p
+                    class="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground"
+                >
+                    <span class="break-all">{run.plan.aws.job_name}</span>
+                    <span>{run.plan.aws.region}</span>
                     {#if run.billable_seconds != null}
-                        · {run.billable_seconds} billable seconds{/if}
+                        <span class="whitespace-nowrap">
+                            {run.billable_seconds} billable seconds
+                        </span>
+                    {/if}
                 </p>
             {/if}
-            {#if run.plan.min_accuracy_pct || run.plan.max_p95_ms}
+            {#if (run.plan.min_accuracy_pct && !run.accuracy_gap) || run.plan.max_p95_ms}
                 <p class="text-xs text-muted-foreground">
-                    Run limits{#if run.plan.min_accuracy_pct}
+                    Run limits{#if run.plan.min_accuracy_pct && !run.accuracy_gap}
                         · Accuracy ≥ {run.plan
                             .min_accuracy_pct}%{/if}{#if run.plan.max_p95_ms}
                         · p95 ≤ {run.plan.max_p95_ms} ms{/if}
@@ -390,8 +427,8 @@
                 <summary class="cursor-pointer">Settings and evidence</summary>
                 <div class="mt-2 space-y-1 break-words">
                     <p>
-                        Development cases · {labelStatus(run.plan.metric)} · Local
-                        latency excludes loading.
+                        Development cases · {labelStatus(run.plan.metric)} · Latency
+                        excludes model loading.
                     </p>
                     {#each run.history as t (t.number)}
                         {#if t.settings}
