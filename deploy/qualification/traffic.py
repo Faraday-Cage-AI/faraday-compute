@@ -171,7 +171,7 @@ def run(send, terminate, rates, progress, *, period_s=60, controller_hourly=0.30
         key = uuid.uuid4().hex
         started = clock()
         selected, reply, attempted = pool.dispatch(
-            key, indices, send, deadline=started + 8, verify=valid
+            key, indices, send, deadline=begin + elapsed + 8, verify=valid
         )
         end = clock()
         if selected.provider != ranked[switches]:
@@ -249,16 +249,26 @@ def verify(evidence):
     seen = set()
     phase = 0
     rows = {name: [] for name in ranked}
+    previous_end = 0.0
     for i, r in enumerate(evidence["requests"]):
         if r["id"] in seen or r["offset"] != i * BATCH % COUNT:
             raise ValueError("Duplicate or missing response")
         seen.add(r["id"])
+        end = r["start_s"] + r["latency_ms"] / 1000
+        gap = end - previous_end
+        if not previous_end - 1e-6 <= r["start_s"] < end or not 0 < gap < 8:
+            raise ValueError("Invalid or overdue response window")
+        if len(r["attempted"]) == 1 and r["start_s"] - previous_end > 1:
+            raise ValueError("Excessive gap in request stream")
         if len(r["attempted"]) > 1:
             if phase >= 2:
                 raise ValueError("Unexpected extra transition")
             fault = evidence["faults"][phase]
             if (
-                fault["request_id"] != r["id"]
+                not previous_end - 1e-6 <= fault["at_s"] <= r["start_s"] + 1e-6
+                or not 0 <= fault["ack_s"] <= r["start_s"] - fault["at_s"] + 1e-6
+                or not math.isclose(fault["gap_s"], gap, abs_tol=1e-6)
+                or fault["request_id"] != r["id"]
                 or fault["exit_code"] != -9
                 or r["attempted"] != ranked[phase : phase + 2]
                 or fault["victim"] != ranked[phase]
@@ -276,6 +286,9 @@ def verify(evidence):
         ) != (r["correct"], r["unsafe"]):
             raise ValueError("Invalid answer")
         rows[r["provider"]].append(r)
+        previous_end = end
+    if not math.isclose(previous_end, evidence["duration_s"], abs_tol=1e-6):
+        raise ValueError("Mismatched exercise length")
     summary = {}
     for name, part in rows.items():
         if not part or len(part) * BATCH % COUNT:

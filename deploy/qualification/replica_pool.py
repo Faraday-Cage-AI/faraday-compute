@@ -12,14 +12,20 @@ import sys
 import tarfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
-import boto3
 from botocore.config import Config
-from botocore.exceptions import ClientError
+from botocore.exceptions import (
+    ClientError,
+    ConnectionClosedError,
+    ConnectTimeoutError,
+    EndpointConnectionError,
+    ReadTimeoutError,
+)
 
 from deploy.aws.cloud import controller, live
 from deploy.qualification import traffic, verify
@@ -189,6 +195,8 @@ base64 -d <<'PACKAGE' | tar xzf -
 
 @contextmanager
 def shade(key, name, folder, bucket, base, summary, progress):
+    import boto3
+
     s3 = boto3.client(
         "s3",
         region_name="us-east-1",
@@ -306,11 +314,35 @@ def shade(key, name, folder, bucket, base, summary, progress):
                 time.sleep(3)
 
 
+def transport_call(executor, send, query, timeout):
+    """Bound the entire exchange including DNS, connect and response-body reads.
+
+    A timeout quarantines this transport for the rest of the exercise. A late
+    result from its one in-flight read cannot be returned to a new request.
+    """
+    if timeout <= 0:
+        raise TimeoutError("Deadline reached")
+    deadline = time.monotonic() + timeout
+    future = executor.submit(send, query, timeout)
+    try:
+        return future.result(timeout=max(0, deadline - time.monotonic()))
+    except (ConnectTimeoutError, ReadTimeoutError, TimeoutError) as exc:
+        future.cancel()
+        raise TimeoutError("Replica deadline") from exc
+    except (EndpointConnectionError, ConnectionClosedError) as exc:
+        raise live.Unavailable("Replica disconnected") from exc
+
+
 @contextmanager
 def endpoint(name, watchdog, summary, progress):
+    import boto3
+
     config = Config(connect_timeout=3, read_timeout=6, retries={"total_max_attempts": 1})
     sm = boto3.client("sagemaker", config=config)
-    runtime = boto3.client("sagemaker-runtime", config=config)
+    runtime = boto3.client(
+        "sagemaker-runtime",
+        config=Config(connect_timeout=0.8, read_timeout=2.0, retries={"total_max_attempts": 1}),
+    )
     sf = boto3.client("stepfunctions", config=config)
     if not re.fullmatch(r"fc-load-[0-9]{6}-v[1-9]", name) or not watchdog.endswith(":" + name):
         raise ValueError("Unknown endpoint")
@@ -334,9 +366,14 @@ def endpoint(name, watchdog, summary, progress):
 
     def send(query, timeout):
         try:
+            started = time.monotonic()
             with runtime.invoke_endpoint(
                 EndpointName=name, Body=json.dumps(query).encode(), ContentType="application/json"
             )["Body"] as response:
+                remaining = timeout - (time.monotonic() - started)
+                if remaining <= 0:
+                    raise TimeoutError("Response too late")
+                # The enclosing transport_call bounds the whole operation, including connect.
                 return json.load(response)
         except ClientError as exc:
             if exc.response.get("OriginalStatusCode") == 503 or exc.response["Error"]["Code"] in {
@@ -391,6 +428,7 @@ def exercise(folder, plan, secret, progress, write):
             progress("modal")
             modal_send = stack.enter_context(modal(folder, setup, summary))
             transports = dict(aws=aws_send, modal=modal_send, shadeform=shade_send)
+            io_pool = stack.enter_context(ThreadPoolExecutor(max_workers=len(transports)))
 
             def call(provider, query, timeout):
                 if (
@@ -398,7 +436,8 @@ def exercise(folder, plan, secret, progress, write):
                     or time.time() - summary["shade_start"] > 1210
                 ):
                     raise TimeoutError("Shutdown margin reached")
-                reply = transports[provider](query, timeout)
+                limit = min(timeout, 2.5) if "indices" in query else timeout
+                reply = transport_call(io_pool, transports[provider], query, limit)
                 if reply.get("unavailable") is True:
                     raise live.Unavailable(provider)
                 return reply

@@ -11,6 +11,7 @@ with pytest.MonkeyPatch.context() as paths:
     paths.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from deploy.aws.cloud import ledger, live
     from deploy.qualification import gpu, replica, traffic
+    from deploy.qualification.replica_pool import transport_call
 
 
 def sample(provider="aws", **updates):
@@ -177,6 +178,11 @@ def test_evidence_replay(monkeypatch):
     )
     assert evidence["ranking"] == ["shadeform", "modal", "aws"]
     assert len(traffic.verify(evidence)) == 3
+    before = evidence["faults"][0]["gap_s"]
+    evidence["faults"][0]["gap_s"] = 90
+    with pytest.raises(ValueError, match="Unconfirmed outage"):
+        traffic.verify(evidence)
+    evidence["faults"][0]["gap_s"] = before
     evidence["requests"][2]["id"] = evidence["requests"][1]["id"]
     with pytest.raises(ValueError, match="Duplicate"):
         traffic.verify(evidence)
@@ -222,3 +228,25 @@ def test_reviewed_metering_preserves_receipt_and_rejects_repricing():
             ledger.reconcile(
                 dict(abc=job), dict(abc=dict(rec, original_sha256=ledger.receipt_hash(job)))
             )
+
+
+def test_botocore_timeouts_and_late_bodies():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from botocore.exceptions import ConnectTimeoutError, ReadTimeoutError
+
+    def fail(error, timeout):
+        raise error(endpoint_url="https://example.invalid")
+
+    release = Event()
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        for error in (ConnectTimeoutError, ReadTimeoutError):
+            with pytest.raises(TimeoutError):
+                transport_call(executor, fail, error, 1)
+        try:
+            with pytest.raises(TimeoutError):
+                transport_call(executor, lambda x, t: release.wait(5), {}, 0.01)
+            assert transport_call(executor, lambda x, t: "next", {}, 1) == "next"
+        finally:
+            release.set()
