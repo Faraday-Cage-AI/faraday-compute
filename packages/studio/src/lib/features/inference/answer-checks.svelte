@@ -5,8 +5,13 @@
     import { useStudio } from "#lib/state/context.ts";
     import { openTrace } from "#lib/features/traces/open.ts";
     import {
+        requestExamples,
+        type PracticeSet,
+    } from "#lib/features/data/synthetic.ts";
+    import {
         reason,
         describe,
+        draftRule,
         type CheckReport,
         type Example,
     } from "./checks.ts";
@@ -17,10 +22,12 @@
         report,
         limit,
         refresh,
+        practice,
     }: {
         report?: CheckReport;
         limit: number;
         refresh: () => void;
+        practice?: (set: PracticeSet) => void;
     } = $props();
     const studio = useStudio();
     let editing = $state(false);
@@ -49,6 +56,33 @@
         return editing || example !== null || filter !== "" || page > 0;
     }
     let disposed = false;
+    async function practiceRule() {
+        const rule = report?.settings.rule;
+        if (!editable || rule?.mode !== "numeric" || !rule.numeric || !practice)
+            return;
+        const epoch = studio.epoch,
+            view = studio.viewGeneration;
+        const numeric = draftRule("numeric", [], "", rule.numeric).numeric;
+        if (!numeric) return;
+        const recipe = {
+            ...numeric,
+            count: 60,
+            edge_percent: 50,
+            pairs: false,
+            seed: crypto.getRandomValues(new Uint32Array(1))[0] >>> 1,
+        };
+        const data = await requestExamples(studio, recipe);
+        if (
+            !disposed &&
+            !editing &&
+            studio.connected &&
+            studio.epoch === epoch &&
+            studio.viewGeneration === view &&
+            editable &&
+            report?.settings.rule === rule
+        )
+            practice({ recipe, data });
+    }
     onDestroy(() => {
         disposed = true;
     });
@@ -89,7 +123,8 @@
                         {scopeHelp[report.scope]} Choose an endpoint with approved
                         output capture for evaluation.
                     {:else}
-                        Check JSON, labels or order decisions on refresh.
+                        Check JSON, labels, calculations or order decisions on
+                        refresh.
                     {/if}
                 </p>
             </div>
@@ -138,6 +173,25 @@
                     page = 0;
                 }}
             />
+            {#if editable && practice && report.settings.rule.mode === "numeric" && report.settings.rule.numeric}
+                <div
+                    class="flex flex-wrap items-center justify-between gap-3 border-t pt-3"
+                >
+                    <p
+                        class="min-w-0 flex-1 basis-48 text-xs text-muted-foreground"
+                    >
+                        Practice this rule with new numbers. No captured values
+                        are copied.
+                    </p>
+                    <ActionButton
+                        size="sm"
+                        variant="outline"
+                        action={practiceRule}
+                    >
+                        Preview 60 cases for this rule
+                    </ActionButton>
+                </div>
+            {/if}
             {#if flags.length}
                 <div
                     class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground"

@@ -34,8 +34,11 @@ async def preview(op, args):
     """Test one rule on recent replies without saving. No model calls.
     Choose json with optional public field names and types, labels with 2 to 20
     public labels, order_release for the explicit stock and QA worksheet, or off.
-    order_release needs evaluation rights and captured inputs and outputs. Unrecognized
-    policies are skipped. A flag never assigns a grade. Never supply a prompt or secrets.
+    For mode numeric, set numeric to a public recipe with task, left, right and input_format.
+    Use compare with yes/no labels or difference for a dedicated two-integer json endpoint.
+    Use worksheet for generated prompts, including extract. These and order_release need
+    evaluation rights for both inputs and outputs. Unrecognized inputs are skipped.
+    A flag never assigns a grade. Never supply a prompt or secrets.
     Show the endpoint, rule, coverage, missed errors and false alarms before approval.
     """
     route = f"inference/endpoints/{args.model}/monitor"
@@ -51,7 +54,9 @@ async def preview(op, args):
         endpoint_digest=saved.endpoint_digest, revision=saved.settings.revision, rule=args.rule
     )
     plan = checks.AnswerCheckPreview.model_validate(
-        await op.request(f"{route}/preview?limit={args.limit}", spec.model_dump(mode="json"))
+        await op.request(
+            f"{route}/preview?limit={args.limit}", spec.model_dump(mode="json", exclude_none=True)
+        )
     )
     result = plan.report
     if (
@@ -84,7 +89,7 @@ async def save(op, args):
     )
     path = f"inference/endpoints/{pending['model']}/monitor/checks"
     saved = checks.AnswerCheckSettings.model_validate(
-        await op.request(path, change.model_dump(mode="json"))
+        await op.request(path, change.model_dump(mode="json", exclude_none=True))
     )
     if saved.rule != spec.rule or saved.revision != spec.revision + 1:
         raise Problem("Confirm the current rule with monitor_inference before retrying.")

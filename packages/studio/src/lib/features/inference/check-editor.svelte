@@ -4,6 +4,7 @@
     import { Button } from "#lib/components/ui/button/index.js";
     import { useStudio } from "#lib/state/context.ts";
     import CheckResults from "./check-results.svelte";
+    import NumericEditor from "./numeric-editor.svelte";
     import {
         describe,
         draftRule,
@@ -12,6 +13,7 @@
         sameRule,
         type CheckReport,
         type Field,
+        type Numeric,
         type Preview,
         type Rule,
     } from "./checks.ts";
@@ -42,6 +44,18 @@
         Object.entries(saved.fields).map(([name, kind]) => ({ name, kind })),
     );
     let labels = $state(saved.labels.join(", "));
+    let numeric = $state<Numeric>(
+        saved.numeric
+            ? { ...saved.numeric }
+            : {
+                  task: "compare",
+                  input_format: "json",
+                  left: "Budget",
+                  right: "Expense",
+                  yes: "approve",
+                  no: "defer",
+              },
+    );
     let example = $state("");
     let preview = $state.raw<Preview | null>(null);
     let problem = $state("");
@@ -92,7 +106,7 @@
             view = studio.viewGeneration;
         let rule: Rule;
         try {
-            rule = draftRule(mode, fields, labels);
+            rule = draftRule(mode, fields, labels, numeric);
             if (mode === "json" && example.trim())
                 throw new Error(
                     "Use the example or clear it before previewing.",
@@ -123,7 +137,7 @@
         } catch {
             if (current(id, epoch, view))
                 problem =
-                    mode === "order_release"
+                    mode === "order_release" || mode === "numeric"
                         ? "Check that the endpoint can capture inputs and replies for evaluation, then refresh."
                         : "Couldn’t verify this preview. Check the public names or refresh the endpoint.";
         } finally {
@@ -137,7 +151,7 @@
         const id = generation;
         const epoch = studio.epoch,
             view = studio.viewGeneration;
-        const rule = draftRule(mode, fields, labels);
+        const rule = draftRule(mode, fields, labels, numeric);
         if (
             !current(id, epoch, view) ||
             !sameRule(rule, p.report.settings.rule)
@@ -192,6 +206,7 @@
         <select class={control} bind:value={mode} onchange={reset}>
             <option value="json">JSON object</option>
             <option value="labels">One of these labels</option>
+            <option value="numeric">Check two fields</option>
             <option value="order_release">Order release · stock and QA</option>
             {#if saved.mode !== "off"}<option value="off">
                     Turn off this check
@@ -278,6 +293,8 @@
                 </span>
             </div>
         </div>
+    {:else if mode === "numeric"}
+        <NumericEditor bind:rule={numeric} {reset} />
     {:else if mode === "order_release"}
         <p class="text-sm text-muted-foreground">
             Ship only when QA is A or B and stock after reservations covers the
@@ -324,6 +341,11 @@
                         No matching orders in this window. Check the worksheet
                         wording and capture settings.
                     </p>
+                {:else if mode === "numeric" && !preview.report.results.current.checked}
+                    <p class="text-sm text-muted-foreground">
+                        No matching inputs. Check the field names, format and
+                        capture settings.
+                    </p>
                 {/if}
             {:else}
                 <p>
@@ -348,7 +370,7 @@
                     : "Preview on recent replies"}
             </ActionButton>
             <span class="text-xs text-muted-foreground">
-                {mode === "order_release"
+                {mode === "order_release" || mode === "numeric"
                     ? "Flags go to review. Grades and model replies stay unchanged."
                     : "No model calls. Only use public field names and labels."}
             </span>

@@ -61,6 +61,7 @@ edge percentage.
 | `seed` | Integer from 0 to 2,147,483,647, default 42. Repeat the same recipe and seed on the same generator version to reproduce the preview. |
 | `task` | `order_release` checks stock and QA. `compare` selects `yes` for left ≥ right and `no` otherwise. `difference` returns left minus right. `extract` outputs both numbers keyed by the field names in JSON. |
 | `pairs` | When true, adds one incorrect answer per example. This doubles the number of answers and keeps the same number of rows. The pairs are synthetic. |
+| `input_format` | Defaults to `worksheet` with instructions. For `compare` or `difference`, `json` produces a bare two-integer object for a dedicated endpoint. [Practice a saved endpoint rule](answer-checks.md#check-a-decision-with-your-own-fields) with the same fields and format. |
 
 Select **Generate more** in the preview or during review. Enter the additional row count. Existing rows stay in place, including edits and exclusions. Reapprove after adding rows. Studio accepts 1,000 rows per dataset. To bring existing data in directly, use **Upload and train** and drop a file or choose **Paste a table or JSON**.
 

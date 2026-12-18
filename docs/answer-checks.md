@@ -52,6 +52,60 @@ Flags appear on refresh. A reviewer still decides the grade. Until then the
 flag cannot create training examples, affect accuracy or change a reply.
 For an MCP or API preview use `{"mode":"order_release"}` as the rule.
 
+### Check a decision with your own fields
+
+In **Inference → Monitor → Add check**, choose **Check two fields**. Pick a
+calculation and enter public field names. For example, approve an expense
+only if the budget covers it. Set **Left field** to `Budget`, **Right field**
+to `Expense` and the labels to `approve` and `defer`. When the two amounts
+are equal, the expected answer is `approve`.
+
+| Calculation | Input format | Expected reply |
+| --- | --- | --- |
+| Compare | JSON object or generated worksheet | First label for left ≥ right, second label otherwise |
+| Subtract | JSON object or generated worksheet | Left minus right as a signed integer, no leading plus |
+| Extract | Generated worksheet | JSON object containing exactly the two named integers |
+
+Use JSON input only for an endpoint dedicated to that rule. The rule applies
+to every eligible single object with exactly those two case-sensitive keys.
+For example, replying `approve` to `{"Expense":10,"Budget":9}` raises a flag.
+Use integers of up to 15 digits. For currency, use the same unit on both
+sides, such as cents. Strings, decimals, booleans, extra fields, duplicate
+keys and conversations with multiple messages fall outside coverage.
+
+For a worksheet, keep the exact instruction shown in the editor. Either
+field may come first. Both formats need input and output capture with
+evaluation permission. Use **Preview on recent replies** and check the
+skipped count before saving. Changing any field requires a fresh preview.
+
+After saving, choose **Preview 60 cases for this rule**. The generator uses
+the public rule and a new seed. Half the cases sit on or next to the
+boundary. It reads no captured values, sends no model requests and saves
+nothing until you review and approve the examples. For bare JSON the rule
+is implicit, so keep different tasks in separate datasets.
+
+For MCP `preview_answer_checks` or the API preview, pass this object as `rule`.
+
+```json
+{
+  "mode": "numeric",
+  "numeric": {
+    "task": "compare",
+    "left": "Budget",
+    "right": "Expense",
+    "yes": "approve",
+    "no": "defer",
+    "input_format": "json"
+  }
+}
+```
+
+Pass only the nested `numeric` object to `preview_synthetic` or
+`POST /v1/data/synthetic-examples`, adding `count`, `seed` and
+`edge_percent` as needed. Choose `input_format: "worksheet"` for the
+original generated format. To use `difference` or `extract`, omit the
+two labels. For direct API previews the approval steps below still apply.
+
 ## Practice a mistake
 
 For reviewed numeric records, Studio suggests task types based on the question

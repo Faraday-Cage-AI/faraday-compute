@@ -949,3 +949,91 @@ it("shows recurring corrections and checks only the schema after operator review
         .element(page.getByRole("button", { name: "Edit check" }))
         .toBeVisible();
 });
+
+it("practices a saved numeric rule without copying traffic or saving training data", async () => {
+    const counts = {
+        requests: 0,
+        checked: 0,
+        flagged: 0,
+        caught: 0,
+        missed: 0,
+        false_alarms: 0,
+        correct_passes: 0,
+    };
+    const numeric = {
+        task: "compare",
+        input_format: "json",
+        left: "Budget",
+        right: "Expense",
+        yes: "approve",
+        no: "defer",
+    };
+    const h = await show({
+        data: { endpoints: [orders()] },
+        route: (path, options) => {
+            if (path.includes("/monitor?")) {
+                const endpoint = {
+                    endpoint: "orders-v1",
+                    endpoint_digest: "a".repeat(64),
+                };
+                return Response.json({
+                    ...endpoint,
+                    requests: 0,
+                    target_ms: 1000,
+                    answer_checks: {
+                        ...endpoint,
+                        scope: "available",
+                        settings: {
+                            revision: 1,
+                            rule: {
+                                mode: "numeric",
+                                numeric,
+                                fields: {},
+                                labels: [],
+                            },
+                        },
+                        results: {
+                            current: counts,
+                            previous: counts,
+                            reasons: [],
+                            flags: [],
+                        },
+                    },
+                });
+            }
+            if (path === "/v1/data/synthetic-examples") {
+                return Response.json({
+                    recipe: JSON.parse(String(options.body)),
+                    version: "numeric-json-v1",
+                    count: 60,
+                    edge_cases: 30,
+                    evidence_kind: "synthetic",
+                    metric: "exact_match",
+                    model_requests: 0,
+                    rows: Array.from({ length: 60 }, (_, i) => ({
+                        row: i + 1,
+                        group: i.toString(16).padStart(64, "0"),
+                        prompt: JSON.stringify({ Budget: i, Expense: 30 }),
+                        answer: i >= 30 ? "approve" : "defer",
+                    })),
+                });
+            }
+        },
+    });
+    await page.getByRole("tab", { name: "Monitor" }).click();
+    await page
+        .getByRole("button", { name: "Preview 60 cases for this rule" })
+        .click();
+    await expect
+        .element(page.getByRole("button", { name: "Back to monitor" }))
+        .toBeVisible();
+    expect(writes(h)).toHaveLength(1);
+    expect(JSON.parse(String(writes(h)[0].options.body))).toEqual({
+        ...numeric,
+        count: 60,
+        offset: 0,
+        pairs: false,
+        edge_percent: 50,
+        seed: expect.any(Number),
+    });
+});
