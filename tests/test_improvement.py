@@ -531,7 +531,7 @@ def test_aws_job_package_contains_no_test_rows_or_start_override(
         profile.update(source_id=drafts.get(req.draft_id)["source"]["id"], timeout_seconds=395)
         profile["aws"]["preset"] = req.model_dump(mode="json")
         profile["aws"]["job"].update(
-            instance_type="ml.g6.2xlarge", hold_cents=26, runtime_seconds=460
+            instance_type="ml.g6.2xlarge", hold_cents=26, runtime_seconds=460, hourly_usd="1.222"
         )
         path.write_text(json.dumps([profile]))
         with pytest.raises(Conflict, match="exact synthetic"):
@@ -551,7 +551,10 @@ def test_aws_job_package_contains_no_test_rows_or_start_override(
     (package / "improvement/search.py").write_text("# verified training module")
     (package / "sensitive.env").write_text("exclude")
     target = tmp_path / "build"
-    with pytest.raises(ValueError, match="reservation"):
+    if l4:
+        with pytest.raises(ValueError, match="Hourly rate"):
+            build(inputs, options.model_copy(update={"hourly_usd": 1}), package, target)
+    with pytest.raises(ValueError, match="Hourly rate" if l4 else "reservation"):
         build(inputs, options.model_copy(update={"hourly_usd": 5}), package, target)
     spec = build(inputs, options, package, target)
     job = spec["request"]
@@ -581,6 +584,36 @@ def test_aws_job_package_contains_no_test_rows_or_start_override(
         with pytest.raises(ValueError):
             dispatch({**start, **change}, spec, sm, storage)
     sm.create_training_job.assert_not_called()
+    status = dict(event, action="status")
+    identity = dict(run_id=inputs.plan.run_id, job=inputs.plan.aws.model_dump(mode="json"))
+    for raw, expected in [
+        ("Pending", "pending"),
+        ("Starting", "starting"),
+        ("Downloading", "downloading"),
+        ("Training", "training"),
+        ("Uploading", "uploading"),
+        ("Restarting", "restarting"),
+        ("private detail", "queued"),
+    ]:
+        sm.describe_training_job.return_value = dict(
+            job, TrainingJobStatus="InProgress", SecondaryStatus=raw
+        )
+        assert dispatch(status, spec, sm, storage) == {
+            **identity,
+            "state": "training" if raw == "Training" else "queued",
+            "phase": expected,
+        }
+    sm.describe_training_job.return_value = dict(
+        job,
+        TrainingJobStatus="Stopped",
+        SecondaryStatus="MaxRuntimeExceeded",
+        BillableTimeInSeconds=110,
+    )
+    assert dispatch(status, spec, sm, storage) == {
+        **identity,
+        "state": "timed_out",
+        "billable_seconds": 110,
+    }
     sm.create_training_job.return_value = {"TrainingJobArn": "test/" + job["TrainingJobName"]}
     assert dispatch(start, spec, sm, storage)["state"] == "submitted"
     sm.create_training_job.assert_called_once_with(**job)
@@ -599,7 +632,9 @@ def test_aws_mcp_requires_exact_cents_and_server_limit(settings, aws_workspace, 
     from faraday_compute.mcp.operator import Operator
     from faraday_compute.mcp.server import call
 
-    _, req, _, _ = aws_workspace
+    _, req, profile, path = aws_workspace
+    profile["aws"]["job"]["hourly_usd"] = "2.03"
+    path.write_text(json.dumps([profile]))
     calls = []
 
     def invoke(route, plan, action):
@@ -621,6 +656,7 @@ def test_aws_mcp_requires_exact_cents_and_server_limit(settings, aws_workspace, 
             args = catalog.structured_content["items"][0]["aws_preset"]
             assert args == req.model_dump(mode="json")
             preview = (await call(op, "preview_improvement", args)).structured_content
+            assert preview["plan"]["aws"]["hourly_usd"] == "2.03"
             start = dict(
                 review_id=preview["review_id"],
                 approved_run_id=preview["plan"]["run_id"],
@@ -765,3 +801,60 @@ def test_trained_order_receipt_replays_the_same_inputs(workspace, offline_model_
         assert runtime.artifact["training"]["order_balance"] == "v1"
     finally:
         runtime.close()
+
+
+def test_aws_status_reconciles_phases_and_reports_only_pinned_costs(aws_workspace, monkeypatch):
+    from faraday_compute.improvement import dispatch
+
+    drafts, req, profile, path = aws_workspace
+    legacy = resolve(drafts, req).plan
+    assert "hourly_usd" not in legacy.aws.model_dump()
+    assert "estimated_compute_usd" not in report(Run(plan=legacy, billable_seconds=100))
+    profile["aws"]["job"]["hourly_usd"] = "2.03"
+    path.write_text(json.dumps([profile]))
+    plan = resolve(drafts, req).plan
+    assert plan.run_id != legacy.run_id
+    service = Improvements(drafts)
+    reply = {"state": "submitted"}
+    from io import BytesIO
+    from unittest.mock import Mock
+
+    client = Mock()
+
+    def invoke(*, FunctionName, Payload):
+        assert FunctionName == profile["aws"]["function_arn"]
+        action = json.loads(Payload)["action"]
+        response = {"state": "ready"} if action == "preview" else reply
+        data = dict(response, run_id=plan.run_id, job=profile["aws"]["job"])
+        data["job"] = {**data["job"], "instance_type": "ml.g5.4xlarge"}
+        return dict(ExecutedVersion="1", StatusCode=200, Payload=BytesIO(json.dumps(data).encode()))
+
+    client.invoke.side_effect = invoke
+    session = Mock()
+    session.create_client.return_value = client
+    monkeypatch.setattr(dispatch.botocore.session, "Session", lambda **kwargs: session)
+    run = service.start(
+        Start(request=req, approved_run_id=plan.run_id, approved_hold_cents=73), True, "tester"
+    )
+    assert run.phase == "queued" and "estimated_compute_usd" not in report(run)
+    for phase in ("starting", "pending", "downloading", "training", "uploading", "stopping"):
+        reply = {"state": "training" if phase == "training" else "queued", "phase": phase}
+        assert Improvements(drafts).status(plan.run_id).phase == phase
+    for invalid in [
+        {"state": "queued", "phase": "finished"},
+        {"state": "failed", "billable_seconds": True},
+    ]:
+        reply = invalid
+        with pytest.raises(Conflict):
+            service.status(plan.run_id)
+    reply = {"state": "timed_out", "billable_seconds": 40}
+    final = Improvements(drafts).status(plan.run_id)
+    assert final.state == "timed_out" and final.billable_seconds == 40
+    assert report(final)["estimated_compute_usd"] == "0.022556"
+    assert (
+        report(final.model_copy(update={"state": "recommended", "billable_seconds": 0}))[
+            "estimated_compute_usd"
+        ]
+        == "0.000000"
+    )
+    assert Improvements(drafts).status(plan.run_id) == final

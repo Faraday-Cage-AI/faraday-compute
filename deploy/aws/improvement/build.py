@@ -88,6 +88,8 @@ def build(inputs, config, package, output):
         re.escape(registry) + r"[a-z0-9/_-]+@sha256:[0-9a-f]{64}", config.image
     ) or not re.fullmatch(f"arn:aws:iam::{account}:role/[a-zA-Z0-9_-]+", config.training_role):
         raise ValueError("Use a digest-pinned training image and role in the same account")
+    if job.hourly_usd is not None and job.hourly_usd != config.hourly_usd:
+        raise ValueError("Hourly rate changed since the reviewed preset")
     if job.hold_cents < math.ceil((job.runtime_seconds + 150) * config.hourly_usd / 36) + 5:
         raise ValueError("Insufficient compute and overhead reservation")
     out = f"s3://{config.bucket}/{config.prefix}outputs/"

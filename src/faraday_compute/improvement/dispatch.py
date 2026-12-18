@@ -42,7 +42,7 @@ def invoke(route, plan, action):
         if (
             not isinstance(reply, dict)
             or reply.get("run_id") != plan.run_id
-            or reply.get("job") != plan.aws.model_dump()
+            or reply.get("job") != plan.aws.model_dump(mode="json")
         ):
             raise ValueError
         return reply
@@ -91,11 +91,31 @@ def refresh(directory, run):
             fail(directory, run, "worker_error")
         return run
     if state in ("queued", "training"):
-        if run.phase != state:
-            run.phase = state
+        phase = reply.get("phase", state)
+        if (state == "training" and phase != "training") or (
+            state == "queued"
+            and phase
+            not in (
+                "queued",
+                "starting",
+                "pending",
+                "downloading",
+                "uploading",
+                "stopping",
+                "restarting",
+            )
+        ):
+            raise Conflict("Could not verify this AWS phase. Check the job in SageMaker.")
+        if run.phase != phase:
+            run.phase = phase
             write(directory, run)
         return run
     if state in ("failed", "timed_out"):
+        billable = reply.get("billable_seconds")
+        if billable is not None:
+            if type(billable) is not int or billable < 0:
+                raise Conflict("Could not verify AWS billing time. Check the job in SageMaker.")
+            run.billable_seconds = billable
         fail(directory, run, "timeout" if state == "timed_out" else "worker_error")
         return run
     try:

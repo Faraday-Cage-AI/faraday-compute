@@ -34,6 +34,7 @@
         aws?: {
             job_name: string;
             instance_type: string;
+            hourly_usd?: string;
             region: string;
             hold_cents: number;
             runtime_seconds: number;
@@ -64,6 +65,7 @@
         stop: string | null;
         phase: string;
         billable_seconds?: number | null;
+        estimated_compute_usd?: string;
         active_trial: number | null;
         recommended_trial: number | null;
         artifact_sha256: string | null;
@@ -244,6 +246,17 @@
     );
     const fraction = (s: Pick<Score, "correct" | "total">) =>
         s.correct + "/" + s.total;
+    const awsPhases: Record<string, string> = {
+        checking: "Checking AWS submission",
+        queued: "Waiting for AWS",
+        pending: "Waiting for an instance",
+        starting: "Starting the instance",
+        downloading: "Downloading training inputs",
+        training: "Running training and evaluation",
+        uploading: "Saving results to S3",
+        restarting: "Restarting the instance",
+        stopping: "Stopping the job",
+    };
     const labels: Record<string, string> = {
         no_reward_signal: "No reward signal",
         regression: "Lost cases",
@@ -293,8 +306,8 @@
         {#if run}
             <div aria-live="polite">
                 {#if run.state === "running"}
-                    {run.phase === "checking"
-                        ? "Checking AWS submission"
+                    {run.plan.aws
+                        ? (awsPhases[run.phase] ?? labelStatus(run.phase))
                         : labelStatus(run.phase)}{run.active_trial
                         ? " · Trial " +
                           run.active_trial +
@@ -374,13 +387,30 @@
                 <p
                     class="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground"
                 >
-                    <span class="break-all">{run.plan.aws.job_name}</span>
-                    <span>{run.plan.aws.region}</span>
+                    <span>
+                        {acceleratorLabel(run.plan.aws.instance_type)} · {run
+                            .plan.aws.region}
+                    </span>
+                    {#if run.plan.aws.hourly_usd}
+                        <span>${Number(run.plan.aws.hourly_usd)}/hour</span>
+                    {/if}
+                    {#if run.state === "running"}
+                        <span>
+                            ${(run.plan.aws.hold_cents / 100).toFixed(2)} budget hold
+                        </span>
+                    {/if}
                     {#if run.billable_seconds != null}
                         <span class="whitespace-nowrap">
                             {run.billable_seconds} billable seconds
                         </span>
                     {/if}
+                    {#if run.estimated_compute_usd != null}
+                        <span class="font-medium text-foreground">
+                            ${Number(run.estimated_compute_usd).toFixed(4)} estimated
+                            compute
+                        </span>
+                    {/if}
+                    <span class="break-all">{run.plan.aws.job_name}</span>
                 </p>
             {/if}
             {#if (run.plan.min_accuracy_pct && !run.accuracy_gap) || run.plan.max_p95_ms}
@@ -482,6 +512,9 @@
                     <p class="text-xs text-muted-foreground">
                         One isolated training job · {preview.aws
                             .runtime_seconds} s AWS limit · Synthetic data only
+                        {#if preview.aws.hourly_usd}
+                            · ${Number(preview.aws.hourly_usd)}/hour
+                        {/if}
                     </p>
                 {/if}
                 <p>

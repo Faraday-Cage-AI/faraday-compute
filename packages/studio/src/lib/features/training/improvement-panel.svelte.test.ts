@@ -294,6 +294,7 @@ it.each([
         };
         const aws = {
             instance_type: instance,
+            ...(balance ? { hourly_usd: "1.222" } : {}),
             job_name: "fc-auto-abc",
             region: "us-east-1",
             hold_cents: 73,
@@ -311,6 +312,7 @@ it.each([
             confirmation_count: 16,
         };
         const writes: unknown[] = [];
+        const phases = ["pending", "downloading", "training", "uploading"];
         h.route = async (path, options) => {
             if (path.startsWith(root + "?draft_id="))
                 return h.response(200, { items: [option] });
@@ -324,6 +326,16 @@ it.each([
                     history: [],
                 });
             }
+            if (
+                path === root + "/" + plan.run_id + "?explain=true" &&
+                phases.length
+            )
+                return h.response(200, {
+                    plan,
+                    state: "running",
+                    phase: phases.shift(),
+                    history: [],
+                });
             if (path === root + "/" + plan.run_id + "?explain=true")
                 return h.response(200, {
                     plan,
@@ -331,6 +343,7 @@ it.each([
                     phase: "finished",
                     stop: "below_target",
                     billable_seconds: 390,
+                    ...(balance ? { estimated_compute_usd: "0.132383" } : {}),
                     accuracy_gap: {
                         stage: "search",
                         trial: 1,
@@ -376,7 +389,24 @@ it.each([
             approved_run_id: plan.run_id,
             approved_hold_cents: 73,
         });
+        for (const stage of [
+            "Waiting for an instance",
+            "Downloading training inputs",
+            "Running training and evaluation",
+            "Saving results to S3",
+        ]) {
+            await h.tick();
+            await expect.element(page.getByText(stage)).toBeVisible();
+        }
         await h.tick();
+        if (balance)
+            await expect
+                .element(page.getByText("$0.1324 estimated compute"))
+                .toBeVisible();
+        else
+            await expect
+                .element(page.getByText(/estimated compute/))
+                .not.toBeInTheDocument();
         await expect
             .element(page.getByText(/390 billable seconds/))
             .toBeVisible();

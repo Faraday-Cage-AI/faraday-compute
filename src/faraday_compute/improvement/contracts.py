@@ -1,5 +1,6 @@
 """Operator-owned profiles and the public, aggregate-only improvement contract."""
 
+from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
@@ -31,6 +32,9 @@ class AWSJob(StrictModel):
     instance_type: Literal["ml.g5.4xlarge", "ml.g6.2xlarge"] = "ml.g5.4xlarge"
     hold_cents: int = Field(ge=1, le=10000, strict=True)
     runtime_seconds: int = Field(ge=60, le=3600, strict=True)
+    hourly_usd: Decimal | None = Field(
+        default=None, gt=0, le=100, decimal_places=10, exclude_if=lambda value: value is None
+    )
 
 
 class AWSRoute(StrictModel):
@@ -179,7 +183,19 @@ class Run(StrictModel):
     plan: Plan
     state: Literal["running", "kept", "recommended", "failed", "timed_out"] = "running"
     phase: Literal[
-        "queued", "checking", "baseline", "training", "scoring", "confirmation", "finished"
+        "queued",
+        "checking",
+        "baseline",
+        "training",
+        "scoring",
+        "confirmation",
+        "finished",
+        "starting",
+        "pending",
+        "downloading",
+        "uploading",
+        "stopping",
+        "restarting",
     ] = "queued"
     stop: (
         Literal[

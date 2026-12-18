@@ -51,10 +51,29 @@ def status(sm, storage, spec):
         return {
             "state": "timed_out"
             if record.get("SecondaryStatus") == "MaxRuntimeExceeded"
-            else "failed"
+            else "failed",
+            "billable_seconds": record.get("BillableTimeInSeconds"),
         }
     if state in ("InProgress", "Stopping"):
-        return {"state": "training" if record["SecondaryStatus"] == "Training" else "queued"}
+        # Keep the original coarse state for operators using the previous protocol.
+        # Never forward free-form status messages from the container.
+        phase = (
+            "stopping"
+            if state == "Stopping"
+            else {
+                "Starting": "starting",
+                "LaunchingMLInstances": "starting",
+                "PreparingTrainingStack": "starting",
+                "Pending": "pending",
+                "Downloading": "downloading",
+                "DownloadingTrainingImage": "downloading",
+                "Training": "training",
+                "Uploading": "uploading",
+                "Stopping": "stopping",
+                "Restarting": "restarting",
+            }.get(record.get("SecondaryStatus"), "queued")
+        )
+        return {"state": "training" if phase == "training" else "queued", "phase": phase}
     if state != "Completed":
         raise ValueError("Unknown state")
     obj = record["ModelArtifacts"]["S3ModelArtifacts"]

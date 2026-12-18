@@ -4,8 +4,12 @@ from .contracts import Run
 
 
 def report(run: Run) -> dict:
-    """Explain a failed accuracy gate without exposing cases or changing the verdict."""
+    """Explain billing and accuracy gates without exposing cases or changing the verdict."""
     data = run.model_dump(mode="json")
+    job = run.plan.aws
+    if job and job.hourly_usd is not None and run.billable_seconds is not None:
+        # Auto improve authorizes exactly one on-demand instance. A hold is not a rate.
+        data["estimated_compute_usd"] = f"{job.hourly_usd * run.billable_seconds / 3600:.6f}"
     if run.state != "kept" or run.phase != "finished" or not run.plan.min_accuracy_pct:
         return data
     if run.confirmation is not None:
