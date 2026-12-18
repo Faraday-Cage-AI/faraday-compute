@@ -8,6 +8,7 @@ import math
 import random
 from types import SimpleNamespace
 
+from .compute_policy import require_local_compute
 from .environment_runtime import ReplaySession, canonical, parse_action
 from .training_metrics import MAX_POINTS, MetricsWriter
 from .workflow_training import NoRewardSignalError, WorkflowRewardSignal
@@ -127,6 +128,7 @@ def policy_gradient(model, paths, rewards, temperature, beta, scale):
 
 
 def optimize(model, tokenizer, adapter, tasks, config, binding, output):
+    require_local_compute()
     import torch
     from peft import get_peft_model
 

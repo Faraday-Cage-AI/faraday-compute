@@ -10,6 +10,7 @@ import time
 import urllib.error
 import urllib.request
 
+from .compute_policy import CLOUD_REQUIRED
 from .evaluator import NoRedirect, evaluate
 from .inference_models import InferenceEndpoint
 from .managed_backend import KubernetesBackend, LocalQualification
@@ -59,6 +60,8 @@ class ManagedController:
 
     def start(self):
         if not self.backend or self.thread is not None:
+            return
+        if self.runs.placement_blocked() and not self.journal.list(active=True):
             return
         path = self.runs.settings.data_dir / "managed-controller.lock"
         self.lock = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -212,6 +215,13 @@ class ManagedController:
                 run = self.capture_metrics(run)
             if run["stop_requested"] and run["phase"] != "stopping":
                 self.stopping(identifier, "Stopped by request", "stopped")
+                run = self.journal.get(identifier)
+            elif (
+                run["phase"] not in {"stopping", "attention", "serving"}
+                and self.runs.placement_blocked()
+            ):
+                # Drain work admitted under the previous policy before any dispatch or retry.
+                self.stopping(identifier, CLOUD_REQUIRED, "stopped")
                 run = self.journal.get(identifier)
             if run["phase"] == "attention":
                 return

@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import Field, StrictBool
 
+from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..improvement.contracts import Plan, Request, ReviewPlan, RunStatus, Start
 from ..improvement.final import TestPlan, TestReport
 from ..improvement.predict import REVIEW_SECONDS, PredictionPlan, PredictionRequest, Predictions
@@ -47,7 +48,10 @@ class Status(Contract):
 async def improvement_drafts(op, args):
     """List saved drafts matching operator improvement profiles, with revisions and limits."""
     catalog = Catalog.model_validate(await op.request("improvements"))
-    return {**args.select(catalog.model_dump(mode="json")["items"]), "truncated": catalog.truncated}
+    items = catalog.model_dump(mode="json")["items"]
+    if cloud_only():
+        items = [item for item in items if item.get("aws_preset")]
+    return {**args.select(items), "truncated": catalog.truncated}
 
 
 async def preview_improvement(op, args: Request):
@@ -64,6 +68,8 @@ async def preview_improvement(op, args: Request):
     route = "improvements/preview" + ("?coverage=true" if args.order_balance else "")
     preview = ReviewPlan.model_validate(await op.request(route, data))
     plan = Plan.model_validate(preview.model_dump(exclude={"order_coverage"}))
+    if cloud_only() and not plan.aws:
+        raise Problem(CLOUD_REQUIRED)
     if plan.model_dump(include=set(Request.model_fields)) != args.model_dump():
         raise Problem("Draft or limits changed. Check the workspace.")
     review = op.remember("improve", (args, plan))
@@ -79,6 +85,8 @@ async def start_improvement(op, args):
     If status_issue is set, use improvement_status for this run. Never submit a replacement.
     """
     request, plan = op.review("improve", args.review_id)
+    if cloud_only() and not plan.aws:
+        raise Problem(CLOUD_REQUIRED)
     if op.max_hold is None or not args.approved or args.approved_run_id != plan.run_id:
         raise Problem("Enable starts and approve this exact improvement preview.")
     if args.approved_hold_cents != (plan.aws.hold_cents if plan.aws else None):

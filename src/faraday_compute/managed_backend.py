@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 
+from .compute_policy import require_local_compute
 from .managed_files import read_file, write_once
 from .managed_kube import ManagedKubernetes
 from .source_data import encode
@@ -102,6 +103,7 @@ class LocalQualification:
                 str(self.runs.controller.token_path(identifier)),
             ]
         # The supervisor strips host credentials before starting the fixed worker.
+        require_local_compute()
         process = subprocess.Popen(
             args,
             stdin=subprocess.DEVNULL,
@@ -172,6 +174,8 @@ class KubernetesBackend(ManagedKubernetes):
             if sha(encode(resource)) != annotation[CONTRACT]:
                 raise Conflict("Candidate credential no longer matches its operation")
             resource["metadata"]["annotations"] = annotation
+        if allow_create:
+            require_local_compute()
         return super().ensure(resource, allow_create=allow_create, uid=uid)
 
     def discover(self, contract, identifier, role):

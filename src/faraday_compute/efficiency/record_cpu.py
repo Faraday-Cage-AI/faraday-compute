@@ -14,6 +14,7 @@ from uuid import UUID
 
 from pydantic import Field, StrictInt
 
+from ..compute_policy import require_local_compute
 from ..learning_models import Digest
 from ..models import StrictModel
 from . import phrases, records
@@ -83,6 +84,7 @@ def scores(rows, w):
 
 def fit(training, epochs=12, *, field_context=True):
     """Averaged perceptron. Weight updates by remaining steps to sum all iterates."""
+    require_local_compute()
     w = {}
     total = {}
     rng = random.Random(785169)

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from pydantic import TypeAdapter
 
+from ..compute_policy import cloud_only
 from ..connectors import strict_json
 from ..source_data import encode, sha
 from ..source_models import DatasetSpec
@@ -36,7 +37,12 @@ def profiles(tenant):
         if len(data) > 1048576:
             raise ValueError()
         items = TypeAdapter(list[Profile]).validate_python(strict_json(data.decode()))
-        return [item for item in items if item.tenant == tenant]
+        restricted = cloud_only()
+        return [
+            item
+            for item in items
+            if item.tenant == tenant and (not restricted or item.aws is not None)
+        ]
     except (ValueError, OSError, RecursionError):
         raise Conflict("Check the operator's local improvement profiles") from None
 

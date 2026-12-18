@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 from pydantic import Field, StrictBool
 
+from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..evaluator import valid_failure_counts
 from ..learning_models import Contract, Digest
 from ..managed_models import ManagedRunCreate, ManagedRunOptions
@@ -36,6 +37,11 @@ class Run(Contract):
 async def training_catalog(op, args):
     """Discover managed methods, compatible base/reward models, GPU choices, rates and limits."""
     catalog = await op.request("managed-runs/catalog")
+    if cloud_only():
+        # Older operators may still advertise a local GPU or omit placement.
+        if catalog.get("execution") != "aws-sagemaker":
+            return {"available": False, "reason": CLOUD_REQUIRED, "models": []}
+        catalog = {**catalog, "local_lora": False, "local_dataset_lora": False}
     rate = fields(
         catalog.get("compute_rate", {}),
         "instance_types hourly_usd run_overhead_usd cleanup_seconds scope gpu_rates",

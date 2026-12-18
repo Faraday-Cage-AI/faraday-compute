@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import Field
 
+from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..learning_models import Contract, Digest
 from ..managed_store import TERMINAL
 from ..models import Slug
@@ -131,6 +132,8 @@ async def local_trial(op, goal, dataset):
 async def private_plan(op, goal, dataset):
     if goal == "sample":
         return sample()
+    if cloud_only():
+        return "Connect AWS training", CLOUD_REQUIRED, "training", [("workspace", {})]
     if dataset:
         return await local_trial(op, goal, dataset)
     page = await data.workspace(op, Page(limit=50))
@@ -216,6 +219,13 @@ async def prepare(op, goal):
     if catalog.get("local_dataset_lora") is True and catalog["available"] is False:
         return await local_trial(op, goal, dataset)
     if catalog["available"] is not True or not catalog.get("project"):
+        if cloud_only() or catalog.get("reason") == CLOUD_REQUIRED:
+            return (
+                "Connect AWS training",
+                CLOUD_REQUIRED,
+                "training",
+                [check, ("training_catalog", {})],
+            )
         return (
             "Check your dataset",
             "Managed training is unavailable. Check the split, then review any cpu_trial "

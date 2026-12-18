@@ -148,6 +148,7 @@ export interface Study {
     offers?: Offer[];
     available: boolean;
     can_run: boolean;
+    can_approve_sagemaker?: boolean;
     can_calibrate?: boolean;
     can_classify?: boolean;
     can_extract?: boolean;

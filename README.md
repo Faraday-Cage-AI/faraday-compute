@@ -182,6 +182,25 @@ entity-separated development/test sets and provenance. It runs without a GPU or 
 Use `faraday data snapshot`, `build` and `verify` for your own explicitly approved local sources.
 [Source configuration, permissions and limits](docs/company-data.md).
 
+## Require AWS for training
+
+To keep training off a workstation, create the following file under the user account
+that runs Studio, the CLI and MCP. Restart those processes after changing the policy.
+
+```sh
+mkdir -p ~/.config/faraday-compute
+touch ~/.config/faraday-compute/cloud-only
+```
+
+For a single service, set `FARADAY_CLOUD_ONLY=true` in its environment. Either setting
+disables local GPU and CPU training, including examples and qualification profiles.
+The account setting still applies when a launcher clears the environment. Data preparation
+and review stay available. Training requires an approved AWS SageMaker profile and the
+usual budget checks. The policy never uploads data or launches an AWS job on its own.
+It applies to updated Faraday processes. The managed controller stops pending and active
+training on a restricted profile and keeps its cleanup path. Existing serving sessions
+and independent tools are unaffected.
+
 ## Start locally
 
 Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/getting-started/installation/).

@@ -19,6 +19,7 @@ from mlx_lm.utils import load_model
 from pydantic import TypeAdapter
 from transformers import AutoTokenizer
 
+from ..compute_policy import require_local_compute
 from ..managed_files import read_file
 from ..mlx_batch import generate_local
 from ..source_data import encode as canonical
@@ -105,6 +106,7 @@ def encode(tokenizer, prompt, label):
 
 
 def fit(model, tokenizer, training, recipe):
+    require_local_compute()
     progress("training")
     start = perf_counter()
     rng = random.Random(RECIPE["seed"])
@@ -268,6 +270,7 @@ def infer(model, tokenizer, batch):
 
 def run(batch, recipe, output=None):
     os.umask(0o077)
+    require_local_compute()
     signal.alarm(DEADLINE if output else LIMIT_SECONDS)
     if not mx.metal.is_available() or mx.default_device().type != mx.gpu:
         raise RuntimeError("Metal required")

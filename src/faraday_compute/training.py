@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 
+from .compute_policy import require_local_compute
 from .data import read_dataset
 from .environment_runtime import (
     NATIVE_PROMPT_PREFIX,
@@ -31,6 +32,7 @@ from .workflow_training import (
 
 
 def train(config: dict) -> dict:
+    require_local_compute()
     if config.get("method") not in ("sft", "sft_env", "dpo", "reward", "grpo", "grpo_env"):
         raise ValueError("Training method must be sft, sft_env, dpo, reward, grpo or grpo_env")
     recipe = config.get("order_balance")

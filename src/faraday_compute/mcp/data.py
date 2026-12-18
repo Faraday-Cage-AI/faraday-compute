@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import Field, StrictBool, TypeAdapter
 
 from .. import cpu_trial
+from ..compute_policy import cloud_only
 from ..connectors import strict_json
 from ..learning_models import Actor, Contract, Digest, Name
 from ..models import StrictModel
@@ -273,11 +274,15 @@ async def save_data(op, args):
 
 
 def assessment(report):
-    return fields(
+    result = fields(
         report,
         "dataset_id environment_id evidence_kind metric counts group_counts dev_sha256 "
         "split controls model_requests engine harbor practice cpu_trial previous_dataset",
     )
+
+    if cloud_only():
+        result.pop("cpu_trial", None)
+    return result
 
 
 async def check_dataset(op, args):

@@ -5,6 +5,7 @@ import time
 from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 
+from .compute_policy import CLOUD_REQUIRED, cloud_only
 from .inference import InferenceService
 from .inference_economics import inference_economics
 from .managed_files import ManagedFiles
@@ -127,7 +128,15 @@ class ManagedRuns:
             return None
         return sha(encode(self.profile.model_dump(mode="json")))
 
+    def placement_blocked(self):
+        # Keep the original controller available for stop requests and cleanup.
+        return cloud_only() and (
+            not self.profile or self.profile.compute.backend != "aws-sagemaker"
+        )
+
     def catalog(self):
+        if self.placement_blocked():
+            return {"available": False, "reason": CLOUD_REQUIRED, "models": []}
         if not self.profile:
             return {"available": False, "reason": "Managed compute is not configured", "models": []}
         with self.store.connection() as db:
@@ -455,6 +464,8 @@ class ManagedRuns:
         return resolved, {"method": method, "reason": reason, "adapter": "lora"}
 
     def prepare(self, options):
+        if self.placement_blocked():
+            raise Conflict(CLOUD_REQUIRED)
         if self.profile is None:
             raise Conflict("Managed compute is not configured")
         recommendation = None
@@ -562,6 +573,8 @@ class ManagedRuns:
         )
 
     def _validate(self, db, request, serving_from=None):
+        if self.placement_blocked():
+            raise Conflict(CLOUD_REQUIRED)
         if self.profile is None or self.files is None:
             raise Conflict("Managed compute is not configured; the operator must connect it first")
         if not self.controller or not self.controller.accepting():
@@ -667,7 +680,9 @@ class ManagedRuns:
                 blockers.append(
                     "Managed workflow training is not available yet; use a Harbor job plan"
                 )
-            if not self.profile:
+            if self.placement_blocked():
+                blockers.append(CLOUD_REQUIRED)
+            elif not self.profile:
                 blockers.append("Connect managed compute in Deployment")
             elif not self.controller or not self.controller.accepting():
                 blockers.append("Managed run controller is unavailable")

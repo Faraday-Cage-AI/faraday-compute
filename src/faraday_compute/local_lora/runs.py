@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import Field, StrictBool
 
+from ..compute_policy import require_local_compute
 from ..learning_models import Contract, Digest
 from ..managed_files import read_file, write_once
 from ..model_snapshot import plain_path
@@ -100,6 +101,7 @@ def gpu_lease(root):
 def start_worker(
     python: Path, directory: Path, lease: int, *, payload=None, pin=PIN, prediction_fd=None
 ):
+    require_local_compute()
     # No credentials, model paths, customer text or request JSON in the environment.
     return subprocess.Popen(
         [str(python), "-I", "-m", "faraday_compute.local_lora.worker"],
@@ -379,6 +381,7 @@ class LocalRuns:
             }
 
     def start(self, body):
+        require_local_compute()
         with self.lock:
             history = self._history()
             last = history.attempt.run_id if history.attempt else None

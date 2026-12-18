@@ -10,6 +10,7 @@ from typing import Literal
 
 from pydantic import Field, StrictBool, model_validator
 
+from .compute_policy import cloud_only, require_local_compute
 from .connectors import strict_json
 from .decision_boundaries import INTEGER, find_boundary
 from .efficiency import record_cpu
@@ -111,6 +112,8 @@ class Result(Contract):
 
 def permitted(dataset, settings, profile, synthetic_only):
     """Only supervised, independently reviewed uploads within the current project."""
+    if cloud_only():
+        return False
     policy = dataset["policy"]
     company = dataset["evidence_kind"] != "synthetic"
     return (
@@ -315,6 +318,7 @@ def _validate_new_cases(rows, baseline, candidate, metric, details):
 
 def run(scratch, package, spec: TrialRequest, previous=None, *, additions=(), checks=()):
     """The development prompts and references are loaded after both models are fitted."""
+    require_local_compute()
     if spec.expected_dev_sha256 != package["files"]["dev.tasks.jsonl"]:
         raise Conflict("Development examples changed. Check the dataset again.")
     train = scratch.artifacts.tasks(package["id"], "train")

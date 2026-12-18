@@ -14,6 +14,7 @@ from .access import OperatorAuthentication
 from .api_schema import register_json_models
 from .body_limit import InferenceBodyLimit
 from .cluster import ClusterProfile, ClusterSetup, check_cluster
+from .compute_policy import cloud_only
 from .config import Settings
 from .cpu_revisions import PreviewRevision, SaveRevision
 from .decision_api import decision_router
@@ -128,9 +129,11 @@ def create_app(
         )
     managed = ManagedRuns(settings, managed_profile, inference)
     controller = ManagedController(managed)
+    local_compute = not cloud_only()
     lab = (
         LocalRuns(settings, controller)
         if home
+        and local_compute
         and settings.local_lora_python
         and managed_profile
         and managed_profile.compute.backend == "local-qualification"
@@ -139,6 +142,7 @@ def create_app(
     dataset_labs = (
         DatasetLabs(environments, controller)
         if home
+        and local_compute
         and settings.local_lora_python
         and settings.local_dataset_lora
         and (not managed_profile or managed_profile.compute.backend == "local-qualification")

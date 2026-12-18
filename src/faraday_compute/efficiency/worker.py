@@ -7,6 +7,7 @@ import signal
 from pathlib import Path
 from time import perf_counter
 
+from ..compute_policy import require_local_compute
 from ..model_snapshot import inspect_model
 from . import distill, operands, phrases, record_cpu, records
 from .classifier import Head, Restrict, cpu_control
@@ -52,6 +53,7 @@ def cuda(base, adapter, bits, *, head=None):
 
 
 def run(folder, tenant, request, bits, record):
+    require_local_compute()
     from transformers import AutoTokenizer
 
     study, stamp = load_study(folder, tenant)

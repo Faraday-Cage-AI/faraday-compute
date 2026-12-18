@@ -10,6 +10,7 @@ from mcp.server import Server
 from pydantic import ValidationError
 
 from .. import __version__
+from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..learning_models import Contract
 from ..open_models import Results as OpenModelResults
 from ..open_models import Search as OpenModelSearch
@@ -52,7 +53,7 @@ async def find_open_models(op, args):
 
 async def capabilities(op, args):
     """List every workflow, tool, approval rule and spending setting. For guidance use next_step."""
-    return {
+    result = {
         "workflows": {
             "guide": ["next_step"],
             "synthetic_tables": ["train_table_model", "predict_table"],
@@ -164,11 +165,19 @@ async def capabilities(op, args):
             ],
             "browse": ["list_compute_targets", "workspace", "list_runs"],
         },
-        "requires_approval": sorted(WRITES),
         "per_action_hold_usd": str(op.max_hold) if op.max_hold is not None else None,
         "starts_enabled": op.max_hold is not None,
         "scope": "Check workspace availability, permissions and quotas before starting.",
     }
+
+    allowed = exposed_tools(op)
+    result["workflows"] = {
+        group: [name for name in names if name in allowed]
+        for group, names in result["workflows"].items()
+        if allowed.intersection(names)
+    }
+    result["requires_approval"] = sorted(allowed.intersection(WRITES))
+    return result
 
 
 READS = {
@@ -293,6 +302,33 @@ PRIVATE_TOOLS = frozenset(
 )
 
 
+LOCAL_TOOLS = frozenset(
+    {
+        "local_lora_status",
+        "quote_local_lora",
+        "start_local_lora",
+        "stop_local_lora",
+        "select_local_lora",
+        "predict_local_lora",
+        "evaluate_local_lora",
+        "quote_local_classifier",
+        "start_local_classifier",
+        "quote_local_documents",
+        "start_local_documents",
+        "train_table_model",
+        "predict_table",
+        "train_cpu_trial",
+        "preview_cpu_revision",
+        "save_cpu_revision",
+    }
+)
+
+
+def exposed_tools(op):
+    names = PRIVATE_TOOLS if op.private_studio else frozenset(TOOLS)
+    return names - LOCAL_TOOLS if cloud_only() else names
+
+
 def failure(message):
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=message)], is_error=True
@@ -302,6 +338,8 @@ def failure(message):
 async def call(op, name, arguments):
     if name not in TOOLS or (op.private_studio and name not in PRIVATE_TOOLS):
         return failure("Unknown Faraday tool.")
+    if name in LOCAL_TOOLS and cloud_only():
+        return failure(CLOUD_REQUIRED)
     model, action = TOOLS[name]
     discovery = name == "list_compute_targets"
     if not isinstance(arguments, dict):
@@ -364,6 +402,7 @@ async def call(op, name, arguments):
 
 def create_server(op):
     async def listing(ctx, params):
+        allowed = exposed_tools(op)
         return types.ListToolsResult(
             tools=[
                 types.Tool(
@@ -378,7 +417,7 @@ def create_server(op):
                     ),
                 )
                 for name, (model, action) in TOOLS.items()
-                if not op.private_studio or name in PRIVATE_TOOLS
+                if name in allowed
             ]
         )
 

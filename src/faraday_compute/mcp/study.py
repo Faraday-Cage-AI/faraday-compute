@@ -109,8 +109,8 @@ async def inference_study(op, args):
         return {"available": False}
     result = fields(
         info,
-        "available study count max_tokens models backend can_run can_calibrate "
-        "category_calibration learn_cutoffs single_token can_classify can_extract "
+        "available study count max_tokens models backend can_run can_approve_sagemaker "
+        "can_calibrate category_calibration learn_cutoffs single_token can_classify can_extract "
         "can_use_glossary task_count "
         "can_distill student_capacity",
     )
@@ -166,7 +166,8 @@ async def predict_distilled_batch(op, args: distill.Trial):
 
 async def preview(op, job):
     info = await current(op)
-    if info["available"] is not True or info["can_run"] is not True:
+    allowed = info.get("can_approve_sagemaker", info.get("can_run"))
+    if info["available"] is not True or allowed is not True:
         raise Problem("Check the operator's study and your permission to run it.")
     matches = [x for x in info["offers"] if x["job"] == job]
     if len(matches) != 1 or matches[0]["state"] != "ready":

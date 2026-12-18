@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+from ..compute_policy import require_local_compute
 from ..model_snapshot import inspect_model
 from ..reward_artifact import verify_reward
 from ..training import train
@@ -66,6 +67,7 @@ class Local:
             shutil.rmtree(self.path(number))
 
     def fit(self, number, knobs):
+        require_local_compute()
         from transformers import set_seed
 
         self.check()
