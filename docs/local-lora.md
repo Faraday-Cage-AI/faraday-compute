@@ -1,5 +1,9 @@
 # Train Qwen3-4B on a Mac
 
+Choose [your own label dataset](#train-on-a-reviewed-file) or start with the 150-order example.
+
+## Built-in order example
+
 In **Studio → Training → Runs**, open **View training examples**, then **Train and compare**.
 The operator uses its own Apple GPU. You can leave the page and return without starting over.
 A stop discards the partial run. No endpoint stays running.
@@ -46,8 +50,8 @@ faraday serve --host 127.0.0.1
 ```
 
 Use a trusted absolute interpreter path. The operator strips inherited credentials, starts one
-worker, and enforces a 10-minute deadline. Only the two packaged synthetic order files are
-accepted. Customer uploads, model paths, shell commands and cloud targets are outside this API.
+worker, and enforces a 10-minute deadline. The built-in example accepts only the two packaged order files. Model paths, shell
+commands and cloud targets are outside this API.
 Removing the environment variable and restarting disables the feature.
 
 ## API and MCP
@@ -67,3 +71,66 @@ Removing the environment variable and restarting disables the feature.
    must allow zero holds. Use `local_lora_status` for progress and scores. A confirmed
    `stop_local_lora` requires the run ID, `confirm_workspace` and approval. The status
    summary keeps individual orders and weights in Studio.
+
+## Train on a reviewed file
+
+For company examples, use a standalone home operator on a trusted Mac with the MLX
+worker above. This is a separate opt-in. Use a private data directory, a fresh operator
+token and no managed profile. Keep access to operator credentials and local storage
+restricted to the people allowed to see the data and adapter.
+
+```bash
+export FARADAY_LOCAL_DATASET_LORA=true
+export FARADAY_LOCAL_LORA_PYTHON="$PWD/.venv-local-lora/bin/python"
+export FARADAY_DATA_DIR="$HOME/.faraday-private-labels"
+umask 077
+mkdir -p "$FARADAY_DATA_DIR"
+faraday serve --host 127.0.0.1
+```
+
+1. In **Data → Upload and train**, choose a CSV, TSV, JSON or JSONL file. Map the
+   input, approved answer and group. Use a common ID for related records. The group
+   stays in one split. Check exclusions, remove private fields and approve both
+   training and evaluation before saving. The checks cannot identify all sensitive data.
+2. Choose **Save and build evals**. Inspect the split counts and **Label coverage**.
+   The local card supports a single reviewed supervised dataset with exact-match
+   labels. It needs 2–32 labels in training and at least twice as many training rows
+   as labels. Limits are 300 training rows, 96 development cases, 384 UTF-8 bytes per
+   input and 32 bytes per training label. Longer or unsupported data needs another
+   workflow. The operator never samples silently to fit these limits.
+3. **Train and compare** fits a rank-8 adapter. The number of epochs follows the
+   training count alone, targeting roughly 100 updates within 2–6 epochs. A fixed
+   seed and input-based ordering keep upload metadata out of the learning process.
+   The worker receives training examples and unlabelled development inputs through
+   an anonymous file descriptor. Only the operator grades them. Both models choose
+   from the training labels. Unseen answers count as misses. No final test is scored.
+4. Reopen the saved dataset from **Data → Datasets**. Review misses, fixes and
+   regressions. A successful rerun replaces only that dataset's last adapter and
+   predictions. The reviewed dataset and environment remain in the workspace.
+   Treat the adapter as sensitive. Exported reports include development inputs
+   and labels. Check coverage and errors before considering any deployment.
+5. **Try a new input** compares the base and verified adapter on one approved,
+   previously unused prompt. Neither the prompt nor the prediction is saved to
+   the workspace. Each request loads the model and exits. Total time includes startup,
+   while the two generation times exclude loading. The base runs first and may incur
+   additional warmup. Use a separate benchmark to measure sustained performance.
+
+The fixed example keeps its own history. A local-qualification profile can opt into
+dataset trials for synthetic rows only. It still refuses company uploads and custom
+predictions. These routes are unavailable to viewers, child workspaces and managed
+cloud targets. GPU jobs within the installation share an exclusive lease. The
+training worker exits within 10 minutes and a prediction has a 60-second deadline.
+
+### Dataset routes
+
+Use the operator's authenticated `/v1/local-lora/datasets/{dataset_id}` as the
+prefix. GET previews a saved dataset and reads progress. Compare `recipe.audit_sha256`
+with the evaluation's `dev_sha256`. POST the same approval fields as the built-in
+example using the returned recipe digest and previous attempt ID. Append
+`/{run_id}/stop` to stop a running trial or `/{run_id}/adapter` to download the last
+verified export. Add `?summary_only=true` to preview, start and stop to exclude
+individual rows, label values and predictions.
+
+When `can_predict` is true, POST `/{result_id}/predict` with `approved: true`,
+`prompt` and the returned `result.adapter_sha256`. Use only inputs you have permission
+to process locally. This reads the saved adapter and cannot launch a training job.

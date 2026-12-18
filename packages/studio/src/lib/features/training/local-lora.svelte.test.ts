@@ -126,3 +126,113 @@ it("resumes a running job and stops only that ID", async () => {
     await expect.element(view.getByText("Training stopped.")).toBeVisible();
     expect(writes).toEqual(["/v1/local-lora/" + attempt.run_id + "/stop"]);
 });
+
+const dataset = "d".repeat(64);
+const dev = "e".repeat(64);
+const reviewed: Trial = {
+    ...completed,
+    can_predict: true,
+    recipe: {
+        ...initial.recipe,
+        train: 24,
+        dataset_id: dataset,
+        label_count: 3,
+        test_reserved: 4,
+        split: "dev",
+        audit_sha256: dev,
+    },
+    coverage: [
+        { label: "invoice", train: 12, dev: 1 },
+        { label: "damaged", train: 6, dev: 1 },
+        { label: "other", train: 6, dev: 0 },
+    ],
+    result: {
+        ...completed.result!,
+        labels: ["damaged", "invoice", "other"],
+        rows: [
+            {
+                order: "New billing issue",
+                base: "invoice",
+                expected: "invoice",
+                tuned: "invoice",
+                base_ms: 4,
+                tuned_ms: 6,
+            },
+            {
+                order: "Broken unit",
+                base: "damaged",
+                expected: "damaged",
+                tuned: "invoice",
+                base_ms: 5,
+                tuned_ms: 6,
+            },
+        ],
+    },
+};
+
+it("keeps a mismatched dataset or development split out of the review", async () => {
+    const h = connectHarness(createHarness());
+    h.route = async () => h.response(200, reviewed);
+    const view = await render(Lab, {
+        props: { dataset, dev: "a".repeat(64) },
+        context: studioContext(h.studio),
+    });
+    await expect
+        .element(view.getByRole("alert"))
+        .toHaveTextContent(/Dataset changed/);
+    expect(
+        view.getByRole("button", { name: /Download adapter/ }).query(),
+    ).toBeNull();
+    expect(
+        view.getByRole("button", { name: /Train again/ }).query(),
+    ).toBeNull();
+});
+
+it("shows label gaps and binds a fresh prediction to the reviewed adapter", async () => {
+    const h = connectHarness(createHarness());
+    const writes: unknown[] = [];
+    const base = "/v1/local-lora/datasets/" + dataset;
+    h.route = async (path, options) => {
+        if (path === base && options.method !== "POST")
+            return h.response(200, reviewed);
+        if (path !== base + "/" + attempt.run_id + "/predict")
+            return h.normal(path);
+        writes.push(JSON.parse(String(options.body)));
+        return h.response(200, {
+            dataset_id: dataset,
+            run_id: attempt.run_id,
+            adapter_sha256: reviewed.result!.adapter_sha256,
+            retained: false,
+            provider_requests: 0,
+            seconds: 3.04,
+            base: { label: "other", ms: 123 },
+            tuned: { label: "invoice", ms: 151 },
+        });
+    };
+    const view = await render(Lab, {
+        props: { dataset, dev },
+        context: studioContext(h.studio),
+    });
+    await expect
+        .element(view.getByText(/No development examples for/))
+        .toBeVisible();
+    await view.getByRole("button", { name: /Review results/ }).click();
+    await expect.element(view.getByText("Broken unit")).toBeVisible();
+    expect(view.getByText(/False releases/).query()).toBeNull();
+    const input = view.getByRole("textbox", { name: "Try a new input" });
+    await input.fill("Please update this bill");
+    expect(writes).toHaveLength(0);
+    await view.getByRole("button", { name: "Compare predictions" }).click();
+    await expect
+        .element(view.getByRole("status"))
+        .toHaveTextContent(/3.0s including model loading/);
+    expect(writes).toEqual([
+        {
+            approved: true,
+            prompt: "Please update this bill",
+            adapter_sha256: reviewed.result!.adapter_sha256,
+        },
+    ]);
+    await input.fill("Another question");
+    expect(view.getByRole("status").query()).toBeNull();
+});

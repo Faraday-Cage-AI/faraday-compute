@@ -59,12 +59,24 @@ not reduce the token's privileges outside this process.
   Previewing, saving approved data and reading results do not require this setting.
 - Require human confirmation in your client for `save_data`, `retain_evaluation`,
   `build_trace_environment`, `train_table_model`, `train_cpu_trial`, `start_training`, `start_serving`,
-  `start_local_lora`, `stop_local_lora`, `start_inference`, `start_benchmark`, `stop_training` and `stop_benchmark`.
+  `start_local_lora`, `stop_local_lora`, `predict_local_lora`, `start_inference`, `start_benchmark`, `stop_training` and `stop_benchmark`.
   Approval fields record the caller's
   assertion. The MCP server cannot authenticate a person sitting at the client.
 
 For the optional [Apple GPU exercise](local-lora.md), read `local_lora_status` or preview
-with `quote_local_lora` before starting. A successful trial replaces the previous export.
+with `quote_local_lora` before starting. A successful trial replaces that trial’s previous export.
+
+If `training_catalog.local_dataset_lora` is true, provide the saved `dataset_id` to
+`quote_local_lora`, `local_lora_status` and `stop_local_lora`. Omitting it selects
+the built-in example. Compare the quoted development hash with `check_dataset`,
+review label gaps and show the exact quote before approval. `start_local_lora`
+uses the approved run ID, approval digest, affirmative approval and a zero dollar
+hold. It binds the source from the quote. Summaries omit examples and labels.
+
+When status returns `can_predict` and `last_completed`, use `predict_local_lora`
+after approval with `dataset_id`, `run_id`, `adapter_sha256`, `confirm_workspace`,
+`approved: true` and one fresh sanitized `prompt`. The client and model calling the
+tool can see the prompt and both predicted labels. Use Studio for private inputs.
 
 Call `workspace` to check the ID, tenant, name, available datasets and environments.
 Call [`find_open_models`](open-models.md) with a family like `Inkling` or an exact

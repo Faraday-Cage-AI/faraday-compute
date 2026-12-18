@@ -4,6 +4,7 @@ import fcntl
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -18,7 +19,9 @@ from pydantic import Field, StrictBool
 from ..learning_models import Contract, Digest
 from ..managed_files import read_file, write_once
 from ..model_snapshot import plain_path
+from ..source_data import encode
 from ..store import Conflict
+from . import reviewed
 from .recipe import (
     LIMIT_SECONDS,
     PIN,
@@ -69,16 +72,20 @@ def gpu_lease(root):
         os.close(fd)
 
 
-def start_worker(python: Path, directory: Path, lease: int):
-    # Never pass the operator environment, API keys, model paths or request payloads.
+def start_worker(
+    python: Path, directory: Path, lease: int, *, payload=None, pin=PIN, prediction_fd=None
+):
+    # No credentials, model paths, customer text or request JSON in the environment.
     return subprocess.Popen(
         [str(python), "-I", "-m", "faraday_compute.local_lora.worker"],
         cwd=directory,
-        pass_fds=(lease,),
+        pass_fds=tuple(fd for fd in (lease, payload, prediction_fd) if fd is not None),
         env={
             "LOCAL_LORA_LEASE": str(lease),
             "HOME": str(Path.home()),
-            "LOCAL_LORA_RECIPE": PIN,
+            "LOCAL_LORA_RECIPE": pin,
+            **({"LOCAL_LORA_OUTPUT_FD": str(prediction_fd)} if prediction_fd is not None else {}),
+            **({"LOCAL_LORA_BATCH_FD": str(payload)} if payload is not None else {}),
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "LANG": "en_US.UTF-8",
             "HF_HUB_OFFLINE": "1",
@@ -107,17 +114,27 @@ def stop_worker(process):
 
 
 class LocalRuns:
-    def __init__(self, settings, controller):
+    def __init__(self, settings, controller, *, source=None, dataset=None):
         self.python = settings.local_lora_python
         self.controller = controller
         self.root = plain_path(
             settings.data_dir.resolve() / "local-lora" / digest(settings.tenant.encode())
         )
+        self.gpu_root = self.root
+        self.source = source
+        self.dataset = dataset
+        if dataset is not None:
+            self.root = plain_path(self.root / "datasets" / dataset)
         self.record = self.root / "history.json"
         self.lock = threading.RLock()
         self.process = None
         self.thread = None
         self.closed = False
+
+    def _plan(self):
+        if self.dataset is not None:
+            return reviewed.prepare(self.source, self.controller.runs.profile, self.dataset)
+        return None
 
     def _history(self):
         try:
@@ -143,7 +160,7 @@ class LocalRuns:
             try:
                 history = self._history()
                 if history.attempt and history.attempt.status == "interrupted":
-                    with gpu_lease(self.root):
+                    with gpu_lease(self.gpu_root):
                         self._discard_interrupted(history)
             except (OSError, ValueError):
                 # A busy lease or damaged optional lab must not block other workspace
@@ -155,13 +172,15 @@ class LocalRuns:
         write_once(tmp, history.model_dump_json().encode())
         tmp.replace(self.record)
 
-    def _verified(self, identifier):
+    def _verified(self, identifier, plan):
         folder = self.root / identifier.hex
-        report = Report.model_validate_json(read_file(folder / "report.json", 65536))
+        cls = reviewed.ReviewedReport if plan else Report
+        report = cls.model_validate_json(read_file(folder / "report.json", 65536))
+        pin = digest(encode(plan.batch.recipe())) if plan else PIN
         data = read_file(folder / "adapter.safetensors", MAX_ADAPTER)
-        if report.recipe_sha256 != PIN or not data or digest(data) != report.adapter_sha256:
+        if report.recipe_sha256 != pin or not data or digest(data) != report.adapter_sha256:
             raise ValueError("Adapter mismatch")
-        return report, data
+        return (plan.compare(report) if plan else compare(report)), data
 
     def _ready(self):
         return bool(
@@ -183,6 +202,8 @@ class LocalRuns:
 
     def status(self):
         with self.lock:
+            plan = self._plan()
+            recipe = plan.batch.recipe() if plan else RECIPE
             history = self._history()
             current = history.attempt
             progress = None
@@ -196,13 +217,20 @@ class LocalRuns:
                     progress = Progress(phase="loading", completed=0)
             result = None
             if history.result_id:
-                report, _ = self._verified(history.result_id)
-                result = compare(report)
+                result, _ = self._verified(history.result_id, plan)
             return {
                 "ready": self._ready(),
-                "recipe": RECIPE,
-                "sample": examples()[-2:],
-                "recipe_sha256": PIN,
+                "recipe": recipe,
+                "sample": plan.batch.training[:2] if plan else examples()[-2:],
+                **(
+                    {
+                        "coverage": plan.coverage(),
+                        "can_predict": self.controller.runs.profile is None,
+                    }
+                    if plan
+                    else {}
+                ),
+                "recipe_sha256": digest(encode(recipe)),
                 **history.model_dump(mode="json"),
                 "progress": progress.model_dump() if progress else None,
                 "result": result,
@@ -212,19 +240,22 @@ class LocalRuns:
         with self.lock:
             history = self._history()
             last = history.attempt.run_id if history.attempt else None
-            if not body.approved or body.recipe_sha256 != PIN:
+            plan = self._plan()
+            pin = digest(encode(plan.batch.recipe())) if plan else PIN
+            if not body.approved or body.recipe_sha256 != pin:
                 raise Conflict("Review this local recipe before training.")
             if self.process or last != body.previous_id or body.run_id in {last, history.result_id}:
                 raise Conflict("Training changed. Refresh to check the latest run.")
             if not self._ready():
                 raise Conflict("Check the local MLX environment and cached Qwen3-4B weights.")
-            examples()
-            examples(audit=True)
+            if not plan:
+                examples()
+                examples(audit=True)
             # Verify the previous export before launching so a corrupt receipt cannot
             # hide a successful dispatch behind an error response.
             if history.result_id:
-                self._verified(history.result_id)
-            with gpu_lease(self.root) as lease:
+                self._verified(history.result_id, plan)
+            with gpu_lease(self.gpu_root) as lease:
                 self._discard_interrupted(history)
                 folder = self.root / body.run_id.hex
                 folder.mkdir(mode=0o700, parents=True)
@@ -234,7 +265,16 @@ class LocalRuns:
                 )
                 self._save(history)
                 try:
-                    self.process = start_worker(self.python, folder, lease)
+                    if plan:
+                        # Anonymous file, inherited by descriptor. Nothing to clean up on crash.
+                        with tempfile.TemporaryFile(dir=folder) as payload:
+                            payload.write(plan.batch.model_dump_json().encode())
+                            payload.seek(0)
+                            self.process = start_worker(
+                                self.python, folder, lease, payload=payload.fileno(), pin=pin
+                            )
+                    else:
+                        self.process = start_worker(self.python, folder, lease)
                     self.thread = threading.Thread(
                         target=self._watch, args=(self.process, history), daemon=True
                     )
@@ -258,7 +298,7 @@ class LocalRuns:
         try:
             code = process.wait(timeout=LIMIT_SECONDS)
             if code == 0:
-                self._verified(attempt.run_id)
+                self._verified(attempt.run_id, self._plan())
                 final = "completed"
         except subprocess.TimeoutExpired:
             stop_worker(process)
@@ -304,21 +344,33 @@ class LocalRuns:
         with self.lock:
             if self._history().result_id != identifier:
                 raise HTTPException(404, "No verified adapter for this run.")
-            return self._verified(identifier)[1]
+            return self._verified(identifier, self._plan())[1]
+
+
+def call(fn, *args):
+    try:
+        return fn(*args)
+    except Conflict:
+        raise
+    except (ValueError, OSError, KeyError, TypeError):
+        raise HTTPException(
+            503, "Could not verify the local files. Check this installation."
+        ) from None
+
+
+def adapter_file(data, identifier):
+    return Response(
+        data,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="qwen3-{identifier}.safetensors"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 def local_router(lab):
     router = APIRouter(prefix="/v1/local-lora", tags=["Local training"])
-
-    def call(fn, *args):
-        try:
-            return fn(*args)
-        except Conflict:
-            raise
-        except (ValueError, OSError):
-            raise HTTPException(
-                503, "Could not verify the local files. Check this installation."
-            ) from None
 
     @router.get("")
     def status():
@@ -334,13 +386,6 @@ def local_router(lab):
 
     @router.get("/{identifier}/adapter")
     def download(identifier: UUID):
-        return Response(
-            call(lab.adapter, identifier),
-            media_type="application/octet-stream",
-            headers={
-                "Content-Disposition": f'attachment; filename="qwen3-{identifier}.safetensors"',
-                "Cache-Control": "no-store",
-            },
-        )
+        return adapter_file(call(lab.adapter, identifier), identifier)
 
     return router

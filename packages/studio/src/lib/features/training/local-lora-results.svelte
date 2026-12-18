@@ -5,7 +5,16 @@
     let { result }: { result: Comparison } = $props();
     const groups = $derived(breakdown(result.rows));
     type Filter = keyof typeof groups;
-    const labels = $derived(Object.keys(groups) as Filter[]);
+    const orders = $derived(
+        !result.labels ||
+            (result.labels.includes("hold") &&
+                result.labels.includes("release")),
+    );
+    const labels = $derived(
+        (Object.keys(groups) as Filter[]).filter(
+            (name) => orders || name !== "False releases",
+        ),
+    );
     let choice = $state<Filter>();
     const selected = $derived(
         choice ?? (groups.Misses.length ? "Misses" : "All"),
@@ -18,7 +27,9 @@
 <div class="grid gap-4 border-t pt-4">
     <div class="flex flex-wrap items-baseline justify-between gap-2">
         <h3 class="text-sm font-medium">
-            Same {total} orders · before and after
+            {result.labels
+                ? "Development set · " + total + " checks"
+                : "Same " + total + " orders · before and after"}
         </h3>
         <span class="text-xs text-muted-foreground">
             Training took {result.train_seconds.toFixed(1)}s
@@ -40,9 +51,15 @@
                         {percent(score.correct)}
                     </strong>
                     <span class="text-xs">
-                        {score.false_releases} false {score.false_releases === 1
-                            ? "release"
-                            : "releases"}
+                        {#if orders}
+                            {score.false_releases} false {score.false_releases ===
+                            1
+                                ? "release"
+                                : "releases"}
+                        {:else}
+                            {total - score.correct}
+                            {total - score.correct === 1 ? "miss" : "misses"}
+                        {/if}
                     </span>
                 </div>
                 <div class="h-1.5 overflow-hidden rounded-full bg-muted">
@@ -62,10 +79,23 @@
         {/each}
     </div>
     <p class="text-xs text-muted-foreground">
-        Both models chose hold or release. Latency covers one order at a time on
-        the loaded model.
+        {#if result.labels}
+            Both models chose from the same {result.labels.length} training labels.
+            Latency covers one input at a time after loading.
+        {:else}
+            Both models chose hold or release. Latency covers one order at a
+            time on the loaded model.
+        {/if}
     </p>
-    {#if groups["False releases"].length}
+    {#if result.unseen}
+        <p
+            class="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-100"
+        >
+            {result.unseen} of {total} checks required a label missing from training.
+            They count as misses for both models.
+        </p>
+    {/if}
+    {#if orders && groups["False releases"].length}
         <p
             class="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-100"
         >
@@ -78,7 +108,7 @@
     <div>
         <div
             role="group"
-            aria-label="Review orders"
+            aria-label={result.labels ? "Review decisions" : "Review orders"}
             class="mb-2 flex flex-wrap gap-1"
         >
             {#each labels as label (label)}
@@ -94,23 +124,30 @@
         </div>
         <ul
             class="max-h-80 divide-y overflow-auto rounded-lg border"
-            aria-label="Order results"
+            aria-label={result.labels ? "Development results" : "Order results"}
         >
             {#each groups[selected] as row (row.order)}
                 <li
                     class="grid items-center gap-2 p-3 text-sm lg:grid-cols-[minmax(0,1fr)_auto] lg:gap-6"
                 >
-                    <span>
-                        {row.order.replace(/ Reply hold or release\.$/, "")}
+                    <span class="wrap-anywhere whitespace-pre-wrap">
+                        {result.labels
+                            ? row.order
+                            : row.order.replace(
+                                  / Reply hold or release\.$/,
+                                  "",
+                              )}
                     </span>
-                    <dl class="grid grid-cols-3 gap-3 text-xs lg:min-w-56">
+                    <dl
+                        class="grid grid-cols-3 gap-3 text-xs wrap-anywhere lg:max-w-96 lg:min-w-56"
+                    >
                         <div>
                             <dt class="text-muted-foreground">Expected</dt>
                             <dd class="font-medium">{row.expected}</dd>
                         </div>
                         <div>
                             <dt class="text-muted-foreground">Base</dt>
-                            <dd>{row.base}</dd>
+                            <dd>{row.base ?? "Invalid"}</dd>
                         </div>
                         <div>
                             <dt class="text-muted-foreground">LoRA</dt>
@@ -119,14 +156,14 @@
                                     ? "font-medium text-destructive"
                                     : "font-medium"}
                             >
-                                {row.tuned}
+                                {row.tuned ?? "Invalid"}
                             </dd>
                         </div>
                     </dl>
                 </li>
             {:else}
                 <li class="p-3 text-sm text-muted-foreground">
-                    No orders in this group.
+                    No matches in this group.
                 </li>
             {/each}
         </ul>

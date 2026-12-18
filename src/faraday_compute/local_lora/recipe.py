@@ -65,9 +65,12 @@ def examples(*, audit=False):
     return [line.split("\t") for line in data.decode().splitlines()]
 
 
+MAX_STEPS = 200
+
+
 class Progress(Contract):
     phase: Literal["loading", "baseline", "training", "checking"]
-    completed: int = Field(strict=True, ge=0, le=STEPS)
+    completed: int = Field(strict=True, ge=0, le=MAX_STEPS)
 
 
 class Prediction(Contract):
@@ -100,21 +103,20 @@ def compare(report: Report):
             }
         )
 
-    def metrics(key):
-        times = sorted(row[f"{key}_ms"] for row in rows)
-        return {
-            "correct": sum(row[key] == row["expected"] for row in rows),
-            "false_releases": sum(
-                row[key] == "release" and row["expected"] == "hold" for row in rows
-            ),
-            "p50_ms": round(statistics.median(times), 1),
-            "p95_ms": times[math.ceil(len(times) * 0.95) - 1],
-        }
-
     return {
         "rows": rows,
-        "base": metrics("base"),
-        "tuned": metrics("tuned"),
+        "base": metrics(rows, "base"),
+        "tuned": metrics(rows, "tuned"),
         "train_seconds": report.train_seconds,
         "adapter_sha256": report.adapter_sha256,
+    }
+
+
+def metrics(rows, key):
+    times = sorted(row[f"{key}_ms"] for row in rows)
+    return {
+        "correct": sum(row[key] == row["expected"] for row in rows),
+        "false_releases": sum(row[key] == "release" and row["expected"] == "hold" for row in rows),
+        "p50_ms": round(statistics.median(times), 1),
+        "p95_ms": times[math.ceil(len(times) * 0.95) - 1],
     }

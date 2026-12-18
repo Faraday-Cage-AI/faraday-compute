@@ -18,11 +18,11 @@ from mlx_lm.utils import load_model
 from transformers import AutoTokenizer
 
 from ..mlx_batch import generate_local
+from ..source_data import encode as canonical
+from .prediction import DEADLINE, Answers, InferenceInput
 from .recipe import (
     LIMIT_SECONDS,
-    PIN,
     RECIPE,
-    STEPS,
     Prediction,
     Progress,
     Report,
@@ -30,6 +30,7 @@ from .recipe import (
     examples,
     snapshot,
 )
+from .reviewed import MAX_LABEL, Batch, Choice, ReviewedReport
 
 ADAPTER = Path("adapter.safetensors")
 
@@ -94,12 +95,12 @@ def encode(tokenizer, prompt, label):
     target = tokenizer.encode(label, add_special_tokens=False) + [
         tokenizer.convert_tokens_to_ids("<|im_end|>")
     ]
-    if len(prefix + target) >= 128:
+    if len(prefix + target) >= 512:
         raise ValueError("Unexpected training example")
     return prefix, target
 
 
-def fit(model, tokenizer):
+def fit(model, tokenizer, training, recipe):
     progress("training")
     start = perf_counter()
     rng = random.Random(RECIPE["seed"])
@@ -107,10 +108,10 @@ def fit(model, tokenizer):
     optimizer = optim.AdamW(learning_rate=RECIPE["learning_rate"])
     model.train()
     loss_grad = nn.value_and_grad(model, default_loss)
-    items = [encode(tokenizer, p, a) for p, a in examples()]
+    items = [encode(tokenizer, p, a) for p, a in training]
     batch = RECIPE["batch"]
     steps = 0
-    for _ in range(RECIPE["epochs"]):
+    for _ in range(recipe["epochs"]):
         rng.shuffle(items)
         for offset in range(0, len(items), batch):
             chosen = items[offset : offset + batch]
@@ -127,59 +128,47 @@ def fit(model, tokenizer):
             steps += 1
             if steps % 2 == 0:
                 progress("training", steps)
-    if steps != STEPS:
+    if steps != recipe["steps"]:
         raise ValueError("Incomplete training")
     mx.save_safetensors(str(ADAPTER), dict(tree_flatten(model.trainable_parameters())))
     return round(perf_counter() - start, 3)
 
 
-def measure(phase, model, tokenizer):
+def generate(model, tokenizer, prompt, labels, max_tokens, *, indexed=True):
+    result = generate_local(
+        model,
+        tokenizer,
+        [[{"role": "user", "content": prompt}]],
+        allowed_answers=[labels],
+        max_tokens=max_tokens,
+        batch_size=1,
+        prefill_size=1,
+        cache_step=32,
+    )
+    item = result.rows[0]
+    valid = item.finish == "stop" and item.text in labels
+    ms = round(1000 * result.elapsed_seconds, 2)
+    if indexed:
+        return Choice(index=labels.index(item.text) if valid else None, ms=ms)
+    return Prediction(label=item.text if valid else "invalid", ms=ms)
+
+
+def measure(phase, model, tokenizer, batch):
     progress(phase)
     model.eval()
     answers = []
-    for prompt, _ in examples(audit=True):
-        result = generate_local(
-            model,
-            tokenizer,
-            [[{"role": "user", "content": prompt}]],
-            allowed_answers=[("hold", "release")],
-            max_tokens=12,
-            batch_size=1,
-            prefill_size=1,
-            cache_step=32,
-        )
-        item = result.rows[0]
-        valid = item.finish == "stop" and item.text in ("hold", "release")
+    labels = batch.labels if batch else ("hold", "release")
+    prompts = batch.prompts if batch else [prompt for prompt, _ in examples(audit=True)]
+    max_tokens = batch.recipe()["max_tokens"] if batch else 12
+    for prompt in prompts:
         answers.append(
-            Prediction(
-                label=item.text if valid else "invalid", ms=round(1000 * result.elapsed_seconds, 2)
-            )
+            generate(model, tokenizer, prompt, labels, max_tokens, indexed=batch is not None)
         )
         progress(phase, len(answers))
     return answers
 
 
-def run():
-    os.umask(0o077)
-    signal.alarm(LIMIT_SECONDS)
-    if not mx.metal.is_available() or mx.default_device().type != mx.gpu:
-        raise RuntimeError("Metal required")
-    mx.set_cache_limit(512 * 1024**2)
-    tokenizer = AutoTokenizer.from_pretrained(
-        str(snapshot()), trust_remote_code=False, local_files_only=True
-    )
-    # Seed before loading the model. Initialization also consumes the MLX RNG.
-    mx.random.seed(RECIPE["seed"])
-    model = load()
-    seconds = fit(model, tokenizer)
-    del model
-    gc.collect()
-    mx.clear_cache()
-    # Compare the adapter we can actually export, loaded on a fresh copy of the base.
-    progress("baseline")
-    model = load()
-    baseline = measure("baseline", model, tokenizer)
-    progress("checking")
+def reload_adapter(model):
     params = attach(model)
     weights = mx.load(str(ADAPTER))
     if weights.keys() != params.keys():
@@ -190,22 +179,65 @@ def run():
         mx.array_equal(weights[k], v).item() for k, v in tree_flatten(model.trainable_parameters())
     ):
         raise ValueError("Adapter failed to reload")
-    report = Report(
-        recipe_sha256=PIN,
+    model.eval()
+
+
+def run(batch, recipe, output=None):
+    os.umask(0o077)
+    signal.alarm(DEADLINE if output else LIMIT_SECONDS)
+    if not mx.metal.is_available() or mx.default_device().type != mx.gpu:
+        raise RuntimeError("Metal required")
+    mx.set_cache_limit(512 * 1024**2)
+    tokenizer = AutoTokenizer.from_pretrained(
+        str(snapshot()), trust_remote_code=False, local_files_only=True
+    )
+    # Seed before loading the model. Initialization also consumes the MLX RNG.
+    mx.random.seed(RECIPE["seed"])
+    model = load()
+    if output is not None:
+        if digest(ADAPTER.read_bytes()) != batch.adapter_sha256:
+            raise RuntimeError("Adapter mismatch")
+        base = generate(model, tokenizer, batch.prompt, batch.labels, MAX_LABEL + 1)
+        reload_adapter(model)
+        tuned = generate(model, tokenizer, batch.prompt, batch.labels, MAX_LABEL + 1)
+        with os.fdopen(int(output), "w") as target:
+            target.write(Answers(base=base, tuned=tuned).model_dump_json())
+        return
+    seconds = fit(model, tokenizer, batch.training if batch else examples(), recipe)
+    del model
+    gc.collect()
+    mx.clear_cache()
+    # Compare the adapter we can actually export, loaded on a fresh copy of the base.
+    progress("baseline")
+    model = load()
+    baseline = measure("baseline", model, tokenizer, batch)
+    progress("checking")
+    reload_adapter(model)
+    report_type = ReviewedReport if batch else Report
+    report = report_type(
+        recipe_sha256=digest(canonical(recipe)),
         adapter_sha256=digest(ADAPTER.read_bytes()),
         train_seconds=seconds,
         baseline=baseline,
-        tuned=measure("checking", model, tokenizer),
+        tuned=measure("checking", model, tokenizer, batch),
     )
     Path("report.json").write_text(report.model_dump_json())
 
 
 if __name__ == "__main__":
     # A hard operator crash must not allow an overlapping optimizer after restart.
-    if os.environ.get("LOCAL_LORA_RECIPE") != PIN:
+    payload = None
+    output = os.environ.get("LOCAL_LORA_OUTPUT_FD")
+    if fd := os.environ.get("LOCAL_LORA_BATCH_FD"):
+        with os.fdopen(int(fd), "rb") as stream:
+            cls = InferenceInput if output else Batch
+            payload = cls.model_validate_json(stream.read(1024 * 1024))
+    recipe = payload.model_dump() if output else payload.recipe() if payload else RECIPE
+    if os.environ.get("LOCAL_LORA_RECIPE") != digest(canonical(recipe)):
         raise RuntimeError("Update the worker to match the operator")
     lease = int(os.environ["LOCAL_LORA_LEASE"])
-    if not os.path.samestat(os.fstat(lease), Path("../gpu.lock").stat()):
+    root = Path("../../..") if payload else Path("..")
+    if not os.path.samestat(os.fstat(lease), (root / "gpu.lock").stat()):
         raise RuntimeError("Missing operator GPU lease")
     os.set_inheritable(lease, False)
-    run()
+    run(payload, recipe, output)

@@ -33,6 +33,7 @@ from .inference_credentials import InferenceCredentialError
 from .kubernetes import ClusterError
 from .learning import LearningService
 from .learning_api import learning_router
+from .local_lora.datasets import DatasetLabs, dataset_router
 from .local_lora.runs import LocalRuns, local_router
 from .managed_api import managed_router
 from .managed_controller import ManagedController
@@ -123,6 +124,14 @@ def create_app(
         and managed_profile.compute.backend == "local-qualification"
         else None
     )
+    dataset_labs = (
+        DatasetLabs(environments, controller)
+        if home
+        and settings.local_lora_python
+        and settings.local_dataset_lora
+        and (not managed_profile or managed_profile.compute.backend == "local-qualification")
+        else None
+    )
     draining = _draining or Event()
     children = WorkspaceApps(directory, create_app, draining) if home else None
 
@@ -131,6 +140,8 @@ def create_app(
         await run_in_threadpool(comparisons.start)
         try:
             await run_in_threadpool(controller.start)
+            if dataset_labs:
+                await run_in_threadpool(dataset_labs.open)
             if lab:
                 await run_in_threadpool(lab.recover)
             retention.start()
@@ -139,8 +150,12 @@ def create_app(
         finally:
             try:
                 try:
-                    if lab:
-                        await run_in_threadpool(lab.close)
+                    try:
+                        if dataset_labs:
+                            await run_in_threadpool(dataset_labs.close)
+                    finally:
+                        if lab:
+                            await run_in_threadpool(lab.close)
                 finally:
                     await run_in_threadpool(controller.close)
             finally:
@@ -362,7 +377,11 @@ def create_app(
     api.include_router(training_draft_router(training_drafts))
     api.include_router(improvement_router(training_drafts))
     api.include_router(training_record_router(TrainingRecords(settings)))
-    api.include_router(managed_router(managed, local_lora=bool(lab)))
+    api.include_router(
+        managed_router(managed, local_lora=bool(lab), local_dataset_lora=bool(dataset_labs))
+    )
+    if dataset_labs:
+        api.include_router(dataset_router(dataset_labs))
     if lab:
         api.include_router(local_router(lab))
     api.include_router(model_inventory_router(managed))
