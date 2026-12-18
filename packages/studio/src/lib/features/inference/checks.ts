@@ -11,7 +11,7 @@ export const kinds = {
 
 export type Field = { name: string; kind: keyof typeof kinds };
 export type Rule = {
-    mode: "json" | "labels" | "off";
+    mode: "json" | "labels" | "order_release" | "off";
     fields: Record<string, Field["kind"]>;
     labels: string[];
 };
@@ -30,6 +30,7 @@ export const issues = {
     missing_field: "Missing field",
     wrong_type: "Invalid value",
     unexpected_label: "Unexpected label",
+    wrong_order_decision: "Incorrect ship or hold decision",
 } as const;
 
 export type Issue = { issue: keyof typeof issues; field: string | null };
@@ -72,6 +73,7 @@ export function reason(x: Issue) {
 
 export function describe(rule: Rule) {
     if (rule.mode === "off") return "Off";
+    if (rule.mode === "order_release") return "Order release · stock and QA";
     if (rule.mode === "labels") return rule.labels.join(" / ");
     const fields = Object.entries(rule.fields).map(
         ([key, v]) => key + " (" + kinds[v].toLowerCase() + ")",
@@ -121,7 +123,8 @@ export function draftRule(
     fields: Field[],
     labels: string,
 ): Rule {
-    if (mode === "off") return { mode, fields: {}, labels: [] };
+    if (mode === "off" || mode === "order_release")
+        return { mode, fields: {}, labels: [] };
     const entries =
         mode === "labels"
             ? labels.split(/[,\n]/).map((s) => s.trim())

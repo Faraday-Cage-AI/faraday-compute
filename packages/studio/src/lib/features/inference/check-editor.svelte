@@ -28,6 +28,8 @@
         refresh: () => void;
     } = $props();
 
+    const orderExample =
+        "Return ship only if QA is A or B and Stock minus Reserved covers the Order. Otherwise return hold. Label only.\nOrder 10 | Reserved 3 | Stock 12 | QA B";
     const studio = useStudio();
     const original = untrack(() => report);
     const saved = original.settings.rule;
@@ -121,7 +123,9 @@
         } catch {
             if (current(id, epoch, view))
                 problem =
-                    "Couldn’t verify this preview. Check the public names or refresh the endpoint.";
+                    mode === "order_release"
+                        ? "Check that the endpoint can capture inputs and replies for evaluation, then refresh."
+                        : "Couldn’t verify this preview. Check the public names or refresh the endpoint.";
         } finally {
             pending = false;
         }
@@ -188,6 +192,7 @@
         <select class={control} bind:value={mode} onchange={reset}>
             <option value="json">JSON object</option>
             <option value="labels">One of these labels</option>
+            <option value="order_release">Order release · stock and QA</option>
             {#if saved.mode !== "off"}<option value="off">
                     Turn off this check
                 </option>{/if}
@@ -273,6 +278,21 @@
                 </span>
             </div>
         </div>
+    {:else if mode === "order_release"}
+        <p class="text-sm text-muted-foreground">
+            Ship only when QA is A or B and stock after reservations covers the
+            order. Otherwise hold. Both inputs and replies must be approved for
+            evaluation.
+        </p>
+        <details class="min-w-0 text-sm">
+            <summary class="cursor-pointer">Required worksheet format</summary>
+            <p class="my-2 text-muted-foreground">
+                Keep the first line exactly as shown. Use the four fields on the
+                next line. Other formats are skipped.
+            </p>
+            <pre
+                class="rounded-md bg-muted p-3 text-xs whitespace-pre-wrap">{orderExample}</pre>
+        </details>
     {:else if mode === "labels"}
         <label class="grid gap-1 text-xs text-muted-foreground">
             Allowed labels · comma separated, case sensitive
@@ -299,6 +319,12 @@
                     previous={preview.report.results.previous}
                     reasons={preview.report.results.reasons}
                 />
+                {#if mode === "order_release" && !preview.report.results.current.checked}
+                    <p class="text-sm text-muted-foreground">
+                        No matching orders in this window. Check the worksheet
+                        wording and capture settings.
+                    </p>
+                {/if}
             {:else}
                 <p>
                     Stop checking replies on this endpoint. Review history stays
@@ -322,7 +348,9 @@
                     : "Preview on recent replies"}
             </ActionButton>
             <span class="text-xs text-muted-foreground">
-                No model calls. Only use public field names and labels.
+                {mode === "order_release"
+                    ? "Flags go to review. Grades and model replies stay unchanged."
+                    : "No model calls. Only use public field names and labels."}
             </span>
         </div>
     {/if}

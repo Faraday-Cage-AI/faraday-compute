@@ -191,7 +191,16 @@ def _review(db, traces, cfg, request_id, at, tally=None, *, previous=False):
         and "output" in fields
         and answer is not None
     ):
-        tally.observe(request_id, record["id"], answer, score, pending, previous=previous)
+        prompt = None
+        if (
+            tally.rule.mode == "order_release"
+            and "input" in fields
+            and "input" in ((policy.get("consent") or {}).get("fields", []))
+        ):
+            prompt = body["content"].get("input")
+        tally.observe(
+            request_id, record["id"], answer, score, pending, previous=previous, prompt=prompt
+        )
     candidate = None
     if (
         score is not None

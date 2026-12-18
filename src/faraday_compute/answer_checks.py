@@ -11,17 +11,25 @@ from pydantic import Field, StrictBool, model_validator
 from .connectors import strict_json
 from .evaluator import score_answer
 from .learning_models import Contract, Digest, Name
+from .order_practice import order_decision
 from .portable_runtime import content_digest
 from .store import Conflict, now
 from .trace_redaction import KEY, redact
 
 Identifier = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,39}$")]
 Kind = Literal["text", "integer", "count", "number", "boolean", "object", "array"]
-Issue = Literal["invalid_json", "not_object", "missing_field", "wrong_type", "unexpected_label"]
+Issue = Literal[
+    "invalid_json",
+    "not_object",
+    "missing_field",
+    "wrong_type",
+    "unexpected_label",
+    "wrong_order_decision",
+]
 
 
 class AnswerCheckRule(Contract):
-    mode: Literal["off", "json", "labels"]
+    mode: Literal["off", "json", "labels", "order_release"]
     fields: dict[Identifier, Kind] = Field(default_factory=dict, max_length=16)
     labels: list[Identifier] = Field(default_factory=list, max_length=20)
 
@@ -139,6 +147,11 @@ def verify(tenant, profile, current, change):
         raise Conflict("Answer checks changed. Refresh before previewing again.")
     if change.rule.mode != "off" and scope(profile["config"]) != "available":
         raise Conflict("This endpoint needs output capture and evaluation permission.")
+    if (
+        change.rule.mode == "order_release"
+        and "input" not in profile["config"]["trace"]["consent"]["fields"]
+    ):
+        raise Conflict("Order decisions require input capture for evaluation.")
     return content_digest(
         {
             "action": "set_answer_checks",
@@ -200,10 +213,16 @@ def finite(value):
     return not isinstance(value, float) or math.isfinite(value)
 
 
-def check(rule, answer):
+def check(rule, answer, *, decision=None):
     """Report one primary problem per reply, independent of configuration key order."""
     if rule.mode == "off":
         return None
+    if rule.mode == "order_release":
+        if decision is None:
+            raise ValueError("A verified order is required")
+        if answer.strip() not in ("ship", "hold"):
+            return "unexpected_label", None
+        return None if answer.strip() == decision else ("wrong_order_decision", None)
     if rule.mode == "labels":
         return None if answer.strip() in rule.labels else ("unexpected_label", None)
     try:
@@ -232,11 +251,18 @@ class Tally:
         self.reasons = Counter()
         self.flags = []
 
-    def observe(self, request_id, trace_id, answer, score, reviewable, *, previous=False):
+    def observe(
+        self, request_id, trace_id, answer, score, reviewable, *, previous=False, prompt=None
+    ):
         if self.rule.mode == "off":
             return
+        decision = None
+        if self.rule.mode == "order_release":
+            decision = order_decision(prompt) if isinstance(prompt, str) else None
+            if decision is None:
+                return  # An unrecognized or unavailable worksheet is outside coverage.
         bucket = self.previous if previous else self.current
-        issue = check(self.rule, answer)
+        issue = check(self.rule, answer, decision=decision)
         bucket.checked += 1
         if issue:
             bucket.flagged += 1
