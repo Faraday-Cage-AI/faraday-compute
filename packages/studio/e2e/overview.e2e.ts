@@ -126,3 +126,35 @@ test("the overview shows the workspace's counts and links to its pages", async (
         page.getByRole("region", { name: "Workspace summary" }),
     ).toBeVisible();
 });
+
+test("workspace shortcuts keep labels and counts together in a narrow pane", async ({
+    page,
+}) => {
+    await page.goto(url("/"));
+    await connect(page);
+    const summary = page.getByRole("region", { name: "Workspace summary" });
+    const links = summary.getByRole("link");
+    await expect(links).toHaveCount(4);
+
+    for (const width of [650, 390, 320]) {
+        await page.setViewportSize({ width, height: 900 });
+        const bounds = await links.evaluateAll((items) =>
+            items.map((item) => ({
+                top: item.getBoundingClientRect().top,
+                fits: item.scrollWidth <= item.clientWidth,
+            })),
+        );
+        expect(bounds.every(({ fits }) => fits)).toBe(true);
+        expect(new Set(bounds.map(({ top }) => top)).size).toBe(
+            width === 650 ? 1 : 2,
+        );
+        const label = summary.getByText("Training runs", { exact: true });
+        expect(
+            await label.evaluate((node) => {
+                const text = document.createRange();
+                text.selectNodeContents(node);
+                return text.getClientRects().length;
+            }),
+        ).toBe(1);
+    }
+});
