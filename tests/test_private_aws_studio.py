@@ -12,13 +12,18 @@ from uuid import uuid4
 import pytest
 from botocore.exceptions import ClientError
 
-from deploy.aws.studio import bridge, build, runtime
-
 ACCOUNT = "123456789012"
 REGION = "us-east-1"
 
 
+@pytest.fixture(autouse=True)
+def include_deployment_scripts(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+
+
 def release():
+    from deploy.aws.studio import build
+
     name = "fc-auto-" + "d" * 20
     profile = dict(
         tenant="test",
@@ -46,6 +51,8 @@ def release():
 
 
 def test_role_only_grants_one_object_and_reviewed_version():
+    from deploy.aws.studio import build
+
     config = release()
     plan, template = build.manifest(config, b"code", b"assets")
     assert plan["arn"].endswith(":1")
@@ -90,6 +97,8 @@ def decoded(item):
 
 
 def test_snapshot_and_durable_synthetic_write(tmp_path, monkeypatch):
+    from deploy.aws.studio import runtime
+
     with closing(sqlite3.connect(tmp_path / "state.sqlite3")) as db:
         db.execute("VACUUM")
     store = Store(runtime.freeze(tmp_path))
@@ -121,11 +130,15 @@ def test_snapshot_and_durable_synthetic_write(tmp_path, monkeypatch):
     "path", ["/v1/../etc", "/v1/jobs", "/v1//data/demo", "/v1/traces", "/openapi.json"]
 )
 def test_reject_unreviewed_mutations_before_read(path):
+    from deploy.aws.studio import runtime
+
     result = runtime.api(dict(method="POST", path=path, query="", body=""), None, {}, "test")
     assert result["status"] == 403
 
 
 def test_invalid_archive_cannot_escape(tmp_path):
+    from deploy.aws.studio import build, runtime
+
     with pytest.raises(ValueError):
         runtime.unpack(build.archive([("../escape", b"")]), tmp_path)
     with pytest.raises(zipfile.BadZipFile):
@@ -146,6 +159,8 @@ class Session:
         return {"Account": self.account}
 
     def invoke(self, FunctionName, Payload):
+        from deploy.aws.studio import runtime
+
         assert FunctionName.endswith(":1")
         event = json.loads(Payload)
         self.calls.append(event)
@@ -166,6 +181,8 @@ class Session:
 
 
 def test_client_pins_identity_and_invalidates_on_write():
+    from deploy.aws.studio import bridge, build
+
     assets = build.archive([("studio/200.html", b"studio")])
     plan, _ = build.manifest(release(), b"code", assets)
     wrong = Session(assets, account="999999999999")
@@ -190,6 +207,8 @@ def event(method, path, body=None):
 
 
 def test_draft_edit_uses_digest_and_survives_reopen(tmp_path):
+    from deploy.aws.studio import bridge, runtime
+
     with closing(sqlite3.connect(tmp_path / "state.sqlite3")) as db:
         db.execute("VACUUM")
     store = Store(runtime.freeze(tmp_path))
@@ -210,6 +229,8 @@ def test_draft_edit_uses_digest_and_survives_reopen(tmp_path):
 
 
 def test_poll_saves_changed_progress_only(tmp_path, monkeypatch):
+    from deploy.aws.studio import runtime
+
     with closing(sqlite3.connect(tmp_path / "state.sqlite3")) as db:
         db.execute("VACUUM")
     run = "f" * 64
