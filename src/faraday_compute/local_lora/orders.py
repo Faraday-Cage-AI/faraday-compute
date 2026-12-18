@@ -81,8 +81,11 @@ def require_order(text: str) -> Order:
     return order
 
 
-def format_order(text: str) -> str:
-    return require_order(text).format_v1()
+def format_order(text: str, *, trained_grades: str | None = None) -> str:
+    order = require_order(text)
+    if trained_grades is not None and order.qa not in trained_grades:
+        raise Conflict("This QA grade has no training examples. Review the order manually.")
+    return order.format_v1()
 
 
 def grade_key(dataset: str, text: str) -> str:

@@ -114,6 +114,10 @@ class TrainedModel:
             if torch.cuda.is_available():
                 torch.cuda.init()
             self.artifact = checked.result()
+        if self.order_balance:
+            self.order_grades = self.artifact["training"].get("order_grades")
+            if not self.order_grades:
+                raise ValueError("Rebuild this order model with verified QA grade coverage")
         if self.artifact["kind"] != "causal-lm":
             raise ValueError("A reward model cannot serve chat completions")
         self._available()
@@ -185,7 +189,9 @@ class TrainedModel:
             if len(messages) != 1 or messages[0]["role"] != "user":
                 raise HTTPException(422, "Send one order in a single user message")
             try:
-                messages[0]["content"] = format_order(messages[0]["content"])
+                messages[0]["content"] = format_order(
+                    messages[0]["content"], trained_grades=self.order_grades
+                )
             except Conflict as exc:
                 raise HTTPException(422, str(exc)) from None
             thinking = False

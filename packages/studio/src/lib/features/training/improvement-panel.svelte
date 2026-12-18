@@ -29,6 +29,7 @@
     }
     interface Plan {
         order_balance?: "v1";
+        order_grades?: string;
         draft_digest: string;
         run_id: string;
         aws?: {
@@ -113,6 +114,7 @@
     let option = $state<Option>();
     let preview = $state<Plan>();
     let run = $state<Run>();
+    const reviewed = $derived(preview ?? run?.plan);
     let orderBalance = $state(false);
     let trials = $state(3);
     let minimum = $state<number | undefined>();
@@ -301,6 +303,20 @@
             <p class="text-xs text-muted-foreground">
                 Order balance · Stock − Reserved − Order. Training, scoring and
                 inference use the same calculation.
+            </p>
+        {/if}
+        {#if reviewed?.order_balance}
+            <p class="text-xs font-medium">
+                {#if reviewed.order_grades}
+                    Training covers QA {reviewed.order_grades
+                        .split("")
+                        .join(", ")}.
+                    {#if reviewed.order_grades.length < 26}
+                        Other grades require manual review.
+                    {/if}
+                {:else}
+                    QA coverage was not recorded. Rebuild before serving.
+                {/if}
             </p>
         {/if}
         {#if run}

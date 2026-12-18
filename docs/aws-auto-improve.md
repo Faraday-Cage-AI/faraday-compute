@@ -29,7 +29,16 @@ Review rejects ambiguous inputs and equivalent orders repeated across training
 and development. The final test set stays out of the job. The artifact records
 the recipe so Faraday's trained model server applies it to one raw order per
 user message with thinking off. External adapter consumers must apply the same
-format using `faraday_compute.local_lora.orders.format_order`.
+format using `faraday_compute.local_lora.orders.format_order`. Always supply
+`trained_grades` from the verified receipt's `training.order_grades`. Stop on
+unsupported inputs and route them for human review.
+
+Studio and MCP show which grades actually occur in training. A valid uppercase
+letter alone does not establish coverage. Preview blocks development inputs with
+unseen grades. Trained serving rejects unsupported grades before generation.
+Old order receipts without coverage remain inspectable but require rebuilding
+to use that server. Even a perfect confirmation score says nothing about grades
+missing from the confirmation set.
 
 ## Prepare the operator
 
