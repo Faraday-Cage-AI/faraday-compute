@@ -22,6 +22,7 @@ from ..model_snapshot import plain_path
 from ..source_data import encode
 from ..store import Conflict
 from . import reviewed
+from .choices import Models, Pair, Saved, Select
 from .recipe import (
     LIMIT_SECONDS,
     PIN,
@@ -50,6 +51,8 @@ class PreviewNames(Contract):
 
 
 class StartDataset(StartLocal):
+    compare_to: Digest | None = None
+    replace_id: UUID | None = None
     examples: reviewed.TrainingExamples | None = None
     label_names: reviewed.LabelNames | None = None
 
@@ -67,6 +70,7 @@ class History(Contract):
     result_extra: reviewed.AddedRows | None = None
     running_names: reviewed.StoredNames | None = None
     result_names: reviewed.StoredNames | None = None
+    pair: Pair | None = None
     previous: reviewed.PreviousTrial | None = None
     attempt: Attempt | None = None
     result_id: UUID | None = None
@@ -168,9 +172,23 @@ class LocalRuns:
 
     def _history(self):
         try:
-            history = History.model_validate_json(read_file(self.record, 32768))
+            history = History.model_validate_json(read_file(self.record, 65536))
         except FileNotFoundError:
             return History()
+        if history.pair:
+            if (
+                self.dataset is None
+                or self.controller.runs.profile is not None
+                or not history.previous
+                or not history.result_id
+            ):
+                raise ValueError("Missing standalone model history")
+            if (
+                history.attempt
+                and history.attempt.status in ("running", "interrupted")
+                and (history.attempt.run_id in (history.previous.run_id, history.result_id))
+            ):
+                raise ValueError("Invalid training attempt")
         self._check_extra(history.result_extra)
         self._check_extra(history.running_extra)
         self._check_names(history.result_names)
@@ -216,6 +234,30 @@ class LocalRuns:
             raise ValueError("Adapter mismatch")
         return (plan.compare(report) if plan else compare(report)), data
 
+    def _models(self, history, source):
+        if not history.result_id:
+            return None
+        plan = source.restore(history.result_names, history.result_extra) if source else None
+        latest = Saved(history.result_id, plan, *self._verified(history.result_id, plan))
+        earlier = None
+        if pair := history.pair:
+            identifier = history.previous.run_id
+            prior = source.restore(pair.names, pair.extra)
+            earlier = Saved(identifier, prior, *self._verified(identifier, prior))
+            if earlier.reference() != history.previous:
+                raise ValueError("Earlier decisions changed")
+        return Models(latest, earlier, history.pair)
+
+    def select(self, identifier, body: Select):
+        with self.lock, gpu_lease(self.gpu_root):
+            history = self._history()
+            if self.process or not history.pair or not self.controller.accepting():
+                raise Conflict("Wait for training and open the comparison before switching.")
+            models = self._models(history, self._plan())
+            models.select(identifier, body)
+            self._save(history)
+            return self.status()
+
     def _ready(self):
         return bool(
             not self.closed
@@ -258,11 +300,19 @@ class LocalRuns:
                 except (FileNotFoundError, ValueError):
                     progress = Progress(phase="loading", completed=0)
             result = None
-            if history.result_id:
-                result, _ = self._verified(history.result_id, saved)
+            selection = {}
+            if models := self._models(history, source):
+                if source and self.controller.runs.profile is None:
+                    selection["review"] = models.review().model_dump(mode="json")
+                    if models.earlier and models.earlier.plan.label_names:
+                        selection["earlier_names"] = [
+                            name.model_dump() for name in models.earlier.plan.label_names
+                        ]
+                result = models.latest.result
                 if saved and history.previous:
                     history.previous.attach(saved, result)
             return {
+                **selection,
                 "ready": self._ready(),
                 "recipe": recipe,
                 "sample": source.batch.training[:2] if source else examples()[-2:],
@@ -286,6 +336,7 @@ class LocalRuns:
                         "running_names",
                         "result_names",
                         "previous",
+                        "pair",
                         "running_extra",
                         "result_extra",
                     },
@@ -316,11 +367,15 @@ class LocalRuns:
                 examples(audit=True)
             # Verify the previous export before launching so a corrupt receipt cannot
             # hide a successful dispatch behind an error response.
-            if history.result_id:
-                self._verified(
-                    history.result_id,
-                    source.restore(history.result_names, history.result_extra) if source else None,
-                )
+            models = self._models(history, source)
+            compare_to = body.compare_to if isinstance(body, StartDataset) else None
+            replace_id = body.replace_id if isinstance(body, StartDataset) else None
+            if compare_to is not None or replace_id is not None or history.pair:
+                if not models or not source or self.controller.runs.profile is not None:
+                    raise Conflict("Choose a completed standalone model to compare.")
+                models.check_start(compare_to, replace_id)
+                if models.earlier and body.run_id == models.earlier.identifier:
+                    raise Conflict("Choose a new run ID.")
             with gpu_lease(self.gpu_root) as lease:
                 self._discard_interrupted(history)
                 folder = self.root / body.run_id.hex
@@ -344,7 +399,7 @@ class LocalRuns:
                     else:
                         self.process = start_worker(self.python, folder, lease)
                     self.thread = threading.Thread(
-                        target=self._watch, args=(self.process, history), daemon=True
+                        target=self._watch, args=(self.process, history, compare_to), daemon=True
                     )
                     self.thread.start()
                 except (OSError, RuntimeError):
@@ -361,25 +416,28 @@ class LocalRuns:
                     ) from None
             return self.status()
 
-    def _watch(self, process, history):
+    def _watch(self, process, history, compare_to):
         attempt = history.attempt
         previous = history.result_id
         final = "failed"
-        reference = None
+        reference = pair = None
+        discard_on_success = previous
         try:
             code = process.wait(timeout=LIMIT_SECONDS)
             if code == 0:
                 source = self._plan()
-                self._verified(
-                    attempt.run_id,
-                    source.restore(history.running_names, history.running_extra)
-                    if source
-                    else None,
+                plan = (
+                    source.restore(history.running_names, history.running_extra) if source else None
                 )
+                report, data = self._verified(attempt.run_id, plan)
                 if previous and source:
-                    prior = source.restore(history.result_names, history.result_extra)
-                    result, _ = self._verified(previous, prior)
-                    reference = reviewed.PreviousTrial.capture(previous, prior, result)
+                    models = self._models(history, source)
+                    reference = models.active.reference()
+                    if compare_to is not None:
+                        if models.review().sha256 != compare_to:
+                            raise ValueError("Comparison changed during training")
+                        pair = models.keep(Saved(attempt.run_id, plan, report, data))
+                        discard_on_success = models.other.identifier if models.other else None
                 final = "completed"
         except subprocess.TimeoutExpired:
             stop_worker(process)
@@ -393,6 +451,7 @@ class LocalRuns:
                     attempt.status = final
                     attempt.seconds = round(time.monotonic() - self.started, 1)
                     if final == "completed":
+                        history.pair = pair
                         history.previous = reference
                         history.result_id = attempt.run_id
                         history.result_names = history.running_names
@@ -400,7 +459,7 @@ class LocalRuns:
                     history.running_extra = None
                     history.running_names = None
                     self._save(history)
-                    discard = previous if final == "completed" else attempt.run_id
+                    discard = discard_on_success if final == "completed" else attempt.run_id
                     if discard:
                         shutil.rmtree(self.root / discard.hex, ignore_errors=True)
 
@@ -431,11 +490,12 @@ class LocalRuns:
     def adapter(self, identifier):
         with self.lock:
             history = self._history()
-            if history.result_id != identifier:
+            if identifier not in (
+                history.result_id,
+                history.previous.run_id if history.pair else None,
+            ):
                 raise HTTPException(404, "No verified adapter for this run.")
-            return self._verified(
-                identifier, self._plan(history.result_names, history.result_extra)
-            )[1]
+            return self._models(history, self._plan()).find(identifier).data
 
 
 def call(fn, *args):

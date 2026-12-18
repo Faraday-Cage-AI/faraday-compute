@@ -20,12 +20,14 @@
         disabled,
         pending = $bindable(false),
         recent = $bindable(),
+        candidate = false,
         improve,
     }: {
         run: Run;
         disabled: boolean;
         pending?: boolean;
         recent?: Checkpoint;
+        candidate?: boolean;
         improve?: (label: string) => void;
     } = $props();
     const studio = useStudio();
@@ -177,7 +179,10 @@
 >
     <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
-            <h4 class="font-medium">Test a new file</h4>
+            <h4 class="font-medium">
+                Test a new file{#if candidate}
+                    · New model{/if}
+            </h4>
             <p class="text-xs text-muted-foreground">
                 Up to 64 inputs with expected labels · CSV, TSV or JSON
             </p>

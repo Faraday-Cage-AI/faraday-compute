@@ -106,6 +106,7 @@ async def capabilities(op, args):
                 "quote_local_lora",
                 "start_local_lora",
                 "stop_local_lora",
+                "select_local_lora",
                 "predict_local_lora",
                 "evaluate_local_lora",
             ],
@@ -226,6 +227,7 @@ READS = {
 WRITES = {
     "start_local_lora": (Start, local_lora.start_local_lora),
     "stop_local_lora": (local_lora.StopTrial, local_lora.stop_local_lora),
+    "select_local_lora": (local_lora.SelectModel, local_lora.select_local_lora),
     "predict_local_lora": (local_lora.Predict, local_lora.predict_local_lora),
     "evaluate_local_lora": (local_lora.Evaluate, local_lora.evaluate_local_lora),
     "save_answer_checks": (checks.Approval, checks.save),
@@ -330,7 +332,8 @@ def create_server(op):
                     input_schema=compute.schema(op, name, model),
                     annotations=types.ToolAnnotations(
                         read_only_hint=name in READS,
-                        destructive_hint=name.startswith(("start_", "stop_")),
+                        destructive_hint=name.startswith(("start_", "stop_"))
+                        or name == "select_local_lora",
                         open_world_hint=True,
                     ),
                 )

@@ -62,6 +62,12 @@ export type Comparison = {
     unseen?: number;
 };
 export type Trial = {
+    review?: {
+        active_id: string;
+        alternative_id: string | null;
+        sha256: string;
+    };
+    earlier_names?: LabelName[];
     ready: boolean;
     can_predict?: boolean;
     label_names?: LabelName[];

@@ -141,7 +141,9 @@ def test_mcp_approves_bound_names_without_echoing_them(enabled):
             assert "Accounting" not in str(status) and "desk-" not in str(status)
             original = await tool(client, "quote_local_lora", dataset_id=identifier)
             assert "label_names_sha256" not in original["recipe"]
-            assert original["replaces_export"]
+            assert not original["replaces_export"]
+            assert original["keeps_run_id"] == preview["run_id"]
+            assert original["compare_to"] == status["review"]["sha256"]
             await tool(client, "start_local_lora", **approval(original))
             finish(workers[1])
             current = wait(api, BASE + identifier, "completed")
@@ -156,8 +158,45 @@ def test_mcp_approves_bound_names_without_echoing_them(enabled):
             after = await tool(client, "local_lora_status", dataset_id=identifier)
             assert after["last_completed"]["previous"] == comparison
             assert "desk-" not in str(after) and "choices" not in str(after)
-            assert not workers[0].folder.exists()
-            assert "Support" not in (workers[1].folder.parent / "history.json").read_text()
+            assert workers[0].folder.exists()
+            assert after["active_model"]["run_id"] == preview["run_id"]
+            assert "Support" not in str(after)
+            replacement = await tool(client, "quote_local_lora", dataset_id=identifier)
+            assert replacement["replaces_export"]
+            assert replacement["replace_id"] == original["run_id"]
+            selection = dict(
+                dataset_id=identifier,
+                run_id=original["run_id"],
+                approved=True,
+                review_sha256=after["review"]["sha256"],
+                regressions=after["switch_regressions"],
+                confirm_workspace="home",
+            )
+            for change in (
+                {"approved": False},
+                {"confirm_workspace": "other"},
+                {"regressions": 0},
+                {"review_sha256": "f" * 64},
+            ):
+                await refused(client, "select_local_lora", **{**selection, **change})
+            switched = await tool(client, "select_local_lora", **selection)
+            assert switched["active_model"]["run_id"] == original["run_id"]
+            assert switched["switch_regressions"] == after["switch_fixes"]
+            assert "desk-" not in str(switched) and "Accounting" not in str(switched)
+            await refused(client, "select_local_lora", **selection)
+            await refused(client, "start_local_lora", **approval(replacement))
+            assert len(workers) == 2
+            back = await tool(
+                client,
+                "select_local_lora",
+                **{
+                    **selection,
+                    "run_id": preview["run_id"],
+                    "review_sha256": switched["review"]["sha256"],
+                    "regressions": switched["switch_regressions"],
+                },
+            )
+            assert back["active_model"] == after["active_model"]
 
     with operator(settings) as api:
         identifier = save(api, rows(), evidence_kind="customer")["dataset_id"]

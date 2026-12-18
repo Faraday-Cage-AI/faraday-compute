@@ -162,14 +162,22 @@ def predict(trial, identifier, body):
     with gpu_lease(trial.gpu_root) as lease:
         with trial.lock:
             history = trial._history()
-            if not trial._ready() or trial.process or history.result_id != identifier:
-                raise Conflict("Refresh the dataset and choose the latest completed run.")
-            plan = trial._plan(history.result_names, history.result_extra)
-            report, _ = trial._verified(identifier, plan)
+            models = trial._models(history, trial._plan())
+            selected = models and models.find(identifier)
+            if not trial._ready() or trial.process or not selected:
+                raise Conflict("Refresh the dataset and choose a verified model.")
+            if not evaluation and selected is not models.active:
+                raise Conflict("Select this model before using it for predictions.")
+            plan, report = selected.plan, selected.result
             if report["adapter_sha256"] != body.adapter_sha256:
                 raise Conflict("This adapter changed. Reopen the saved run.")
             # Block a pasted example from any existing split, including reserved tests.
-            if identities & plan.known_inputs:
+            # A file used to compare the two adapters must be independent of both.
+            if identities & plan.known_inputs or (
+                evaluation
+                and models.earlier
+                and any(identities & m.plan.known_inputs for m in (models.latest, models.earlier))
+            ):
                 raise Conflict("Use a new input outside the saved dataset.")
             if evaluation:
                 codes = set(plan.codes)
@@ -186,13 +194,8 @@ def predict(trial, identifier, body):
         with trial.lock:
             # Permissions and files must still match when returning the answer.
             history = trial._history()
-            if (
-                history.result_id != identifier
-                or trial._verified(
-                    identifier, trial._plan(history.result_names, history.result_extra)
-                )[0]["adapter_sha256"]
-                != body.adapter_sha256
-            ):
+            checked = trial._models(history, trial._plan())
+            if not checked or models.review() != checked.review():
                 raise Conflict("Reopen the latest approved run before predicting.")
 
         def label(choice):

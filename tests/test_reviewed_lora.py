@@ -289,7 +289,8 @@ def test_preview_and_start_from_mcp_are_pinned_and_private(enabled, monkeypatch)
             assert single["tuned"] == predicted["predictions"][0]["tuned"]
             assert "predictions" not in single
             next_run = await tool(client, "quote_local_lora", dataset_id=identifier)
-            assert next_run["replaces_export"]
+            assert not next_run["replaces_export"]
+            assert next_run["keeps_run_id"] == preview["run_id"]
             await tool(client, "start_local_lora", **approval(next_run))
             stopped = await tool(
                 client,

@@ -59,12 +59,12 @@ not reduce the token's privileges outside this process.
   Previewing, saving approved data and reading results do not require this setting.
 - Require human confirmation in your client for `save_data`, `retain_evaluation`,
   `build_trace_environment`, `train_table_model`, `train_cpu_trial`, `start_training`, `start_serving`,
-  `start_local_lora`, `stop_local_lora`, `predict_local_lora`, `evaluate_local_lora`, `start_inference`, `start_benchmark`, `stop_training` and `stop_benchmark`.
+  `start_local_lora`, `stop_local_lora`, `select_local_lora`, `predict_local_lora`, `evaluate_local_lora`, `start_inference`, `start_benchmark`, `stop_training` and `stop_benchmark`.
   Approval fields record the caller's
   assertion. The MCP server cannot authenticate a person sitting at the client.
 
 For the optional [Apple GPU exercise](local-lora.md), read `local_lora_status` or preview
-with `quote_local_lora` before starting. A successful trial replaces that trial’s previous export.
+with `quote_local_lora` before starting. The built-in demo keeps only its last export.
 
 If `training_catalog.local_dataset_lora` is true, provide the saved `dataset_id` to
 `quote_local_lora`, `local_lora_status` and `stop_local_lora`. Omitting it selects
@@ -91,15 +91,28 @@ rows in MCP memory until use or expiry. Use Studio directly for inputs that
 must stay out of the assistant. Omit `examples` in the next quote to train
 on the original data alone. Keep all prior evaluation cases separate.
 
-When status returns `can_predict` and `last_completed`, use `predict_local_lora`
-after approval with `dataset_id`, `run_id`, `adapter_sha256`, `confirm_workspace`,
+On standalone datasets, a new quote includes `keeps_run_id` when a current model
+exists. The next successful run keeps that model in use. If the quote includes
+`replace_id`, save that inactive adapter first if needed. Show the exact ID before
+approval. Stopped and failed training leave both adapters intact.
+
+Use `local_lora_status` to compare `active_model` with the alternative in
+`review.alternative_id`. Show the operator `switch_fixes`, `switch_regressions`
+and both IDs. Only after explicit approval, call `select_local_lora` with
+`dataset_id`, the alternative as `run_id`, `review.sha256` as `review_sha256`,
+`switch_regressions` as `regressions`, `confirm_workspace`, and `approved: true`.
+Verify the returned `active_model`. To restore the prior selection, use the new
+review and obtain fresh approval. This changes local predictions only.
+
+When status returns `can_predict` and `active_model`, use the ID and hash from
+`active_model` for `predict_local_lora`. Call it after approval with `dataset_id`, `run_id`, `adapter_sha256`, `confirm_workspace`,
 `approved: true` and a fresh sanitized `prompt`. Pass a string for one input or a
 list of 2–8 strings for one shared model load. The list returns `predictions`
 in input order with a base and tuned label for each. Approve the entire list
 before submitting. The client and model calling the tool can see each prompt
 and both predicted labels. Use Studio for private inputs.
 
-Use `evaluate_local_lora` to grade 1–64 approved new cases. Keep the same
+Use `evaluate_local_lora` to grade 1–64 approved new cases on either retained model. Keep the same
 compute target, workspace confirmation, dataset, run, adapter and approval
 fields as `predict_local_lora`. Replace `prompt` with the
 [`cases` array](local-lora.md#score-a-file-of-new-cases). Show the exact

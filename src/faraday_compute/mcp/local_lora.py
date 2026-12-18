@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 from pydantic import Field, StrictBool, TypeAdapter
 
 from ..learning_models import Contract, Digest
+from ..local_lora.choices import Review, Select
 from ..local_lora.prediction import (
     BatchReceipt,
     Evaluation,
@@ -141,6 +142,35 @@ def summary(record, dataset_id):
             ):
                 raise Problem("Inconsistent previous trial. Check Studio.")
             status["last_completed"]["previous"] = prior.model_dump(mode="json")
+        if dataset_id and "review" in record:
+            review = Review.model_validate(record["review"])
+            latest = status["last_completed"]
+            newest = latest["run_id"]
+            current = str(review.active_id)
+            alternate = str(review.alternative_id) if review.alternative_id else None
+            if not status["can_predict"]:
+                raise Problem("Model selection requires a standalone operator.")
+            status["review"] = review.model_dump(mode="json")
+            if alternate:
+                earlier = latest.get("previous")
+                if (
+                    not earlier
+                    or current == alternate
+                    or {current, alternate} != {newest, earlier["run_id"]}
+                ):
+                    raise Problem("Unexpected model comparison. Refresh the dataset.")
+                status["switch_regressions"] = (
+                    earlier["fixed"] if current == newest else earlier["regressions"]
+                )
+                status["switch_fixes"] = (
+                    earlier["regressions"] if current == newest else earlier["fixed"]
+                )
+            elif current != newest:
+                raise Problem("Unexpected current model.")
+            active = latest if current == newest else latest["previous"]
+            status["active_model"] = {
+                key: active[key] for key in ("run_id", "adapter_sha256", "tuned")
+            }
     return status
 
 
@@ -189,11 +219,19 @@ async def quote_local_lora(op, args):
         "previous_id": last["run_id"] if last else None,
         "recipe_sha256": record["recipe_sha256"],
     }
+    review = status.get("review")
+    if status.get("can_predict") and "last_completed" in status and not review:
+        raise Problem("Update the operator before retraining to keep the current model.")
+    if review:
+        body["compare_to"] = review["sha256"]
+        if review["alternative_id"]:
+            body["replace_id"] = review["alternative_id"]
     preview = {
         **body,
+        **({"keeps_run_id": review["active_id"]} if review else {}),
         "recipe": record["recipe"],
         "total_hold_usd": "0.00",
-        "replaces_export": "last_completed" in status,
+        "replaces_export": bool(review["alternative_id"]) if review else "last_completed" in status,
         **(
             {key: status[key] for key in ("labels_without_dev", "unseen_dev_rows")}
             if args.dataset_id
@@ -216,6 +254,10 @@ async def start_local_lora(op, args):
     status = summary(record, dataset_id)
     if record["recipe_sha256"] != quote["recipe_sha256"]:
         raise Problem("The recipe changed. Check the run in Studio.")
+    if quote.get("keeps_run_id") and (
+        status.get("active_model", {}).get("run_id") != quote["keeps_run_id"]
+    ):
+        raise Problem("Could not confirm the protected model. Check Studio.")
     if status["attempt"]["run_id"] != str(args.run_id):
         raise Problem("Unexpected training receipt. Check Studio.")
     return status
@@ -232,6 +274,40 @@ async def stop_local_lora(op, args):
     return status
 
 
+class SelectModel(Select):
+    dataset_id: Digest
+    run_id: UUID
+    confirm_workspace: str
+
+
+async def select_local_lora(op, args):
+    """Switch to review.alternative_id after confirming review.sha256 and switch_regressions."""
+    if not args.approved or args.confirm_workspace != op.workspace or op.max_hold is None:
+        raise Problem("Confirm the workspace and the regression count before switching models.")
+    dataset = args.dataset_id
+    current = await local_lora_status(op, Source(dataset_id=dataset))
+    review = current.get("review")
+    if (
+        not review
+        or review["alternative_id"] != str(args.run_id)
+        or current["switch_regressions"] != args.regressions
+        or review["sha256"] != args.review_sha256
+    ):
+        raise Problem("Refresh local_lora_status and review the model pair.")
+    body = args.model_dump(include={"approved", "regressions", "review_sha256"})
+    status = summary(await op.request(route(dataset, f"/{args.run_id}/select"), body), dataset)
+    after = status.get("review")
+    if (
+        not after
+        or after["active_id"] != str(args.run_id)
+        or after["alternative_id"] != review["active_id"]
+        or after["sha256"] == review["sha256"]
+        or status["last_completed"] != current["last_completed"]
+    ):
+        raise Problem("Check local_lora_status before trying another switch.")
+    return status
+
+
 class Predict(Probe):
     dataset_id: Digest
     run_id: UUID
@@ -239,7 +315,7 @@ class Predict(Probe):
 
 
 async def predict_local_lora(op, args):
-    """After approval, compare a sanitized prompt or a list of 2–8 fresh prompts in order."""
+    """Use active_model from local_lora_status for one approved input or 2–8 in order."""
     if not args.approved or args.confirm_workspace != op.workspace or op.max_hold is None:
         raise Problem("Confirm this workspace, input and local run before prediction.")
     route_url = f"local-lora/datasets/{args.dataset_id}/{args.run_id}/predict"

@@ -113,12 +113,12 @@ faraday serve --host 127.0.0.1
    regressions. After a successful rerun, **Previous run** compares the two
    adapters on the same development inputs. **Base model** compares the latest
    adapter with its untrained base using the same label vocabulary. The filters
-   follow your selection. The operator keeps one previous set of decision
-   indices and timings. Download the old adapter and report before replacing
-   them. A failed or stopped attempt keeps the last verified result intact.
+   follow your selection. In standalone Studio, retraining keeps the model
+   you already use. The new model is available for review and file checks.
+   A failed or stopped attempt leaves both models intact.
    Treat the adapter as sensitive. Exported reports include development inputs
    and labels. Check coverage and errors before considering any deployment.
-5. **Try a new input** compares the base and verified adapter on a fresh example.
+5. **Try a new input** compares the base and current adapter on a fresh example.
    Select **One per line** to compare up to eight approved inputs in one model load.
    Blank lines are skipped in this mode. Leave it off for a single multiline prompt.
    Studio shows each result in input order and marks changed decisions. Clear the
@@ -186,15 +186,58 @@ in the open view. The operator has no archive of earlier evaluation files.
 Check for paraphrases and shared business records yourself. An observation
 from an evaluation is a reason to collect new examples, never a training row.
 
+### Choose the model for predictions
+
+The first completed run becomes current. On your next run, compare the two
+development scores in **Choose a model**. **Test a new file** checks the new
+model. **Try a new input** uses the current model. You can download either
+adapter. The development report always describes the most recent training run.
+
+1. Choose **Review switch**. Check the cases that the new model would get
+   wrong after the current model got them right. A higher overall score can
+   still hide a costly new error.
+2. If you accept those changes, acknowledge the regressions and choose **Use
+   new model**. This changes local predictions for this dataset only. There
+   is no training job or cloud deployment.
+3. Choose **Review rollback** and **Restore earlier model** to switch back.
+   Switching back can also cause regressions. Check them before confirming.
+4. Before training again, save the inactive adapter if you need it. Confirm
+   which copy to replace. Only a successful run removes the inactive adapter.
+   The current model remains in use and becomes the reference for the new run.
+
+The operator stores up to two adapters, their label mappings, training input
+fingerprints and decision indices. The binding also covers the development
+decisions and adapter hashes. Treat both copies as sensitive. Older runs with
+only a previous score have no previous weights to restore.
+
 ### Dataset routes
 
 Use the operator's authenticated `/v1/local-lora/datasets/{dataset_id}` as the
 prefix. GET previews a saved dataset and reads progress. Compare `recipe.audit_sha256`
 with the evaluation's `dev_sha256`. POST the same approval fields as the built-in
 example using the returned recipe digest and previous attempt ID. Append
-`/{run_id}/stop` to stop a running trial or `/{run_id}/adapter` to download the last
-verified export. Add `?summary_only=true` to preview, start and stop to exclude
-individual rows, label values and predictions.
+`/{run_id}/stop` to stop a running trial or `/{run_id}/adapter` to download either
+verified export. Add `?summary_only=true` to the dataset status, preview, start,
+select or stop route to exclude individual rows, label values and predictions.
+
+#### Keep the current adapter during retraining
+
+On a standalone dataset with a completed run, copy `review.sha256` into
+`compare_to` on the start request. If `review.alternative_id` is present,
+show it before approval and include it as `replace_id`. Studio and MCP do
+this by default. With just one saved model, older direct API clients that
+omit both fields still replace the only export. Both fields are required
+once a pair exists. Refresh the preview if either model or selection changes.
+
+`result_id` and `result` describe the newest completed training run.
+`review.active_id` identifies the adapter for predictions. When it differs
+from `result_id`, use `result.previous` and `earlier_names` for that adapter.
+To change the selection, POST to `/{review.alternative_id}/select` with
+`approved: true`, `review_sha256` set to the latest `review.sha256`, and
+`regressions` set to the number of development cases that would become
+incorrect. Use `result.previous.regressions` to switch to the new model
+and `result.previous.fixed` to restore the earlier one. Check the returned
+`review.active_id`. Approval expires on every switch, including a round trip.
 
 #### Use names for labels
 
@@ -220,8 +263,8 @@ specific to this local trial and does not modify managed training jobs.
 
 The JSON report includes both comparisons when available. `result.previous`
 on the API contains the previous run's ID, score, hashes, fixes and regressions.
-In each row, `previous` and `previous_ms` refer to that run. Only the latest
-successful run can serve new predictions. Summary responses omit all raw rows,
+In each row, `previous` and `previous_ms` refer to that run. Only the current
+model can serve new predictions. Summary responses omit all raw rows,
 codes and names.
 
 #### Add examples to one run
@@ -257,8 +300,8 @@ preview without `examples` and use that new recipe digest at start.
 
 #### Predict
 
-When `can_predict` is true, POST `/{result_id}/predict` with `approved: true`,
-`prompt` and the returned `result.adapter_sha256`. Use only inputs you have permission
+When `can_predict` is true, POST `/{review.active_id}/predict` with `approved: true`,
+`prompt` and the selected model's `adapter_sha256`. Use only inputs you have permission
 to process locally. This reads the saved adapter and cannot launch a training job.
 
 Pass a string for the existing single response with `base` and `tuned`, or send
@@ -272,8 +315,9 @@ same 60-second worker deadline.
 
 #### Score a file of new cases
 
-With `can_predict` true, POST `/{result_id}/evaluate` under the dataset prefix.
-Use the latest verified adapter hash for `adapter_sha256`. An example body follows.
+With `can_predict` true, POST `/{run_id}/evaluate` under the dataset prefix.
+Either verified model can score a file. Use that run's hash for `adapter_sha256`.
+The operator checks for training overlap with both models. An example body follows.
 
 ```json
 {
