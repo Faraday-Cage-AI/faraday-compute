@@ -15,6 +15,7 @@ from faraday_compute.improvement.api import Improvements, environment, read, sup
 from faraday_compute.improvement.contracts import Plan, Request, Run, Start
 from faraday_compute.improvement.demo import sources
 from faraday_compute.improvement.inputs import resolve, split_groups
+from faraday_compute.improvement.report import report
 from faraday_compute.improvement.search import Measurement, compare, optimize
 from faraday_compute.improvement.worker import write
 from faraday_compute.store import Conflict
@@ -271,6 +272,114 @@ def test_target_can_block_search_or_confirmation_without_rounding():
     result = optimize(Run(plan=plan(min_accuracy_pct=67)), c, lambda _: None)
     assert result.state == "kept" and result.confirmation.decision == "below_target"
     assert c.checked == [0, 2] and not result.artifact_sha256
+    assert report(result)["accuracy_gap"] == {
+        "stage": "confirmation",
+        "trial": 2,
+        "correct": 2,
+        "total": 3,
+        "required": 3,
+        "short_by": 1,
+        "unused_confirmation_cases": 0,
+    }
+    result.confirmation.decision = "regression"
+    assert "accuracy_gap" not in report(result)
+
+
+def test_shortfall_uses_last_accepted_score_not_higher_regressing_score():
+    c = Candidates(["0000", "1000", "1100", "0111"])
+    run = optimize(Run(plan=plan(min_accuracy_pct=75)), c, lambda _: None)
+    assert run.history[-1].decision == "regression"
+    assert report(run)["accuracy_gap"] == {
+        "stage": "search",
+        "trial": 2,
+        "correct": 2,
+        "total": 4,
+        "required": 3,
+        "short_by": 1,
+        "unused_confirmation_cases": 3,
+    }
+    run.history[2].score.total = 3
+    assert "accuracy_gap" not in report(run)
+    run.history[2].score.total = 4
+    run.state = "failed"
+    assert "accuracy_gap" not in report(run)
+
+
+def test_explained_replay_returns_prior_result_without_starting_training(
+    settings, workspace, monkeypatch
+):
+    drafts, req, _, _ = workspace
+    req = req.model_copy(update={"min_accuracy_pct": 100, "trials": 2})
+    checked = resolve(drafts, req).plan
+    assert checked.search_count >= 2
+    hit = "1" * (checked.search_count - 1) + "0"
+    run = optimize(
+        Run(plan=checked), Candidates(["0" * checked.search_count, hit, hit]), lambda _: None
+    )
+    path = Improvements(drafts).root / checked.run_id
+    path.mkdir(parents=True)
+    write(path, run)
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kw: pytest.fail("unexpected start"))
+    body = Start(request=req, approved_run_id=checked.run_id).model_dump(mode="json")
+    with TestClient(create_app(settings)) as client:
+        client.headers["Authorization"] = "Bearer " + settings.token
+        plain = client.post("/v1/improvements", json=body)
+        assert plain.status_code == 202 and plain.json() == run.model_dump(mode="json")
+        explained = client.post("/v1/improvements?explain=true", json=body)
+        assert explained.status_code == 202 and explained.json()["accuracy_gap"]["short_by"] == 1
+        denied = client.post(
+            "/v1/improvements?explain=true", json={**body, "approved_run_id": "a" * 64}
+        )
+        assert denied.status_code == 409
+
+
+def test_accuracy_gap_for_existing_runs_through_api_and_mcp(settings, workspace):
+    import asyncio
+
+    import httpx
+
+    from faraday_compute.mcp.operator import Operator
+    from faraday_compute.mcp.server import call
+
+    drafts, _, _, _ = workspace
+    hit = "1" * 20 + "0" * 12
+    c = Candidates(["0" * 32, hit, hit, hit])
+    run = optimize(
+        Run(plan=plan(min_accuracy_pct=80, search_count=32, confirmation_count=16)),
+        c,
+        lambda _: None,
+    )
+    path = Improvements(drafts).root / run.plan.run_id
+    path.mkdir(parents=True)
+    write(path, run)
+    initial = (path / "progress.json").read_bytes()
+    url = "/v1/improvements/" + run.plan.run_id
+    expected = dict(
+        stage="search",
+        trial=1,
+        correct=20,
+        total=32,
+        required=26,
+        short_by=6,
+        unused_confirmation_cases=16,
+    )
+    app = create_app(settings)
+    with TestClient(app) as client:
+        client.headers["Authorization"] = "Bearer " + settings.token
+        assert client.get(url).json() == run.model_dump(mode="json")
+        assert client.get(url + "?explain=true").json()["accuracy_gap"] == expected
+
+    async def status():
+        op = Operator(
+            "http://127.0.0.1", settings.token, "home", transport=httpx.ASGITransport(app=app)
+        )
+        async with op.http:
+            result = await call(op, "improvement_status", dict(run_id=run.plan.run_id))
+            assert result.structured_content["accuracy_gap"] == expected
+
+    asyncio.run(status())
+    assert (path / "progress.json").read_bytes() == initial
+    assert not c.checked
 
 
 def test_mcp_requires_the_exact_unconsumed_preview_and_enabled_starts(settings, workspace):

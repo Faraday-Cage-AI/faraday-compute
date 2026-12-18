@@ -11,6 +11,17 @@ A candidate must solve more development cases without breaking a previous succes
 A separate confirmation check can still reject it. A passing result saves a checkpoint
 for review. Deployment and final test evaluation are separate decisions.
 
+Studio shows how many correct answers each split needs before you start.
+For an 80% target, a trial needs 26 of 32 search cases and 13 of 16
+confirmation cases. If the leading trial gets 20 search cases right, Studio
+shows the six-case gap and reserves all 16 confirmation cases. A trial that
+breaks a previous success cannot displace that leader even with a higher score.
+
+MCP returns `accuracy_gap` when a completed trial missed its accuracy target.
+For the same breakdown over HTTP, use `GET /v1/improvements/{run_id}?explain=true`
+or add `?explain=true` when starting a run to cover a previously completed plan.
+The default HTTP response and saved run stay unchanged.
+
 ## Try it on a CPU
 
 From the repository root, use a new directory and a local operator token.

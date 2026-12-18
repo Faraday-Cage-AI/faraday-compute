@@ -64,6 +64,15 @@
         active_trial: number | null;
         recommended_trial: number | null;
         artifact_sha256: string | null;
+        accuracy_gap?: {
+            stage: "search" | "confirmation";
+            trial: number;
+            correct: number;
+            total: number;
+            required: number;
+            short_by: number;
+            unused_confirmation_cases: number;
+        };
         history: {
             number: number;
             score: Score | null;
@@ -89,6 +98,9 @@
     const studio = useStudio();
     const root = "/v1/improvements";
     const poll = "training.improvement";
+    const statusUrl = (id: string) => root + "/" + id + "?explain=true";
+    const needed = (count: number, percent: number) =>
+        Math.ceil((count * percent) / 100);
     const epoch = studio.epoch;
     const viewer = $derived(studio.workspace?.workspace_role === "viewer");
     let mounted = false;
@@ -116,7 +128,7 @@
                 if (!current() || !tick.active) return null;
                 try {
                     const next = await studio.api<Run>(
-                        root + "/" + result.plan.run_id,
+                        statusUrl(result.plan.run_id),
                     );
                     if (!current() || !tick.active) return null;
                     run = next;
@@ -148,7 +160,7 @@
             minimum = item.aws_preset?.min_accuracy_pct;
             ceiling = item.aws_preset?.max_p95_ms ?? undefined;
             if (item.latest_run_id)
-                follow(await studio.api<Run>(root + "/" + item.latest_run_id));
+                follow(await studio.api<Run>(statusUrl(item.latest_run_id)));
         } catch {
             if (current())
                 loadError = option
@@ -201,7 +213,7 @@
         )
             return;
         follow(
-            await studio.post<Run>(root, {
+            await studio.post<Run>(root + "?explain=true", {
                 request: request(),
                 approved_run_id: preview.run_id,
                 ...(preview.aws
@@ -224,7 +236,8 @@
                     ceiling >= 1 &&
                     ceiling <= 3600000)),
     );
-    const fraction = (s: Score) => s.correct + "/" + s.total;
+    const fraction = (s: Pick<Score, "correct" | "total">) =>
+        s.correct + "/" + s.total;
     const labels: Record<string, string> = {
         no_reward_signal: "No reward signal",
         regression: "Lost cases",
@@ -285,9 +298,60 @@
                     </p>
                 {:else if run.state === "kept"}
                     <strong>Kept the baseline</strong>
-                    <p class="text-xs text-muted-foreground">
-                        {labels[run.confirmation?.decision ?? run.stop ?? ""]}
-                    </p>
+                    {#if run.accuracy_gap}
+                        {@const gap = run.accuracy_gap}
+                        {@const percent = (100 * gap.correct) / gap.total}
+                        <div class="my-2 flex flex-col gap-1.5">
+                            <div
+                                class="flex flex-wrap items-baseline justify-between gap-x-3 text-xs tabular-nums"
+                            >
+                                <span>
+                                    Trial {gap.trial} · {gap.stage === "search"
+                                        ? "Search"
+                                        : "Confirmation"} ·
+                                    {fraction(gap)} correct
+                                </span>
+                                <span class="text-muted-foreground">
+                                    {run.plan.min_accuracy_pct}% target
+                                </span>
+                            </div>
+                            <div
+                                aria-hidden="true"
+                                class="relative h-1.5 rounded-full bg-muted"
+                            >
+                                <div
+                                    class="h-full rounded-full bg-primary"
+                                    style:width={percent + "%"}
+                                ></div>
+                                <span
+                                    class="absolute -top-0.5 h-2.5 w-0.5 -translate-x-full rounded-full bg-foreground"
+                                    style:left={run.plan.min_accuracy_pct + "%"}
+                                ></span>
+                            </div>
+                            <p>
+                                <strong class="whitespace-nowrap">
+                                    {gap.short_by} more
+                                </strong>
+                                correct {gap.short_by === 1
+                                    ? "answer"
+                                    : "answers"} needed ({gap.required}/{gap.total}).
+                            </p>
+                        </div>
+                        {#if gap.stage === "search"}
+                            <p class="text-xs text-muted-foreground">
+                                Confirmation skipped · {gap.unused_confirmation_cases}
+                                {gap.unused_confirmation_cases === 1
+                                    ? "case"
+                                    : "cases"} reserved.
+                            </p>
+                        {/if}
+                    {:else}
+                        <p class="text-xs text-muted-foreground">
+                            {labels[
+                                run.confirmation?.decision ?? run.stop ?? ""
+                            ]}
+                        </p>
+                    {/if}
                 {:else}
                     Run stopped. {run.plan.aws && run.stop === "worker_error"
                         ? "Check the job in SageMaker before retrying."
@@ -295,15 +359,21 @@
                 {/if}
             </div>
             {#if run.plan.aws}
-                <p class="text-xs break-all text-muted-foreground">
-                    {run.plan.aws.job_name} · {run.plan.aws.region}
+                <p
+                    class="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground"
+                >
+                    <span class="break-all">{run.plan.aws.job_name}</span>
+                    <span>{run.plan.aws.region}</span>
                     {#if run.billable_seconds != null}
-                        · {run.billable_seconds} billable seconds{/if}
+                        <span class="whitespace-nowrap">
+                            {run.billable_seconds} billable seconds
+                        </span>
+                    {/if}
                 </p>
             {/if}
-            {#if run.plan.min_accuracy_pct || run.plan.max_p95_ms}
+            {#if (run.plan.min_accuracy_pct && !run.accuracy_gap) || run.plan.max_p95_ms}
                 <p class="text-xs text-muted-foreground">
-                    Run limits{#if run.plan.min_accuracy_pct}
+                    Run limits{#if run.plan.min_accuracy_pct && !run.accuracy_gap}
                         · Accuracy ≥ {run.plan
                             .min_accuracy_pct}%{/if}{#if run.plan.max_p95_ms}
                         · p95 ≤ {run.plan.max_p95_ms} ms{/if}
@@ -357,8 +427,8 @@
                 <summary class="cursor-pointer">Settings and evidence</summary>
                 <div class="mt-2 space-y-1 break-words">
                     <p>
-                        Development cases · {labelStatus(run.plan.metric)} · Local
-                        latency excludes loading.
+                        Development cases · {labelStatus(run.plan.metric)} · Latency
+                        excludes model loading.
                     </p>
                     {#each run.history as t (t.number)}
                         {#if t.settings}
@@ -415,7 +485,14 @@
                     {#if preview.num_generations}
                         · {preview.num_generations} rollouts per group{/if}
                     {#if preview.min_accuracy_pct}
-                        · Accuracy ≥ {preview.min_accuracy_pct}%{/if}
+                        · Accuracy ≥ {preview.min_accuracy_pct}% ({needed(
+                            preview.search_count,
+                            preview.min_accuracy_pct,
+                        )}/{preview.search_count} in search,
+                        {needed(
+                            preview.confirmation_count,
+                            preview.min_accuracy_pct,
+                        )}/{preview.confirmation_count} in confirmation){/if}
                     {#if preview.max_p95_ms}
                         · p95 ≤ {preview.max_p95_ms} ms{/if}
                 </p>

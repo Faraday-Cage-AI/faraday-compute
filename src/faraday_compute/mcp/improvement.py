@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import Field, StrictBool
 
 from ..improvement.contracts import Plan, Request, Run, Start
+from ..improvement.report import report
 from ..learning_models import Contract, Digest
 from ..models import Slug, TrainingMethod
 from .operator import Problem
@@ -77,12 +78,12 @@ async def start_improvement(op, args):
     result = Run.model_validate(await op.request("improvements", body.model_dump(mode="json")))
     if result.plan != plan:
         raise Problem("Unexpected improvement plan. Check Studio.")
-    return result.model_dump(mode="json")
+    return report(result)
 
 
 async def improvement_status(op, args):
-    """Read trial scores, RL evidence, regressions and confirmation for an improvement run."""
+    """Read trial scores, RL evidence, regressions, confirmation and any accuracy shortfall."""
     run = Run.model_validate(await op.request(f"improvements/{args.run_id}"))
     if run.plan.run_id != args.run_id:
         raise Problem("Unexpected improvement run.")
-    return run.model_dump(mode="json")
+    return report(run)
