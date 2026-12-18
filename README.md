@@ -23,6 +23,7 @@ system integrations and customer-VPC deployment are optional services.
 [Compare with a baseline](docs/paired-workflow-comparisons.md) ·
 [Benchmark frontier models on tasks](docs/frontier-task-benchmarks.md) ·
 [Measure serving margins under bursty traffic](docs/serving-traffic.md) ·
+[Auto improve a saved draft with LoRA or RL](docs/auto-improve.md) ·
 [Connect an MCP client to Studio](docs/workspace-mcp.md).
 [Find an open model or connect your own chat server](docs/open-models.md).
 

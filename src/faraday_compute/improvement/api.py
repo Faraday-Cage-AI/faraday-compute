@@ -1,0 +1,241 @@
+"""Preview and launch an exact draft locally. One private worker per workspace."""
+
+import fcntl
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+from threading import Thread
+from uuid import UUID
+
+from fastapi import APIRouter
+from fastapi import Request as HTTPRequest
+
+from ..learning_models import Digest
+from ..source_data import encode
+from ..store import Conflict, now
+from .contracts import Request, Run, Start
+from .inputs import profiles, resolve
+from .worker import fail, write
+
+
+def environment():
+    env = {
+        key: os.environ[key]
+        for key in ("PATH", "LANG", "TMPDIR", "CUDA_VISIBLE_DEVICES", "LD_LIBRARY_PATH")
+        if key in os.environ
+    }
+    env.update(
+        FARADAY_IMPROVEMENT_PROFILES=str(
+            Path(os.environ["FARADAY_IMPROVEMENT_PROFILES"]).resolve()
+        ),
+        PYTHONPATH=str(Path(__file__).resolve().parents[2]),
+        PYTHONNOUSERSITE="1",
+        AWS_EC2_METADATA_DISABLED="true",
+        HF_HUB_DISABLE_TELEMETRY="1",
+        HF_HUB_OFFLINE="1",
+        HF_DATASETS_OFFLINE="1",
+        DO_NOT_TRACK="1",
+        WANDB_DISABLED="true",
+        TRL_DISABLE_TELEMETRY="1",
+        TOKENIZERS_PARALLELISM="false",
+        OMP_NUM_THREADS="1",
+        MKL_NUM_THREADS="1",
+    )
+    return env
+
+
+def read(directory):
+    run = Run.model_validate_json((directory / "progress.json").read_bytes())
+    if run.plan.run_id != directory.name:
+        raise Conflict("Invalid improvement record")
+    return run
+
+
+def supervise(process, directory, lock, timeout):
+    with lock:
+        try:
+            code = process.wait(timeout=timeout)
+            expired = code == -signal.SIGALRM
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            expired = True
+            code = process.returncode
+        run = read(directory)
+        if code == 0 and run.state == "running":
+            try:
+                result = Run.model_validate_json((directory / "result.json").read_bytes())
+                if result.plan == run.plan and result.state in {"recommended", "kept"}:
+                    write(directory, result)
+                    return
+            except (OSError, ValueError):
+                pass
+        if run.state == "running":
+            fail(directory, run, "timeout" if expired else "worker_error")
+
+
+class Improvements:
+    def __init__(self, drafts):
+        self.drafts = drafts
+        self.settings = drafts.settings
+        self.data = self.settings.data_dir.resolve()
+        self.root = self.data / self.settings.tenant / "improvements"
+
+    def lock(self):
+        self.root.mkdir(mode=0o700, exist_ok=True, parents=True)
+        lock = (self.root / ".lock").open("a+b")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            lock.close()
+            raise Conflict("A local improvement run is already active") from None
+        return lock
+
+    def status(self, key):
+        directory = self.root / key
+        run = read(directory)
+        if run.state == "running":
+            try:
+                lock = self.lock()
+            except Conflict:
+                return run
+            with lock:
+                # A worker and its supervisor both retain the lock. If neither
+                # holds it, a persisted 'running' row is an interrupted run.
+                run = read(directory)
+                if run.state == "running":
+                    fail(directory, run, "worker_error")
+        return run
+
+    def plan(self, request, synthetic_only):
+        plan = resolve(self.drafts, request).plan
+        if synthetic_only and plan.evidence_kind != "synthetic":
+            raise Conflict("This workspace only runs synthetic examples")
+        return plan
+
+    def start(self, body, synthetic_only, actor):
+        plan = self.plan(body.request, synthetic_only)
+        if body.approved_run_id != plan.run_id:
+            raise Conflict("Review the updated improvement plan")
+        directory = self.root / plan.run_id
+        if directory.exists():
+            return self.status(plan.run_id)
+        lock = self.lock()
+        try:
+            if directory.exists():
+                return read(directory)
+            if self.plan(body.request, synthetic_only) != plan:
+                raise Conflict("The improvement plan changed")
+            directory.mkdir(mode=0o700)
+            run = Run(plan=plan)
+            write(directory, run)
+            (directory / "approval.json").write_bytes(encode({"at": now(), "actor": actor}))
+            (self.root / f"{plan.draft_id}.latest").write_text(plan.run_id)
+            exe = os.environ.get("FARADAY_IMPROVEMENT_PYTHON", sys.executable)
+            process = subprocess.Popen(
+                [
+                    exe,
+                    "-P",
+                    "-m",
+                    "faraday_compute.improvement.worker",
+                    str(self.data),
+                    self.settings.tenant,
+                    plan.run_id,
+                ],
+                env=environment(),
+                cwd=directory,
+                start_new_session=True,
+                pass_fds=(lock.fileno(),),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            Thread(
+                target=supervise, args=(process, directory, lock, plan.timeout_seconds), daemon=True
+            ).start()
+            lock = None  # ownership transferred to the supervisor
+            return run
+        except OSError:
+            if (directory / "progress.json").exists():
+                fail(directory, read(directory), "worker_error")
+            raise Conflict(
+                "Check local worker storage and the configured training Python"
+            ) from None
+        finally:
+            if lock:
+                lock.close()
+
+    def catalog(self, synthetic_only, draft_id=None):
+        choices = profiles(self.settings.tenant)
+        if not choices:
+            return {"items": [], "truncated": False}
+        result = (
+            self.drafts.list()
+            if draft_id is None
+            else {"items": [self.drafts.get(draft_id)], "truncated": False}
+        )
+        items = []
+        for draft in result["items"]:
+            spec = draft["spec"]
+            if not draft["ready_for_setup"]:
+                continue
+            options = [
+                p
+                for p in choices
+                if p.method == spec["method"]
+                and p.model_choice == spec["model_choice"]
+                and p.source_id in (None, spec["source"]["id"])
+            ]
+            if not options:
+                continue
+            source = draft.get("source") or self.drafts.get(draft["id"])["source"]
+            if synthetic_only and source["evidence_kind"] != "synthetic":
+                continue
+            options = [p for p in options if p.project == source["policies"][0]["project"]]
+            if len(options) != 1:
+                continue
+            path = self.root / f"{draft['id']}.latest"
+            items.append(
+                dict(
+                    draft_id=draft["id"],
+                    draft_digest=draft["digest"],
+                    name=spec["name"],
+                    method=spec["method"],
+                    source_id=source["id"],
+                    evidence_kind=source["evidence_kind"],
+                    base_model_sha256=options[0].base_model_sha256,
+                    step_limit=options[0].step_limit,
+                    trial_limit=options[0].trial_limit,
+                    latest_run_id=path.read_text() if path.exists() else None,
+                )
+            )
+        return {"items": items, "truncated": result["truncated"]}
+
+
+def improvement_router(drafts):
+    service = Improvements(drafts)
+    router = APIRouter(prefix="/v1/improvements", tags=["Local improvement"])
+
+    @router.get("")
+    def catalog(request: HTTPRequest, draft_id: UUID | None = None):
+        return service.catalog(request.app.state.synthetic_only, draft_id)
+
+    @router.post("/preview")
+    def preview(body: Request, request: HTTPRequest):
+        return service.plan(body, request.app.state.synthetic_only)
+
+    @router.post("", status_code=202)
+    def start(body: Start, request: HTTPRequest):
+        return service.start(
+            body,
+            request.app.state.synthetic_only,
+            request.state.principal.get("email") or "operator-token",
+        )
+
+    @router.get("/{run_id}")
+    def status(run_id: Digest):
+        return service.status(run_id)
+
+    return router

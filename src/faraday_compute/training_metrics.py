@@ -25,6 +25,7 @@ MetricName = Literal[
     "grad_norm",
     "reward",
     "reward_std",
+    "frac_reward_zero_std",
     "entropy",
     "kl",
     "rewards/chosen",

@@ -26,6 +26,7 @@ from . import (
     data,
     economics,
     guide,
+    improvement,
     inference,
     prompts,
     revisions,
@@ -99,6 +100,12 @@ async def capabilities(op, args):
                 "environment_status",
                 "verify_environment",
             ],
+            "improve": [
+                "improvement_drafts",
+                "preview_improvement",
+                "start_improvement",
+                "improvement_status",
+            ],
             "train": [
                 "training_catalog",
                 "quote_training",
@@ -147,6 +154,9 @@ async def capabilities(op, args):
 
 
 READS = {
+    "improvement_drafts": (Page, improvement.improvement_drafts),
+    "preview_improvement": (improvement.Request, improvement.preview_improvement),
+    "improvement_status": (improvement.Status, improvement.improvement_status),
     "next_step": (guide.Guide, guide.next_step),
     "quote_checkpoint_transfer": (checkpoints.Route, checkpoints.quote_checkpoint_transfer),
     "checkpoint_status": (checkpoints.Route, checkpoints.checkpoint_status),
@@ -203,6 +213,7 @@ READS = {
     "list_runs": (benchmarks.History, benchmarks.list_runs),
 }
 WRITES = {
+    "start_improvement": (improvement.Approval, improvement.start_improvement),
     "save_answer_checks": (checks.Approval, checks.save),
     "transfer_checkpoint": (checkpoints.Approval, checkpoints.transfer_checkpoint),
     "start_local_documents": (Start, study.start_local_documents),

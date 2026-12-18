@@ -1,0 +1,158 @@
+"""Resolve an exact saved draft and split only development groups. No test examples."""
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from pydantic import TypeAdapter
+
+from ..connectors import strict_json
+from ..source_data import encode, sha
+from ..source_models import DatasetSpec
+from ..store import Conflict
+from .contracts import Plan, Profile, Request
+
+
+@dataclass
+class Inputs:
+    plan: Plan
+    profile: Profile
+    training: Path
+    training_sha256: str
+    preference_sha256: str | None
+    search: list[dict]
+    confirmation: list[dict]
+
+
+def profiles(tenant):
+    path = os.getenv("FARADAY_IMPROVEMENT_PROFILES")
+    if not path:
+        return []
+    try:
+        with Path(path).open("rb") as stream:
+            data = stream.read(1048577)
+        if len(data) > 1048576:
+            raise ValueError()
+        items = TypeAdapter(list[Profile]).validate_python(strict_json(data.decode()))
+        return [item for item in items if item.tenant == tenant]
+    except (ValueError, OSError, RecursionError):
+        raise Conflict("Check the operator's local improvement profiles") from None
+
+
+def split_groups(rows, lineage):
+    groups, assignments = {}, {}
+    for item in lineage:
+        group, split = item["group"], item["split"]
+        if assignments.setdefault(group, split) != split:
+            raise Conflict("A group crosses partitions")
+        if split == "dev":
+            groups[item.get("task_id", item.get("id"))] = group
+    if len(rows) != len(groups) or {row["id"] for row in rows} != set(groups):
+        raise Conflict("Development lineage changed")
+    ordered = sorted(set(groups.values()), key=lambda group: sha(encode(group)))
+    if len(ordered) < 2:
+        raise Conflict("Use at least two independent development groups")
+    reserved = set(ordered[: max(1, len(ordered) // 3)])
+    search, confirmation = [], []
+    for row in rows:
+        (confirmation if groups[row["id"]] in reserved else search).append(row)
+    return search, confirmation
+
+
+def _rows(folder, manifest, name):
+    data = (folder / name).read_bytes()
+    if sha(data) != manifest["files"][name]:
+        raise Conflict("Source changed during preparation")
+    return [strict_json(line) for line in data.decode().splitlines()]
+
+
+def _preferences(store, manifest, rows, lineage):
+    # Dataset exports omit rejected answers. Recover only the exact reviewed dev pairs.
+    wanted = {item["id"]: item for item in lineage if item["split"] == "dev"}
+    cases = {}
+    spec = DatasetSpec.model_validate(manifest["spec"])
+    for sid in {item["snapshot_id"] for item in wanted.values()}:
+        snapshot = store.load("snapshots", sid)
+        folder = store._folder("snapshots", sid)
+        for record in _rows(folder, snapshot, "records.jsonl"):
+            key = "case-" + sha(encode([sid, record["external_id"]]))[:40]
+            if key in wanted:
+                case = store._case(spec, sid, record)
+                if case["source_sha256"] != wanted[key]["source_sha256"]:
+                    raise Conflict("Preference source changed")
+                cases[key] = case
+    for row in rows:
+        case = cases[row["id"]]
+        if case["expected"] != row["expected"] or case["input"] != row["input"]:
+            raise Conflict("Preference pair does not match its source")
+        row["rejected"] = case["rejected"]
+
+
+def resolve(drafts, request: Request) -> Inputs:
+    body = drafts.get(request.draft_id)
+    if body["digest"] != request.draft_digest or not body["ready_for_setup"]:
+        raise Conflict("Reopen a current draft with an eligible source and a model")
+    spec, source = body["spec"], body["source"]
+    method, kind, sid = spec["method"], source["kind"], source["id"]
+    matches = [
+        p
+        for p in profiles(body["tenant"])
+        if p.project == source["policies"][0]["project"]
+        and p.model_choice == spec["model_choice"]
+        and p.method == method
+        and p.source_id in (None, sid)
+    ]
+    if len(matches) != 1:
+        raise Conflict("Configure one matching local profile for this project, model and method")
+    profile = matches[0]
+    if spec["max_steps"] > profile.step_limit or request.trials > profile.trial_limit:
+        raise Conflict("Reduce steps or trials to fit the operator limits")
+    if method == "grpo_env" and spec["max_steps"] < 2:
+        raise Conflict("Workflow RL needs at least two steps")
+    if source["evidence_kind"] == "synthetic" and profile.feedback_origin == "human":
+        raise Conflict("Synthetic preferences cannot be labeled as human feedback")
+    store = drafts.artifacts
+    manifest = store.metadata(kind, sid)
+    folder = store._folder(kind, sid)
+    lineage = _rows(folder, manifest, "lineage.jsonl")
+    workflow = method.endswith("_env")
+    rows = _rows(folder, manifest, "dev.tasks.jsonl" if workflow else "dev.eval.jsonl")
+    if workflow:
+        metric = "replay"
+    elif method == "reward":
+        metric = "preference"
+        _preferences(store, manifest, rows, lineage)
+    elif kind == "environments":
+        metric = _rows(folder, manifest, "dev.tasks.jsonl")[0]["metric"]
+    else:
+        metric = manifest["spec"]["metric"]
+    search, confirmation = split_groups(rows, lineage)
+    fields = dict(
+        **request.model_dump(mode="json"),
+        method=method,
+        source_id=sid,
+        base_model_sha256=profile.base_model_sha256,
+        reward_model_sha256=profile.reward_model_sha256,
+        profile_sha256=sha(encode(profile.model_dump(mode="json"))),
+        evidence_kind=source["evidence_kind"],
+        metric=metric,
+        train_count=source["counts"]["train"],
+        search_count=len(search),
+        confirmation_count=len(confirmation),
+        steps_per_trial=spec["max_steps"],
+        timeout_seconds=profile.timeout_seconds,
+        start=profile.start.model_dump(),
+        max_rank=profile.max_rank,
+        batch_size=profile.batch_size,
+        num_generations=profile.num_generations if method.startswith("grpo") else None,
+    )
+    plan = Plan(run_id=sha(encode(["improvement-v1", fields])), **fields)
+    return Inputs(
+        plan,
+        profile,
+        folder / source["file"],
+        source["sha256"],
+        manifest["files"].get("train.dpo.jsonl"),
+        search,
+        confirmation,
+    )
