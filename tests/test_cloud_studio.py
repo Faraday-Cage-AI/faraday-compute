@@ -519,15 +519,17 @@ def test_modal_identity_only(cloud, monkeypatch):
     assert modalcheck.handler({"action": "identity"}, None) == {"verified": True}
     monkeypatch.setenv("MODAL_CHECK", "private:2")
 
+    responses = [{"verified": 1}, {"verified": False}, {"verified": True, "key": "bad"}]
+    queue = iter([*responses, {"verified": True}])
+
     def invoke(**kwargs):
         assert kwargs == dict(FunctionName="private:2", Payload=b'{"action":"identity"}')
-        return {"Payload": io.BytesIO(json.dumps(reply).encode())}
+        return {"Payload": io.BytesIO(json.dumps(next(queue)).encode())}
 
     monkeypatch.setattr(targets, "aws", lambda _: SimpleNamespace(invoke=invoke))
     assert targets.check("modal")["status"] == "configured"
-    for reply in ({"verified": 1}, {"verified": False}, {"verified": True, "key": "bad"}):
+    for _ in responses:
         assert targets.check("modal", True)["status"] == "unverified"
-    reply = {"verified": True}
     assert targets.check("modal", True)["status"] == "authenticated"
     arn = "arn:aws:lambda:us-east-1:123456789012:function:faraday-studio-aabbccddeeff:1"
     layer = "arn:aws:lambda:us-east-1:123456789012:layer:faraday-modal-sdk:1"
