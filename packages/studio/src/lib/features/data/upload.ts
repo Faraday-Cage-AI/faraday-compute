@@ -425,21 +425,22 @@ export function pairCoverage(
     };
 }
 
+export async function hashGroup(group: string) {
+    const data = await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode("faraday-upload-v1\0" + group),
+    );
+    return [...new Uint8Array(data)]
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+}
+
 // Only send grouped aliases and reviewed fields. The raw file stays in this tab.
 export async function projectRows(rows: Example[]) {
     const aliases = new Map<string, Promise<string>>();
-    async function hash(group: string) {
-        const data = await crypto.subtle.digest(
-            "SHA-256",
-            new TextEncoder().encode("faraday-upload-v1\0" + group),
-        );
-        return [...new Uint8Array(data)]
-            .map((b) => b.toString(16).padStart(2, "0"))
-            .join("");
-    }
     return Promise.all(
         rows.map(async (r) => {
-            const alias = aliases.get(r.group) ?? hash(r.group);
+            const alias = aliases.get(r.group) ?? hashGroup(r.group);
             aliases.set(r.group, alias);
             return { ...r, group: await alias };
         }),

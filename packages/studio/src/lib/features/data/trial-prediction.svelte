@@ -9,15 +9,33 @@
         type Prediction,
         type ProbeResult,
     } from "./cpu-trial.ts";
+    import type { Addition } from "./trial-revision.ts";
     let {
+        additions,
+        capacity,
+        locked,
+        onadd,
         result,
         initial,
         baseline,
         disabled,
-    }: { result: Trial; initial: string; baseline: string; disabled: boolean } =
-        $props();
+    }: {
+        result: Trial;
+        initial: string;
+        additions: Addition[];
+        capacity: number;
+        locked: boolean;
+        onadd: (row: Addition) => void;
+        baseline: string;
+        disabled: boolean;
+    } = $props();
     const studio = useStudio();
     const rule = $derived(result.rule);
+    const labels = $derived(rule ? [rule.below, rule.above] : result.labels);
+    let answer = $state("");
+    let group = $state("");
+    let teaching = $state(false);
+    const synthetic = $derived(result.evidence_kind === "synthetic");
     let text = $state(untrack(() => initial));
     let fields = $state(untrack(() => !initial && !!result.rule));
     let left = $state("");
@@ -34,6 +52,35 @@
                 : ""
             : text.trim(),
     );
+    const duplicate = $derived(
+        additions.some(
+            (r) =>
+                r.prompt === input ||
+                (!!group.trim() && r.group === group.trim()),
+        ),
+    );
+    const ready = $derived(
+        !disabled &&
+            !pending &&
+            !locked &&
+            !initial &&
+            !!prediction &&
+            !!input &&
+            !!answer.trim() &&
+            additions.length < capacity &&
+            !duplicate &&
+            (synthetic || !!group.trim()),
+    );
+    function stage() {
+        if (!ready) return;
+        onadd({
+            prompt: input,
+            answer: answer.trim(),
+            ...(synthetic ? {} : { group: group.trim() }),
+        });
+        left = right = text = "";
+        reset();
+    }
     let active = true;
     onDestroy(() => (active = false));
     onMount(() => {
@@ -41,6 +88,8 @@
     });
     function reset() {
         prediction = undefined;
+        answer = group = "";
+        teaching = false;
         error = false;
     }
     async function predict() {
@@ -146,8 +195,7 @@
             {result.evidence_kind === "synthetic"
                 ? "Use synthetic examples only."
                 : "Use approved inputs only."}
-            The workspace rebuilds the models on demand. This input stays out of training
-            and scores.
+            Predictions are temporary and don’t change your scores.
         </p>
         <Button
             size="sm"
@@ -178,5 +226,87 @@
                 </div>
             {/each}
         </div>
+        {#if initial}
+            <p class="text-xs text-muted-foreground">
+                Edits to development cases stay out of training. Reopen Try an
+                input for a new example.
+            </p>
+        {:else if !locked && (labels || result.mode === "records")}
+            {#if additions.length >= capacity}
+                <p class="text-xs text-muted-foreground">
+                    Training limit reached for this version.
+                </p>
+            {:else if teaching}
+                <fieldset
+                    disabled={disabled || pending}
+                    class="grid min-w-0 gap-3"
+                >
+                    <label class="grid min-w-0 gap-1.5 text-xs font-medium">
+                        Correct answer
+                        {#if labels}
+                            <select
+                                bind:value={answer}
+                                class="h-9 w-full min-w-0 rounded-md border bg-background px-2 text-sm"
+                            >
+                                <option value="" disabled>
+                                    Choose a label
+                                </option>
+                                {#each labels as label (label)}<option
+                                        value={label}
+                                    >
+                                        {label}
+                                    </option>{/each}
+                            </select>
+                        {:else}
+                            <textarea
+                                maxlength="1000"
+                                bind:value={answer}
+                                class="min-h-20 w-full rounded-md border bg-background p-2 font-mono text-xs"
+                                placeholder="Expected JSON record"></textarea>
+                        {/if}
+                    </label>
+                    {#if !synthetic}
+                        <label class="grid gap-1.5 text-xs font-medium">
+                            Group ID
+                            <input
+                                bind:value={group}
+                                maxlength="1000"
+                                class="h-9 min-w-0 rounded-md border bg-background px-2 text-sm"
+                                placeholder="Same format as your upload"
+                            />
+                            <span class="font-normal text-muted-foreground">
+                                Use a new case from an independent group. Only a
+                                hash of the ID leaves this tab.
+                            </span>
+                        </label>
+                    {/if}
+                    {#if duplicate}<p class="text-xs text-warning">
+                            This input or group is already in review.
+                        </p>{/if}
+                    <div class="flex flex-wrap gap-2">
+                        <Button size="sm" disabled={!ready} onclick={stage}>
+                            Add for review
+                        </Button>
+                        <Button
+                            size="sm"
+                            variant="ghost"
+                            onclick={() => (teaching = false)}
+                        >
+                            Cancel
+                        </Button>
+                    </div>
+                </fieldset>
+            {:else}
+                <Button
+                    class="justify-self-start"
+                    size="sm"
+                    variant="outline"
+                    {disabled}
+                    onclick={() => (teaching = true)}
+                >
+                    Teach this example
+                </Button>
+            {/if}
+        {/if}
     {/if}
 </section>

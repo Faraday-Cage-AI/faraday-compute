@@ -261,7 +261,12 @@
             updated.project !== (evalOnly ? "workspace" : catalog?.project)
         )
             return;
-        setup = evalOnly ? { model: "", improve: false } : null;
+        // Opening a reviewed version only checks its grader. Reuse its split
+        // without implicitly approving storage of a second environment.
+        setup =
+            evalOnly && !updated.training_review
+                ? { model: "", improve: false }
+                : null;
         dataset = updated;
         reviewingVariants = false;
         await checkAndQuote();
@@ -1355,11 +1360,23 @@
         {#key report}
             <CpuTrial
                 {report}
-                disabled={busy || reviewingVariants || permission}
+                disabled={busy ||
+                    reviewingVariants ||
+                    permission ||
+                    !!studio.managed.pending}
+                onadopt={blocked && !evalOnly ? undefined : useVariants}
             />
         {/key}
         <BenchmarkReady {report} disabled={busy} />
-        {#if dataset.training_variants}
+        {#if dataset.training_review}
+            <p class="mt-1 text-xs text-muted-foreground">
+                Version {dataset.training_review.version} · {dataset
+                    .training_review.added} reviewed {dataset.training_review
+                    .added === 1
+                    ? "example"
+                    : "examples"} added to training. Development and test cases unchanged.
+            </p>
+        {:else if dataset.training_variants}
             <p class="mt-1 text-xs text-muted-foreground">
                 {dataset.training_variants.added} synthetic training examples added.
                 Development and test sets are unchanged.

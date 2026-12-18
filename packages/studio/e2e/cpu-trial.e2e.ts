@@ -126,7 +126,8 @@ test("the messy sample keeps the cleaned rows and asks again before saving for t
         r.url().endsWith("/cpu-trial"),
     );
     await button("Train and compare").click();
-    expect(await (await comparison).json()).toMatchObject({
+    const prior = await (await comparison).json();
+    expect(prior).toMatchObject({
         method: "word_classifier",
         split: "dev",
         provider_requests: 0,
@@ -135,4 +136,118 @@ test("the messy sample keeps the cleaned rows and asks again before saving for t
     await expect(panel.getByRole("table")).toContainText("Word classifier");
     await expect(panel).toContainText("No new wording.");
     expect(writes).toHaveLength(3);
+    await button("Try an input").click();
+    const input = panel.getByLabel("New input");
+    const example = "Order 803 was cleared to ship. Reply hold or release.";
+    const response = panel
+        .getByRole("region", { name: "Try an input" })
+        .getByRole("status");
+    const teach = async (prompt: string, answer: string) => {
+        await input.fill(prompt);
+        await button("Run prediction").click();
+        await button("Teach this example").click();
+        await expect(button("Add for review")).toBeDisabled();
+        await panel.getByLabel("Correct answer").selectOption(answer);
+        await button("Add for review").click();
+        await expect(input).toHaveValue("");
+    };
+    await teach(example, "release");
+    const review = panel.getByRole("region", { name: "Training review" });
+    const approve = review.getByRole("checkbox");
+    await expect(button("Preview retraining")).toBeDisabled();
+    await approve.check();
+    await teach(
+        "Order 805 is blocked pending review. Reply hold or release.",
+        "hold",
+    );
+    await expect(approve).not.toBeChecked();
+    await review.getByRole("button", { name: "Remove" }).last().click();
+    await expect(review).toContainText("Review 1 new example");
+    expect(writes).toHaveLength(5);
+    await approve.check();
+    const fresh = review.getByLabel("Fresh cases file");
+    const file = (text: string) => ({
+        name: "followup.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from(text),
+    });
+    await fresh.setInputFiles(file("input,answer\nOrder 902,\n"));
+    await expect(review.getByRole("alert")).toContainText("No rows were sent");
+    await expect(button("Preview retraining")).toBeDisabled();
+    await fresh.setInputFiles(
+        file(
+            "input,answer,notes\nOrder 903 was cleared to ship. Reply hold or release.,release,omit\nOrder 904 has an active hold. Reply hold or release.,hold,unused",
+        ),
+    );
+    await expect(review).toContainText("Review 2 cases");
+    await expect(approve).not.toBeChecked();
+    await approve.check();
+    expect(writes).toHaveLength(5);
+    const retrain = page.waitForResponse((r) =>
+        r.url().endsWith("/cpu-revisions/preview"),
+    );
+    await button("Preview retraining").click();
+    const retrained = await retrain;
+    const revision = await retrained.json();
+    expect(retrained.request().postData()).not.toMatch(/omit|unused/);
+    expect(revision).toMatchObject({
+        saved: false,
+        practice_before: 0,
+        practice_after: 1,
+        validation: { count: 2, before: 1, after: 2, fixed: 1, regressed: 0 },
+        source_dataset: prior.dataset_id,
+        comparison: {
+            provider_requests: 0,
+            dev_sha256: prior.dev_sha256,
+            train: prior.train + 1,
+            dev: prior.dev,
+            test_reserved: prior.test_reserved,
+            baseline: { correct: prior.candidate.correct },
+        },
+    });
+    await expect(review).toContainText("Practice only");
+    const validation = review.getByRole("region", {
+        name: "Fresh case results",
+    });
+    await expect(validation).toContainText("1/2 → 2/2");
+    await validation.locator("summary").click();
+    await expect(validation).toContainText("Order 903");
+    await validation.locator("summary").click();
+    await expect(button("Teach this example")).toHaveCount(0);
+    expect(writes).toHaveLength(6);
+    const persist = page.waitForResponse((r) =>
+        r.url().endsWith("/cpu-revisions"),
+    );
+    await button("Save new version").click();
+    const stored = await persist;
+    expect(stored.status()).toBe(201);
+    expect(stored.request().postData()).not.toMatch(
+        /Order 903|Order 904|checks/,
+    );
+    expect(stored.request().postDataJSON()).toMatchObject({
+        preview_id: revision.preview_id,
+        approve_storage: true,
+        rows: [{ prompt: example, answer: "release" }],
+    });
+    await expect(review).toContainText(revision.name + " saved");
+    await button("Open new version").click();
+    await expect(panel).toContainText("previous one", { timeout: 15000 });
+    await button("Train and compare").click();
+    await expect(panel.getByRole("table")).toContainText("Previous version");
+    await button("Try an input").click();
+    await input.fill(example);
+    await button("Run prediction").click();
+    await expect(response.locator("code")).toHaveText(["hold", "release"]);
+    expect(
+        writes.every((path) =>
+            /\/(practice|eval-suites|cpu-trial|cpu-revisions|preview|eval-check)$/.test(
+                path,
+            ),
+        ),
+    ).toBe(true);
+    expect(
+        await page.evaluate(
+            () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+        ),
+    ).toBe(true);
 });

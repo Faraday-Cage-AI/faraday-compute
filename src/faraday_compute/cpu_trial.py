@@ -74,6 +74,7 @@ class Result(Contract):
     train: int = Field(strict=True, ge=1, le=1000)
     dev: int = Field(strict=True, ge=1, le=1000)
     test_reserved: int = Field(strict=True, ge=1, le=1000)
+    previous_dataset: Digest | None = None
     baseline: Score
     candidate: Score
     new_wording: WordingScore | None
@@ -238,7 +239,32 @@ def _score(hits, durations):
     return Score(correct=hits, p50_ms=median(ms), p95_ms=ms[math.ceil(len(ms) * 0.95) - 1])
 
 
-def run(scratch, package, spec: TrialRequest):
+def _validate_new_cases(rows, baseline, candidate, metric, details):
+    """Run after fit. Return paired results without changing any persisted split."""
+    outcomes = []
+    for row in rows:
+        before, after = baseline(row.prompt), candidate(row.prompt)
+        outcomes.append(
+            {
+                "input": row.prompt,
+                "expected": row.answer,
+                "baseline": before,
+                "candidate": after,
+                "baseline_correct": before is not None and score_answer(before, row.answer, metric),
+                "candidate_correct": after is not None and score_answer(after, row.answer, metric),
+            }
+        )
+    return {
+        "count": len(outcomes),
+        "before": sum(c["baseline_correct"] for c in outcomes),
+        "after": sum(c["candidate_correct"] for c in outcomes),
+        "fixed": sum(not c["baseline_correct"] and c["candidate_correct"] for c in outcomes),
+        "regressed": sum(c["baseline_correct"] and not c["candidate_correct"] for c in outcomes),
+        **({"outcomes": outcomes} if details else {}),
+    }
+
+
+def run(scratch, package, spec: TrialRequest, previous=None, *, additions=(), checks=()):
     """The development prompts and references are loaded after both models are fitted."""
     if spec.expected_dev_sha256 != package["files"]["dev.tasks.jsonl"]:
         raise Conflict("Development examples changed. Check the dataset again.")
@@ -250,6 +276,18 @@ def run(scratch, package, spec: TrialRequest):
         train
     )
     fit_ms = (perf_counter_ns() - start) / 1_000_000
+    if previous is not None:
+        if any(
+            previous["files"][f"{split}.tasks.jsonl"] != package["files"][f"{split}.tasks.jsonl"]
+            for split in ("dev", "test")
+        ):
+            raise Conflict("Holdout changed. Check both dataset versions.")
+        old = scratch.artifacts.tasks(previous["id"], "train")
+        if offer(old, package["metric"]) != spec.mode:
+            raise Conflict("The previous version used a different training method.")
+        before, _, baseline, _ = (_fit_readers if spec.mode == "records" else _fit_labels)(old)
+        if before != method:
+            raise Conflict("These examples change the model type. Review the labels and fields.")
     if spec.probe:
         # Reconstruct from the same immutable training rows without retaining weights or
         # returning any source cases. A manual input never contributes to evaluation.
@@ -260,6 +298,7 @@ def run(scratch, package, spec: TrialRequest):
             "method": method,
             "provider_requests": 0,
             "retained": False,
+            "previous_dataset": previous["dataset_id"] if previous else None,
             "prediction": {"baseline": baseline(spec.probe), "candidate": candidate(spec.probe)},
         }
     dev = scratch.artifacts.tasks(package["id"], "dev")
@@ -316,6 +355,7 @@ def run(scratch, package, spec: TrialRequest):
         train=len(train),
         dev=len(dev),
         test_reserved=package["counts"]["test"],
+        previous_dataset=previous["dataset_id"] if previous else None,
         baseline=_score(hits[0], times[0]),
         candidate=_score(hits[1], times[1]),
         new_wording=fresh,
@@ -325,8 +365,23 @@ def run(scratch, package, spec: TrialRequest):
         provider_requests=0,
         retained=False,
     ).model_dump()
+    if checks:
+        result["validation"] = _validate_new_cases(
+            checks, baseline, candidate, package["metric"], spec.include_examples
+        )
+    if additions:
+        result["practice"] = [
+            sum(
+                (answer := fn(r.prompt)) is not None
+                and score_answer(answer, r.answer, package["metric"])
+                for r in additions
+            )
+            for fn in (baseline, candidate)
+        ]
     if spec.include_examples:
         result["examples"] = examples
+        if method == "word_classifier":
+            result["labels"] = sorted({row["expected"] for row in train})
         if rule:
             result["rule"] = rule
     return result
