@@ -105,6 +105,12 @@ def resolve(drafts, request: Request) -> Inputs:
     if len(matches) != 1:
         raise Conflict("Configure one matching local profile for this project, model and method")
     profile = matches[0]
+    if profile.aws and (
+        source["evidence_kind"] != "synthetic"
+        or kind != "datasets"
+        or request != profile.aws.preset
+    ):
+        raise Conflict("Use the exact synthetic draft and limits configured for this AWS job")
     if spec["max_steps"] > profile.step_limit or request.trials > profile.trial_limit:
         raise Conflict("Reduce steps or trials to fit the operator limits")
     if method == "grpo_env" and spec["max_steps"] < 2:
@@ -133,7 +139,9 @@ def resolve(drafts, request: Request) -> Inputs:
         source_id=sid,
         base_model_sha256=profile.base_model_sha256,
         reward_model_sha256=profile.reward_model_sha256,
-        profile_sha256=sha(encode(profile.model_dump(mode="json"))),
+        profile_sha256=sha(
+            encode(profile.model_dump(mode="json", exclude={"aws"} if not profile.aws else set()))
+        ),
         evidence_kind=source["evidence_kind"],
         metric=metric,
         train_count=source["counts"]["train"],
@@ -146,6 +154,8 @@ def resolve(drafts, request: Request) -> Inputs:
         batch_size=profile.batch_size,
         num_generations=profile.num_generations if method.startswith("grpo") else None,
     )
+    if profile.aws:
+        fields["aws"] = profile.aws.job.model_dump(mode="json")
     plan = Plan(run_id=sha(encode(["improvement-v1", fields])), **fields)
     return Inputs(
         plan,

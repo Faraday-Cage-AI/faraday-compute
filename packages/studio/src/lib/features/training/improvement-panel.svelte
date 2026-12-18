@@ -1,6 +1,6 @@
 <!--
     @component
-    Review a bounded local search on a saved draft. Show scores and a separate
+    Review a bounded search on a saved draft. Show scores and a separate
     confirmation decision. No action in this view deploys or replaces a model.
 -->
 <script lang="ts">
@@ -18,10 +18,23 @@
         trial_limit: number;
         step_limit: number;
         latest_run_id: string | null;
+        aws_preset?: {
+            trials: number;
+            patience: number;
+            min_accuracy_pct: number;
+            max_p95_ms: number | null;
+        };
     }
     interface Plan {
         draft_digest: string;
         run_id: string;
+        aws?: {
+            job_name: string;
+            instance_type: string;
+            region: string;
+            hold_cents: number;
+            runtime_seconds: number;
+        } | null;
         method: string;
         search_count: number;
         confirmation_count: number;
@@ -47,6 +60,7 @@
         state: "running" | "failed" | "timed_out" | "recommended" | "kept";
         stop: string | null;
         phase: string;
+        billable_seconds?: number | null;
         active_trial: number | null;
         recommended_trial: number | null;
         artifact_sha256: string | null;
@@ -142,7 +156,9 @@
             );
             if (!current() || !item) return;
             option = item;
-            trials = Math.min(3, item.trial_limit);
+            trials = item.aws_preset?.trials ?? Math.min(3, item.trial_limit);
+            minimum = item.aws_preset?.min_accuracy_pct;
+            ceiling = item.aws_preset?.max_p95_ms ?? undefined;
             if (item.latest_run_id)
                 follow(await studio.api<Run>(statusUrl(item.latest_run_id)));
         } catch {
@@ -169,7 +185,7 @@
             draft_id: draft.id,
             draft_digest: draft.digest,
             trials,
-            patience: Math.min(3, trials),
+            patience: option?.aws_preset?.patience ?? Math.min(3, trials),
             min_accuracy_pct: minimum ?? 0,
             max_p95_ms: ceiling ?? null,
         };
@@ -200,6 +216,9 @@
             await studio.post<Run>(root + "?explain=true", {
                 request: request(),
                 approved_run_id: preview.run_id,
+                ...(preview.aws
+                    ? { approved_hold_cents: preview.aws.hold_cents }
+                    : {}),
             }),
         );
     }
@@ -255,12 +274,16 @@
     >
         <div class="flex items-center gap-2">
             <h3 class="mr-auto font-medium">Auto improve</h3>
-            <Badge variant="secondary">Local worker</Badge>
+            <Badge variant="secondary">
+                {option.aws_preset ? "AWS SageMaker" : "Local worker"}
+            </Badge>
         </div>
         {#if run}
             <div aria-live="polite">
                 {#if run.state === "running"}
-                    {labelStatus(run.phase)}{run.active_trial
+                    {run.phase === "checking"
+                        ? "Checking AWS submission"
+                        : labelStatus(run.phase)}{run.active_trial
                         ? " · Trial " +
                           run.active_trial +
                           " of " +
@@ -299,9 +322,18 @@
                         </p>
                     {/if}
                 {:else}
-                    Run stopped. {labels[run.stop ?? ""]}
+                    Run stopped. {run.plan.aws && run.stop === "worker_error"
+                        ? "Check the job in SageMaker before retrying."
+                        : labels[run.stop ?? ""]}
                 {/if}
             </div>
+            {#if run.plan.aws}
+                <p class="text-xs break-all text-muted-foreground">
+                    {run.plan.aws.job_name} · {run.plan.aws.region}
+                    {#if run.billable_seconds != null}
+                        · {run.billable_seconds} billable seconds{/if}
+                </p>
+            {/if}
             {#if run.plan.min_accuracy_pct || run.plan.max_p95_ms}
                 <p class="text-xs text-muted-foreground">
                     Run limits{#if run.plan.min_accuracy_pct}
@@ -389,8 +421,20 @@
             <p class="text-xs text-muted-foreground">
                 Ask a workspace operator to start trials.
             </p>
-        {:else if run?.state !== "running"}
+        {:else if run?.state !== "running" && !(run?.plan.aws && option.aws_preset)}
             {#if preview}
+                {#if preview.aws}
+                    <p class="font-medium">
+                        1 × A10G · {preview.aws.instance_type} · {preview.aws
+                            .region} · ${(preview.aws.hold_cents / 100).toFixed(
+                            2,
+                        )} budget hold
+                    </p>
+                    <p class="text-xs text-muted-foreground">
+                        One isolated training job · {preview.aws
+                            .runtime_seconds} s AWS limit · Synthetic data only
+                    </p>
+                {/if}
                 <p>
                     Up to {preview.trials} trials × {preview.steps_per_trial} steps
                     · {preview.timeout_seconds} s limit
@@ -421,14 +465,14 @@
                         action={start}
                         disabled={preview.run_id === run?.plan.run_id}
                     >
-                        Start trials
+                        {preview.aws ? "Start paid AWS trials" : "Start trials"}
                     </ActionButton>
                     <Button
                         variant="outline"
                         size="sm"
                         onclick={() => (preview = undefined)}
                     >
-                        Edit limits
+                        {preview.aws ? "Back" : "Edit limits"}
                     </Button>
                     {#if preview.run_id === run?.plan.run_id}<span
                             class="text-xs"
@@ -449,41 +493,47 @@
                         baseline.{/if}
                 </p>
                 <div class="flex flex-wrap items-end gap-3">
-                    <label class="flex flex-col gap-1 text-xs">
-                        Trials
-                        <input
-                            type="number"
-                            class="h-8 w-20 rounded-md border bg-background px-2"
-                            min={2}
-                            max={option.trial_limit}
-                            bind:value={trials}
-                            disabled={reviewing}
-                        />
-                    </label>
-                    <label class="flex flex-col gap-1 text-xs">
-                        Min. accuracy (%)
-                        <input
-                            type="number"
-                            class="h-8 w-28 rounded-md border bg-background px-2"
-                            min={0}
-                            max={100}
-                            placeholder="Optional"
-                            bind:value={minimum}
-                            disabled={reviewing}
-                        />
-                    </label>
-                    <label class="flex flex-col gap-1 text-xs">
-                        p95 limit (ms)
-                        <input
-                            type="number"
-                            class="h-8 w-28 rounded-md border bg-background px-2"
-                            min={1}
-                            max={3600000}
-                            placeholder="Optional"
-                            bind:value={ceiling}
-                            disabled={reviewing}
-                        />
-                    </label>
+                    {#if option.aws_preset}
+                        <p class="text-xs text-muted-foreground">
+                            One AWS job · {trials} trials · Review cost before starting
+                        </p>
+                    {:else}
+                        <label class="flex flex-col gap-1 text-xs">
+                            Trials
+                            <input
+                                type="number"
+                                class="h-8 w-20 rounded-md border bg-background px-2"
+                                min={2}
+                                max={option.trial_limit}
+                                bind:value={trials}
+                                disabled={reviewing}
+                            />
+                        </label>
+                        <label class="flex flex-col gap-1 text-xs">
+                            Min. accuracy (%)
+                            <input
+                                type="number"
+                                class="h-8 w-28 rounded-md border bg-background px-2"
+                                min={0}
+                                max={100}
+                                placeholder="Optional"
+                                bind:value={minimum}
+                                disabled={reviewing}
+                            />
+                        </label>
+                        <label class="flex flex-col gap-1 text-xs">
+                            p95 limit (ms)
+                            <input
+                                type="number"
+                                class="h-8 w-28 rounded-md border bg-background px-2"
+                                min={1}
+                                max={3600000}
+                                placeholder="Optional"
+                                bind:value={ceiling}
+                                disabled={reviewing}
+                            />
+                        </label>
+                    {/if}
                     <ActionButton
                         size="sm"
                         variant="outline"

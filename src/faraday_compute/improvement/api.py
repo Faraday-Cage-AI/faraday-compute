@@ -1,4 +1,4 @@
-"""Preview and launch an exact draft locally. One private worker per workspace."""
+"""Run an exact reviewed draft on the local worker or a pinned AWS dispatcher."""
 
 import fcntl
 import os
@@ -15,6 +15,7 @@ from fastapi import Request as HTTPRequest
 from ..learning_models import Digest
 from ..source_data import encode
 from ..store import Conflict, now
+from . import dispatch
 from .contracts import Request, Run, Start
 from .inputs import profiles, resolve
 from .report import report
@@ -84,13 +85,17 @@ class Improvements:
         self.data = self.settings.data_dir.resolve()
         self.root = self.data / self.settings.tenant / "improvements"
 
-    def lock(self):
+    def lock(self, *, aws=False):
         self.root.mkdir(mode=0o700, exist_ok=True, parents=True)
-        lock = (self.root / ".lock").open("a+b")
+        # The local subprocess keeps its lock for the whole training run.
+        # Cloud requests only serialize the short submission and status writes.
+        lock = (self.root / (".aws.lock" if aws else ".lock")).open("a+b")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             lock.close()
+            if aws:
+                raise Conflict("An AWS improvement update is in progress") from None
             raise Conflict("A local improvement run is already active") from None
         return lock
 
@@ -99,10 +104,12 @@ class Improvements:
         run = read(directory)
         if run.state == "running":
             try:
-                lock = self.lock()
+                lock = self.lock(aws=run.plan.aws is not None)
             except Conflict:
                 return run
             with lock:
+                if run.plan.aws:
+                    return dispatch.refresh(directory, read(directory))
                 # A worker and its supervisor both retain the lock. If neither
                 # holds it, a persisted 'running' row is an interrupted run.
                 run = read(directory)
@@ -110,20 +117,30 @@ class Improvements:
                     fail(directory, run, "worker_error")
         return run
 
-    def plan(self, request, synthetic_only):
-        plan = resolve(self.drafts, request).plan
+    def inputs(self, request, synthetic_only):
+        inputs = resolve(self.drafts, request)
+        plan = inputs.plan
         if synthetic_only and plan.evidence_kind != "synthetic":
             raise Conflict("This workspace only runs synthetic examples")
-        return plan
+        return inputs
+
+    def plan(self, request, synthetic_only):
+        inputs = self.inputs(request, synthetic_only)
+        if inputs.plan.aws:
+            dispatch.preview(inputs)
+        return inputs.plan
 
     def start(self, body, synthetic_only, actor):
-        plan = self.plan(body.request, synthetic_only)
-        if body.approved_run_id != plan.run_id:
+        inputs = self.inputs(body.request, synthetic_only)
+        plan = inputs.plan
+        if body.approved_run_id != plan.run_id or body.approved_hold_cents != (
+            plan.aws.hold_cents if plan.aws else None
+        ):
             raise Conflict("Review the updated improvement plan")
         directory = self.root / plan.run_id
         if directory.exists():
             return self.status(plan.run_id)
-        lock = self.lock()
+        lock = self.lock(aws=plan.aws is not None)
         try:
             if directory.exists():
                 return read(directory)
@@ -131,9 +148,14 @@ class Improvements:
                 raise Conflict("The improvement plan changed")
             directory.mkdir(mode=0o700)
             run = Run(plan=plan)
+            if plan.aws:
+                dispatch.bind(directory, inputs)
+                run.phase = "checking"
             write(directory, run)
             (directory / "approval.json").write_bytes(encode({"at": now(), "actor": actor}))
             (self.root / f"{plan.draft_id}.latest").write_text(plan.run_id)
+            if plan.aws:
+                return dispatch.submit(directory, run)
             exe = os.environ.get("FARADAY_IMPROVEMENT_PYTHON", sys.executable)
             process = subprocess.Popen(
                 [
@@ -197,6 +219,13 @@ class Improvements:
             options = [p for p in options if p.project == source["policies"][0]["project"]]
             if len(options) != 1:
                 continue
+            route = options[0].aws
+            if route and (
+                str(route.preset.draft_id) != str(draft["id"])
+                or route.preset.draft_digest != draft["digest"]
+                or source["evidence_kind"] != "synthetic"
+            ):
+                continue
             path = self.root / f"{draft['id']}.latest"
             items.append(
                 dict(
@@ -210,6 +239,7 @@ class Improvements:
                     step_limit=options[0].step_limit,
                     trial_limit=options[0].trial_limit,
                     latest_run_id=path.read_text() if path.exists() else None,
+                    **({"aws_preset": route.preset.model_dump(mode="json")} if route else {}),
                 )
             )
         return {"items": items, "truncated": result["truncated"]}
@@ -217,7 +247,7 @@ class Improvements:
 
 def improvement_router(drafts):
     service = Improvements(drafts)
-    router = APIRouter(prefix="/v1/improvements", tags=["Local improvement"])
+    router = APIRouter(prefix="/v1/improvements", tags=["Improvement"])
 
     @router.get("")
     def catalog(request: HTTPRequest, draft_id: UUID | None = None):

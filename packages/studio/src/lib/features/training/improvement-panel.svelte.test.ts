@@ -269,3 +269,83 @@ it("shows the saved limits to viewers without offering a start action", async ()
         .element(page.getByRole("button", { name: "Review trials" }))
         .not.toBeInTheDocument();
 });
+
+it("shows the AWS hold before sending a paid approval and resumes the same job", async () => {
+    const h = connectHarness(createHarness());
+    const draft = savedDraft();
+    const root = "/v1/improvements";
+    const preset = {
+        trials: 3,
+        patience: 2,
+        min_accuracy_pct: 80,
+        max_p95_ms: null,
+    };
+    const option = {
+        draft_digest: draft.digest,
+        step_limit: 42,
+        trial_limit: 3,
+        aws_preset: preset,
+    };
+    const aws = {
+        instance_type: "ml.g5.4xlarge",
+        job_name: "fc-auto-abc",
+        region: "us-east-1",
+        hold_cents: 73,
+        runtime_seconds: 1050,
+    };
+    const plan = {
+        ...preset,
+        aws,
+        draft_digest: draft.digest,
+        base_model_sha256: "c".repeat(64),
+        run_id: "b".repeat(64),
+        steps_per_trial: 42,
+        timeout_seconds: 850,
+        search_count: 32,
+        confirmation_count: 16,
+    };
+    const writes: unknown[] = [];
+    h.route = async (path, options) => {
+        if (path.startsWith(root + "?"))
+            return h.response(200, { items: [option] });
+        if (options.method === "POST") {
+            writes.push(JSON.parse(String(options.body)));
+            if (path === root + "/preview") return h.response(200, plan);
+            return h.response(202, {
+                plan,
+                state: "running",
+                phase: "checking",
+                history: [],
+            });
+        }
+        if (path === root + "/" + plan.run_id)
+            return h.response(200, {
+                plan,
+                state: "kept",
+                phase: "finished",
+                stop: "below_target",
+                billable_seconds: 339,
+                history: [],
+            });
+        return h.normal(path);
+    };
+    await render(ImprovementPanel, {
+        props: { draft },
+        context: studioContext(h.studio),
+    });
+    await page.getByRole("button", { name: "Review trials" }).click();
+    await expect.element(page.getByText(/\$0.73 budget hold/)).toBeVisible();
+    expect(writes).toEqual([expect.objectContaining(preset)]);
+    await page.getByRole("button", { name: "Start paid AWS trials" }).click();
+    await expect
+        .element(page.getByText("Checking AWS submission"))
+        .toBeVisible();
+    expect(writes[1]).toEqual({
+        request: writes[0],
+        approved_run_id: plan.run_id,
+        approved_hold_cents: 73,
+    });
+    await h.tick();
+    await expect.element(page.getByText(/339 billable seconds/)).toBeVisible();
+    expect(writes).toHaveLength(2);
+});
