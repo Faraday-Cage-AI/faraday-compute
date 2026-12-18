@@ -295,6 +295,20 @@ def test_shadeform_authenticated_rate_lifecycle(env, monkeypatch):
     assert calls[-1][0] == "/v1/instances/rental/delete"
 
 
+def test_modal_regional_binding(env, monkeypatch):
+    p = env.p
+    regional = HOST.replace(".modal.run", ".us-east.modal.run")
+    cfg = dict(host=regional, key="test-key", secret="very-secret")
+    monkeypatch.setattr(p.targets, "parameter", lambda name: cfg)
+    assert p.modal_headers(regional)["Modal-Key"] == cfg["key"]
+    with pytest.raises(ValueError):
+        p.modal_headers(HOST)
+    for host in (regional + ".example.org", regional.replace("us-east", "arbitrary")):
+        cfg["host"] = host
+        with pytest.raises(ValueError):
+            p.modal_headers(host)
+
+
 def test_modal_private_binding_and_no_host_override(env, monkeypatch):
     p = env.p
     health = dict(

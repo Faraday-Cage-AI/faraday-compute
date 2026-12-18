@@ -50,6 +50,21 @@ Alternatively deploy `deploy/modal/probe.py` on a trusted Modal cloud runner and
 `host` in place of `region`. The check requires a private proxy-protected CPU function.
 Catalog access alone does not qualify a GPU, worker, checkpoint, price or customer data path.
 
+### Private Modal SDK check
+
+An operator can set `plan.modal_sdk` to an object with `workspace` and `layer`.
+Pin a version of the `faraday-modal-sdk` Lambda layer in the same AWS account
+and region, built with Modal 1.7.0 for Linux x86_64 and Python 3.12. Store the
+deployment credential as an SSM SecureString at
+`/faraday/studio/modal-<workspace>-deploy` with fields `token_id` and
+`token_secret`. Rotate the credential before expiry.
+
+Only the private identity function can read this deployment credential. It verifies
+the workspace through the SDK and returns a boolean. The Targets function can invoke
+that version, without receiving the credential. No proxy token or web endpoint is
+needed for this check. A separate approved execution policy and private batch
+controller are still required for paid Studio jobs.
+
 ## Routing
 
 `deploy.aws.study_import.extract` accepts reviewed aggregate continuous-batching and

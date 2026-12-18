@@ -1,13 +1,27 @@
 """Import the cloud release with the real SDK. Never deploy, authenticate or spawn."""
 
+import hashlib
 import json
 import os
 import runpy
+import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 
 def main():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from deploy.qualification.modal_job import receive
+
+    digest = hashlib.sha256(b"checkpoint").digest()
+    assert receive(iter([digest, b"check", b"point"])) == b"checkpoint"
+    for parts in ([digest, b"check"], [digest, b"point", b"check"], [digest, b"x" * 262145]):
+        try:
+            receive(iter(parts))
+        except ValueError:
+            continue
+        raise AssertionError("Damaged transfer accepted")
     runpy.run_path("deploy/modal/probe.py", run_name="probe_contract")
     now = int(time.time())
     cfg = dict(

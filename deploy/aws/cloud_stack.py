@@ -101,7 +101,7 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
         ),
     )
 
-    def function(name, grants, environment):
+    def function(name, grants, environment, *, layer=None):
         logfile = sub("/aws/lambda/${AWS::StackName}-" + name)
         add(name + "Logs", "Logs::LogGroup", LogGroupName=logfile, RetentionInDays=14)
         grant = allow(["logs:CreateLogStream", "logs:PutLogEvents"], attr(name + "Logs"))
@@ -137,6 +137,7 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
             Handler="cloud." + name.lower() + ".handler",
             Environment=dict(Variables=environment),
             Code=dict(S3Bucket=plan["bucket"], S3Key=key),
+            **({"Layers": [layer]} if layer else {}),
         )
         stamp = hashlib.sha256(json.dumps(items[name], sort_keys=True).encode()).hexdigest()[:14]
         version = name + "Release" + stamp
@@ -156,18 +157,31 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
         ],
         dict(SOURCE=plan["bucket"], WORKSPACE=plan["key"], RECOVERY=ref("Recovery")),
     )
+    param = f"arn:aws:ssm:{region}:{account}:parameter/faraday/studio/"
+    check_env = dict(PURPOSE="provider-checks")
+    check_grants = []
+    check_params = [param + "shadeform"]
+    if "modal_sdk" in plan:
+        sdk = plan["modal_sdk"]
+        workspace, layer = sdk["workspace"], sdk["layer"]
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,37}", workspace) or not re.fullmatch(
+            rf"arn:aws:lambda:{region}:{account}:layer:faraday-modal-sdk:[1-9][0-9]*", layer
+        ):
+            raise ValueError("Pin the Modal workspace and a local SDK layer version")
+        verifier = function(
+            "ModalCheck",
+            [allow("ssm:GetParameter", param + f"modal-{workspace}-deploy")],
+            dict(WORKSPACE=workspace),
+            layer=layer,
+        )
+        check_env["MODAL_CHECK"] = verifier
+        check_grants.append(allow("lambda:InvokeFunction", verifier))
+    else:
+        check_params.append(param + "modal")
     targets = function(
         "Targets",
-        [
-            allow(
-                "ssm:GetParameter",
-                [
-                    f"arn:aws:ssm:{region}:{account}:parameter/faraday/studio/" + p
-                    for p in ("modal", "shadeform")
-                ],
-            ),
-        ],
-        dict(PURPOSE="provider-checks"),
+        [allow("ssm:GetParameter", check_params), *check_grants],
+        check_env,
     )
     encoded = base64.b64encode(
         zlib.compress(json.dumps(study or [], sort_keys=True).encode())

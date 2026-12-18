@@ -14,7 +14,7 @@ from .access import aws
 from .routing import number
 
 SHADE = "api.shadeform.ai"
-MODAL = r"[a-z0-9][a-z0-9-]{0,35}--faraday-batch-control\.modal\.run"
+MODAL = r"[a-z0-9][a-z0-9-]{0,35}--faraday-batch-control" + targets.MODAL_SUFFIX
 IMAGE = r"[a-z0-9][a-z0-9./_-]{1,205}@sha256:[0-9a-f]{64}"
 HANDLE = r"[a-zA-Z0-9_-]{1,100}"
 

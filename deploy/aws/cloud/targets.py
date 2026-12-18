@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import os
 import re
 import ssl
 from contextlib import closing
@@ -12,6 +13,9 @@ from .access import aws
 
 PARAMS = {"modal": "/faraday/studio/modal", "shadeform": "/faraday/studio/shadeform"}
 MAX_SIZE = 4 * 1024**2
+# Keep the exact deployed function names and region allowlist before attaching proxy tokens.
+MODAL_SUFFIX = r"(?:\.us-east)?\.modal\.run"
+MODAL_PROBE = r"[a-z0-9][a-z0-9-]{0,37}--faraday-probe-check" + MODAL_SUFFIX
 
 
 def parameter(provider):
@@ -96,7 +100,7 @@ def modal(config):
             status="authenticated",
             detail="Private batch controller verified. Check job eligibility.",
         )
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,37}--faraday-probe-check\.modal\.run", host):
+    if not re.fullmatch(MODAL_PROBE, host):
         raise ValueError("Unknown Modal host")
     if read(host, "/", {})[0] != 401:
         raise ValueError("Proxy authorization is required")
@@ -107,7 +111,9 @@ def modal(config):
     )
     if status != 200 or data != {"service": "faraday-probe", "version": 1, "gpu": False}:
         raise ValueError("Unexpected Modal probe")
-    return dict(status="authenticated", detail="Private CPU probe verified. GPU test pending.")
+    return dict(
+        status="authenticated", detail="Private CPU probe verified. This check uses no GPU."
+    )
 
 
 def shadeform(config):
@@ -135,6 +141,21 @@ def shadeform(config):
 
 def check(provider, probe=False):
     try:
+        if provider == "modal" and os.getenv("MODAL_CHECK"):
+            if not probe:
+                return dict(status="configured", detail="Private Modal workspace check configured.")
+            result = aws("lambda").invoke(
+                FunctionName=os.environ["MODAL_CHECK"], Payload=b'{"action":"identity"}'
+            )
+            with closing(result["Payload"]) as body:
+                data = json.loads(body.read(256))
+            if (
+                result.get("FunctionError")
+                or data != {"verified": True}
+                or data["verified"] is not True
+            ):
+                raise ValueError("Wrong Modal workspace")
+            return dict(status="authenticated", detail="Modal workspace verified through AWS.")
         if not probe:
             metadata = aws("ssm").get_parameter(Name=PARAMS[provider], WithDecryption=False)[
                 "Parameter"
