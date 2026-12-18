@@ -236,3 +236,83 @@ it("shows label gaps and binds a fresh prediction to the reviewed adapter", asyn
     await input.fill("Another question");
     expect(view.getByRole("status").query()).toBeNull();
 });
+
+it("compares several inputs only on request and refuses a partial reply", async () => {
+    const h = connectHarness(createHarness());
+    const writes: unknown[] = [];
+    const base = "/v1/local-lora/datasets/" + dataset;
+    const pair = {
+        base: { label: "outgoing", ms: 21 },
+        tuned: { label: "service", ms: 24 },
+    };
+    h.route = async (path, options) => {
+        if (path === base && options.method !== "POST")
+            return h.response(200, reviewed);
+        if (path !== base + "/" + attempt.run_id + "/predict")
+            return h.normal(path);
+        writes.push(JSON.parse(String(options.body)));
+        return h.response(200, {
+            dataset_id: dataset,
+            run_id: attempt.run_id,
+            adapter_sha256: reviewed.result!.adapter_sha256,
+            retained: false,
+            provider_requests: 0,
+            seconds: 4.2,
+            predictions:
+                writes.length === 1
+                    ? [pair]
+                    : [pair, { base: pair.base, tuned: pair.base }],
+        });
+    };
+    const view = await render(Lab, {
+        props: { dataset, dev },
+        context: studioContext(h.studio),
+    });
+    await view.getByRole("button", { name: /Review results/ }).click();
+    const mode = view.getByRole("checkbox", { name: "One per line" });
+    await mode.click();
+    const input = view.getByRole("textbox", { name: "Try several inputs" });
+    await input.fill("repair\n  REPAIR  ");
+    await expect.element(view.getByText(/Remove the duplicate/)).toBeVisible();
+    await input.fill("repair\n" + "é".repeat(193));
+    await expect
+        .element(view.getByText(/Shorten input 2 by 2 bytes/))
+        .toBeVisible();
+    await input.fill(
+        Array.from({ length: 9 }, (_, i) => "request " + i).join("\n"),
+    );
+    await expect.element(view.getByText(/Use up to 8 inputs/)).toBeVisible();
+    await expect
+        .element(view.getByRole("button", { name: "Compare predictions" }))
+        .toBeDisabled();
+    expect(writes).toHaveLength(0);
+    await input.fill("  Inspect the shaft \n\nBook the truck");
+    const compare = view.getByRole("button", { name: "Compare 2 inputs" });
+    await compare.click();
+    await expect
+        .element(view.getByRole("alert"))
+        .toHaveTextContent(/verify the predictions/);
+    expect(view.getByRole("status").query()).toBeNull();
+    await compare.click();
+    const status = view.getByRole("status");
+    await expect
+        .element(status)
+        .toHaveTextContent(/2.10s per input on average/);
+    await expect
+        .element(status)
+        .toHaveTextContent(
+            /Inspect the shaft.*Changed.*service.*Book the truck/s,
+        );
+    expect(writes[1]).toEqual({
+        approved: true,
+        prompt: ["Inspect the shaft", "Book the truck"],
+        adapter_sha256: reviewed.result!.adapter_sha256,
+    });
+    await mode.click();
+    expect(view.getByRole("status").query()).toBeNull();
+    await view.getByRole("button", { name: "Clear", exact: true }).click();
+    await expect
+        .element(view.getByRole("textbox", { name: "Try a new input" }))
+        .toHaveValue("");
+    expect(writes).toHaveLength(2);
+});

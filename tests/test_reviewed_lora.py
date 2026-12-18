@@ -14,7 +14,7 @@ from test_local_lora import WEIGHTS, Process, authorized
 from test_managed_runs import create_budget, profile
 from test_synthetic_suites import suite
 
-from faraday_compute.local_lora import runs
+from faraday_compute.local_lora import prediction, runs
 from faraday_compute.local_lora.reviewed import Batch
 from faraday_compute.source_data import encode, sha
 
@@ -220,7 +220,7 @@ def test_unsupported_corpora_do_not_start(enabled):
         assert not workers
 
 
-def test_preview_and_start_from_mcp_are_pinned_and_private(enabled):
+def test_preview_and_start_from_mcp_are_pinned_and_private(enabled, monkeypatch):
     import asyncio
 
     from test_workspace_mcp import approval, operator, refused, stdio, tool
@@ -250,6 +250,36 @@ def test_preview_and_start_from_mcp_are_pinned_and_private(enabled):
             assert result["last_completed"]["cases"] == report["counts"]["dev"]
             assert "desk-" not in str(result) and "requested" not in str(result)
             assert "requested" not in api.get(BASE + identifier + "?summary_only=true").text
+            probe = {
+                "dataset_id": identifier,
+                "run_id": preview["run_id"],
+                "adapter_sha256": result["last_completed"]["adapter_sha256"],
+                "approved": True,
+                "confirm_workspace": "home",
+                "prompt": ["One other request", "A separate request"],
+            }
+            calls = []
+
+            def invoke(python, folder, lease, payload):
+                calls.append(payload.prompts)
+                return [
+                    prediction.Answers(base=dict(index=1, ms=5), tuned=dict(index=i, ms=2))
+                    for i in range(len(payload.prompts))
+                ]
+
+            monkeypatch.setattr(prediction, "invoke", invoke)
+            for change in [{"approved": False}, {"confirm_workspace": "other"}]:
+                await refused(client, "predict_local_lora", **{**probe, **change})
+            assert not calls
+            predicted = await tool(client, "predict_local_lora", **probe)
+            assert calls == [probe["prompt"]]
+            assert [r["tuned"]["label"] for r in predicted["predictions"]] == ["desk-a", "desk-b"]
+            assert not any(text in str(predicted) for text in probe["prompt"])
+            single = await tool(
+                client, "predict_local_lora", **{**probe, "prompt": probe["prompt"][0]}
+            )
+            assert single["tuned"] == predicted["predictions"][0]["tuned"]
+            assert "predictions" not in single
             next_run = await tool(client, "quote_local_lora", dataset_id=identifier)
             assert next_run["replaces_export"]
             await tool(client, "start_local_lora", **approval(next_run))
@@ -294,8 +324,6 @@ def test_reviewer_and_upload_order_do_not_change_training_batches(enabled):
 
 
 def test_prediction_uses_verified_adapter_and_requires_a_fresh_input(enabled, monkeypatch):
-    from faraday_compute.local_lora import prediction
-
     settings, workers = enabled
     predictions = []
 
@@ -303,7 +331,7 @@ def test_prediction_uses_verified_adapter_and_requires_a_fresh_input(enabled, mo
         predictions.append(payload)
         with pytest.raises(runs.Conflict), runs.gpu_lease(folder.parents[2]):
             pass
-        return prediction.Answers(base=dict(index=1, ms=3), tuned=dict(index=0, ms=2))
+        return [prediction.Answers(base=dict(index=1, ms=3), tuned=dict(index=0, ms=2))]
 
     monkeypatch.setattr(prediction, "invoke", invoke)
     with authorized(settings) as api:
@@ -343,7 +371,7 @@ def test_prediction_uses_verified_adapter_and_requires_a_fresh_input(enabled, mo
         result = response.json()
         assert result["retained"] is False and result["provider_requests"] == 0
         assert result["base"]["label"] == "desk-b" and result["tuned"]["label"] == "desk-a"
-        assert len(predictions) == 1 and predictions[0].prompt == probe["prompt"]
+        assert len(predictions) == 1 and predictions[0].prompts == [probe["prompt"]]
         assert probe["prompt"] not in response.text
         assert all(
             probe["prompt"].encode() not in f.read_bytes() for f in workers[0].folder.iterdir()
@@ -351,3 +379,66 @@ def test_prediction_uses_verified_adapter_and_requires_a_fresh_input(enabled, mo
         (workers[0].folder / "adapter.safetensors").write_bytes(b"changed")
         assert api.post(endpoint, json=probe).status_code == 503
         assert len(predictions) == 1
+
+
+def test_prediction_batch_checks_every_input_before_starting_one_worker(enabled, monkeypatch):
+    settings, workers = enabled
+    calls = []
+    replies = []
+
+    def invoke(python, folder, lease, payload):
+        calls.append(payload.prompts)
+        with pytest.raises(runs.Conflict), runs.gpu_lease(folder.parents[2]):
+            pass
+        return replies
+
+    monkeypatch.setattr(prediction, "invoke", invoke)
+    with authorized(settings) as api:
+        ds = save(api, rows(), evidence_kind="customer")["dataset_id"]
+        url = BASE + ds
+        body = start(api.get(url).json())
+        assert api.post(url, json=body).status_code == 202
+        finish(workers[0])
+        before = wait(api, url, "completed")
+        endpoint = url + "/" + body["run_id"] + "/predict"
+        prompts = [f"New inquiry number {i}" for i in range(8)]
+        probe = {"approved": True, "adapter_sha256": sha(WEIGHTS), "prompt": prompts}
+
+        def send(**changes):
+            response = api.post(endpoint, json={**probe, **changes})
+            assert prompts[0] not in response.text
+            return response
+
+        for malformed in [[], prompts[:1], prompts + ["Other"], [prompts[0], ""], ["ok", None]]:
+            assert send(prompt=malformed).status_code == 422
+        for last in [
+            prompts[0].upper().replace(" ", "  "),
+            "address@example.org",
+            "<|endoftext|>",
+            "é" * 193,
+        ]:
+            assert send(prompt=prompts[:-1] + [last]).status_code == 409
+        assert send(approved=False).status_code == 409
+        folder = settings.data_dir / settings.tenant / "sources" / "datasets" / ds
+        for split, key in [("train.sft", "prompt"), ("dev.eval", "input"), ("test.eval", "input")]:
+            text = json.loads((folder / (split + ".jsonl")).read_text().splitlines()[0])[key]
+            assert send(prompt=[prompts[0], text.upper()]).status_code == 409
+        assert not calls
+        replies.extend(
+            prediction.Answers(base=dict(index=i % 3, ms=4), tuned=dict(index=2, ms=i))
+            for i in range(8)
+        )
+        response = send()
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert "base" not in payload and "tuned" not in payload
+        assert payload["retained"] is False and payload["provider_requests"] == 0
+        assert [item["tuned"]["ms"] for item in payload["predictions"]] == list(range(8))
+        assert calls == [prompts]
+        assert api.get(url).json() == before
+        assert all(prompts[0].encode() not in f.read_bytes() for f in workers[0].folder.iterdir())
+        replies.pop()
+        assert send().status_code == 503
+        assert send(prompt=prompts[:2]).status_code == 503
+        replies.append(prediction.Answers(base=dict(index=30, ms=3), tuned=dict(index=1, ms=3)))
+        assert send().status_code == 503

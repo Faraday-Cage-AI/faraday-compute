@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 from pydantic import Field, TypeAdapter
 
 from ..learning_models import Contract, Digest
-from ..local_lora.prediction import PredictionReceipt, Probe
+from ..local_lora.prediction import BatchReceipt, PredictionReceipt, Probe
 from ..local_lora.recipe import RECIPE, Progress
 from ..local_lora.reviewed import MAX_DEV, Description
 from ..local_lora.runs import Attempt
@@ -162,12 +162,18 @@ class Predict(Probe):
 
 
 async def predict_local_lora(op, args):
-    """After approval, compare a new sanitized input on the saved local adapter and base."""
+    """After approval, compare a sanitized prompt or a list of 2–8 fresh prompts in order."""
     if not args.approved or args.confirm_workspace != op.workspace or op.max_hold is None:
         raise Problem("Confirm this workspace, input and local run before prediction.")
     route_url = f"local-lora/datasets/{args.dataset_id}/{args.run_id}/predict"
     payload = args.model_dump(include={"approved", "prompt", "adapter_sha256"})
-    receipt = PredictionReceipt.model_validate(await op.request(route_url, payload))
+    result = await op.request(route_url, payload)
+    if isinstance(args.prompt, list):
+        receipt = BatchReceipt.model_validate(result)
+        if len(receipt.predictions) != len(args.prompt):
+            raise Problem("Unexpected prediction count. Reopen the dataset.")
+    else:
+        receipt = PredictionReceipt.model_validate(result)
     if (receipt.run_id, receipt.dataset_id, receipt.adapter_sha256) != (
         args.run_id,
         args.dataset_id,

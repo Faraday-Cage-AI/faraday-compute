@@ -75,8 +75,11 @@ hold. It binds the source from the quote. Summaries omit examples and labels.
 
 When status returns `can_predict` and `last_completed`, use `predict_local_lora`
 after approval with `dataset_id`, `run_id`, `adapter_sha256`, `confirm_workspace`,
-`approved: true` and one fresh sanitized `prompt`. The client and model calling the
-tool can see the prompt and both predicted labels. Use Studio for private inputs.
+`approved: true` and a fresh sanitized `prompt`. Pass a string for one input or a
+list of 2–8 strings for one shared model load. The list returns `predictions`
+in input order with a base and tuned label for each. Approve the entire list
+before submitting. The client and model calling the tool can see each prompt
+and both predicted labels. Use Studio for private inputs.
 
 Call `workspace` to check the ID, tenant, name, available datasets and environments.
 Call [`find_open_models`](open-models.md) with a family like `Inkling` or an exact
