@@ -892,3 +892,23 @@ def test_fleet_provider_boundaries(routed):
         assert r.id in json.dumps(resources[p + "Runner"])
         assert "StartBuild" in json.dumps(resources[p + "LaunchRole"])
         assert "Override" not in json.dumps(resources[p + "Flow"])
+
+
+def test_routed_public_vm_is_never_a_private_recommendation(routed):
+    r = routed
+    study = r.cfg["study"]
+    shade = study["options"][2]
+    shade.update(isolated=False, public_synthetic_only=True)
+    assert r.preview()["choice"]["network_isolated"] is False
+    assert r.e.routing.select(study, {"shadeform"})["choice"] is None
+    shade["public_synthetic_only"] = False
+    assert r.preview()["choice"]["provider"] == "modal"
+
+
+def test_routed_no_automatic_switch_on_cancel(routed, monkeypatch):
+    r = routed
+    r.submit(r.preview())
+    assert r.call("stop_job", job_id=r.id)["job"]["state"] == "stopping"
+    monkeypatch.setattr(r.fleet, "external", lambda *_: ("stopped", dict(stage="Released")))
+    assert r.get()["state"] == "stopped"
+    assert r.calls == ["shadeform"]

@@ -48,6 +48,7 @@ class Dispatch:
         self.base = fleet.prefix(dict(job_id=self.key), self.provider)
         self.storage = aws("s3")
         self.started = time.monotonic()
+        self.sent = False
         self.job = ledger.load()[0][self.key]
         self.route = self.job["routes"][len(self.job["attempts"]) - 1]
         self.deadline = min(self.job["stop_at"], self.job["attempts"][-1]["started"] + 1800)
@@ -175,6 +176,7 @@ def modal_run(dispatch):
         dispatch.status("Training and reloading on Modal")
         started = time.monotonic()
         # Do not retry a lost remote call. The ephemeral app owns its GPU timeout.
+        dispatch.sent = True
         with subprocess.Popen(
             [py, "invoke.py"],
             cwd=tmp,
@@ -311,6 +313,7 @@ def shade_run(dispatch):
         ]
 
     if find():
+        dispatch.sent = True
         raise ValueError("Unexpected prior launch")
     if not available(shade("/v1/instances/types?available=true", key), route):
         raise Unavailable
@@ -331,6 +334,7 @@ def shade_run(dispatch):
         ),
     )
     dispatch.status("Requesting Shadeform L40S")
+    dispatch.sent = True
     try:
         iid = str(uuid.UUID(shade("/v1/instances/create", key, spec)["id"]))
     except Exception:
@@ -427,5 +431,8 @@ def run():
     except WorkerFailed:
         d.status("Worker failed after allocation", "failed", True)
     except Exception:
+        if not d.sent:
+            d.status("Controller unavailable before GPU request", "unavailable", True)
+            return
         d.status("Verify provider before continuing", "unconfirmed")
         raise SystemExit(2) from None

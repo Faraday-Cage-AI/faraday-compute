@@ -41,16 +41,25 @@ def price(workload, option, windows, idle):
     return total, total * 1000 / (correct * windows)
 
 
-def reason(workload, option, connected, today, idle):
+def reason(workload, option, connected, today, idle, *, public_fixture=False):
     if option["provider"] not in connected:
         return "Connection unverified"
     age = (today - date.fromisoformat(option["measured_on"])).days
     if not 0 <= age <= DAY_LIMIT:
         return "Refresh benchmark"
+    # Public synthetic weights and public fixtures are the only permitted VM inputs.
+    # Neither the normal recommender nor a caller can opt into this from a request.
+    public_vm = (
+        public_fixture is True
+        and workload["id"] == "qwen3-4b-lora-routed-v1"
+        and workload["operation"] == "train"
+        and option["provider"] == "shadeform"
+        and option.get("public_synthetic_only") is True
+    )
     if (
         option["workload_id"] != workload["id"]
         or option["region"] not in workload["regions"]
-        or option["isolated"] is not True
+        or (option["isolated"] is not True and not public_vm)
         or option["qualified"] is not True
     ):
         return "Incompatible or unqualified"
@@ -71,7 +80,7 @@ def reason(workload, option, connected, today, idle):
     return None
 
 
-def select(workload, connected, *, windows=1, idle=0, today=None):
+def select(workload, connected, *, windows=1, idle=0, today=None, public_fixture=False):
     if (
         type(windows) is not int
         or not 1 <= windows <= 1000
@@ -86,7 +95,9 @@ def select(workload, connected, *, windows=1, idle=0, today=None):
     rejected = []
     for option in workload["options"]:
         try:
-            rejected_for = reason(workload, option, connected, today, idle)
+            rejected_for = reason(
+                workload, option, connected, today, idle, public_fixture=public_fixture
+            )
             if not rejected_for:
                 total, metric = price(workload, option, windows, idle)
                 accepted.append((metric, total, option["id"], option))

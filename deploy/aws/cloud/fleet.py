@@ -60,7 +60,9 @@ def rank(cfg, today=None):
                 raise ValueError("Invalid Modal GPU")
         elif (item["sku"], item["region"]) != ("L40S", "desmoines-usa-1"):
             raise ValueError("Invalid Shadeform GPU")
-        selected = routing.select(dict(study, options=[item]), {p}, today=today)["choice"]
+        selected = routing.select(
+            dict(study, options=[item]), {p}, today=today, public_fixture=True
+        )["choice"]
         if selected is None:
             continue
         upper, _ = routing.price(study, dict(item, seconds=LIMITS[p], overhead_s=180), 1, 0)
@@ -78,6 +80,7 @@ def rank(cfg, today=None):
                 unsafe=item["unsafe"],
                 p95_ms=item["p95_ms"],
                 measured_on=item["measured_on"],
+                network_isolated=item["isolated"] is True,
                 hold_cents=FLOORS[p],
                 runtime_s=LIMITS[p],
             )

@@ -200,6 +200,8 @@ def job(result):
                         f"{r['unsafe']} unsafe · {r['p95_ms']:.1f} ms p95 · "
                         f"${r['hold_cents'] / 100:.2f} hold"
                     )
+                    if not r["network_isolated"]:
+                        label += " · Network access, public synthetic inputs only"
                     capacity += "<li>" + escape(label) + "</li>"
                 capacity += "</ol>"
             if result.get("capacity"):
