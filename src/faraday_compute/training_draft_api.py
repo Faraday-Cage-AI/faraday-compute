@@ -5,6 +5,9 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 
+from .improvement.inputs import profiles
+from .improvement.options import selected_profile
+from .store import Conflict
 from .training_draft_models import TrainingDraftCreate, TrainingDraftPlan, TrainingDraftUpdate
 
 
@@ -25,8 +28,21 @@ def training_draft_router(service):
             ) from None
 
     @router.get("")
-    def listing():
-        return call(service.list)
+    def listing(request: Request):
+        # Use the same verified revision as Auto improve. Only send the target
+        # in the list, never the profile or the source's approval snapshot.
+        result = call(lambda: service.list(include_source=True))
+        try:
+            choices = profiles(service.settings.tenant)
+        except Conflict:
+            # Drafts must remain editable even when worker config needs repair.
+            choices = []
+        for draft in result["items"]:
+            profile = selected_profile(choices, draft, request.app.state.synthetic_only)
+            draft.pop("source")
+            if profile:
+                draft["improvement_target"] = "aws" if profile.aws else "local"
+        return result
 
     @router.post("", status_code=201)
     def create(body: TrainingDraftCreate, request: Request):

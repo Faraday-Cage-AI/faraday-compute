@@ -38,6 +38,7 @@ export interface DraftRecord {
     /** What still has to be chosen before compute can be connected, first one first. */
     missing?: string[];
     ready_for_setup?: boolean;
+    improvement_target?: "local" | "aws";
     plan_id?: string | null;
     status?: string;
     [key: string]: unknown;
@@ -72,10 +73,10 @@ export function draftNextStep(
     d: DraftRecord,
     catalog: ManagedCatalog | null,
 ): string {
-    return (
-        d.missing?.[0] ||
-        (catalog?.available ? "Review training setup" : "Set up compute")
-    );
+    if (d.missing?.[0]) return d.missing[0];
+    if (d.improvement_target === "local") return "Review local trials";
+    if (d.improvement_target === "aws") return "Review AWS trials";
+    return catalog?.available ? "Review training setup" : "Set up compute";
 }
 
 /** The method's short name, such as "Preferences", or the raw name for unknown ones. */

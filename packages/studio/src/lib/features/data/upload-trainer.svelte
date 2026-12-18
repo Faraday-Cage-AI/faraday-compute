@@ -26,7 +26,10 @@
         submitManagedRun,
     } from "#lib/features/training/managed.ts";
     import { gpuOptions } from "#lib/features/training/gpu.ts";
-    import { openManagedRun } from "#lib/features/training/open.ts";
+    import {
+        openManagedRun,
+        openNewLearningDraft,
+    } from "#lib/features/training/open.ts";
     import AfterEvaluation from "#lib/features/training/after-evaluation.svelte";
     import RecordFields from "./record-fields.svelte";
     import InputColumns from "./input-columns.svelte";
@@ -1485,6 +1488,20 @@
         <p class="mt-2 text-sm text-muted-foreground">
             {dataset.name} · Dataset saved
         </p>
+        {#if evalOnly && !reviewingVariants && !permission && studio.workspace?.workspace_role !== "viewer" && studio.workspace?.artifacts?.some((a) => a.kind === "datasets" && a.id === dataset?.id)}
+            {@const saved = dataset.id}
+            <Button
+                class="mt-3"
+                variant="outline"
+                disabled={busy}
+                onclick={() => {
+                    if (openNewLearningDraft(studio, { datasetId: saved }))
+                        close();
+                }}
+            >
+                Create training draft
+            </Button>
+        {/if}
         {#if localLabels && !reviewingVariants}
             <div class="my-4">
                 {#key dataset.id}

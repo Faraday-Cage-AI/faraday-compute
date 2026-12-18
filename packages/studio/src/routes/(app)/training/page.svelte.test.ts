@@ -314,3 +314,27 @@ it("shows each run as a card on phones", async () => {
         await page.viewport(1280, 720);
     }
 });
+
+it("only shows the cloud setup notice where it applies", async () => {
+    const h = await show({
+        setup: (h) => {
+            h.studio.trainingDrafts.items = [
+                savedDraft({ improvement_target: "local" }),
+            ] as never;
+        },
+    });
+    const notice = panel().getByText("Compute not connected", { exact: true });
+    await expect.element(notice).toBeVisible();
+    await tab(/^Drafts/).click();
+    await expect
+        .element(panel().getByText("Review local trials"))
+        .toBeVisible();
+    await expect.element(notice).not.toBeInTheDocument();
+    h.studio.trainingDrafts.items = [
+        savedDraft({ improvement_target: "aws" }),
+    ] as never;
+    await expect.element(panel().getByText("Review AWS trials")).toBeVisible();
+    h.studio.trainingDrafts.items = [savedDraft()] as never;
+    await expect.element(notice).toBeVisible();
+    expect(writesOf(h.calls)).toEqual([]);
+});

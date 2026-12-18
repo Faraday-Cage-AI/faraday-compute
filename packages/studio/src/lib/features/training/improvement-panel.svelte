@@ -104,7 +104,13 @@
         } | null;
     }
 
-    let { draft }: { draft: DraftRecord } = $props();
+    let {
+        draft,
+        onAvailable,
+    }: {
+        draft: DraftRecord;
+        onAvailable?: (digest: string) => void;
+    } = $props();
     const studio = useStudio();
     const root = "/v1/improvements";
     const poll = "training.improvement";
@@ -170,6 +176,7 @@
             );
             if (!current() || !item) return;
             option = item;
+            onAvailable?.(draft.digest);
             orderBalance = item.aws_preset?.order_balance === "v1";
             trials = item.aws_preset?.trials ?? Math.min(3, item.trial_limit);
             minimum = item.aws_preset?.min_accuracy_pct;
