@@ -154,7 +154,7 @@ test("open a scoped MCP task directly from keyboard search", async ({
     await expect(page).toHaveURL(url("/models"));
 });
 
-test("folder layout survives navigation and sample previews stay local", async ({
+test("workspace layout survives navigation and sample previews stay local", async ({
     page,
 }) => {
     await page.goto(url("/"));
@@ -166,9 +166,9 @@ test("folder layout survives navigation and sample previews stay local", async (
     });
     await button("List view").click();
     await expect(button("List view")).toHaveAttribute("aria-pressed", "true");
-    const folder = page.getByRole("region", { name: "Workspace summary" });
-    await expect(folder.getByText("Saved comparison reports")).toBeVisible();
-    await folder.getByRole("link", { name: /^Evaluation reports/ }).click();
+    const summary = page.getByRole("region", { name: "Workspace summary" });
+    await expect(summary.getByText("Saved comparison reports")).toBeVisible();
+    await summary.getByRole("link", { name: /^Evaluation reports/ }).click();
     await expect(
         page.getByRole("tablist", { name: "Evaluation views" }),
     ).toBeVisible();
@@ -183,8 +183,8 @@ test("folder layout survives navigation and sample previews stay local", async (
         await page.getByRole("link", { name: "Back to overview" }).click();
     else await page.goBack();
     await expect(button("List view")).toHaveAttribute("aria-pressed", "true");
-    await button("Folder view").click();
-    await expect(button("Folder view")).toHaveAttribute("aria-pressed", "true");
+    await button("Grid view").click();
+    await expect(button("Grid view")).toHaveAttribute("aria-pressed", "true");
     const review = page.getByRole("region", { name: "Upload and train" });
     await button("Review messy orders").click();
     await expect(review.getByText("60 ready")).toBeVisible();

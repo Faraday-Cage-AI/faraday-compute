@@ -11,7 +11,7 @@
         type Generated,
     } from "#lib/features/data/synthetic.ts";
     import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
-    import WorkspaceFolder from "#lib/features/overview/workspace-folder.svelte";
+    import WorkspaceLink from "#lib/features/overview/workspace-link.svelte";
     import Samples from "#lib/features/overview/samples.svelte";
     import LayoutGrid from "@lucide/svelte/icons/layout-grid";
     import List from "@lucide/svelte/icons/list";
@@ -42,12 +42,6 @@
     const studio = useStudio();
 
     const stats = $derived(overviewStats(studio));
-    const statIcons = [
-        pageIcons.data,
-        pageIcons.training,
-        pageIcons.evals,
-        pageIcons.inference,
-    ];
     const runs = $derived(studio.managed.items.slice(0, 5));
     const recorded = $derived(
         trainingRecordItems(studio.trainingRecords).slice(0, 5),
@@ -274,7 +268,7 @@
             {/if}
             <div>
                 <div
-                    class="mb-1 flex flex-wrap items-center justify-between gap-2"
+                    class="mb-2 flex flex-wrap items-center justify-between gap-2"
                 >
                     <h2 class="text-[1.08rem] font-medium tracking-[-.015em]">
                         Workspace
@@ -287,10 +281,10 @@
                         <Button
                             size="icon-sm"
                             variant="ghost"
-                            aria-label="Folder view"
-                            aria-pressed={!studio.folderList}
+                            aria-label="Grid view"
+                            aria-pressed={!studio.workspaceList}
                             class="h-7 w-8 rounded-md text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs"
-                            onclick={() => (studio.folderList = false)}
+                            onclick={() => (studio.workspaceList = false)}
                         >
                             <LayoutGrid />
                         </Button>
@@ -298,9 +292,9 @@
                             size="icon-sm"
                             variant="ghost"
                             aria-label="List view"
-                            aria-pressed={studio.folderList}
+                            aria-pressed={studio.workspaceList}
                             class="h-7 w-8 rounded-md text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs"
-                            onclick={() => (studio.folderList = true)}
+                            onclick={() => (studio.workspaceList = true)}
                         >
                             <List />
                         </Button>
@@ -309,21 +303,18 @@
                 <nav aria-label="Quick actions">
                     <section
                         aria-label="Workspace summary"
-                        class={studio.folderList
+                        class={studio.workspaceList
                             ? "divide-y border-y"
-                            : "grid grid-cols-2 gap-y-1 @min-[27rem]:grid-cols-4 @min-[44rem]:gap-2"}
+                            : "grid grid-cols-2 gap-x-2 gap-y-1 @min-[44rem]:grid-cols-[repeat(4,minmax(max-content,1fr))]"}
                     >
                         {#each stats as stat, index (stat.label)}
-                            {@const Icon = statIcons[index]}
                             {@const action = destinations[index]}
-                            <WorkspaceFolder
+                            <WorkspaceLink
                                 {stat}
-                                compact={studio.folderList}
+                                list={studio.workspaceList}
                                 route={action.route}
                                 action={action.label}
-                            >
-                                <Icon class="size-6 stroke-[1.35]" />
-                            </WorkspaceFolder>
+                            />
                         {/each}
                     </section>
                 </nav>
