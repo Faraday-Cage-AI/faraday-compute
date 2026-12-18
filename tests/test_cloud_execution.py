@@ -422,3 +422,47 @@ def test_approved_ui_and_mcp_share_quote_and_receipt(env, monkeypatch):
     assert page["statusCode"] == 200
     assert preview["job_id"].encode() in base64.b64decode(page["body"])
     assert len(calls) == 1
+
+
+def test_scheduler_requires_exact_opt_in_and_never_resubmits(env, monkeypatch):
+    ready(env, monkeypatch)
+    starts = []
+
+    def start(job):
+        starts.append(job["job_id"])
+        return "tracked"
+
+    monkeypatch.setattr(env.p, "start", start)
+    monkeypatch.setattr(env.p, "inspect", lambda job, stop: "completed")
+    env.policy["limit_cents"] = 100
+    for consent in (False, "true", 1):
+        env.ticket["auto_submit"] = consent
+        assert env.call("sweep") == dict(active=0)
+        assert not starts
+    env.ticket["auto_submit"] = True
+    env.ticket["expires"] = 1
+    assert env.call("sweep") == dict(active=0)
+    env.ticket["expires"] = int(time.time()) + 1200
+    assert env.call("sweep")["job"]["provider"] == "shadeform"
+    assert env.call("sweep") == dict(active=1)
+    assert env.call("sweep") == dict(active=0)
+    assert len(starts) == 1
+    assert env.call("list_jobs")["held_cents"] == 40
+    assert not env.e.valid("sweep", {})
+
+
+def test_unfunded_quote_still_explains_cost_without_provider_access(env, monkeypatch):
+    from deploy.aws.cloud import views
+
+    monkeypatch.setattr(env.p, "preflight", lambda *a: pytest.fail("no preflight"))
+    env.policy["limit_cents"] = 0
+    data = env.call("preview_job", workload="mixed")
+    assert data["estimate"]["provider"] == "aws" and data["estimate"]["correct"] == 95
+    assert not data["launch_enabled"] and "quote" not in data
+    assert "95 of 100 correct" in views.job(data)
+    assert "submit_job" not in views.job(data)
+    assert "error" in env.call("submit_job", workload="mixed", quote="b" * 64)
+    assert env.store.revision == 1
+    env.store.raw = b"{}"
+    assert "error" in env.call("list_jobs")
+    assert env.store.revision == 1

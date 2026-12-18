@@ -47,7 +47,7 @@ def fingerprint(data):
 def policy():
     digest = os.environ["POLICY_SHA"]
     if not digest:
-        return {"limit_cents": 0, "tickets": {}}
+        return {"limit_cents": 0, "tickets": {}, "providers": []}
     response = aws("s3").get_object(
         Bucket=os.environ["POLICY_BUCKET"], Key=f"studio-cloud/policies/{digest}.json"
     )
@@ -144,6 +144,13 @@ def preview(workload, jobs, now):
         excluded=[],
         choice=None,
     )
+    # Keep historical evidence available even when the workspace is unfunded.
+    # Estimates can never authorize a launch.
+    report["estimate"] = routing.select(work, {"aws"})["choice"]
+    if any(j["state"] in ("unconfirmed", "submitting") for j in jobs.values()):
+        return dict(report, reason="Reconcile the pending submission first"), None
+    if sum(j["state"] not in TERMINAL for j in jobs.values()) >= 2:
+        return dict(report, reason="Two jobs are already active"), None
     if left <= 0:
         return dict(report, reason="No GPU budget assigned"), None
     if not ticket or type(ticket["expires"]) is not int or ticket["expires"] <= now:
@@ -253,14 +260,38 @@ def submit(args, jobs, etag, now):
     return {"job": public(job), "replayed": False}
 
 
+def sweep(jobs, etag, now):
+    """Monitor existing jobs before attempting a separately preapproved ticket."""
+    active = [j for j in jobs.values() if j["state"] not in TERMINAL]
+    if active:
+        for job in sorted(active, key=lambda j: j["stop_at"])[:2]:
+            inspect(job)
+        return dict(active=len(active))
+    config = policy()
+    if config["limit_cents"] <= ledger.committed(jobs):
+        return dict(active=0)
+    candidates = [
+        k
+        for k, t in config["tickets"].items()
+        if t.get("auto_submit") is True
+        and t["expires"] > now
+        and fingerprint([k, t["serial"]])[:32] not in jobs
+    ]
+    if not candidates:
+        return dict(active=0)
+    # Give each approved workload a turn even if the previous one lacks capacity.
+    workload = sorted(candidates)[(now // 120) % len(candidates)]
+    result, _ = preview(workload, jobs, now)
+    if result.get("launch_enabled") is not True:
+        return dict(active=0, waiting=True)
+    return submit(dict(workload=workload, quote=result["quote"]), jobs, etag, int(time.time()))
+
+
 def run(action, args):
     jobs, etag = ledger.load()
     now = int(time.time())
     if action == "sweep":
-        active = [j for j in jobs.values() if j["state"] not in TERMINAL]
-        for job in sorted(active, key=lambda j: j["stop_at"])[:3]:
-            inspect(job)
-        return dict(active=len(active))
+        return sweep(jobs, etag, now)
     if action == "list_jobs":
         config = policy()
         held = ledger.committed(jobs)

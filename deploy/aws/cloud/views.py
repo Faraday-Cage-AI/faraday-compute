@@ -55,9 +55,8 @@ def recommendations(routes, book):
                 f"{option['sku']} · {option['batching']} · {option['correct']}/{option['samples']} · "
                 f"${option['warm_usd_per_1k_correct']:.4f} warm · ${option['cold_usd_per_1k_correct']:.4f} cold"
             )
-        button = ""
-        if row["workload"] in book.get("previewable", []):
-            button = action("preview_job", "Review run", workload=row["workload"])
+        label = "Review run" if row["workload"] in book.get("previewable", []) else "Details"
+        button = action("preview_job", label, workload=row["workload"])
         lines.append(
             f"<li><strong>{escape(row['label'])}</strong><span>{escape(summary)}</span>{button}</li>"
         )
@@ -74,7 +73,7 @@ def cloud(actor, providers, history, routes, book):
         controls = ""
         if key in PARAMS:
             config = (
-                '{"host":"TEAM--faraday-batch-control.modal.run","key":"PROXY_KEY","secret":"PROXY_SECRET"}'
+                '{"host":"team--faraday-batch-control.modal.run","key":"PROXY_KEY","secret":"PROXY_SECRET"}'
                 if key == "modal"
                 else '{"key":"API_KEY"}'
             )
@@ -167,7 +166,20 @@ def job(result):
             <p>Estimated ${choice["total_usd"]:.4f} · {amount} reserved until reconciliation</p>
             {action("submit_job", f"Reserve {amount} and start", workload=result["workload"], quote=result["quote"])}</article>"""
         else:
-            text += f"<p>{escape(result['reason'])}</p>"
+            text += f'<p class="notice">{escape(result["reason"])}</p>'
+            choice = result.get("estimate")
+            if choice:
+                score = choice.get("correct", choice.get("best_correct"))
+                detail = f"{score} of {choice['samples']} correct"
+                if "p95_ms" in choice:
+                    detail += (
+                        f" · {choice['p95_ms']:.0f} ms p95 · {choice['unsafe']} false releases"
+                    )
+                elif not choice["passed_eval"]:
+                    detail += " · Below the training accuracy target"
+                text += f"""<article><h3>Last AWS benchmark · {escape(choice["measured_on"])}</h3>
+                <p>{escape(choice["sku"])} · ${choice["total_usd"]:.4f} per cold run</p>
+                <span>{escape(detail)}</span></article>"""
         for r in result["excluded"]:
             text += f"<p>{escape(r['profile'])} · {escape(r['reason'])}</p>"
     return page("Cloud jobs", f'<nav><a href="/">← Workspace</a></nav><h1>Cloud jobs</h1>{text}')

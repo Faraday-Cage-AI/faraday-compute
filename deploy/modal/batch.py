@@ -13,7 +13,8 @@ import modal
 raw = os.environ["FARADAY_BATCH"]
 cfg = json.loads(raw)
 if not (
-    re.fullmatch(r"[a-z0-9][a-z0-9./_-]{1,205}@sha256:[0-9a-f]{64}", cfg["image"])
+    set(cfg) == {"job_id", "image", "timeout", "region", "profile", "operation", "expires", "sku"}
+    and re.fullmatch(r"[a-z0-9][a-z0-9./_-]{1,205}@sha256:[0-9a-f]{64}", cfg["image"])
     and cfg["operation"] in ("inference", "train")
     and cfg["sku"] in ("A10G", "L4", "L40S", "A100", "H100", "H200", "B200")
     and re.fullmatch(r"[a-zA-Z0-9_.-]{1,96}", cfg["profile"])

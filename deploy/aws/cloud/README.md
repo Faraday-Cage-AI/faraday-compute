@@ -9,8 +9,8 @@ can require another sign-in. There is no desktop relay, stored IAM user key or p
 
 1. Use a trusted cloud runner in the account and region of a reviewed, versioned
    [private Studio](../studio/README.md). Use its private plan and encrypted workspace.
-   Keep its single-job dispatchers scoped to approved job names. The gateway blocks new
-   launches. There is no switch in a browser request to change that.
+   Keep its single-job dispatchers scoped to approved job names. The default release has no GPU
+   launch permissions. Only a separate execution policy can authorize a synthetic batch.
 2. Deploy `identity.yml` using CloudFormation. Provision the named operators via
    Cognito AdminCreateUser with a verified business email and suppressed invitations.
    Record each confirmed subject ID and its approved address. No self-registration.
@@ -38,8 +38,8 @@ can require another sign-in. There is no desktop relay, stored IAM user key or p
 ## Connections
 
 Use the AWS console in the deployment region to create Standard SecureString parameters
-with the default SSM key. Only the provider-check function has GetParameter access for
-these two names. Checks read catalogs and never return keys or forward redirects.
+with the default SSM key. The provider check reads those two names. Funded releases also
+allow the private execution role to read a credential for each enabled provider. Checks read catalogs and never return keys or forward redirects.
 
 | Parameter | Value fields | Read check |
 | --- | --- | --- |
@@ -70,5 +70,112 @@ Training uses total job cost within one exact recipe. Its evaluation gate is ind
 
 No approved match, no selection. Data older than seven days, a missing provider, a different
 model or traffic shape, or unqualified evidence cannot win. A quote neither reserves funds
-nor starts a job. Review data handling, live prices, capacity, independent quality, job
-limits and shutdown evidence before enabling paid execution in a separate deployment.
+nor starts a job. The operator can preview an exact batch separately.
+
+## Running one approved batch
+
+This path runs synthetic training or batch inference. It does not publish an endpoint or
+accept a dataset, a command or an image from a caller. Keep customer workloads out of this
+workspace. A completed job still needs an independent model evaluation.
+
+1. In Studio, choose **Details** on a measured workload. On MCP, use `recommend_compute`
+   for historical estimates and `list_jobs` for approvals and reservations. A zero execution
+   limit means the release cannot start GPUs. The historical pilot ledger is separate.
+2. For an approved workload, select **Review run** or call `preview_job` with its
+   `workload` ID. The live selector filters the measured profiles to approved workers,
+   checks quality, region and time bounds, and applies each maximum reservation. It ranks
+   eligible training jobs by estimated cost and inference by cost per correct answer.
+   Only one full recorded workload window is executable. Scenario estimates cannot be submitted.
+3. Show the exact provider, model workload, region, estimated cost, time and reservation.
+   After approval, use **Reserve and start** or `submit_job` with `workload` and `quote`.
+   Quotes expire at the next five-minute UTC boundary or earlier at ticket expiry.
+   A different winner requires a fresh preview. Repeating the original submission returns
+   its receipt. Never switch providers on a timeout.
+4. Use `get_job` and `stop_job` with `job_id`. Confirm before requesting a stop.
+   The authenticated JSON equivalents use POST at `/cloud/jobs/<tool>`, a same-origin
+   browser session, `Content-Type: application/json` and `X-Faraday-CSRF: 1`. The MCP
+   audit role cannot access any of these job tools.
+
+## Private release policy
+
+Omit `execution` for an unfunded release. To add a reviewed batch to the private release
+input, use the shape below. This example is intentionally inactive. It contains no secrets.
+The operator supplies immutable worker digests and qualified measurements for the same model,
+data snapshot, split, task and operation across providers.
+
+```json
+{
+  "execution": {
+    "synthetic_only": true,
+    "limit_cents": 0,
+    "providers": ["modal", "shadeform"],
+    "tickets": {
+      "WORKLOAD_ID": {
+        "serial": "trial-001",
+        "expires": 0,
+        "auto_submit": false,
+        "profiles": {
+          "PROFILE_ID": {
+            "evidence": "SHA256_OF_OPTION",
+            "image": "ghcr.io/example/worker@sha256:REPLACE_WITH_DIGEST",
+            "operation": "inference",
+            "runtime_s": 300,
+            "hold_cents": 0,
+            "host": "team--faraday-batch-control.modal.run"
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+Use one entry per qualified option. Set `evidence` to `execution.fingerprint(option)` from
+`deploy.aws.cloud`. Set `expires` to a UTC Unix timestamp. Each workload and serial is
+single-use across all releases. The job ID is `execution.fingerprint([workload_id, serial])[:32]`.
+Select `train` for training. Include setup, shutdown, storage, CPU, memory, transfer and
+billing increments in the rate and reservation. Use the same cumulative workspace limit across
+releases, accounting for all prior reservations. Verify current rates and queue behavior
+before approving each ticket. A reservation limits admission. Provider invoices can still
+differ from estimates.
+
+Setting `auto_submit` to the boolean `true` in a trusted deployment explicitly preapproves
+the listed profiles and their full reservations. A private EventBridge invocation checks every
+two minutes, monitors active jobs first, and can consume one unused approval without a browser
+session. Manual and scheduled execution share the same conditional reservation. Unconfirmed
+submissions block further rentals. There is no keepalive GPU.
+
+### Provider requirements
+
+- **AWS** — Include `aws` in the provider list and set `execution.role` to a dedicated
+  `faraday-batch-*` SageMaker execution role in the same account. Give that role access only
+  to the reviewed ECR repository and the output prefix `studio-cloud/results/`. The image
+  lives under `faraday-batch/` in that account and region and contains the synthetic inputs.
+  SageMaker runs a single isolated training job for either operation. The image must accept
+  SageMaker's train command and write results to `/opt/ml/model`. Verify the output separately.
+- **Modal** — Use a trusted cloud runner with Modal 1.7.0. Supply `FARADAY_BATCH` as JSON
+  containing exactly `job_id`, `expires`, `operation`, `profile`, `sku`, `region`, `timeout`
+  (runtime seconds) and `image`. Run `modal deploy deploy/modal/batch.py`. The image needs
+  Python and an executable `/opt/faraday/run`. Keep one live ticket per controller. Set the
+  Modal parameter to a JSON object with `host` (the matching controller hostname), `key`
+  and `secret` from a [proxy token](https://modal.com/docs/guide/webhook-proxy-auth).
+  Check access in Studio. GPU work runs with network access blocked. Verify the worker
+  result and artifact retention separately before qualifying a model.
+- **Shadeform** — Use `cloud` in place of `host` for the underlying cloud in the
+  [on-demand catalog](https://docs.shadeform.ai/api-reference/instances/instances-types).
+  Only a single GPU container with the exact quoted rate, region and available SKU qualifies.
+  Use a digest-pinned autonomous image with no inbound ports. Both time and spend thresholds
+  are sent on [creation](https://docs.shadeform.ai/api-reference/instances/instances-create).
+  Check deletion independently. Rental status alone never marks model output successful.
+
+### Recovery
+
+The private ledger uses conditional writes to a versioned S3 object. Missing or corrupt state
+blocks execution. The deployment identity initializes it only on first installation. Every
+submission reserves its full hold before contacting a provider, including failed starts.
+A status or stop call never refunds money. At most two active jobs and 256 retained receipts
+are supported. Before manual reconciliation, pause approvals, stop the scheduler and drain
+in-flight handlers. Match each job ID to the provider record, confirm termination and actual
+billing, preserve the existing receipts and record the accounting decision. Leave unknown
+costs reserved. Keep the same provider permissions and image bindings while jobs run.
+Never erase a receipt to repeat a job.
