@@ -122,6 +122,8 @@ def preflight(item, binding, cache):
         or plan["sku"] != item["sku"]
         or plan["timeout"] != binding["runtime_s"]
         or plan["profile"] != item["id"]
+        or plan["expires"] != binding["expires"]
+        or plan["job_id"] != binding["job_id"]
         or plan["operation"] != binding["operation"]
     ):
         raise ValueError("Wrong batch worker")

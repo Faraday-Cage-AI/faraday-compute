@@ -165,7 +165,7 @@ def preview(workload, jobs, now):
         options[key] = item
         binding = ticket["profiles"].get(key)
         rejection = "Missing approved worker"
-        if binding:
+        if binding and item["provider"] in config["providers"]:
             rejection = "Evidence, worker or budget mismatch"
             try:
                 bind(work, item, binding)
@@ -173,7 +173,9 @@ def preview(workload, jobs, now):
                     rejection = "Over available budget"
                 else:
                     rejection = "Provider check failed"
-                    details = providers.preflight(item, binding, cache)
+                    details = providers.preflight(
+                        item, dict(binding, job_id=job_id, expires=ticket["expires"]), cache
+                    )
                     runtime[key] = dict(
                         details,
                         image=binding["image"],

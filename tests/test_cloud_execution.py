@@ -1,7 +1,9 @@
 """Private cloud execution contracts. The tests never rent compute."""
 
+import base64
 import copy
 import io
+import json
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -49,7 +51,7 @@ def env(monkeypatch):
         RECOVERY="test",
         AWS_REGION="us-east-1",
         POLICY_SHA="test",
-        JOB_ROLE="worker",
+        JOB_ROLE="arn:aws:iam::123456789012:role/faraday-batch-test",
         ECR_PREFIX="ghcr.io/example/",
         OUTPUT_PREFIX="s3://test/",
     ).items():
@@ -121,7 +123,12 @@ def env(monkeypatch):
         }
 
     sign()
-    policy = dict(limit_cents=40, synthetic_only=True, tickets={"mixed": ticket})
+    policy = dict(
+        providers=["aws", "modal", "shadeform"],
+        limit_cents=40,
+        synthetic_only=True,
+        tickets={"mixed": ticket},
+    )
     monkeypatch.setattr(e.routing, "study", lambda: [work])
     monkeypatch.setattr(e, "policy", lambda: policy)
 
@@ -208,7 +215,10 @@ def test_aws_contract_stop_and_reconcile(env, monkeypatch):
     stops = []
 
     def create(**kwargs):
-        validate_parameters(kwargs, model.input_shape)
+        try:
+            validate_parameters(kwargs, model.input_shape)
+        except Exception as exc:
+            pytest.fail(str(exc))
         assert kwargs["EnableNetworkIsolation"] and kwargs["ResourceConfig"]["InstanceCount"] == 1
         assert "RetryStrategy" not in kwargs
         assert kwargs["StoppingCondition"] == dict(MaxRuntimeInSeconds=180)
@@ -293,6 +303,8 @@ def test_modal_private_binding_and_no_host_override(env, monkeypatch):
         sku="A10G",
         region="us-east-1",
         timeout=180,
+        job_id=env.e.fingerprint(["mixed", "one"])[:32],
+        expires=env.ticket["expires"],
         operation="inference",
         image=IMAGE,
     )
@@ -321,3 +333,92 @@ def test_modal_private_binding_and_no_host_override(env, monkeypatch):
     job = env.call("submit_job", workload="mixed", quote=changed["quote"])["job"]
     assert job["state"] == "submitted" and calls.count("start") == 1
     assert env.call("get_job", job_id=job["job_id"])["job"]["state"] == "completed"
+
+
+def test_execution_role_is_disabled_until_release(env):
+    from deploy.aws.cloud_stack import template
+
+    arn = "arn:aws:lambda:us-east-1:123456789012:function:faraday-studio-aabbccddeeff:1"
+
+    def stack(policy=None):
+        return template(
+            dict(arn=arn, asset="b" * 64, bucket="test", key="a/b"),
+            dict(Pool="us-east-1_test", Client="test"),
+            {"a" * 36: "operator@example.invalid"},
+            "lab",
+            "Admin",
+            "c" * 64,
+            [env.work],
+            policy,
+        )["Resources"]
+
+    default = stack()
+    assert "PollJobs" not in default
+    for grant in ("s3:PutObject", "iam:PassRole", "sagemaker:", "ssm:GetParameter"):
+        assert grant not in str(default["ExecutionRole"])
+    with pytest.raises(ValueError):
+        stack(dict(env.policy, role="arn:aws:iam::123456789012:role/AdministratorAccess"))
+    approved = stack(dict(env.policy, role="arn:aws:iam::123456789012:role/faraday-batch-test"))
+    for role in ("GatewayRole", "RecheckRole", "BackupRole", "TargetsRole"):
+        assert "sagemaker:" not in str(approved[role])
+        assert "iam:PassRole" not in str(approved[role])
+    grants = str(approved["ExecutionRole"])
+    assert "sagemaker:NetworkIsolation" in grants and "s3:if-match" in grants
+    assert "training-job/fc-batch-" in grants
+    assert "ssm:GetParameter" in grants and "execution/ledger.json" in grants
+    assert "sweep" in str(approved["PollJobs"])
+
+
+def test_approved_ui_and_mcp_share_quote_and_receipt(env, monkeypatch):
+    from deploy.aws.cloud import gateway, mcp
+
+    ready(env, monkeypatch)
+    calls = []
+
+    def launch(job):
+        calls.append(job["job_id"])
+        return "receipt"
+
+    monkeypatch.setattr(env.p, "start", launch)
+
+    def invoke(target, payload):
+        assert target == "EXECUTION"
+        return env.e.handler(payload, None)
+
+    monkeypatch.setattr(gateway, "invoke", invoke)
+    data = {"content-type": "application/x-www-form-urlencoded"}
+    page = gateway.job_request("/cloud/jobs/preview_job", data, b"workload=mixed")
+    assert page["statusCode"] == 200
+    preview = env.call("preview_job", workload="mixed")
+
+    assert preview["quote"].encode() in base64.b64decode(page["body"])
+    assert (
+        gateway.job_request("/cloud/jobs/submit_job", data, b"quote=x&quote=y")["statusCode"] == 400
+    )
+    assert (
+        gateway.job_request("/cloud/jobs/submit_job", {"content-type": "application/json"}, b"{}")[
+            "statusCode"
+        ]
+        == 403
+    )
+    role = "arn:aws:sts::123456789012:assumed-role/Operator"
+    monkeypatch.setenv("MCP_ROLE", role)
+    ctx = dict(
+        routeKey="POST /mcp",
+        http={"method": "POST"},
+        authorizer={"iam": {"userArn": role + "/one"}},
+    )
+    args = {"workload": "mixed", "quote": preview["quote"]}
+    body = json.dumps(
+        dict(
+            jsonrpc="2.0", method="tools/call", id=1, params=dict(name="submit_job", arguments=args)
+        )
+    ).encode()
+    out = mcp.serve(ctx, {"content-type": "application/json"}, body)
+    assert not json.loads(base64.b64decode(out["body"]))["result"]["isError"]
+    page = gateway.job_request(
+        "/cloud/jobs/submit_job", data, b"workload=mixed&quote=" + args["quote"].encode()
+    )
+    assert page["statusCode"] == 200
+    assert preview["job_id"].encode() in base64.b64decode(page["body"])
+    assert len(calls) == 1
