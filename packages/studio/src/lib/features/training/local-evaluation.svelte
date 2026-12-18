@@ -198,7 +198,7 @@
 
 <section
     aria-label="Test a new file"
-    class="grid min-w-0 gap-3 rounded-xl border p-3 text-sm"
+    class="grid min-w-0 grid-cols-1 gap-3 rounded-xl border p-3 text-sm"
 >
     <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
@@ -403,7 +403,7 @@
         {#if report}
             {#if recent}
                 <div
-                    class="flex flex-wrap items-center justify-between gap-2 text-xs"
+                    class="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs"
                 >
                     <span class="text-muted-foreground">
                         Reuse these cases here until you clear the file or close
@@ -418,6 +418,7 @@
                             disabled={locked}
                             size="sm"
                             variant="outline"
+                            class="h-auto min-h-8 max-w-full py-1 wrap-anywhere whitespace-normal"
                             onclick={() => improve?.(label)}
                         >
                             Add examples for {name} · {focus[1]}

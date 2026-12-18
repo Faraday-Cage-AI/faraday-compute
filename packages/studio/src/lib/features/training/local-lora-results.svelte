@@ -90,14 +90,16 @@
             : (value < 1 ? "<1" : Math.round(value)) + " ms";
 </script>
 
-<div class="studio-appear @container grid gap-4 border-t pt-5">
+<div
+    class="studio-appear @container grid min-w-0 grid-cols-1 gap-4 border-t pt-5"
+>
     {#if result.previous}
         <div class="flex flex-wrap items-center gap-2">
             <span class="text-xs text-muted-foreground">Compare with</span>
             <div
                 role="group"
                 aria-label="Compare with"
-                class="inline-flex rounded-lg bg-muted p-1"
+                class="inline-flex flex-wrap rounded-lg bg-muted p-1"
             >
                 {#each [referenceName, "Base model"] as label, i (label)}
                     <Button
@@ -190,7 +192,7 @@
                     </div>
                 </div>
                 <dl
-                    class="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs @min-[44rem]:text-sm"
+                    class="grid grid-cols-3 gap-x-1.5 gap-y-1 text-xs wrap-anywhere @min-[16rem]:flex @min-[16rem]:flex-wrap @min-[16rem]:justify-between @min-[16rem]:gap-x-3 @min-[44rem]:text-sm"
                 >
                     <div>
                         <dt class="text-muted-foreground">
@@ -348,7 +350,7 @@
                                   )}
                         </span>
                         <dl
-                            class="grid grid-cols-3 gap-3 text-xs wrap-anywhere lg:max-w-96 lg:min-w-56"
+                            class="grid gap-1 text-xs wrap-anywhere lg:max-w-96 lg:min-w-56 @min-[16rem]:grid-cols-3 @min-[16rem]:gap-3 @max-[16rem]:[&>div]:flex @max-[16rem]:[&>div]:justify-between @max-[16rem]:[&>div]:gap-2"
                         >
                             <div>
                                 <dt class="text-muted-foreground">Expected</dt>

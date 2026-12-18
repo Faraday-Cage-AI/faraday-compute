@@ -587,7 +587,7 @@
                 <Button
                     size="sm"
                     variant="secondary"
-                    class="rounded-full px-4"
+                    class="h-auto min-h-8 max-w-full rounded-full px-4 py-1 whitespace-normal"
                     aria-expanded={expanded}
                     onclick={() => (expanded = !expanded)}
                 >

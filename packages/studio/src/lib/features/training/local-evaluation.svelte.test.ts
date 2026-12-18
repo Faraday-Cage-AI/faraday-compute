@@ -1,3 +1,4 @@
+import "../../../routes/layout.css";
 import { afterEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
@@ -67,7 +68,7 @@ async function show(data: Receipt | PairedReceipt, pair?: ModelPair) {
     };
     const save = vi.spyOn(h.studio, "saveJson").mockImplementation(() => {});
     const view = await render(Evaluation, {
-        props: { run, disabled: false, pair },
+        props: { run, disabled: false, pair, improve: vi.fn() },
         context: studioContext(h.studio),
     });
     return { view, requests, save };
@@ -247,6 +248,10 @@ it("compares both adapters on one upload, inspects changes and saves reusable sc
         .element(page.getByRole("checkbox", { name: /Compare the new model/ }))
         .toBeChecked();
     expect(requests).toHaveLength(0);
+    const panel = button("Compare on 3 cases")
+        .element()
+        .closest<HTMLElement>('section[aria-label="Test a new file"]')!;
+    panel.style.width = "218px";
     await button("Compare on 3 cases").click();
     await expect.element(view.getByText("1 more correct answer")).toBeVisible();
     await expect
@@ -276,6 +281,7 @@ it("compares both adapters on one upload, inspects changes and saves reusable sc
     await expect
         .element(button("Earlier model"))
         .toHaveAttribute("aria-pressed", "false");
+    expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth + 1);
     await button("Save new scores").click();
     await button("Save earlier scores").click();
     expect(save.mock.calls).toEqual([
