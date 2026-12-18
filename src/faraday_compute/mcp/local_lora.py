@@ -44,6 +44,10 @@ class Source(Contract):
 
 
 class Quote(Source):
+    order_balance: StrictBool = Field(
+        default=False,
+        description="Keep QA and order fields. Add Stock minus Reserved minus Order.",
+    )
     examples: TrainingExamples | None = Field(
         default=None,
         description="New training inputs and codes for this run. Exclude evaluation cases.",
@@ -69,6 +73,7 @@ def validate_recipe(record, dataset_id):
     if dataset_id:
         value = record["recipe"]
         recipe = Description(
+            order_balance=value.get("order_balance"),
             dataset_id=dataset_id,
             added_examples=value.get("added_examples"),
             dev_sha256=value["audit_sha256"],
@@ -100,6 +105,12 @@ def summary(record, dataset_id):
     }
     if dataset_id:
         status["can_predict"] = record["can_predict"] is True
+        if record.get("can_calculate_balance") is True:
+            status["can_calculate_balance"] = True
+            status["result_balance"] = record.get("result_balance") is True
+            status["earlier_balance"] = record.get("earlier_balance") is True
+        if recipe.get("order_balance"):
+            status["order_balance"] = recipe["order_balance"]
         if "added_examples" in recipe:
             status["added_examples"] = recipe["added_examples"]
         if "label_names_sha256" in recipe:
@@ -130,6 +141,13 @@ def summary(record, dataset_id):
                 or score["p95_ms"] < score["p50_ms"]
             ):
                 raise Problem("Invalid local results. Check Studio.")
+        if dataset_id and "review_qa" in result:
+            positions = TypeAdapter(list[int]).validate_python(result["review_qa"], strict=True)
+            if positions != sorted(set(positions)) or any(
+                i < 1 or i > recipe["cases"] for i in positions
+            ):
+                raise Problem("Invalid QA review positions.")
+            status["last_completed"]["review_qa"] = positions
         if dataset_id and result.get("previous"):
             prior = Previous.model_validate(result["previous"])
             correct = prior.tuned.correct
@@ -192,15 +210,25 @@ async def quote_local_lora(op, args):
     # Existing operators support plain trials via GET. A named trial needs
     # an explicit preview, including when reverting to the original vocabulary.
     details = {"examples": [v.model_dump() for v in extras]} if extras else {}
-    record = None if pairs or extras else await op.request(route(args.dataset_id))
+    if args.order_balance:
+        if not args.dataset_id:
+            raise Problem("Choose a saved order dataset to calculate balances.")
+        details["order_balance"] = True
+    record = None if pairs or details else await op.request(route(args.dataset_id))
     if record is None or (
         args.dataset_id
-        and (record["recipe"].get("label_names_sha256") or record["recipe"].get("added_examples"))
+        and (
+            record["recipe"].get("order_balance")
+            or record["recipe"].get("label_names_sha256")
+            or record["recipe"].get("added_examples")
+        )
     ):
         record = await op.request(
             route(args.dataset_id, "/preview"), {"label_names": pairs, **details}
         )
     status = summary(record, args.dataset_id)
+    if bool(status.get("order_balance")) != args.order_balance:
+        raise Problem("The order balance setting changed. Preview the run again.")
     if status.get("label_names_sha256") != (names_digest(names) if names else None):
         raise Problem("Label names changed. Check the mapping and preview it again.")
     info = status.get("added_examples")
@@ -316,7 +344,8 @@ class Predict(Probe):
 
 
 async def predict_local_lora(op, args):
-    """Use active_model from local_lora_status for one approved input or 2–8 in order."""
+    """Use active_model for 1–8 approved inputs. Check any one-based review_qa rows
+    before using predictions on grades missing from this model's training data."""
     if not args.approved or args.confirm_workspace != op.workspace or op.max_hold is None:
         raise Problem("Confirm this workspace, input and local run before prediction.")
     route_url = f"local-lora/datasets/{args.dataset_id}/{args.run_id}/predict"
@@ -372,11 +401,10 @@ def changes(cases, latest, earlier=None):
     return result
 
 
-def prediction_warnings(cases, latest, earlier):
-    """Flag a constant output across verified cases without disclosing its value."""
-    if len(cases) < 2:
-        return {}
-    mixed = len({case.expected for case in cases}) > 1
+def diagnostics(cases, latest, earlier):
+    """Only aggregate safety counts and repeated predictions, never response text."""
+    expected = {case.expected for case in cases}
+    mixed = len(expected) > 1
     sides = (
         {"earlier": (earlier, "tuned"), "latest": (latest, "tuned")}
         if earlier
@@ -385,11 +413,20 @@ def prediction_warnings(cases, latest, earlier):
     warnings = {}
     for key, (receipt, side) in sides.items():
         answers = {getattr(pair, side).label for pair in receipt.predictions}
-        if answers == {None}:
+        if len(cases) >= 2 and answers == {None}:
             warnings[key] = "no_valid_answers"
         elif mixed and len(answers) == 1:
             warnings[key] = "single_label"
-    return {"prediction_warnings": warnings} if warnings else {}
+    result = {"prediction_warnings": warnings} if warnings else {}
+    if "hold" in expected and expected <= {"ship", "release", "hold"}:
+        result["false_releases"] = {
+            key: sum(
+                case.expected == "hold" and getattr(pair, side).label in {"ship", "release"}
+                for case, pair in zip(cases, receipt.predictions, strict=True)
+            )
+            for key, (receipt, side) in sides.items()
+        }
+    return result
 
 
 async def evaluate_local_lora(op, args):
@@ -408,7 +445,7 @@ async def evaluate_local_lora(op, args):
             **receipt.model_dump(mode="json", exclude={"predictions"}),
             "count": len(args.cases),
             "case_numbers": changes(args.cases, receipt),
-            **prediction_warnings(args.cases, receipt, None),
+            **diagnostics(args.cases, receipt, None),
         }
 
     status = await local_lora_status(op, Source(dataset_id=args.dataset_id))
@@ -441,9 +478,11 @@ async def evaluate_local_lora(op, args):
         "provider_requests": 0,
         "retained": False,
         **{
-            key: receipt.model_dump(mode="json", include={"run_id", "adapter_sha256", "scores"})
+            key: receipt.model_dump(
+                mode="json", include={"run_id", "adapter_sha256", "scores", "review_qa"}
+            )
             for key, receipt in (("earlier", pair.earlier), ("latest", pair.latest))
         },
         "case_numbers": changes(args.cases, pair.latest, pair.earlier),
-        **prediction_warnings(args.cases, pair.latest, pair.earlier),
+        **diagnostics(args.cases, pair.latest, pair.earlier),
     }

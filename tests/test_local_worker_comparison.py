@@ -67,7 +67,7 @@ def exercise(worker, tmp_path, monkeypatch):
         return weights[stream.read()]
 
     def evaluate(target, tokenizer, inputs):
-        assert target is model and inputs.prompts == ["One", "Two"]
+        assert target is model and inputs.prompts in (["One", "Two"], ["One+", "Two+"])
         state = tuple(t.value for t in current.values())
         events.append((state, inputs.labels))
         index = {(): int(inputs.labels[0] == "A"), (3, 4): 1, (1, 2): 0}[state]
@@ -79,7 +79,7 @@ def exercise(worker, tmp_path, monkeypatch):
     worker.tree_flatten = lambda values: values.items()
     worker.evaluate_batch = evaluate
 
-    def infer(labels):
+    def infer(labels, *, different=False):
         batch = prediction.PairedInput(
             evaluate=True,
             prompts=["One", "Two"],
@@ -91,6 +91,10 @@ def exercise(worker, tmp_path, monkeypatch):
                 labels=labels,
             ),
         )
+        if different:
+            batch.earlier = prediction.DifferentInputs(
+                **batch.earlier.model_dump(), prompts=["One+", "Two+"]
+            )
         return worker.infer(model, None, batch)
 
     return infer, events, weights, model
@@ -108,6 +112,20 @@ def test_compare_reuses_only_identical_bases_and_replaces_both_tensors(exercise,
     assert [v.base.index for v in pair.earlier] == ([1, 0] if labels == latest else [0, 1])
     assert [v.tuned.index for v in pair.predictions] == [1, 0]
     assert [v.tuned.index for v in pair.earlier] == [0, 1]
+
+
+def test_distinct_inputs_need_separate_base_answers_with_identical_labels(worker, exercise):
+    infer, _, _, _ = exercise
+    calls = []
+    original = worker.evaluate_batch
+
+    def evaluate(target, tokenizer, inputs):
+        calls.append(inputs.prompts)
+        return original(target, tokenizer, inputs)
+
+    worker.evaluate_batch = evaluate
+    infer(("A", "B"), different=True)
+    assert calls == [["One", "Two"], ["One+", "Two+"]] * 2
 
 
 @pytest.mark.parametrize("problem", ["missing", "shape", "dtype", "ignored"])
@@ -129,3 +147,34 @@ def test_second_adapter_cannot_inherit_the_first_adapters_weights(exercise, prob
     with pytest.raises(ValueError, match="Incomplete adapter|Adapter failed to reload"):
         infer(("A", "B"))
     assert events == [((), ("A", "B")), "attach", ((3, 4), ("A", "B"))]
+
+
+def test_added_balance_orders_use_approved_raw_token_budget_during_scoring(worker):
+    data = worker.Batch(
+        dataset_id="1" * 64,
+        dev_sha256="2" * 64,
+        evidence_kind="synthetic",
+        order_balance="v1",
+        test_reserved=1,
+        added=1,
+        training=[
+            (f"QA A | Stock {i} | Order 2 | Reserved 1", "ship" if i >= 3 else "hold")
+            for i in range(5)
+        ],
+        prompts=["Stock 9 | Reserved 1 | QA Z | Order 9"],
+    )
+    recipe = data.recipe()
+    batch = data.for_model()
+    worker.progress = MagicMock()
+    worker.generate = MagicMock()
+    model = MagicMock()
+    for phase in ("baseline", "checking"):
+        worker.measure(phase, model, None, batch, recipe["max_tokens"])
+        worker.generate.assert_called_with(
+            model,
+            None,
+            "Order 9 | Reserved 1 | Stock 9\nQA Z | Balance -1",
+            ("hold", "ship"),
+            recipe["max_tokens"],
+            indexed=True,
+        )

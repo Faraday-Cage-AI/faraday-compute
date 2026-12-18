@@ -549,3 +549,55 @@ it("compares the same dev cases against the last adapter or the base model", asy
         .toHaveAttribute("aria-pressed", "true");
     await expect.element(button(/Regressions · 0/)).toBeVisible();
 });
+
+it("previews order arithmetic on click and refuses a stale input format", async () => {
+    const h = connectHarness(createHarness());
+    const base = "/v1/local-lora/datasets/" + dataset;
+    const sheet = { ...reviewed, can_calculate_balance: true };
+    const formatted = {
+        ...sheet,
+        recipe: { ...sheet.recipe, order_balance: "v1" },
+        recipe_sha256: "9".repeat(64),
+    };
+    const calls: unknown[] = [];
+    h.route = async (path, options) => {
+        if (options.method !== "POST") return h.response(200, sheet);
+        calls.push([path, JSON.parse(String(options.body))]);
+        return h.response(200, calls.length === 1 ? sheet : formatted);
+    };
+    const view = await render(Lab, {
+        props: { dataset, dev },
+        context: studioContext(h.studio),
+    });
+    const input = view.getByRole("checkbox", {
+        name: "Calculate order balance",
+    });
+    const launch = view.getByRole("button", { name: "Train again" });
+    await expect.element(input).not.toBeChecked();
+    await input.click();
+    expect(calls).toEqual([]);
+    await launch.click();
+    await expect.element(view.getByText(/preview changed/)).toBeVisible();
+    const preview = [
+        base + "/preview",
+        { label_names: null, order_balance: true },
+    ];
+    expect(calls).toEqual([preview]);
+    await view.getByRole("button", { name: "Refresh run" }).click();
+    await launch.click();
+    await expect.poll(() => calls.length).toBe(3);
+    expect(calls).toEqual([
+        preview,
+        preview,
+        [
+            base,
+            {
+                order_balance: true,
+                recipe_sha256: formatted.recipe_sha256,
+                previous_id: attempt.run_id,
+                run_id: expect.any(String),
+                approved: true,
+            },
+        ],
+    ]);
+});

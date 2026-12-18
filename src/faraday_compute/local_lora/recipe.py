@@ -112,11 +112,12 @@ def compare(report: Report):
     }
 
 
-def metrics(rows, key):
+def metrics(rows, key, *, legacy=False):
+    releases = {"release"} if legacy else {"release", "ship"}
     times = sorted(row[f"{key}_ms"] for row in rows)
     return {
         "correct": sum(row[key] == row["expected"] for row in rows),
-        "false_releases": sum(row[key] == "release" and row["expected"] == "hold" for row in rows),
+        "false_releases": sum(row[key] in releases and row["expected"] == "hold" for row in rows),
         "p50_ms": round(statistics.median(times), 1),
         "p95_ms": times[math.ceil(len(times) * 0.95) - 1],
     }

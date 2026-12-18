@@ -6,11 +6,17 @@ import {
     suggest,
     type ParsedUpload,
 } from "../data/upload.ts";
-import type { Comparison, LabelName } from "./local-lora.ts";
+import {
+    isRelease,
+    validReview,
+    type Comparison,
+    type LabelName,
+} from "./local-lora.ts";
 
 export type Example = { prompt: string; expected: string };
 type Guess = { label: string | null; ms: number };
 export type Receipt = {
+    review_qa?: number[];
     run_id: string;
     dataset_id: string;
     adapter_sha256: string;
@@ -144,6 +150,7 @@ export function verifyReceipt(
             "run_id",
             "adapter_sha256",
             "cases_sha256",
+            "review_qa",
             "predictions",
             "retained",
             "provider_requests",
@@ -158,6 +165,7 @@ export function verifyReceipt(
         ]) ||
         data.dataset_id !== run.dataset ||
         data.cases_sha256 !== hash ||
+        !validReview(data.review_qa, cases.length) ||
         data.retained !== false ||
         data.provider_requests !== 0 ||
         !Number.isFinite(data.seconds) ||
@@ -239,8 +247,7 @@ function score(data: Receipt, key: "base" | "tuned", examples: Example[]) {
         correct: data.scores[key === "base" ? "base_correct" : "tuned_correct"],
         false_releases: data.predictions.filter(
             (pair, i) =>
-                pair[key].label === "release" &&
-                examples[i].expected === "hold",
+                isRelease(pair[key].label) && examples[i].expected === "hold",
         ).length,
         p50_ms: (times[Math.floor((n - 1) / 2)] + times[Math.floor(n / 2)]) / 2,
         p95_ms: times[Math.ceil(n * 0.95) - 1],
@@ -252,7 +259,7 @@ export type EvaluationComparison = Omit<
     "train_seconds" | "previous"
 > & {
     evaluation_seconds: number;
-    previous?: { tuned: Comparison["tuned"] };
+    previous?: { tuned: Comparison["tuned"]; review_qa?: number[] };
 };
 
 export function comparison(
@@ -275,6 +282,7 @@ export function comparison(
         };
     });
     return {
+        review_qa: data.review_qa,
         base: score(data, "base", cases),
         tuned: score(data, "tuned", cases),
         adapter_sha256: data.adapter_sha256,
@@ -282,7 +290,10 @@ export function comparison(
         labels,
         evaluation_seconds: data.seconds,
         previous: reference
-            ? { tuned: score(reference, "tuned", cases) }
+            ? {
+                  tuned: score(reference, "tuned", cases),
+                  review_qa: reference.review_qa,
+              }
             : undefined,
     };
 }

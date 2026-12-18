@@ -184,13 +184,12 @@ def evaluate_batch(model, tokenizer, batch):
     ]
 
 
-def measure(phase, model, tokenizer, batch):
+def measure(phase, model, tokenizer, batch, max_tokens):
     progress(phase)
     model.eval()
     answers = []
     labels = batch.labels if batch else ("hold", "release")
     prompts = batch.prompts if batch else [prompt for prompt, _ in examples(audit=True)]
-    max_tokens = batch.recipe()["max_tokens"] if batch else 12
     for prompt in prompts:
         answers.append(
             generate(model, tokenizer, prompt, labels, max_tokens, indexed=batch is not None)
@@ -237,7 +236,7 @@ def infer(model, tokenizer, batch):
             evaluate=True,
             adapter_sha256=batch.earlier.adapter_sha256,
             labels=batch.earlier.labels,
-            prompts=batch.prompts,
+            prompts=getattr(batch.earlier, "prompts", batch.prompts),
         )
 
     def compare(inputs):
@@ -251,11 +250,15 @@ def infer(model, tokenizer, batch):
     def pairs(base, tuned):
         return [Answers(base=x, tuned=y) for x, y in zip(base, tuned, strict=True)]
 
-    # Finish every base pass before attaching LoRA. Each vocabulary may constrain
-    # decoding differently. Only identical ordered choices can share the base pass.
+    # Finish every base pass before attaching LoRA. Share one only when both
+    # the vocabulary and the actual model inputs are identical.
     base = compare(batch)
     if prior:
-        prior_base = base if prior.labels == batch.labels else compare(prior)
+        prior_base = (
+            base
+            if prior.labels == batch.labels and prior.prompts == batch.prompts
+            else compare(prior)
+        )
     params = reload_adapter(model, data=data)
     latest = pairs(base, compare(batch))
     if not prior:
@@ -282,6 +285,8 @@ def run(batch, recipe, output=None):
         with os.fdopen(int(output), "w") as target:
             target.write(answers.model_dump_json())
         return
+    if batch:
+        batch = batch.for_model()
     seconds = fit(model, tokenizer, batch.training if batch else examples(), recipe)
     del model
     gc.collect()
@@ -289,7 +294,10 @@ def run(batch, recipe, output=None):
     # Compare the adapter we can actually export, loaded on a fresh copy of the base.
     progress("baseline")
     model = load()
-    baseline = measure("baseline", model, tokenizer, batch)
+    # Use the approved raw recipe. Never parse the formatted inputs again as
+    # original rows while constructing an additions index.
+    max_tokens = recipe["max_tokens"] if batch else 12
+    baseline = measure("baseline", model, tokenizer, batch, max_tokens)
     progress("checking")
     reload_adapter(model)
     report_type = ReviewedReport if batch else Report
@@ -298,7 +306,7 @@ def run(batch, recipe, output=None):
         adapter_sha256=digest(ADAPTER.read_bytes()),
         train_seconds=seconds,
         baseline=baseline,
-        tuned=measure("checking", model, tokenizer, batch),
+        tuned=measure("checking", model, tokenizer, batch, max_tokens),
     )
     Path("report.json").write_text(report.model_dump_json())
 

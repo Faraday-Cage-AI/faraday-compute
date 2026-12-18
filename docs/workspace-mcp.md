@@ -73,6 +73,14 @@ review label gaps and show the exact quote before approval. `start_local_lora`
 uses the approved run ID, approval digest, affirmative approval and a zero dollar
 hold. It binds the source from the quote. Summaries omit examples and labels.
 
+When `local_lora_status` includes `can_calculate_balance: true`, a standalone
+order dataset can use [order balance](local-lora.md#calculate-order-balance).
+Pass `order_balance: true` to `quote_local_lora` and check
+`recipe.order_balance` is `"v1"` before approval. Omit the flag to quote the
+original inputs again. Send raw orders to prediction and evaluation in both
+cases. `result_balance` and `earlier_balance` refer to the latest and earlier
+saved runs respectively, even after switching models.
+
 For a standalone dataset, `quote_local_lora` optionally accepts the full
 [`label_names` array](local-lora.md#use-names-for-labels). The model trains on
 the supplied names and the operator maps guesses back to the original codes.
@@ -124,6 +132,13 @@ and remaining errors, the ordered case digest and the overall elapsed time.
 It omits request text, answer values and predictions. Results are temporary.
 Changing a case, answer or their order changes the digest. Use the same cases
 and dataset to compare successive runs.
+
+For order datasets, inspect `review_qa` before acting on a prediction. It lists
+one-based rows with a QA grade the balance adapter did not train on.
+Paired evaluations report it independently under `earlier` and `latest`.
+Those rows still count. If the expected labels are all shipping decisions
+and include `hold`, `false_releases` counts predicted `ship` or `release` on
+those holds for each model. The summary omits the order contents.
 
 For two or more cases, the optional `prediction_warnings` object flags each
 affected model. Its keys are `base` and `tuned` for one adapter or `earlier`

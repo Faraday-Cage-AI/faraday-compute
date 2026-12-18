@@ -46,11 +46,13 @@ class StartLocal(Contract):
 
 
 class PreviewNames(Contract):
-    label_names: reviewed.LabelNames | None
+    order_balance: StrictBool = False
+    label_names: reviewed.LabelNames | None = None
     examples: reviewed.TrainingExamples | None = None
 
 
 class StartDataset(StartLocal):
+    order_balance: StrictBool = False
     compare_to: Digest | None = None
     replace_id: UUID | None = None
     examples: reviewed.TrainingExamples | None = None
@@ -66,6 +68,8 @@ class Attempt(Contract):
 
 class History(Contract):
     # Store names in original label order. Keep prompts and expected answers in the dataset.
+    running_balance: StrictBool = False
+    result_balance: StrictBool = False
     running_extra: reviewed.AddedRows | None = None
     result_extra: reviewed.AddedRows | None = None
     running_names: reviewed.StoredNames | None = None
@@ -160,6 +164,10 @@ class LocalRuns:
             ).restore(stored_names, extra)
         return None
 
+    def _check_balance(self, enabled):
+        if enabled and (self.dataset is None or self.controller.runs.profile is not None):
+            raise Conflict("Order balance requires a standalone local workspace.")
+
     def _check_extra(self, examples):
         if examples is not None and (
             self.dataset is None or self.controller.runs.profile is not None
@@ -189,6 +197,7 @@ class LocalRuns:
                 and (history.attempt.run_id in (history.previous.run_id, history.result_id))
             ):
                 raise ValueError("Invalid training attempt")
+        self._check_balance(history.result_balance or history.running_balance)
         self._check_extra(history.result_extra)
         self._check_extra(history.running_extra)
         self._check_names(history.result_names)
@@ -237,12 +246,16 @@ class LocalRuns:
     def _models(self, history, source):
         if not history.result_id:
             return None
-        plan = source.restore(history.result_names, history.result_extra) if source else None
+        plan = (
+            source.restore(history.result_names, history.result_extra, history.result_balance)
+            if source
+            else None
+        )
         latest = Saved(history.result_id, plan, *self._verified(history.result_id, plan))
         earlier = None
         if pair := history.pair:
             identifier = history.previous.run_id
-            prior = source.restore(pair.names, pair.extra)
+            prior = source.restore(pair.names, pair.extra, pair.order_balance)
             earlier = Saved(identifier, prior, *self._verified(identifier, prior))
             if earlier.reference() != history.previous:
                 raise ValueError("Earlier decisions changed")
@@ -281,14 +294,25 @@ class LocalRuns:
             source = self._plan()
             history = self._history()
             current = history.attempt
-            saved = source.restore(history.result_names, history.result_extra) if source else None
+            saved = (
+                source.restore(history.result_names, history.result_extra, history.result_balance)
+                if source
+                else None
+            )
             plan = saved
             if preview is not None:
                 self._check_names(preview.label_names)
                 self._check_extra(preview.examples)
-                plan = source.with_examples(preview.examples).with_names(preview.label_names)
+                self._check_balance(preview.order_balance)
+                plan = (
+                    source.with_balance(preview.order_balance)
+                    .with_examples(preview.examples)
+                    .with_names(preview.label_names)
+                )
             elif source and current and current.status == "running":
-                plan = source.restore(history.running_names, history.running_extra)
+                plan = source.restore(
+                    history.running_names, history.running_extra, history.running_balance
+                )
             recipe = plan.recipe() if plan else RECIPE
             progress = None
             if current and current.status == "running":
@@ -301,6 +325,10 @@ class LocalRuns:
                     progress = Progress(phase="loading", completed=0)
             result = None
             selection = {}
+            if source and source.can_calculate_balance and self.controller.runs.profile is None:
+                selection["can_calculate_balance"] = True
+                selection["result_balance"] = history.result_balance
+                selection["earlier_balance"] = bool(history.pair and history.pair.order_balance)
             if models := self._models(history, source):
                 if source and self.controller.runs.profile is None:
                     selection["review"] = models.review().model_dump(mode="json")
@@ -311,6 +339,8 @@ class LocalRuns:
                 result = models.latest.result
                 if saved and history.previous:
                     history.previous.attach(saved, result)
+                if saved and (unseen := saved.review_qa(saved.batch.prompts)):
+                    result["review_qa"] = unseen
             return {
                 **selection,
                 "ready": self._ready(),
@@ -333,6 +363,8 @@ class LocalRuns:
                 **history.model_dump(
                     mode="json",
                     exclude={
+                        "running_balance",
+                        "result_balance",
                         "running_names",
                         "result_names",
                         "previous",
@@ -354,7 +386,13 @@ class LocalRuns:
             self._check_names(names)
             extra = body.examples if isinstance(body, StartDataset) else None
             self._check_extra(extra)
-            plan = source.with_examples(extra).with_names(names) if source else None
+            balance = body.order_balance if isinstance(body, StartDataset) else False
+            self._check_balance(balance)
+            plan = (
+                source.with_balance(balance).with_examples(extra).with_names(names)
+                if source
+                else None
+            )
             pin = digest(encode(plan.recipe())) if plan else PIN
             if not body.approved or body.recipe_sha256 != pin:
                 raise Conflict("Review this local recipe before training.")
@@ -381,6 +419,7 @@ class LocalRuns:
                 folder = self.root / body.run_id.hex
                 folder.mkdir(mode=0o700, parents=True)
                 self.started = time.monotonic()
+                history.running_balance = balance
                 history.running_extra = plan.batch.additions if plan else None
                 history.running_names = plan.stored_names if plan else None
                 history.attempt = Attempt(
@@ -391,7 +430,9 @@ class LocalRuns:
                     if plan:
                         # Anonymous file, inherited by descriptor. Nothing to clean up on crash.
                         with tempfile.TemporaryFile(dir=folder) as payload:
-                            payload.write(plan.batch.model_dump_json().encode())
+                            payload.write(
+                                plan.batch.model_dump_json(exclude_defaults=True).encode()
+                            )
                             payload.seek(0)
                             self.process = start_worker(
                                 self.python, folder, lease, payload=payload.fileno(), pin=pin
@@ -407,6 +448,7 @@ class LocalRuns:
                         stop_worker(self.process)
                     self.process = self.thread = None
                     history.attempt.status = "failed"
+                    history.running_balance = False
                     history.running_extra = None
                     history.running_names = None
                     self._save(history)
@@ -427,7 +469,11 @@ class LocalRuns:
             if code == 0:
                 source = self._plan()
                 plan = (
-                    source.restore(history.running_names, history.running_extra) if source else None
+                    source.restore(
+                        history.running_names, history.running_extra, history.running_balance
+                    )
+                    if source
+                    else None
                 )
                 report, data = self._verified(attempt.run_id, plan)
                 if previous and source:
@@ -455,7 +501,9 @@ class LocalRuns:
                         history.previous = reference
                         history.result_id = attempt.run_id
                         history.result_names = history.running_names
+                        history.result_balance = history.running_balance
                         history.result_extra = history.running_extra
+                    history.running_balance = False
                     history.running_extra = None
                     history.running_names = None
                     self._save(history)
@@ -473,6 +521,7 @@ class LocalRuns:
             self.process = None
             current.status = "stopped"
             history.running_names = None
+            history.running_balance = False
             history.running_extra = None
             current.seconds = round(time.monotonic() - self.started, 1)
             self._save(history)
