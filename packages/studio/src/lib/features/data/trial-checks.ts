@@ -92,3 +92,68 @@ export function verifyChecks(
     )
         throw new Error("The fresh cases or outcomes changed. Review again.");
 }
+
+// Stage a whole file or none of it. A malformed row must never disappear
+// silently between selecting a file and approving the next training version.
+export function appendCorrections(
+    existing: Addition[],
+    incoming: Addition[],
+    capacity: number,
+    labels?: string[],
+) {
+    if (!incoming.length || existing.length + incoming.length > capacity)
+        throw new Error(
+            "This version has room for " +
+                (capacity - existing.length) +
+                " more examples.",
+        );
+    const rows = [...existing, ...incoming];
+    const inputs = rows.map((r) =>
+        r.prompt.trim().replace(/\s+/g, " ").toLowerCase(),
+    );
+    const groups = rows.flatMap((r) => (r.group ? [r.group] : []));
+    if (
+        new Set(inputs).size !== inputs.length ||
+        new Set(groups).size !== groups.length
+    )
+        throw new Error(
+            "An input or group is already in review. Remove duplicates and try again.",
+        );
+    if (labels && incoming.some((r) => !labels.includes(r.answer)))
+        throw new Error(
+            "A correction uses an unknown label. Match the labels in your training data.",
+        );
+    return rows;
+}
+
+type Outcome = Validation["outcomes"][number];
+
+export function wrongDecisions(rows: Outcome[]) {
+    const totals = new Map<
+        string,
+        { label: string; before: number; after: number }
+    >();
+    function count(label: string | null, field: "before" | "after") {
+        if (label === null) return;
+        const item = totals.get(label) ?? { label, before: 0, after: 0 };
+        item[field]++;
+        totals.set(label, item);
+    }
+    for (const row of rows) {
+        if (!row.baseline_correct) count(row.baseline, "before");
+        if (!row.candidate_correct) count(row.candidate, "after");
+    }
+    return [...totals.values()].sort(
+        (a, b) =>
+            b.after - b.before - (a.after - a.before) ||
+            b.after - a.after ||
+            a.label.localeCompare(b.label),
+    );
+}
+
+export function wrongFor(row: Outcome, label: string) {
+    return (
+        (!row.baseline_correct && row.baseline === label) ||
+        (!row.candidate_correct && row.candidate === label)
+    );
+}

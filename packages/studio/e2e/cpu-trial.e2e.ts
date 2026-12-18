@@ -212,6 +212,12 @@ test("the messy sample keeps the cleaned rows and asks again before saving for t
     await expect(validation).toContainText("1/2 → 2/2");
     await validation.locator("summary").click();
     await expect(validation).toContainText("Order 903");
+    const errors = validation.getByRole("button", { name: "hold 1 → 0" });
+    await errors.click();
+    await expect(validation.locator("li")).toHaveCount(1);
+    await expect(validation.locator("li")).toContainText("Order 903");
+    await errors.click();
+    await expect(validation.locator("li")).toHaveCount(2);
     await validation.locator("summary").click();
     await expect(button("Teach this example")).toHaveCount(0);
     expect(writes).toHaveLength(6);
@@ -238,6 +244,59 @@ test("the messy sample keeps the cleaned rows and asks again before saving for t
     await input.fill(example);
     await button("Run prediction").click();
     await expect(response.locator("code")).toHaveText(["hold", "release"]);
+
+    const count = writes.length;
+    const training = panel.getByLabel("Training corrections file");
+    await expect(button("Upload corrections")).toBeVisible();
+    await training.setInputFiles(file("input,answer\nOrder 821,unknown\n"));
+    await expect(panel.getByRole("alert")).toContainText("unknown label");
+    await expect(review).toHaveCount(0);
+    await training.setInputFiles(
+        file(
+            "input,answer,group id,memo\nOrder 822 was cleared.,release,new-a,unused\nOrder 823 was blocked.,hold,new-b,unused",
+        ),
+    );
+    await expect(review).toContainText("Review 2 new examples");
+    await expect(panel.getByRole("alert")).toHaveCount(0);
+    await expect(input).toHaveValue(example);
+    await expect(approve).not.toBeChecked();
+    await approve.check();
+    await training.setInputFiles(
+        file("input,answer\nOrder 822 was cleared.,release\n"),
+    );
+    await expect(panel.getByRole("alert")).toContainText("already in review");
+    await expect(review).toContainText("Review 2 new examples");
+    await expect(approve).not.toBeChecked();
+    await approve.check();
+    await training.setInputFiles(
+        file("input,answer\nOrder 824 cannot ship.,hold\n"),
+    );
+    await expect(review).toContainText("Review 3 new examples");
+    await expect(approve).not.toBeChecked();
+    await expect(button("Preview retraining")).toBeDisabled();
+    expect(writes).toHaveLength(count);
+    await approve.check();
+    const pending = page.waitForResponse((r) =>
+        r.url().endsWith("/cpu-revisions/preview"),
+    );
+    await button("Preview retraining").click();
+    const second = await pending;
+    expect(second.request().postData()).not.toMatch(/new-a|new-b|unused/);
+    expect(second.request().postDataJSON().rows[0].group).toMatch(
+        /^[a-f0-9]{64}$/,
+    );
+    expect(await second.json()).toMatchObject({
+        source_dataset: revision.preview_id,
+        version: 3,
+        added: 3,
+        saved: false,
+        comparison: { train: prior.train + 4, dev_sha256: prior.dev_sha256 },
+    });
+    await expect(review).toContainText("Version 3 preview");
+    await button("Edit examples").click();
+    await button("Discard all").click();
+    await expect(review).toHaveCount(0);
+    expect(writes).toHaveLength(count + 1);
     expect(
         writes.every((path) =>
             /\/(practice|eval-suites|cpu-trial|cpu-revisions|preview|eval-check)$/.test(

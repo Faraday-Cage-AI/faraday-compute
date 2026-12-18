@@ -3,6 +3,8 @@
     import { Button } from "#lib/components/ui/button/index.js";
     import {
         readChecks,
+        wrongDecisions,
+        wrongFor,
         reviewOrder,
         type Validation,
     } from "./trial-checks.ts";
@@ -14,14 +16,22 @@
         synthetic,
         onchange,
         validation,
+        labels = false,
     }: {
         cases: Addition[] | null;
         disabled: boolean;
         synthetic: boolean;
         onchange: (rows: Addition[] | null) => void;
         validation?: Validation;
+        labels?: boolean;
     } = $props();
     const ordered = $derived(reviewOrder(validation?.outcomes ?? []));
+    const mistakes = $derived(labels ? wrongDecisions(ordered) : []);
+    let filter = $state<string>();
+    let expanded = $state(false);
+    const displayed = $derived(
+        ordered.filter((row) => filter === undefined || wrongFor(row, filter)),
+    );
     let problem = $state("");
     let selection = $state("");
     let request = 0;
@@ -79,12 +89,49 @@
                     : "errors"}
             </span>
         </div>
-        <details class="min-w-0 text-xs">
-            <summary class="cursor-pointer font-medium">
-                Review fresh predictions ({validation.count})
+        {#if mistakes.length}
+            <div class="grid min-w-0 gap-1.5">
+                <h6 class="text-xs text-muted-foreground">
+                    Wrong predictions by label · Before → after
+                </h6>
+                <div
+                    class="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto p-0.5"
+                >
+                    {#each mistakes as item (item.label)}
+                        <button
+                            type="button"
+                            class="flex min-w-0 items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs hover:bg-muted aria-pressed:bg-muted"
+                            aria-pressed={filter === item.label}
+                            onclick={() => {
+                                filter =
+                                    filter === item.label
+                                        ? undefined
+                                        : item.label;
+                                expanded = true;
+                            }}
+                        >
+                            <span class="min-w-0 font-medium wrap-anywhere">
+                                {item.label}
+                            </span>
+                            <span
+                                class={item.after > item.before
+                                    ? "shrink-0 text-destructive"
+                                    : "shrink-0 tabular-nums"}
+                            >
+                                {item.before} → {item.after}
+                            </span>
+                        </button>
+                    {/each}
+                </div>
+            </div>
+        {/if}
+        <details class="min-w-0 text-xs" bind:open={expanded}>
+            <summary class="cursor-pointer font-medium wrap-anywhere">
+                {#if filter}Wrong “{filter}” in either version ({displayed.length}){:else}Review
+                    fresh predictions ({validation.count}){/if}
             </summary>
             <ol class="mt-2 max-h-72 divide-y overflow-auto">
-                {#each ordered as row, i (i)}
+                {#each displayed as row, i (i)}
                     <li class="grid gap-1 py-2 wrap-anywhere">
                         <span
                             class={row.candidate_correct

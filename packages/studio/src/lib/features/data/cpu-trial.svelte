@@ -15,6 +15,7 @@
     import TrialCases from "./trial-cases.svelte";
     import TrialPrediction from "./trial-prediction.svelte";
 
+    import { readChecks, appendCorrections } from "./trial-checks.ts";
     import TrialRevision from "./trial-revision.svelte";
     import type { Addition } from "./trial-revision.ts";
     import type { DataArtifact } from "./types.ts";
@@ -38,6 +39,10 @@
     let result = $state.raw<Trial>();
     let additions = $state.raw<Addition[]>([]);
     let locked = $state(false);
+    let picker = $state<HTMLInputElement>();
+    let review = $state<HTMLElement>();
+    let loadingFile = $state(false);
+    let fileError = $state("");
     const capacity = $derived(
         Math.min(
             64,
@@ -60,6 +65,53 @@
     function edit(text: string) {
         input = text;
         tab = "predict";
+    }
+    async function addFile(file: File) {
+        if (pending || loadingFile || disabled || locked || !allowed || !result)
+            return;
+        const source = result,
+            batch = additions;
+        const here = () =>
+            active &&
+            allowed &&
+            result === source &&
+            report.dataset_id === source.dataset_id &&
+            additions === batch &&
+            !locked &&
+            !disabled;
+        loadingFile = true;
+        fileError = "";
+        try {
+            if (file.size > 1048576) throw new Error("Use a file up to 1 MiB.");
+            const text = await file.text();
+            if (!here()) return;
+            const rows = readChecks(
+                text,
+                file.name,
+                source.evidence_kind === "synthetic",
+            );
+            const labels = source.rule
+                ? [source.rule.above, source.rule.below]
+                : source.labels;
+            additions = appendCorrections(batch, rows, capacity, labels);
+            await tick();
+            if (active && allowed && result === source) {
+                review?.focus({ preventScroll: true });
+                review?.scrollIntoView({ block: "nearest" });
+            }
+        } catch (err) {
+            if (here()) {
+                // Approval is tied to the exact array under review. Keep the
+                // rows, but require review again after a rejected import.
+                additions = [...batch];
+                fileError =
+                    err instanceof Error
+                        ? err.message
+                        : "Check the selected file.";
+            }
+        } finally {
+            loadingFile = false;
+        }
     }
     async function train() {
         if (pending || disabled || !allowed) return;
@@ -300,7 +352,38 @@
                     >
                         Try an input
                     </Button>
+                    {#if !locked && additions.length < capacity}
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={pending || disabled || loadingFile}
+                            onclick={() => picker?.click()}
+                        >
+                            {loadingFile
+                                ? "Checking file…"
+                                : "Upload corrections"}
+                        </Button>
+                        <input
+                            type="file"
+                            hidden
+                            aria-label="Training corrections file"
+                            bind:this={picker}
+                            accept=".csv,.tsv,.json,.jsonl,.ndjson"
+                            onchange={(event) => {
+                                const el = event.currentTarget;
+                                const file = el.files?.[0];
+                                el.value = "";
+                                if (file) void addFile(file);
+                            }}
+                        />
+                    {/if}
                 </div>
+                {#if fileError && !locked}<p
+                        role="alert"
+                        class="text-xs text-destructive"
+                    >
+                        {fileError}
+                    </p>{/if}
             </div>
             {#if tab === "inspect"}
                 <TrialCases examples={result.examples} useInput={edit} />
@@ -309,27 +392,33 @@
                     {result}
                     {baseline}
                     initial={input}
-                    {disabled}
+                    disabled={disabled || loadingFile}
                     {additions}
                     {capacity}
                     {locked}
-                    onadd={(row) => (additions = [...additions, row])}
+                    onadd={(row) => {
+                        fileError = "";
+                        additions = [...additions, row];
+                    }}
                 />
             {/if}
             {#if additions.length}
-                <TrialRevision
-                    {report}
-                    {result}
-                    {disabled}
-                    {additions}
-                    {onadopt}
-                    bind:locked
-                    remove={(row) => {
-                        additions = row
-                            ? additions.filter((r) => r !== row)
-                            : [];
-                    }}
-                />
+                <div bind:this={review} tabindex="-1" class="min-w-0">
+                    <TrialRevision
+                        {report}
+                        {result}
+                        disabled={disabled || loadingFile}
+                        {additions}
+                        {onadopt}
+                        bind:locked
+                        remove={(row) => {
+                            fileError = "";
+                            additions = row
+                                ? additions.filter((r) => r !== row)
+                                : [];
+                        }}
+                    />
+                </div>
             {/if}
         {/if}
         {#if error}<p role="alert" class="px-4 pb-4 text-xs text-destructive">
