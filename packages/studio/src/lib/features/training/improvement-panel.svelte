@@ -11,6 +11,7 @@
     import * as Table from "#lib/components/ui/table/index.js";
     import { labelStatus, short } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
+    import { acceleratorLabel } from "./gpu.ts";
     import type { DraftRecord } from "./drafts.ts";
 
     interface Option {
@@ -19,6 +20,7 @@
         step_limit: number;
         latest_run_id: string | null;
         aws_preset?: {
+            order_balance?: "v1";
             trials: number;
             patience: number;
             min_accuracy_pct: number;
@@ -26,6 +28,7 @@
         };
     }
     interface Plan {
+        order_balance?: "v1";
         draft_digest: string;
         run_id: string;
         aws?: {
@@ -108,6 +111,7 @@
     let option = $state<Option>();
     let preview = $state<Plan>();
     let run = $state<Run>();
+    let orderBalance = $state(false);
     let trials = $state(3);
     let minimum = $state<number | undefined>();
     let ceiling = $state<number | undefined>();
@@ -156,6 +160,7 @@
             );
             if (!current() || !item) return;
             option = item;
+            orderBalance = item.aws_preset?.order_balance === "v1";
             trials = item.aws_preset?.trials ?? Math.min(3, item.trial_limit);
             minimum = item.aws_preset?.min_accuracy_pct;
             ceiling = item.aws_preset?.max_p95_ms ?? undefined;
@@ -185,6 +190,7 @@
             draft_id: draft.id,
             draft_digest: draft.digest,
             trials,
+            ...(orderBalance ? { order_balance: "v1" } : {}),
             patience: option?.aws_preset?.patience ?? Math.min(3, trials),
             min_accuracy_pct: minimum ?? 0,
             max_p95_ms: ceiling ?? null,
@@ -278,6 +284,12 @@
                 {option.aws_preset ? "AWS SageMaker" : "Local worker"}
             </Badge>
         </div>
+        {#if run?.plan.order_balance || preview?.order_balance || option.aws_preset?.order_balance}
+            <p class="text-xs text-muted-foreground">
+                Order balance · Stock − Reserved − Order. Training, scoring and
+                inference use the same calculation.
+            </p>
+        {/if}
         {#if run}
             <div aria-live="polite">
                 {#if run.state === "running"}
@@ -462,10 +474,10 @@
             {#if preview}
                 {#if preview.aws}
                     <p class="font-medium">
-                        1 × A10G · {preview.aws.instance_type} · {preview.aws
-                            .region} · ${(preview.aws.hold_cents / 100).toFixed(
-                            2,
-                        )} budget hold
+                        1 × {acceleratorLabel(preview.aws.instance_type)} · {preview
+                            .aws.instance_type} · {preview.aws.region} · ${(
+                            preview.aws.hold_cents / 100
+                        ).toFixed(2)} budget hold
                     </p>
                     <p class="text-xs text-muted-foreground">
                         One isolated training job · {preview.aws
@@ -529,6 +541,17 @@
                     {#if draft.spec.method === "reward"}Trial 1 sets the reward
                         baseline.{/if}
                 </p>
+                {#if !option.aws_preset && draft.spec.method === "sft" && draft.spec.source?.kind === "datasets"}
+                    <label class="flex items-center gap-2 text-xs">
+                        <input
+                            type="checkbox"
+                            bind:checked={orderBalance}
+                            disabled={reviewing}
+                        />
+                        Add order balance (Stock − Reserved − Order). Requires QA
+                        and exact match scoring.
+                    </label>
+                {/if}
                 <div class="flex flex-wrap items-end gap-3">
                     {#if option.aws_preset}
                         <p class="text-xs text-muted-foreground">

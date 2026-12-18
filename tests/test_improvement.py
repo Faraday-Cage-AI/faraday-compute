@@ -509,8 +509,9 @@ def test_paid_preview_bound_to_draft_and_cost_and_recovered_after_restart(
         service.start(start, True, "tester")
 
 
+@pytest.mark.parametrize("l4", [True, False])
 def test_aws_job_package_contains_no_test_rows_or_start_override(
-    aws_workspace, tmp_path, monkeypatch
+    aws_workspace, tmp_path, monkeypatch, l4
 ):
     from io import BytesIO
     from pathlib import Path
@@ -524,7 +525,17 @@ def test_aws_job_package_contains_no_test_rows_or_start_override(
     from deploy.aws.improvement.build import Deployment, build
     from deploy.aws.improvement.dispatcher import dispatch
 
-    drafts, req, _, _ = aws_workspace
+    drafts, req, profile, path = aws_workspace
+    if l4:
+        req = order_request(drafts, path.parent)
+        profile.update(source_id=drafts.get(req.draft_id)["source"]["id"], timeout_seconds=395)
+        profile["aws"]["preset"] = req.model_dump(mode="json")
+        profile["aws"]["job"].update(
+            instance_type="ml.g6.2xlarge", hold_cents=26, runtime_seconds=460
+        )
+        path.write_text(json.dumps([profile]))
+        with pytest.raises(Conflict, match="exact synthetic"):
+            resolve(drafts, req.model_copy(update={"order_balance": None}))
     inputs = resolve(drafts, req)
     account = "123456789012"
     options = Deployment(
@@ -533,7 +544,7 @@ def test_aws_job_package_contains_no_test_rows_or_start_override(
         model_prefix="staged/model/",
         image=f"{account}.dkr.ecr.us-east-1.amazonaws.com/training@sha256:" + "5" * 64,
         training_role=f"arn:aws:iam::{account}:role/training",
-        hourly_usd="2.03",
+        hourly_usd="1.222" if l4 else "2.03",
     )
     package = tmp_path / "faraday_compute"
     (package / "improvement").mkdir(parents=True)
@@ -544,6 +555,7 @@ def test_aws_job_package_contains_no_test_rows_or_start_override(
         build(inputs, options.model_copy(update={"hourly_usd": 5}), package, target)
     spec = build(inputs, options, package, target)
     job = spec["request"]
+    assert job["ResourceConfig"]["InstanceType"] == ("ml.g6.2xlarge" if l4 else "ml.g5.4xlarge")
     assert job["EnableNetworkIsolation"] and job["ResourceConfig"]["InstanceCount"] == 1
     shape = get_session().get_service_model("sagemaker").operation_model("CreateTrainingJob")
     validate_parameters(job, shape.input_shape)
@@ -552,6 +564,7 @@ def test_aws_job_package_contains_no_test_rows_or_start_override(
     assert "iam:PassRole" in template and "sagemaker:NetworkIsolation" in template
     artifacts = target / "objects"
     payload = json.loads(next(artifacts.rglob("inputs.json")).read_text())
+    assert payload["plan"].get("order_balance") == ("v1" if l4 else None)
     assert payload["search"] == inputs.search and payload["confirmation"] == inputs.confirmation
     assert "test" not in payload and "function_arn" not in json.dumps(payload)
 
@@ -563,7 +576,7 @@ def test_aws_job_package_contains_no_test_rows_or_start_override(
     sm = Mock()
     event = {"action": "preview", "run_id": inputs.plan.run_id}
     assert dispatch(event, spec, sm, storage)["state"] == "ready"
-    start = dict(event, action="start", approved_hold_cents=73)
+    start = dict(event, action="start", approved_hold_cents=inputs.plan.aws.hold_cents)
     for change in (dict(approved_hold_cents=72), dict(role="custom"), dict(run_id="x" * 64)):
         with pytest.raises(ValueError):
             dispatch({**start, **change}, spec, sm, storage)
@@ -625,3 +638,130 @@ def test_aws_mcp_requires_exact_cents_and_server_limit(settings, aws_workspace, 
             assert calls.count("start") == 1
 
     asyncio.run(exercise())
+
+
+def order_request(drafts, root, *, duplicate=False):
+    from faraday_compute.environment_demo import example
+    from faraday_compute.source_data import jsonl
+    from faraday_compute.source_models import DatasetSpec, SourceSpec
+
+    rows = [
+        dict(
+            id=str(n),
+            group=str(n),
+            prompt=f"Stock {n} | Reserved 1 | Order 2 | QA B",
+            answer="ship" if n >= 3 else "hold",
+        )
+        for n in range(96)
+    ]
+    if duplicate:
+        rows.extend(
+            dict(
+                id=f"alias-{n}",
+                group=str(n),
+                prompt=json.dumps(dict(stock=n, reserved=1, order=2, qa="B")),
+                answer="ship",
+            )
+            for n in range(3, 96)
+        )
+    source = root / "orders.jsonl"
+    source.write_bytes(jsonl(rows))
+    store = drafts.artifacts
+    snap = store.snapshot(
+        SourceSpec(
+            name="orders",
+            kind="erp_jsonl",
+            path=str(source),
+            policy=example("demo")[0].policy,
+            evidence_kind="synthetic",
+        )
+    )
+    data = store.build(
+        DatasetSpec(
+            name="orders",
+            snapshot_ids=[snap["id"]],
+            input_field="prompt",
+            target_field="answer",
+            group_field="group",
+        )
+    )
+    draft = drafts.create(
+        TrainingDraftCreate(
+            spec=dict(
+                name="orders",
+                method="sft",
+                model_choice="tiny",
+                max_steps=2,
+                source=dict(kind="datasets", id=data["id"]),
+            )
+        )
+    )
+    return Request(draft_id=draft["id"], draft_digest=draft["digest"], order_balance="v1")
+
+
+def test_order_recipe_is_explicit_and_preflight_validates_raw_inputs(workspace):
+    drafts, plain, _, file = workspace
+    assert "order_balance" not in plain.model_dump()
+    with pytest.raises(Conflict, match="Stock"):
+        resolve(drafts, plain.model_copy(update={"order_balance": "v1"}))
+    req = order_request(drafts, file.parent)
+    data = resolve(drafts, req)
+    assert data.plan.order_balance == "v1"
+    assert (
+        data.plan.run_id
+        != resolve(drafts, req.model_copy(update={"order_balance": None})).plan.run_id
+    )
+    assert all("Balance" not in r["input"] for r in data.search + data.confirmation)
+    assert "Balance" not in data.training.read_text()
+
+
+def test_order_recipe_rejects_canonical_duplicates(workspace):
+    drafts, _, _, file = workspace
+    with pytest.raises(Conflict, match="distinct orders"):
+        resolve(drafts, order_request(drafts, file.parent, duplicate=True))
+
+
+def test_trained_order_receipt_replays_the_same_inputs(workspace, offline_model_kernels):
+    import time
+
+    from faraday_compute.improvement.demo import tiny_model
+    from faraday_compute.improvement.local import Local
+    from faraday_compute.local_lora.orders import format_order
+    from faraday_compute.text_training import prompt_tokens
+    from faraday_compute.trained_serving import ServingLimits, ServingRequest, TrainedModel
+
+    pytest.importorskip("trl")
+    drafts, _, profile, file = workspace
+    base = file.parent / "tiny"
+    profile.update(
+        base_model_path=str(base),
+        base_model_sha256=tiny_model(base),
+        max_length=96,
+        max_completion_length=4,
+    )
+    file.write_text(json.dumps([profile]))
+    inputs = resolve(drafts, order_request(drafts, file.parent))
+    runner = Local(inputs, file.parent, lambda: None)
+    runner.fit(1, inputs.plan.start)
+    digest = runner.verify(1)
+    binding = runner.receipts[1][0]
+    assert binding.order_balance == "v1"
+    runtime = TrainedModel(
+        runner.path(1),
+        binding,
+        digest,
+        ServingLimits(
+            model="candidate",
+            expires_at=int(time.time()) + 120,
+            max_input_tokens=96,
+            max_output_tokens=4,
+        ),
+    )
+    try:
+        raw = inputs.search[0]["input"]
+        request = ServingRequest(model="candidate", messages=[dict(role="user", content=raw)])
+        expected = prompt_tokens(runtime.tokenizer, format_order(raw), False)
+        assert runtime._inputs(request)["input_ids"][0].tolist() == expected
+        assert runtime.artifact["training"]["order_balance"] == "v1"
+    finally:
+        runtime.close()

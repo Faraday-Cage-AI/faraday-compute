@@ -17,6 +17,7 @@ class Knobs(StrictModel):
 
 class Request(StrictModel):
     draft_id: UUID
+    order_balance: Literal["v1"] | None = Field(default=None, exclude_if=lambda v: v is None)
     draft_digest: Digest
     trials: int = Field(default=3, strict=True, ge=2, le=12)
     patience: int = Field(default=3, strict=True, ge=1, le=12)
@@ -27,7 +28,7 @@ class Request(StrictModel):
 class AWSJob(StrictModel):
     region: str = Field(pattern=r"^[a-z]{2}-[a-z]+-\d+$")
     job_name: str = Field(pattern=r"^fc-auto-[0-9a-f]{20}$")
-    instance_type: Literal["ml.g5.4xlarge"] = "ml.g5.4xlarge"
+    instance_type: Literal["ml.g5.4xlarge", "ml.g6.2xlarge"] = "ml.g5.4xlarge"
     hold_cents: int = Field(ge=1, le=10000, strict=True)
     runtime_seconds: int = Field(ge=60, le=3600, strict=True)
 

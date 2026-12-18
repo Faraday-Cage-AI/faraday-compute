@@ -81,6 +81,8 @@ class Local:
             config["workflow_protocol"] = "harbor-json-v1"
         if p.method == "sft":
             config["enable_thinking"] = False
+            if plan.order_balance:
+                config["order_balance"] = plan.order_balance
         if p.method == "reward":
             config.update(feedback_origin=p.feedback_origin, feedback_ref=p.feedback_ref)
         if p.method == "grpo":
@@ -133,4 +135,8 @@ class Local:
             self.verify(number)
             path = self.path(number) / "merged"
         cases = self.inputs.confirmation if confirmation else self.inputs.search
+        if self.inputs.plan.order_balance:
+            from ..local_lora.orders import format_order
+
+            cases = [{**row, "input": format_order(row["input"])} for row in cases]
         return score(path, p, self.inputs.plan.metric, cases)

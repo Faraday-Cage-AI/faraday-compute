@@ -437,3 +437,35 @@ def test_reviewed_thinking_setting_reaches_template_without_changing_default(thi
     else:
         assert inputs["enable_thinking"] is thinking
     assert inputs["add_generation_prompt"] is True
+
+
+def test_order_adapter_accepts_single_raw_record_only():
+    from fastapi import HTTPException
+
+    from faraday_compute.trained_serving import ServingRequest
+
+    class Tokenizer:
+        chat_template = "reviewed-template"
+
+        def apply_chat_template(self, messages, **kwargs):
+            assert kwargs["enable_thinking"] is False
+            return messages[0]["content"]
+
+    runtime = TrainedModel.__new__(TrainedModel)
+    runtime.order_balance = "v1"
+    runtime.tokenizer = Tokenizer()
+    runtime.limits = ServingLimits(model="candidate", expires_at=1000)
+
+    def request(*lines):
+        return ServingRequest(
+            model="candidate", messages=[dict(role="user", content=line) for line in lines]
+        )
+
+    raw = "Stock 8 | Reserved 4 | Order 6 | QA A"
+    req = request(raw)
+    assert runtime._inputs(req) == "Order 6 | Reserved 4 | Stock 8\nQA A | Balance -2"
+    assert req.messages[0].content == raw
+    for bad in [request(raw, raw), request("private value")]:
+        with pytest.raises(HTTPException) as error:
+            runtime._inputs(bad)
+        assert error.value.status_code == 422 and "private value" not in error.value.detail

@@ -79,10 +79,15 @@ class ServingRequest(ChatRequest):
 
 
 class TrainedModel:
+    order_balance: Literal["v1"] | None = None
+
     def __init__(
         self, directory: Path, binding: TrainingBinding, digest: str, limits: ServingLimits
     ):
         self.limits = limits
+        self.order_balance = binding.order_balance
+        if self.order_balance and limits.enable_thinking:
+            raise ValueError("Order balance requires thinking disabled")
         self.lock = threading.Lock()
         self.tokenizer_lock = threading.Lock()
         width = batch_width(
@@ -172,6 +177,18 @@ class TrainedModel:
 
     def _inputs(self, request: ServingRequest):
         messages = [m.wire() for m in request.messages]
+        thinking = self.limits.enable_thinking
+        if self.order_balance:
+            from .local_lora.orders import format_order
+            from .store import Conflict
+
+            if len(messages) != 1 or messages[0]["role"] != "user":
+                raise HTTPException(422, "Send one order in a single user message")
+            try:
+                messages[0]["content"] = format_order(messages[0]["content"])
+            except Conflict as exc:
+                raise HTTPException(422, str(exc)) from None
+            thinking = False
         if self.tokenizer.chat_template:
             return self.tokenizer.apply_chat_template(
                 messages,
@@ -179,11 +196,7 @@ class TrainedModel:
                 tokenize=True,
                 return_tensors="pt",
                 return_dict=True,
-                **(
-                    {"enable_thinking": self.limits.enable_thinking}
-                    if self.limits.enable_thinking is not None
-                    else {}
-                ),
+                **({"enable_thinking": thinking} if thinking is not None else {}),
             )
         if len(messages) != 1 or messages[0]["role"] != "user":
             raise HTTPException(422, "This model has no chat template; send one user prompt")
