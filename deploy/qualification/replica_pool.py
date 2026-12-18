@@ -292,7 +292,7 @@ def shade(key, name, folder, bucket, base, summary, progress):
             ):
                 raise ValueError("Shadeform price or deadline changed")
             stage = read("progress")
-            progress("shadeform", stage=stage.get("step", "starting"), status=row["status"])
+            progress("shadeform", phase=stage.get("step", "starting"), status=row["status"])
             if stage.get("step") == "ready":
                 summary.update(shade_ready=stage)
                 yield send
@@ -394,20 +394,37 @@ def endpoint(name, watchdog, summary, progress):
                     return send
                 if row and row["EndpointStatus"] not in ("Creating", "SystemUpdating"):
                     raise RuntimeError("SageMaker startup failed")
-                progress("aws", stage="Starting")
+                progress("aws", phase="Starting")
                 time.sleep(8)
             raise TimeoutError("Startup limit")
 
         yield ready
     finally:
+        retire_endpoint(detail, lambda: sm.delete_endpoint(EndpointName=name), summary)
+
+
+def retire_endpoint(detail, delete, summary):
+    """Wait for a deletable state if a peer failed while SageMaker was starting."""
+    requested = False
+    for _ in range(195):
         row = detail()
-        if row and row["EndpointStatus"] != "Deleting":
-            sm.delete_endpoint(EndpointName=name)
-        for _ in range(70):
-            if not detail():
-                summary.update(aws_deleted=True, aws_end=time.time())
-                break
-            time.sleep(4)
+        if not row:
+            summary.update(aws_deleted=True, aws_end=time.time())
+            return
+        state = row["EndpointStatus"]
+        if not requested and state in ("InService", "Failed", "OutOfService"):
+            try:
+                delete()
+                requested = True
+            except ClientError as error:
+                if error.response["Error"]["Code"] not in (
+                    "ValidationException",
+                    "ThrottlingException",
+                ):
+                    raise
+        time.sleep(4)
+    # Leave the independent state machine armed. No success receipt until absent.
+    summary["aws_deleted"] = False
 
 
 def exercise(folder, plan, secret, progress, write):

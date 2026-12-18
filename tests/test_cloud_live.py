@@ -10,7 +10,7 @@ import pytest
 with pytest.MonkeyPatch.context() as paths:
     paths.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from deploy.aws.cloud import ledger, live
-    from deploy.qualification import gpu, replica, traffic
+    from deploy.qualification import gpu, replica, replica_pool, traffic
     from deploy.qualification.replica_pool import transport_call
 
 
@@ -250,3 +250,30 @@ def test_botocore_timeouts_and_late_bodies():
             assert transport_call(executor, lambda x, t: "next", {}, 1) == "next"
         finally:
             release.set()
+
+
+def test_drain_during_startup(monkeypatch):
+    from botocore.exceptions import ClientError
+
+    calls = []
+    states = iter(("Creating", "SystemUpdating", "InService", "InService", "Deleting", None))
+
+    def detail():
+        state = next(states)
+        calls.append(state)
+        return {"EndpointStatus": state} if state else None
+
+    def delete():
+        assert calls[-1] == "InService"
+        calls.append("request")
+        if calls.count("request") == 1:
+            raise ClientError({"Error": {"Code": "ValidationException"}}, "DeleteEndpoint")
+
+    monkeypatch.setattr(replica_pool, "time", SimpleNamespace(sleep=lambda s: None, time=lambda: 5))
+    summary = {}
+    replica_pool.retire_endpoint(detail, delete, summary)
+    assert calls.count("request") == 2
+    assert summary == {"aws_deleted": True, "aws_end": 5}
+    summary = {}
+    replica_pool.retire_endpoint(lambda: {"EndpointStatus": "Creating"}, delete, summary)
+    assert summary == {"aws_deleted": False}
