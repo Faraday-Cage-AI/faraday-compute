@@ -8,6 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from ..compute_policy import cloud_only
 from . import capacity, distill, record_cpu, shortlist, student_capacity, try_head
 from .ledger import Evidence, Prices, estimate, installed
 from .offers import Approval, approve, offers
@@ -154,7 +155,8 @@ def study_router(tenant):
                 **overview(folder, tenant, run_id),
                 **({"student_capacity": True} if student_path else {}),
                 "offers": offers(folder, tenant) if run_id is None else [],
-                "can_run": getattr(request.state, "workspace_role", "admin") == "admin",
+                "can_run": not cloud_only()
+                and getattr(request.state, "workspace_role", "admin") == "admin",
             }
         except (ValueError, OSError, KeyError, TypeError):
             raise HTTPException(409, "Check the study manifest and synthetic cases.") from None

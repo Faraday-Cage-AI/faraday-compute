@@ -5,6 +5,7 @@ import time
 from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 
+from .compute_policy import CLOUD_REQUIRED, cloud_only
 from .inference import InferenceService
 from .inference_economics import inference_economics
 from .managed_files import ManagedFiles
@@ -53,6 +54,9 @@ def compute_estimates(run):
 
 class ManagedRuns:
     def __init__(self, settings, profile: ManagedProfile | None = None, inference=None):
+        # Never start the reconciliation loop for a disabled profile. Keep history readable.
+        if cloud_only() and profile and profile.compute.backend != "aws-sagemaker":
+            profile = None
         self.settings, self.profile = settings, profile
         self.rates = reviewed_rates(profile.compute) if profile else None
         self.serving_digest = serving_digest(profile.compute) if profile else None
@@ -129,7 +133,8 @@ class ManagedRuns:
 
     def catalog(self):
         if not self.profile:
-            return {"available": False, "reason": "Managed compute is not configured", "models": []}
+            reason = CLOUD_REQUIRED if cloud_only() else "Managed compute is not configured"
+            return {"available": False, "reason": reason, "models": []}
         with self.store.connection() as db:
             db.execute("BEGIN")
             compute = self.journal.capacity(db, self.profile)

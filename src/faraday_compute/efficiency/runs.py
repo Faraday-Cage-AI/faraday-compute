@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
+from ..compute_policy import require_local_compute
 from . import distill, record_cpu, records
 from .study import Request, TaskLabels, calibration_data, labels, load_study, questions, summarize
 
@@ -278,6 +279,7 @@ def _claim(lock):
 
 
 def start(folder, tenant, req: Request):
+    require_local_compute()
     study, stamp = load_study(folder, tenant)
     if not req.approved or req.study != stamp:
         raise ValueError("Stale or unapproved request")

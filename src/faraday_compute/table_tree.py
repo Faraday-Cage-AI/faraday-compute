@@ -2,6 +2,8 @@
 
 from itertools import product
 
+from .compute_policy import require_local_compute
+
 
 def features(columns, quantities):
     # Keep original dimensions and enumerate each signed combination only once up to sign.
@@ -19,6 +21,7 @@ def impurity(size, positive):
 
 
 def fit(data, labels, depth=0):
+    require_local_compute()
     # Greedy Gini gain. Every internal node has at least three observations on each side.
     n = len(labels)
     positives = sum(labels)

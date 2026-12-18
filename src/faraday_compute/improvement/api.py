@@ -13,6 +13,7 @@ from uuid import UUID
 from fastapi import APIRouter, Query
 from fastapi import Request as HTTPRequest
 
+from ..compute_policy import require_local_compute
 from ..learning_models import Digest
 from ..source_data import encode
 from ..store import Conflict, now
@@ -156,6 +157,8 @@ class Improvements:
     def start(self, body, synthetic_only, actor, *, persist_intent=None):
         inputs = self.inputs(body.request, synthetic_only)
         plan = inputs.plan
+        if not plan.aws:
+            require_local_compute()
         if body.approved_run_id != plan.run_id or body.approved_hold_cents != (
             plan.aws.hold_cents if plan.aws else None
         ):

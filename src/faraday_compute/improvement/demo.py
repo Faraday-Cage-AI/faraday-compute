@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 
+from ..compute_policy import require_local_compute
 from ..config import Settings
 from ..environment_data import EnvironmentStore
 from ..environment_demo import example
@@ -18,6 +19,7 @@ from .contracts import Profile
 
 def tiny_model(folder):
     """Teach a small GPT-2 the output syntax with no association between input and answer."""
+    require_local_compute()
     import torch
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel

@@ -2,6 +2,7 @@ import hashlib
 import json
 import uuid
 
+from .compute_policy import require_local_compute
 from .config import Settings
 from .kubernetes import Kubernetes
 from .models import EvaluationSpec, ModelSpec, Spec, TrainingSpec
@@ -94,6 +95,7 @@ class Service:
         if plan["status"] != "approved":
             raise Conflict("Only an approved plan can be applied")
         if plan["spec"]["kind"] == "training":
+            require_local_compute()
             spec = TrainingSpec.model_validate(plan["spec"])
             if spec.compute_budget is None:
                 raise Conflict("Set a training compute budget in a new plan before submitting")
