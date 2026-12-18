@@ -2,12 +2,15 @@
 
 import dataclasses
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from deploy.aws.cloud import ledger, live
-from deploy.qualification import gpu, replica, traffic
+with pytest.MonkeyPatch.context() as paths:
+    paths.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from deploy.aws.cloud import ledger, live
+    from deploy.qualification import gpu, replica, traffic
 
 
 def sample(provider="aws", **updates):
