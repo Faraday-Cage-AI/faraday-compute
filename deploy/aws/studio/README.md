@@ -65,7 +65,9 @@ for calls to other model providers.
 ## Limits and recovery
 
 The archive is limited to 24 MiB and 4,000 files. Writes use a conditional S3
-replacement. If a concurrent change wins, refresh. Check SageMaker by the fixed
+replacement. Edits require the current draft digest. Before a new submission,
+Studio saves the approved intent and recovery route. Polls persist changes in
+progress and billing. If a concurrent change wins, refresh. Check SageMaker by the fixed
 job name before retrying any ambiguous submission. No automatic job retries run.
 Only the synthetic demo, reviewed dataset and draft workflows and bound improvement
 actions are enabled for writes. This deployment has no general worker, live serving

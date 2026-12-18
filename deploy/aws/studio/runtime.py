@@ -60,6 +60,8 @@ WRITES = {
     "/v1/improvements",
 }
 PREVIEW = "/v1/improvements/preview"
+EDIT = re.compile(r"/v1/training-drafts/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+POLL = re.compile(r"/v1/improvements/([a-f0-9]{64})")
 
 
 def unpack(raw, root):
@@ -191,7 +193,10 @@ def api(event, s3, key, tenant):
             not re.fullmatch(r"/v1/[a-zA-Z0-9_/-]{1,360}", path) or "//" in path
         ):
             return error(403)
-        if method != "GET" and not (method == "POST" and path in WRITES | {PREVIEW}):
+        write = (method == "POST" and path in WRITES) or (
+            method == "PATCH" and EDIT.fullmatch(path) is not None
+        )
+        if not write and method != "GET" and not (method == "POST" and path == PREVIEW):
             return error(403)
         if len(event["query"]) > 3000 or len(event["body"]) > 1_400_000:
             return error(413)
@@ -211,13 +216,28 @@ def api(event, s3, key, tenant):
         app.state.synthetic_only = True
         if bootstrap:
             return asyncio.run(initial(app, token))
-        result = asyncio.run(request(app, token, method, path, event["query"], body))
-        if method == "POST" and path in WRITES and 200 <= result["status"] < 300:
-            # The pinned dispatcher only accepts a single fixed SageMaker job name.
-            # On a conflict, reconcile job status before any operator resubmission.
-            s3.put_object(
-                **key, Body=freeze(root), IfMatch=state["ETag"], ServerSideEncryption="AES256"
+        etag = state["ETag"]
+
+        def persist():
+            nonlocal etag
+            stored = s3.put_object(
+                **key, Body=freeze(root), IfMatch=etag, ServerSideEncryption="AES256"
             )
+            etag = stored["ETag"]
+
+        app.state.persist_aws_intent = persist
+        poll = POLL.fullmatch(path) if method == "GET" else None
+        progress = root / tenant / "improvements" / poll[1] / "progress.json" if poll else None
+
+        def current():
+            return progress.read_bytes() if progress and progress.is_file() else None
+
+        previous = current()
+        result = asyncio.run(request(app, token, method, path, event["query"], body))
+        # Polling can discover a new phase or the final billable result. Ordinary
+        # reads and unchanged polls must never roll the workspace version.
+        if 200 <= result["status"] < 300 and (write or current() != previous):
+            persist()
         return result
 
 

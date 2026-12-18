@@ -5,6 +5,8 @@ import json
 import sqlite3
 import zipfile
 from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -79,6 +81,7 @@ class Store:
             raise ClientError({"Error": {"Code": "PreconditionFailed"}}, "PutObject")
         self.writes += 1
         self.raw = Body
+        return {"ETag": '"new"'}
 
 
 def decoded(item):
@@ -179,3 +182,54 @@ def test_client_pins_identity_and_invalidates_on_write():
     assert client.api("/v1/training-drafts") == (200, b"live")
     assert len(session.calls) == 4
     assert client.key not in json.dumps(session.calls)
+
+
+def event(method, path, body=None):
+    payload = json.dumps(body).encode() if body else b""
+    return dict(method=method, path=path, query="", body=base64.b64encode(payload).decode())
+
+
+def test_draft_edit_uses_digest_and_survives_reopen(tmp_path):
+    with closing(sqlite3.connect(tmp_path / "state.sqlite3")) as db:
+        db.execute("VACUUM")
+    store = Store(runtime.freeze(tmp_path))
+    path = "/v1/training-drafts"
+    created = runtime.api(event("POST", path, {"spec": {"name": "first"}}), store, {}, "test")
+    assert created["status"] == 201
+    draft = json.loads(base64.b64decode(created["body"]))
+    path += "/" + draft["id"]
+    update = {"spec": {"name": "second"}, "expected_digest": draft["digest"]}
+    edited = decoded(runtime.api(event("PATCH", path, update), store, {}, "test"))
+    assert edited["spec"]["name"] == "second"
+    assert decoded(runtime.api(event("GET", path), store, {}, "test")) == edited
+    update["spec"]["name"] = "stale"
+    assert runtime.api(event("PATCH", path, update), store, {}, "test")["status"] == 409
+    assert runtime.api(event("PATCH", "/v1/training-drafts"), store, {}, "test")["status"] == 403
+    assert store.writes == 2
+    assert bridge.Handler.do_PATCH is bridge.Handler.route
+
+
+def test_poll_saves_changed_progress_only(tmp_path, monkeypatch):
+    with closing(sqlite3.connect(tmp_path / "state.sqlite3")) as db:
+        db.execute("VACUUM")
+    run = "f" * 64
+    path = Path("test") / "improvements" / run / "progress.json"
+    (tmp_path / path).parent.mkdir(parents=True)
+    (tmp_path / path).write_bytes(b"starting")
+    store = Store(runtime.freeze(tmp_path))
+    seen = []
+
+    def app(settings):
+        return SimpleNamespace(state=SimpleNamespace(folder=settings.data_dir))
+
+    async def poll(app, *args):
+        progress = app.state.folder / path
+        seen.append(progress.read_bytes())
+        progress.write_bytes(b"completed")
+        return runtime.reply(200, b"{}")
+
+    monkeypatch.setattr(runtime, "create_app", app)
+    monkeypatch.setattr(runtime, "request", poll)
+    for _ in range(2):
+        runtime.api(event("GET", "/v1/improvements/" + run), store, {}, "test")
+    assert store.writes == 1 and seen == [b"starting", b"completed"]

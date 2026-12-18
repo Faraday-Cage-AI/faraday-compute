@@ -134,7 +134,7 @@ class Improvements:
             dispatch.preview(inputs)
         return inputs.plan
 
-    def start(self, body, synthetic_only, actor):
+    def start(self, body, synthetic_only, actor, *, persist_intent=None):
         inputs = self.inputs(body.request, synthetic_only)
         plan = inputs.plan
         if body.approved_run_id != plan.run_id or body.approved_hold_cents != (
@@ -159,6 +159,10 @@ class Improvements:
             (directory / "approval.json").write_bytes(encode({"at": now(), "actor": actor}))
             (self.root / f"{plan.draft_id}.latest").write_text(plan.run_id)
             if plan.aws:
+                # An ephemeral operator must persist approval and the recovery route
+                # before the irreversible Invoke. Local operators already did so above.
+                if persist_intent is not None:
+                    persist_intent()
                 return dispatch.submit(directory, run)
             exe = os.environ.get("FARADAY_IMPROVEMENT_PYTHON", sys.executable)
             process = subprocess.Popen(
@@ -251,6 +255,7 @@ def improvement_router(drafts):
             body,
             request.app.state.synthetic_only,
             request.state.principal.get("email") or "operator-token",
+            persist_intent=getattr(request.app.state, "persist_aws_intent", None),
         )
         return report(run) if explain else run
 

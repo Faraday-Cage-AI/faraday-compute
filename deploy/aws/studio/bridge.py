@@ -166,7 +166,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.deliver(503, b'{"detail":"Check AWS access. No automatic retry."}')
         return self.deliver(status, data)
 
-    do_GET = do_POST = route
+    do_GET = do_POST = do_PATCH = route
 
 
 def launch(bridge, studio, check=None, draft=None):
