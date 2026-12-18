@@ -4,6 +4,7 @@
     a way to use it in the playground.
 -->
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { onMount, untrack } from "svelte";
     import TriangleAlertIcon from "@lucide/svelte/icons/triangle-exclamation-point";
     import ActionButton from "#lib/components/studio/action-button.svelte";
@@ -34,6 +35,7 @@
     let { detail }: DetailViewProps = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const epoch = studio.epoch;
     const name = untrack(() => detail.params?.name ?? "");
 
@@ -115,7 +117,8 @@
             <StatusBadge status={aliasStatus(alias)} tone={aliasTone(alias)} />
         </div>
         <p class="text-sm break-all">
-            <code>{alias.name}</code> → <strong>{alias.endpoint}</strong>
+            <code>{alias.name}</code> →
+            <strong>{modelLabel(alias.endpoint)}</strong>
         </p>
         {#if alias.blocker}
             <Alert.Root variant="destructive">

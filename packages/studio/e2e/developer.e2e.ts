@@ -14,6 +14,11 @@ test("the developer page shows host commands and prepares API requests without s
             .getByRole("group", { name: "Developer tools actions" })
             .getByRole("link", { name: "API reference" }),
     ).toHaveAttribute("href", "/docs");
+    await expect(page.locator("main pre:visible")).toHaveCount(0);
+    await page.getByText("View request JSON", { exact: true }).click();
+    await expect(page.locator("main pre:visible")).toHaveCount(1);
+    await page.getByText("View request JSON", { exact: true }).click();
+    await page.getByText("CLI commands", { exact: true }).click();
     await expect(
         page.getByRole("heading", { level: 3, name: "Start Studio" }),
     ).toBeVisible();

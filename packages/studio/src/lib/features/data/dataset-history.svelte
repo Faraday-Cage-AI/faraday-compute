@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { onMount } from "svelte";
     import { SvelteMap } from "svelte/reactivity";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -16,6 +17,7 @@
 
     let { dataset }: { dataset: string } = $props();
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const epoch = studio.epoch;
     let alive = true;
     let runs = $state.raw<DatasetRun[]>([]);
@@ -122,6 +124,10 @@
                     <Table.Body>
                         {#each group as run (run.id)}
                             {#each run.rows as row (row.endpoint)}
+                                {@const endpoint = modelLabel(row.endpoint)}
+                                {@const name = row.model
+                                    ? modelLabel(row.model)
+                                    : endpoint}
                                 <Table.Row>
                                     <Table.Cell data-wide>
                                         <button
@@ -132,13 +138,21 @@
                                                     run.id,
                                                 )}
                                         >
-                                            {row.model || row.endpoint}
+                                            {name}
                                         </button>
                                         <small
                                             class="block text-xs break-all whitespace-normal text-muted-foreground"
                                         >
-                                            {row.revision || "Revision unknown"} ·
-                                            {row.endpoint}
+                                            {#if name !== endpoint}{endpoint} ·
+                                            {/if}
+                                            {#if row.revision && /^[a-f0-9]{32,64}$/i.test(row.revision)}
+                                                <span title={row.revision}>
+                                                    {row.revision.slice(0, 8)}
+                                                </span>
+                                            {:else}
+                                                {row.revision ||
+                                                    "Revision unknown"}
+                                            {/if}
                                         </small>
                                         <small
                                             class="block text-xs text-muted-foreground"

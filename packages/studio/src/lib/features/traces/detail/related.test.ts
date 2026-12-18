@@ -54,10 +54,14 @@ it("test_related_view_shows_children_after_parents_and_handles_missing_parents_a
     ])
         expect(warnings).toContain(text);
     const cycles = new Set(data.cycle_spans);
-    expect(rows.map((row) => traceRelation(row, cycles))).toEqual([
+    expect(
+        rows.map((row) =>
+            traceRelation(row, cycles, new Map([["a", "step 1"]])),
+        ),
+    ).toEqual([
         "Root step",
-        "Child of a",
-        "Child of missing",
+        "Child of step 1",
+        "Parent outside this view",
         "Cycle in parent links",
         "Cycle in parent links",
     ]);
@@ -67,7 +71,9 @@ it("names a step reached only through a cycle", () => {
     const rows = traceLinkRows({
         items: [step("x", "y"), step("y", "x"), step("z", "y")],
     });
-    expect(rows.map((row) => traceRelation(row, new Set(["x", "y"])))).toEqual([
+    expect(
+        rows.map((row) => traceRelation(row, new Set(["x", "y"]), new Map())),
+    ).toEqual([
         "Cycle in parent links",
         "Cycle in parent links",
         "Connected to a cycle",

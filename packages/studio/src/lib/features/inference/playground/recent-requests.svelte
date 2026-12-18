@@ -4,6 +4,7 @@
     cost stay "Unknown". A row opens the request's record.
 -->
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import StatusBadge from "#lib/components/studio/status-badge.svelte";
@@ -24,6 +25,7 @@
     let { endpoint }: { endpoint: InferenceEndpoint | undefined } = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const rows = $derived(recentInferenceRequests(studio, endpoint));
 </script>
 
@@ -70,7 +72,7 @@
                                     <small
                                         class="text-xs text-muted-foreground"
                                     >
-                                        {r.endpoint}
+                                        {modelLabel(r.endpoint)}
                                     </small>
                                 </div>
                             </Table.Cell>

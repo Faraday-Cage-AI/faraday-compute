@@ -30,7 +30,6 @@
     } from "#lib/features/environments/source-permission.ts";
     import { openNewPlan } from "#lib/features/plans/new-plan.ts";
     import { openNewLearningDraft } from "#lib/features/training/open.ts";
-    import { short } from "#lib/format/index.ts";
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
@@ -151,9 +150,6 @@
         {/if}
         <SourcePermissionNote status={manifest.source_eligibility} />
         <KeyValues>
-            <KeyValue label="ID">
-                <span class="font-mono text-xs break-all">{manifest.id}</span>
-            </KeyValue>
             <KeyValue label="Project" value={policy?.project} />
             {#if isDataset}
                 <KeyValue
@@ -172,7 +168,6 @@
                     label="Metric"
                     value={metricLabel(manifest.spec?.metric)}
                 />
-                <KeyValue label="Split method" value={manifest.split_method} />
             {:else}
                 <KeyValue label="Records" value={manifest.record_count} />
                 <KeyValue label="Source type" value={manifest.source?.kind} />
@@ -247,13 +242,8 @@
                                             name: source.name,
                                         })}
                                 >
-                                    {source.name ?? id}
+                                    {source.name || "Source " + (index + 1)}
                                 </Button>
-                                <span
-                                    class="font-mono text-xs text-muted-foreground"
-                                >
-                                    {short(id)}
-                                </span>
                             {:else}
                                 {source.name ?? ""}
                             {/if}
@@ -304,13 +294,6 @@
                             <span class="font-mono text-xs break-all">
                                 {name}
                             </span>
-                            {#if manifest.files[name]}
-                                <span
-                                    class="font-mono text-xs break-all text-muted-foreground"
-                                >
-                                    SHA-256 {manifest.files[name]}
-                                </span>
-                            {/if}
                         </div>
                         <ActionButton
                             variant="outline"
@@ -344,6 +327,11 @@
                 <div class="flex flex-col gap-3 pt-2">
                     <KeyValues>
                         <KeyValue label="Tenant" value={policy?.tenant} />
+                        <KeyValue label="ID" value={manifest.id} />
+                        {#if isDataset}<KeyValue
+                                label="Split method"
+                                value={manifest.split_method}
+                            />{/if}
                         <KeyValue
                             label="Permitted principals"
                             value={policy?.principals?.join(", ")}
@@ -375,6 +363,23 @@
                 </div>
             </Collapsible.Content>
         </Collapsible.Root>
+        <details class="group text-sm">
+            <summary class="cursor-pointer py-1 font-medium">
+                File checksums
+            </summary>
+            <div class="mt-2 grid gap-3 rounded-md border p-3">
+                {#each Object.entries(manifest.files) as [file, checksum] (file)}
+                    <div class="min-w-0">
+                        <p class="text-xs font-medium">{file} · SHA-256</p>
+                        <code
+                            class="text-xs break-all text-muted-foreground select-all"
+                        >
+                            {checksum}
+                        </code>
+                    </div>
+                {/each}
+            </div>
+        </details>
         <RawDetails value={manifest} title="Manifest" />
     </div>
 {/if}

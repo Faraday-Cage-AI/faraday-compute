@@ -5,6 +5,7 @@
     could not be verified.
 -->
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import TriangleAlertIcon from "@lucide/svelte/icons/triangle-exclamation-point";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import * as Alert from "#lib/components/ui/alert/index.js";
@@ -24,6 +25,7 @@
     let { report }: { report: EnvironmentReport } = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const result = $derived(reportEvaluation(report));
 </script>
 
@@ -58,7 +60,9 @@
             </p>
             {#each result.rows ?? [] as row, index (index)}
                 <DraftDisclosure
-                    title="{row.endpoint} · {evaluationRowState(row.state)}"
+                    title="{modelLabel(row.endpoint)} · {evaluationRowState(
+                        row.state,
+                    )}"
                 >
                     <Table.Root>
                         <Table.Header>

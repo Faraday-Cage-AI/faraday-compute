@@ -71,17 +71,20 @@
         </div>
     </Panel>
     <TraceCredentialsPanel />
-    <div class="grid gap-4 lg:grid-cols-2">
-        {#each columns as cards, index (index)}
-            <div class="flex min-w-0 flex-col gap-4">
-                {#each cards as card (card.title)}
-                    <CodeCard
-                        title={card.title}
-                        description={card.description}
-                        code={card.code}
-                    />
-                {/each}
-            </div>
-        {/each}
-    </div>
+    <details class="rounded-lg border bg-card">
+        <summary class="cursor-pointer p-4 font-medium">CLI commands</summary>
+        <div class="grid gap-4 px-4 pb-4 lg:grid-cols-2">
+            {#each columns as cards, index (index)}
+                <div class="flex min-w-0 flex-col gap-4">
+                    {#each cards as card (card.title)}
+                        <CodeCard
+                            title={card.title}
+                            description={card.description}
+                            code={card.code}
+                        />
+                    {/each}
+                </div>
+            {/each}
+        </div>
+    </details>
 </div>

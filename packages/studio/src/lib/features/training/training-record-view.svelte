@@ -119,7 +119,6 @@
             <h3 class="text-sm font-medium">Execution</h3>
             <KeyValues
                 entries={[
-                    ["Cloud job", s.provider_job_name],
                     ["Completed", timestamp(s.completed_at)],
                     ["Compute", `${s.instance_type} · ${s.accelerator}`],
                     ["Region", s.region],
@@ -139,20 +138,23 @@
                 ]}
             />
             <p class="text-sm text-muted-foreground">
-                The estimate covers this successful training job. Failed hosting
-                attempts, storage and shared infrastructure are separate; the
-                invoice is not reconciled.
+                Training only. Hosting, storage and shared infrastructure are
+                separate. The invoice is not reconciled.
             </p>
         </section>
-        <section class="flex flex-col gap-2">
-            <h3 class="text-sm font-medium">Data and weights</h3>
+        <KeyValues
+            entries={[
+                [
+                    "Train / dev / test",
+                    `${s.train_examples} / ${s.dev_examples} / ${s.test_examples}`,
+                ],
+            ]}
+        />
+        <DraftDisclosure title="Provenance">
             <KeyValues
                 class="[&_dd]:font-mono [&_dd]:text-xs [&_dd]:break-all"
                 entries={[
-                    [
-                        "Train / dev / test",
-                        `${s.train_examples} / ${s.dev_examples} / ${s.test_examples}`,
-                    ],
+                    ["Cloud job", s.provider_job_name],
                     ["Model revision", s.model_revision],
                     ["Model archive", s.artifact_ref],
                     ["Training data SHA-256", s.training_dataset_sha256],
@@ -161,12 +163,9 @@
                 ]}
             />
             <p class="text-sm text-muted-foreground">
-                Archive location and hashes are recorded evidence. Storage
-                availability and file contents have not been reverified by this
-                import.
+                Archive location and hashes were recorded at import. Storage and
+                file contents have not been reverified.
             </p>
-        </section>
-        <DraftDisclosure title="Provenance">
             <KeyValues
                 entries={[
                     ["Observed", timestamp(s.observed_at)],

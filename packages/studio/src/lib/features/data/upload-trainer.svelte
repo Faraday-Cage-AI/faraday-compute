@@ -32,7 +32,6 @@
         openNewLearningDraft,
     } from "#lib/features/training/open.ts";
     import AfterEvaluation from "#lib/features/training/after-evaluation.svelte";
-    import RecordFields from "./record-fields.svelte";
     import InputColumns from "./input-columns.svelte";
     import RowRepair from "./row-repair.svelte";
     import TrainingVariants from "./training-variants.svelte";
@@ -230,6 +229,11 @@
     const settingsIssue = $derived(validateSettings(overrides));
     const review = $derived(
         parsed && cleanUpload(parsed, mapping, excluded, { extras, mask }),
+    );
+    // cleanUpload constructs these JSON strings from the mapped inputs, after masking.
+    // Only parse the current page. Never reach back into the unmasked source here.
+    const previewColumns = $derived(
+        extras.length && !showInput ? [mapping.prompt, ...extras] : [],
     );
     const usedColumns = $derived([
         mapping.prompt,
@@ -1131,10 +1135,12 @@
                             {review.rows.length} ready
                         </strong><span>
                             {review.groups} groups
-                        </span><span class="font-medium">
-                            {review.skipped.length} excluded
-                        </span>
-                        {#if !generated}
+                        </span>{#if review.skipped.length}<span
+                                class="font-medium"
+                            >
+                                {review.skipped.length} excluded
+                            </span>{/if}
+                        {#if !generated && parsed.columns.length > usedColumns.length}
                             {@const unused =
                                 parsed.columns.length - usedColumns.length}
                             <span
@@ -1224,11 +1230,24 @@
                             >
                                 <thead class="bg-muted/60 max-sm:sr-only">
                                     <tr>
-                                        <th class="p-2">Row</th><th>
-                                            {extras.length
-                                                ? "Model input"
-                                                : "Question"}
-                                        </th><th> Expected </th>{#if paired}<th>
+                                        <th class="p-2" scope="col">Row</th>
+                                        {#if previewColumns.length}
+                                            {#each previewColumns as heading (heading)}
+                                                <th
+                                                    class="px-2 py-2 font-medium wrap-anywhere"
+                                                    scope="col"
+                                                >
+                                                    {heading}
+                                                </th>
+                                            {/each}
+                                        {:else}
+                                            <th>
+                                                {extras.length
+                                                    ? "Model input"
+                                                    : "Question"}
+                                            </th>{/if}<th scope="col">
+                                            Expected
+                                        </th>{#if paired}<th>
                                                 Rejected
                                             </th>{/if}<th>
                                             <span class="sr-only">Action</span>
@@ -1247,17 +1266,35 @@
                                                     Row
                                                 </span>
                                                 {r.row}
-                                            </td><td
-                                                class="max-w-80 py-2 pr-3 wrap-anywhere whitespace-pre-wrap max-sm:max-w-none max-sm:p-0"
-                                            >
-                                                {#if extras.length && !showInput}
-                                                    <RecordFields
-                                                        input={r.prompt}
-                                                    />
-                                                {:else}
+                                            </td>
+                                            {#if previewColumns.length}
+                                                {@const values = JSON.parse(
+                                                    r.prompt,
+                                                ) as Record<string, string>}
+                                                {#each previewColumns as column (column)}
+                                                    <td
+                                                        class="max-w-60 min-w-16 px-2 py-2 wrap-anywhere tabular-nums max-sm:grid max-sm:max-w-none max-sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] max-sm:gap-2 max-sm:p-0"
+                                                    >
+                                                        <span
+                                                            class="text-xs text-muted-foreground sm:hidden"
+                                                        >
+                                                            {column}
+                                                        </span>
+                                                        <span
+                                                            class="whitespace-pre-wrap"
+                                                        >
+                                                            {values[column]}
+                                                        </span>
+                                                    </td>
+                                                {/each}
+                                            {:else}
+                                                <td
+                                                    class="max-w-80 py-2 pr-3 wrap-anywhere whitespace-pre-wrap max-sm:max-w-none max-sm:p-0"
+                                                >
                                                     {r.prompt}
-                                                {/if}
-                                            </td><td
+                                                </td>
+                                            {/if}
+                                            <td
                                                 class="max-w-52 py-2 pr-3 wrap-anywhere whitespace-pre-wrap max-sm:max-w-none max-sm:rounded max-sm:bg-muted max-sm:p-2"
                                             >
                                                 <span
@@ -1274,7 +1311,7 @@
                                                         Rejected answer
                                                     </span>{r.rejected}
                                                 </td>{/if}<td
-                                                class="text-right"
+                                                class="text-right whitespace-nowrap"
                                             >
                                                 <Button
                                                     variant="ghost"

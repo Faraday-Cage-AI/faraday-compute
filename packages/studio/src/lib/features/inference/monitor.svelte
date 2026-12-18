@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { untrack } from "svelte";
     import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
     import ActionButton from "#lib/components/studio/action-button.svelte";
@@ -81,6 +82,7 @@
         }[];
     };
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     let selected = $state("");
     let limit = $state(100);
     let target = $state(1000);
@@ -298,7 +300,7 @@
                     {#each studio.endpoints as e (e.config.name)}<option
                             value={e.config.name}
                         >
-                            {e.config.name}
+                            {modelLabel(e.config.name)}
                         </option>{/each}
                 </select>
             </label>
@@ -360,7 +362,7 @@
                 {@render checks()}
                 <div class="rounded-lg border p-5">
                     <p class="mb-3 font-medium break-all">
-                        No requests yet for {r.endpoint}.
+                        No requests yet for {modelLabel(r.endpoint)}.
                     </p>
                     <Button
                         variant="outline"
@@ -440,13 +442,17 @@
                         {/if}
                     </p>
                     {#if r.adaptive_supported}
-                        <p class="mt-2">
-                            Use adaptive batching for compatible queued
-                            requests. The first waits up to 2 ms. Close arrivals
-                            can wait up to 24 ms.
-                        </p>
-                        <pre
-                            class="mt-2 overflow-x-auto rounded-md bg-muted p-3 text-xs">{headers}</pre>
+                        <details class="mt-2 text-xs text-muted-foreground">
+                            <summary class="cursor-pointer font-medium">
+                                Adaptive batching headers
+                            </summary>
+                            <p class="mt-2">
+                                For compatible requests, the first waits up to 2
+                                ms. Close arrivals can wait up to 24 ms.
+                            </p>
+                            <pre
+                                class="mt-2 overflow-x-auto rounded-md bg-muted p-3 text-xs text-foreground">{headers}</pre>
+                        </details>
                     {/if}
                     <p class="mt-2 text-xs text-muted-foreground">
                         Latency covers completed requests after admission. Token

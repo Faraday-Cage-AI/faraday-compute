@@ -8,6 +8,7 @@ import { studioContext } from "#lib/state/context.ts";
 import type { Detail } from "#lib/state/types.ts";
 import { gotoCalls } from "#lib/test/app-navigation.ts";
 import { connectHarness, createHarness } from "#lib/test/studio-harness.ts";
+import PreviewTable from "./preview-table.svelte";
 import ArtifactView from "./artifact-view.svelte";
 import { openArtifact } from "./open.ts";
 import {
@@ -433,4 +434,27 @@ it("removes saved scores when the workspace changes", async () => {
     await expect.element(page.getByText("97.3%")).toBeVisible();
     h.studio.disconnect(false);
     await expect.element(page.getByText("97.3%")).not.toBeInTheDocument();
+});
+
+it("keeps repeated group hashes out of the preview but makes exact values recoverable", async () => {
+    const group = "a".repeat(64);
+    const props = preview({
+        sample: [
+            { input: "Check a shipment", entity: group },
+            { input: "Check again", entity: group },
+            { input: "A different group", entity: "b".repeat(64) },
+        ],
+    });
+    const { container } = await render(PreviewTable, {
+        props: { preview: props },
+    });
+    await expect.element(page.getByText("Check a shipment")).toBeVisible();
+    expect(container.textContent).not.toContain(group);
+    expect(page.getByText("#1", { exact: true }).elements()).toHaveLength(2);
+    await expect.element(page.getByText("#2", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Show original IDs" }).click();
+    expect(container.textContent).toContain(group);
+    await page.getByRole("button", { name: "Hide original IDs" }).click();
+    expect(container.textContent).not.toContain(group);
+    expect(props.sample[0].entity).toBe(group);
 });

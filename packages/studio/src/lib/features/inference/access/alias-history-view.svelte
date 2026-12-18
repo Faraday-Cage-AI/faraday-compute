@@ -3,6 +3,7 @@
     A model name's versions, newest page first, with a way to restore an older target.
 -->
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { onMount, untrack } from "svelte";
     import TriangleAlertIcon from "@lucide/svelte/icons/triangle-exclamation-point";
     import ActionButton from "#lib/components/studio/action-button.svelte";
@@ -21,6 +22,7 @@
     let { detail }: DetailViewProps = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const epoch = studio.epoch;
     const name = untrack(() => detail.params?.name ?? "");
 
@@ -76,7 +78,9 @@
                 >
                     <div class="flex min-w-0 flex-col gap-1 text-sm">
                         <strong class="break-all">
-                            Version {item.revision} · {item.endpoint}
+                            Version {item.revision} · {modelLabel(
+                                item.endpoint,
+                            )}
                         </strong>
                         <p class="text-xs text-muted-foreground">
                             {item.action.replaceAll("_", " ")} · {timestamp(

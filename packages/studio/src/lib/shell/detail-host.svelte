@@ -31,7 +31,8 @@
     <Dialog.Content
         onOpenAutoFocus={() => (openedOn = studio.page)}
         onCloseAutoFocus={closed}
-        class="max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] grid-rows-[auto_minmax(0,1fr)] gap-4 overflow-hidden sm:max-w-3xl"
+        data-covered={studio.form ? "true" : undefined}
+        class="max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] grid-rows-[auto_minmax(0,1fr)] gap-4 overflow-hidden data-[covered=true]:invisible sm:max-w-3xl"
     >
         {#if studio.detail}
             {@const detail = studio.detail}

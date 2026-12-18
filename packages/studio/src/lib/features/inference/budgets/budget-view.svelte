@@ -5,6 +5,7 @@
     is set when opened from a workflow comparison.
 -->
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { onMount, untrack } from "svelte";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import RawDetails from "#lib/components/studio/raw-details.svelte";
@@ -27,6 +28,7 @@
     let { detail }: DetailViewProps = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const name = untrack(() => detail.params?.name ?? "");
     const runId = untrack(() => detail.params?.runId ?? "");
     const key = untrack(() => detail.key);
@@ -111,7 +113,7 @@
                 <ActionButton
                     action={() => openAttachBudget(studio, name, target)}
                 >
-                    Attach to {target}
+                    Attach to {modelLabel(target)}
                 </ActionButton>
             {/if}
         </div>
@@ -164,7 +166,9 @@
                                         <small
                                             class="text-xs text-muted-foreground"
                                         >
-                                            {request.endpoint ?? ""}
+                                            {request.endpoint
+                                                ? modelLabel(request.endpoint)
+                                                : ""}
                                         </small>
                                     </div>
                                 </Table.Cell>

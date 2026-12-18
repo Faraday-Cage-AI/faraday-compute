@@ -353,7 +353,20 @@ it("shows an application's use and setup, and revokes it after asking", async ()
     await expect
         .element(page.getByRole("dialog", { name: "Model access" }))
         .toBeVisible();
-    await expect.element(page.getByText("revoked")).toBeVisible();
+    await expect.element(page.getByText("No current access")).toBeVisible();
+    await page.getByRole("button", { name: /Expired & revoked/ }).click();
+    await expect
+        .element(page.getByText("revoked", { exact: true }))
+        .toBeVisible();
+    await page.getByRole("button", { name: "orders-service" }).click();
+    await expect
+        .element(page.getByRole("button", { name: "Create replacement" }))
+        .toBeVisible();
+    await expect
+        .element(
+            page.getByRole("heading", { name: "Use it from your service" }),
+        )
+        .not.toBeInTheDocument();
 });
 
 it("prefills a replacement from the credential", async () => {
@@ -385,4 +398,46 @@ it("asks for an endpoint and budget before granting access", async () => {
         .toBeVisible();
     await detail.getByRole("button", { name: "Manage budgets" }).click();
     await expect.poll(() => h.studio.detail?.view).toBe("inference-budgets");
+});
+
+it("opens historical access in bounded pages and resolves endpoint names", async () => {
+    const id = "5".repeat(32),
+        name = "managed-" + id;
+    const archived = Array.from({ length: 12 }, (_, n) =>
+        grant({
+            name: "Former team " + n,
+            id: "old-" + n,
+            status: "expired",
+            models: [{ endpoint: name }],
+        }),
+    );
+    const h = show({ records: [...archived, grant()] });
+    h.studio.managed.items = [
+        {
+            id,
+            request: {
+                name: "Dispatch",
+                model: "Qwen",
+                recipe: { method: "sft" },
+            },
+        },
+    ];
+    openInferenceApplications(h.studio);
+    await expect
+        .element(page.getByRole("button", { name: "orders-service" }))
+        .toBeVisible();
+    await page.getByRole("button", { name: /Expired & revoked/ }).click();
+    expect(
+        page.getByRole("button", { name: /Former team/ }).elements(),
+    ).toHaveLength(8);
+    expect(document.body.innerText).toContain("Dispatch");
+    expect(document.body.innerText).not.toContain(name);
+    await page.getByRole("button", { name: "Next" }).click();
+    await page.getByRole("button", { name: "Former team 11" }).click();
+    await expect
+        .element(page.getByRole("button", { name: "Create replacement" }))
+        .toBeVisible();
+    expect(
+        h.calls.some(({ path }) => path === "/v1/inference/credentials/old-11"),
+    ).toBe(true);
 });

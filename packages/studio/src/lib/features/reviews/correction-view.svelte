@@ -4,6 +4,7 @@
     approve and reject actions for its displayed digest.
 -->
 <script lang="ts">
+    import Identifier from "#lib/components/studio/identifier.svelte";
     import { onMount } from "svelte";
     import TriangleAlertIcon from "@lucide/svelte/icons/triangle-exclamation-point";
     import ActionButton from "#lib/components/studio/action-button.svelte";
@@ -109,9 +110,7 @@
             <KeyValue label="Source" value={content.source_ref} />
             <KeyValue label="Submitted by" value={content.submitted_by} />
             <KeyValue label="Digest">
-                <span class="font-mono text-xs break-all">
-                    {record.digest ?? "—"}
-                </span>
+                <Identifier label="digest" value={record.digest} />
             </KeyValue>
         </KeyValues>
         <div class="grid gap-4 sm:grid-cols-2">

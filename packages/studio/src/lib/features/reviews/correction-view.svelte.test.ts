@@ -99,6 +99,10 @@ it("shows the correction, both answers and its scope as text", async () => {
     await expect
         .element(page.getByText("Grace", { exact: true }))
         .toBeVisible();
+    await expect
+        .element(page.getByText(digest, { exact: true }))
+        .not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Show full digest" }).click();
     await expect.element(page.getByText(digest, { exact: true })).toBeVisible();
     await expect
         .element(page.getByText("<b>Yes</b>, always.", { exact: true }))

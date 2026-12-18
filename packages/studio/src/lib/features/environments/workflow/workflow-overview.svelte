@@ -6,6 +6,7 @@
     source whose permission blocks new use disables new comparisons and drafts.
 -->
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import TriangleAlertIcon from "@lucide/svelte/icons/triangle-exclamation-point";
     import { resolve } from "$app/paths";
     import ActionButton from "#lib/components/studio/action-button.svelte";
@@ -53,6 +54,7 @@
     let { environment, activity, onrefresh }: Props = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const blockedReason = $derived(
         sourceUseDisabledReason(activity?.source_eligibility),
     );
@@ -210,7 +212,7 @@
                             {#each run.summary as score, index (index)}
                                 <span>
                                     <strong class="font-medium">
-                                        {score.model}
+                                        {modelLabel(score.model)}
                                     </strong>
                                     {comparisonScore(score)}
                                 </span>

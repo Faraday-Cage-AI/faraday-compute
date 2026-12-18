@@ -10,7 +10,7 @@
     import StatusBadge from "#lib/components/studio/status-badge.svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import * as Table from "#lib/components/ui/table/index.js";
-    import { date, filtered, short } from "#lib/format/index.ts";
+    import { date, filtered } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { openTrace } from "../open.ts";
     import type { TraceRecord } from "../types.ts";
@@ -73,9 +73,7 @@
                             <small class="text-xs text-muted-foreground">
                                 {body.operation
                                     ? `${String(body.workflow)} · `
-                                    : ""}{record.project} · {short(
-                                    record.trace_id,
-                                )}
+                                    : ""}{record.project}
                             </small>
                             {#if record.status === "metadata_only"}<small
                                     class="text-xs text-muted-foreground"

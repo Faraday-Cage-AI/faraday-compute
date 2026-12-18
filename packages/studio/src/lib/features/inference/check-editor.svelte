@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { onDestroy, untrack } from "svelte";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -33,6 +34,7 @@
     const orderExample =
         "Return ship only if QA is A or B and Stock minus Reserved covers the Order. Otherwise return hold. Label only.\nOrder 10 | Reserved 3 | Stock 12 | QA B";
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const original = untrack(() => report);
     const saved = original.settings.rule;
     const path =
@@ -196,7 +198,7 @@
     <div class="flex flex-wrap items-center justify-between gap-2">
         <h3 class="font-medium">
             Check replies from <span class="break-all">
-                {original.endpoint}
+                {modelLabel(original.endpoint)}
             </span>
         </h3>
         <Button variant="ghost" size="sm" onclick={close}>Cancel</Button>
@@ -358,7 +360,9 @@
                     {mode === "off" ? "Turn off check" : "Save check"}
                 </ActionButton>
                 <span class="text-xs text-muted-foreground">
-                    Applies across this workspace to {original.endpoint}.
+                    Applies across this workspace to {modelLabel(
+                        original.endpoint,
+                    )}.
                 </span>
             </div>
         </div>

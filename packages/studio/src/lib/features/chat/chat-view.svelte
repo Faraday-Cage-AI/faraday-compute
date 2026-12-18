@@ -10,6 +10,15 @@
     import { Textarea } from "#lib/components/ui/textarea/index.js";
     import { chatMessages, type Chat } from "./chat.svelte.ts";
 
+    // A member has access to the grant only, never the operator's model catalog.
+    function modelName(endpoint: string, model?: string) {
+        const managed = /^managed-([a-f\d]{32})$/i;
+        const id = managed.exec(endpoint)?.[1];
+        if (!id) return endpoint;
+        const base = model && !managed.test(model) ? model : "Managed model";
+        return base + " · #" + id.slice(0, 8);
+    }
+
     let { chat }: { chat: Chat } = $props();
 
     let form = $state<HTMLFormElement>();
@@ -116,7 +125,10 @@
                         >
                             {#each grant.contracts as contract (contract.endpoint)}
                                 <NativeSelect.Option value={contract.endpoint}>
-                                    {contract.endpoint}
+                                    {modelName(
+                                        contract.endpoint,
+                                        contract.model,
+                                    )}
                                 </NativeSelect.Option>
                             {/each}
                         </NativeSelect.Root>
@@ -165,7 +177,12 @@
                             <strong
                                 class="text-sm font-semibold break-words text-muted-foreground"
                             >
-                                {turn.model}
+                                {modelName(
+                                    turn.model,
+                                    grant.contracts.find(
+                                        (c) => c.endpoint === turn.model,
+                                    )?.model,
+                                )}
                             </strong>
                             <p
                                 class="mt-1 mb-3.5 break-words whitespace-pre-wrap"

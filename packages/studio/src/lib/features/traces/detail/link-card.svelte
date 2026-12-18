@@ -20,23 +20,13 @@
     class="flex flex-col gap-3 rounded-md border p-3 sm:flex-row sm:items-center"
 >
     <div class="flex min-w-0 flex-1 flex-col gap-1">
-        <span
-            class="text-xs font-medium tracking-wide text-muted-foreground uppercase"
-        >
-            Across services
-        </span>
         <h3 class="text-sm font-medium">
-            {context
-                ? "Follow this request"
-                : "Keep the next request connected"}
+            {context ? "Follow this request" : "Connect services"}
         </h3>
-        <p class="text-sm text-muted-foreground">
-            {context
-                ? "See the work linked to this step, then open each capture."
-                : "This capture has no parent information. Add context to follow new requests across your services."}
-        </p>
-        {#if context}
-            <code class="font-mono text-xs break-all">{context.trace_id}</code>
+        {#if !context}
+            <p class="text-xs text-muted-foreground">
+                Add parent information to link future requests.
+            </p>
         {/if}
     </div>
     {#if context}
