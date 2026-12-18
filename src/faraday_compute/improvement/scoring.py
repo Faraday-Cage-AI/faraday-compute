@@ -10,7 +10,7 @@ from ..workflow_policy import prompt_ids
 from .search import Measurement
 
 
-def score(path, profile, metric, rows):
+def score(path, profile, metric, rows, *, required_count=0):
     import torch
     from transformers import AutoModelForCausalLM, AutoModelForSequenceClassification, AutoTokenizer
 
@@ -100,4 +100,9 @@ def score(path, profile, metric, rows):
             started = time.perf_counter()
             passed.append(check(row))
             latencies.append((time.perf_counter() - started) * 1000)
-    return Measurement.collect(passed, latencies)
+    if not required_count:
+        return Measurement.collect(passed, latencies)
+    # Share the model load, never the denominators or timing windows.
+    regular = Measurement.collect(passed[:-required_count], latencies[:-required_count])
+    required = Measurement.collect(passed[-required_count:], latencies[-required_count:])
+    return Measurement(regular.passed, regular.score, required.score)

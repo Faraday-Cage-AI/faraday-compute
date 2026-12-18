@@ -15,6 +15,14 @@ Studio calls a private, versioned Lambda through IAM. SageMaker runs the search
 in one network-isolated job. Studio needs no Kubernetes access. No public
 function URL, inbound network listener or permanent GPU is required.
 
+### Required checks
+
+Optional [required cases](auto-improve.md#cases-that-must-pass) travel in
+the private training bundle. Use only reviewed synthetic inputs and answers.
+The preview shows the count. Include the extra scoring time in the runtime
+limit and rebuild the package if any case changes. The dispatcher and Studio
+receive only the aggregate results.
+
 ## Optional order inputs
 
 Set `"order_balance": "v1"` in both the request and the operator's AWS preset for

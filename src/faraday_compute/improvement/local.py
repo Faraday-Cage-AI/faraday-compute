@@ -42,6 +42,16 @@ def release():
 
 class Local:
     def __init__(self, inputs, directory, check):
+        from .inputs import profile_digest
+
+        if (
+            inputs.profile.required_cases
+            and not inputs.plan.aws
+            and profile_digest(inputs.profile) != inputs.plan.profile_sha256
+        ):
+            raise ValueError("Required cases changed after review")
+        if len(inputs.profile.required_cases or []) != (inputs.plan.required_count or 0):
+            raise ValueError("Required cases changed after review")
         self.inputs = inputs
         self.directory = directory
         self.check = check
@@ -137,6 +147,13 @@ class Local:
             self.verify(number)
             path = self.path(number) / "merged"
         cases = self.inputs.confirmation if confirmation else self.inputs.search
+        required_count = 0
+        if number and confirmation and p.required_cases:
+            required_count = len(p.required_cases)
+            cases = [
+                *cases,
+                *(item.model_dump(exclude={"evidence_kind"}) for item in p.required_cases),
+            ]
         if self.inputs.plan.order_balance:
             from ..local_lora.orders import format_order
 
@@ -149,4 +166,4 @@ class Local:
                 }
                 for row in cases
             ]
-        return score(path, p, self.inputs.plan.metric, cases)
+        return score(path, p, self.inputs.plan.metric, cases, required_count=required_count)

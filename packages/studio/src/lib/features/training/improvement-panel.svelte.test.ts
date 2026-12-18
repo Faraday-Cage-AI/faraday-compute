@@ -28,6 +28,7 @@ it("reviews limits, starts only the reviewed run and polls for a confirmation ve
         metric: "exact_match",
         min_accuracy_pct: 75,
         max_p95_ms: 50,
+        required_count: 3,
         confirmation_count: 10,
         search_count: 25,
         timeout_seconds: 300,
@@ -55,6 +56,7 @@ it("reviews limits, starts only the reviewed run and polls for a confirmation ve
             },
         ],
         confirmation: {
+            required: { correct: 2, total: 3 },
             baseline: { correct: 7, total: 10 },
             candidate: { correct: 8, total: 10 },
             decision: "regression",
@@ -90,6 +92,11 @@ it("reviews limits, starts only the reviewed run and polls for a confirmation ve
         .element(page.getByText(/19\/25 in search,\s+8\/10 in confirmation/))
         .toBeVisible();
     expect(writes).toHaveLength(1);
+    await expect
+        .element(
+            page.getByText(/Required checks · 3\s+· Every case must\s+pass/),
+        )
+        .toBeVisible();
     await button("Start trials").click();
     await expect.element(page.getByText(/Trial 1 of 3/)).toBeVisible();
     expect(writes).toEqual([
@@ -107,7 +114,27 @@ it("reviews limits, starts only the reviewed run and polls for a confirmation ve
         .element(page.getByText(/7\/10\s+→\s+8\/10\s+correct/))
         .toBeVisible();
     await expect.element(page.getByText("Lost cases")).toBeVisible();
+    await expect
+        .element(page.getByText(/Required checks · 2\/3 passed/))
+        .toBeVisible();
     expect(h.studio.polls.has("training.improvement")).toBe(false);
+
+    // The next approval must show only the new plan, regardless of past results.
+    plan.required_count = 5;
+    plan.run_id = "c".repeat(64);
+    await button("Review trials").click();
+    await expect
+        .element(
+            page.getByText(/Required checks · 5\s+· Every case must\s+pass/),
+        )
+        .toBeVisible();
+    await expect.element(page.getByText(/2\/3 passed/)).not.toBeInTheDocument();
+    await expect.element(button("Start trials")).toBeEnabled();
+    await button("Edit limits").click();
+    await expect
+        .element(page.getByText(/Required checks · 2\/3 passed/))
+        .toBeVisible();
+    expect(writes).toHaveLength(3);
 });
 
 it.each(["search", "confirmation"])(

@@ -12,6 +12,7 @@ from .contracts import Confirmation, Knobs, Run, Score, Trial
 class Measurement:
     passed: tuple[bool, ...]
     score: Score
+    required: Score | None = None
 
     @classmethod
     def collect(cls, passed, times):
@@ -102,7 +103,7 @@ def optimize(run: Run, runner, save):
                 continue
         phase("baseline" if number == first else "scoring", number)
         result = runner.measure(number, confirmation=False)
-        if result.score.total != plan.search_count:
+        if result.required or result.score.total != plan.search_count:
             raise ValueError("Incomplete search")
         verdict, losses = compare(best, result, plan.max_p95_ms) if best else ("baseline", 0)
         run.history.append(
@@ -133,6 +134,12 @@ def optimize(run: Run, runner, save):
         phase("confirmation", leader)
         original = runner.measure(first, confirmation=True)
         winner = runner.measure(leader, confirmation=True)
+        if (
+            original.required
+            or (winner.required.total if winner.required else None) != plan.required_count
+            or (winner.required and winner.required.correct > winner.required.total)
+        ):
+            raise ValueError("Incomplete required checks")
         if original.score.total != plan.confirmation_count:
             raise ValueError("Incomplete confirmation")
         verdict, losses = compare(original, winner, plan.max_p95_ms)
@@ -141,7 +148,14 @@ def optimize(run: Run, runner, save):
             and 100 * winner.score.correct < plan.min_accuracy_pct * winner.score.total
         ):
             verdict = "below_target"
+        if (
+            verdict == "improved"
+            and winner.required
+            and winner.required.correct != winner.required.total
+        ):
+            verdict = "required_miss"
         run.confirmation = Confirmation(
+            required=winner.required,
             challenger=leader,
             baseline=original.score,
             candidate=winner.score,

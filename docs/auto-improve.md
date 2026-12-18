@@ -89,6 +89,45 @@ gradient. Intervals are distinct from optimizer step counts.
    preference case covers both forward passes. These figures exclude model
    loading, queueing, network and idle time. They do not predict serving cost.
 
+## Cases that must pass
+
+On a supervised dataset with exact match scoring, an operator can add 1 to 64
+reviewed examples to the matching profile. Use the exact dataset ID. For example,
+a warehouse may have stock available and still need to hold an order for review.
+
+```json
+{
+  "source_id": "<dataset SHA-256>",
+  "required_cases": [
+    {
+      "input": "Stock 2 | Reserved 0 | Order 1 | QA C",
+      "expected": "hold",
+      "evidence_kind": "synthetic"
+    }
+  ]
+}
+```
+
+Merge those fields into the existing profile. Each case must have the same
+evidence kind as the dataset. Keep real data in the approved local workspace.
+For order balance, use only grades present in training. Review rejects duplicate
+inputs and overlap with any dataset split, including alternate spellings of the
+same order. The operator checks input overlap locally. The reserved test set
+stays out of training and scoring. Check related groups for leakage yourself.
+
+The preview shows `required_count`. Changing a case invalidates the approval.
+Only the final challenger answers these questions, after search. Regular
+confirmation scores and timing stay separate. The extra inference counts toward
+the same job timeout. If a check fails, the model cannot be recommended, even
+with perfect ordinary scores. A candidate that otherwise passes gets the
+decision `required_miss`. Earlier rejection reasons remain visible.
+
+Studio, HTTP and MCP show the aggregate `confirmation.required` score.
+Case text and individual answers stay out of these responses. If no candidate
+reaches confirmation there is no score. Omitting `required_cases` keeps the
+original approval format. The CPU demo includes two synthetic checks for
+`stock-sft`. Use separate, unseen examples for a release decision.
+
 ## Register your model
 
 Set `FARADAY_IMPROVEMENT_PROFILES` to an operator-owned JSON file outside any writable

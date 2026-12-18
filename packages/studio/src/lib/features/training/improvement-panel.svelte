@@ -30,6 +30,7 @@
     interface Plan {
         order_balance?: "v1";
         order_grades?: string;
+        required_count?: number;
         draft_digest: string;
         run_id: string;
         aws?: {
@@ -95,6 +96,7 @@
         confirmation: {
             baseline: Score;
             candidate: Score;
+            required?: Score;
             decision: string;
             regressions: number;
         } | null;
@@ -262,6 +264,7 @@
     const labels: Record<string, string> = {
         no_reward_signal: "No reward signal",
         regression: "Lost cases",
+        required_miss: "A required check failed.",
         no_gain: "No gain",
         too_slow: "Above p95 limit",
         below_target: "Below minimum accuracy",
@@ -299,7 +302,7 @@
                 {option.aws_preset ? "AWS SageMaker" : "Local worker"}
             </Badge>
         </div>
-        {#if run?.plan.order_balance || preview?.order_balance || option.aws_preset?.order_balance}
+        {#if reviewed?.order_balance || option.aws_preset?.order_balance}
             <p class="text-xs text-muted-foreground">
                 Order balance · Stock − Reserved − Order. Training, scoring and
                 inference use the same calculation.
@@ -319,7 +322,17 @@
                 {/if}
             </p>
         {/if}
-        {#if run}
+        {#if run && !preview}
+            {#if run.plan.required_count && !run.confirmation?.required}
+                <p class="text-xs font-medium">
+                    Required checks · {run.plan.required_count}
+                    {#if run.state === "running"}
+                        · Every case must pass at confirmation
+                    {:else}
+                        · Not scored
+                    {/if}
+                </p>
+            {/if}
             <div aria-live="polite">
                 {#if run.state === "running"}
                     {run.plan.aws
@@ -480,6 +493,15 @@
                     {#if run.confirmation.regressions}
                         · {run.confirmation.regressions} lost{/if}
                 </p>
+                {#if run.confirmation.required}
+                    {@const score = run.confirmation.required}
+                    <p class="text-xs font-medium">
+                        Required checks · {fraction(score)} passed
+                        {#if score.correct !== score.total}
+                            · Review these cases before trying again.
+                        {/if}
+                    </p>
+                {/if}
             {/if}
             <details class="text-xs text-muted-foreground">
                 <summary class="cursor-pointer">Settings and evidence</summary>
@@ -541,6 +563,12 @@
                     {preview.search_count} search cases · {preview.confirmation_count}
                     separate confirmation cases · Final test reserved
                 </p>
+                {#if preview.required_count}
+                    <p class="text-xs font-medium">
+                        Required checks · {preview.required_count} · Every case must
+                        pass at confirmation
+                    </p>
+                {/if}
                 <p class="text-xs text-muted-foreground">
                     Model {short(preview.base_model_sha256)} · Rank up to {preview.max_rank}
                     {#if preview.num_generations}

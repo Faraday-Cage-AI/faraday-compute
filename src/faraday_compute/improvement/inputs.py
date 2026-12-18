@@ -66,6 +66,33 @@ def _rows(folder, manifest, name):
     return [strict_json(line) for line in data.decode().splitlines()]
 
 
+def profile_digest(profile: Profile) -> str:
+    return sha(
+        encode(profile.model_dump(mode="json", exclude={"aws"} if not profile.aws else set()))
+    )
+
+
+def _check_required(profile, folder, manifest, training_file, rows, covered):
+    from ..local_lora.orders import format_order, identity
+
+    # Only the operator host checks overlap. Never ship the reserved test set
+    # to a worker or expose which split matched in an error.
+    keys = set()
+    for item in profile.required_cases:
+        if covered:
+            format_order(item.input, trained_grades=covered)
+        key = identity(item.input)
+        if key in keys:
+            raise Conflict("Remove duplicate required cases")
+        keys.add(key)
+    if (
+        any(identity(row["input"]) in keys for row in rows)
+        or any(identity(row["prompt"]) in keys for row in _rows(folder, manifest, training_file))
+        or any(identity(row["input"]) in keys for row in _rows(folder, manifest, "test.eval.jsonl"))
+    ):
+        raise Conflict("Required cases must be separate from the dataset")
+
+
 def _preferences(store, manifest, rows, lineage):
     # Dataset exports omit rejected answers. Recover only the exact reviewed dev pairs.
     wanted = {item["id"]: item for item in lineage if item["split"] == "dev"}
@@ -163,9 +190,7 @@ def resolve(drafts, request: Request) -> Inputs:
         source_id=sid,
         base_model_sha256=profile.base_model_sha256,
         reward_model_sha256=profile.reward_model_sha256,
-        profile_sha256=sha(
-            encode(profile.model_dump(mode="json", exclude={"aws"} if not profile.aws else set()))
-        ),
+        profile_sha256=profile_digest(profile),
         evidence_kind=source["evidence_kind"],
         metric=metric,
         train_count=source["counts"]["train"],
@@ -178,6 +203,13 @@ def resolve(drafts, request: Request) -> Inputs:
         batch_size=profile.batch_size,
         num_generations=profile.num_generations if method.startswith("grpo") else None,
     )
+    if profile.required_cases:
+        if method != "sft" or kind != "datasets" or metric != "exact_match":
+            raise Conflict("Required cases need a supervised dataset with exact match scoring")
+        if any(case.evidence_kind != source["evidence_kind"] for case in profile.required_cases):
+            raise Conflict("Use required cases with the same evidence kind as the dataset")
+        _check_required(profile, folder, manifest, source["file"], rows, covered)
+        fields["required_count"] = len(profile.required_cases)
     if covered:
         fields["order_grades"] = covered
     if profile.aws:

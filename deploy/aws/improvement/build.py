@@ -13,7 +13,7 @@ from pydantic import Field
 
 from faraday_compute.config import Settings
 from faraday_compute.improvement.contracts import Request
-from faraday_compute.improvement.inputs import resolve
+from faraday_compute.improvement.inputs import profile_digest, resolve
 from faraday_compute.models import StrictModel
 from faraday_compute.source_data import encode, sha
 from faraday_compute.training_drafts import TrainingDrafts
@@ -45,6 +45,7 @@ def bundle(inputs, package):
         or inputs.plan.evidence_kind != "synthetic"
         or inputs.plan.method != "sft"
         or inputs.plan.aws != profile.aws.job
+        or inputs.plan.profile_sha256 != profile_digest(profile)
     ):
         raise ValueError("Expected a resolved synthetic AWS preset")
     training = inputs.training.read_bytes()
