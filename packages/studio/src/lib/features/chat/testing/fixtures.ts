@@ -94,7 +94,7 @@ export function chatHarness() {
     };
     const normal: Route = (call) =>
         call.path === "/v1/session"
-            ? memberSession()
+            ? memberSession({ expires_at: Math.floor(h.now / 1000) + 3600 })
             : call.path === "/v1/inference/credentials/self"
               ? grant()
               : call.path === "/v1/chat/completions"
