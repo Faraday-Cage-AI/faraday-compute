@@ -267,15 +267,44 @@ class Run(StrictModel):
         return self
 
 
+class OrderCoverage(StrictModel):
+    """Aggregate warnings, separate from the immutable plan and worker receipts."""
+
+    single_example_grades: str = Field(pattern=r"^[A-Z]{0,26}$")
+    missing_confirmation_grades: str = Field(pattern=r"^[A-Z]{0,26}$")
+
+    def check(self, plan: Plan):
+        if not plan.order_balance or not plan.order_grades:
+            raise ValueError("Order coverage requires a reviewed order plan")
+        for letters in (self.single_example_grades, self.missing_confirmation_grades):
+            if letters != "".join(sorted(set(letters))) or not set(letters) <= set(
+                plan.order_grades
+            ):
+                raise ValueError("Check the order coverage grades")
+
+
+class ReviewPlan(Plan):
+    order_coverage: OrderCoverage | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def coverage_matches(self):
+        if self.order_coverage is not None:
+            self.order_coverage.check(self)
+        return self
+
+
 class RunStatus(Run):
     """A live response can flag stale progress without changing the durable run."""
 
+    order_coverage: OrderCoverage | None = Field(default=None, exclude_if=lambda v: v is None)
     status_issue: Literal["aws_access_required"] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
 
     @model_validator(mode="after")
     def live_status(self):
+        if self.order_coverage is not None:
+            self.order_coverage.check(self.plan)
         if self.status_issue and (not self.plan.aws or self.state != "running"):
             raise ValueError("Only a pending AWS result can have a status issue")
         return self

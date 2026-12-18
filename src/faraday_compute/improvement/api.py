@@ -17,7 +17,7 @@ from ..learning_models import Digest
 from ..source_data import encode
 from ..store import Conflict, now
 from . import dispatch
-from .contracts import Request, Run, Start
+from .contracts import Request, ReviewPlan, Run, RunStatus, Start
 from .final import FinalTests, TestApproval
 from .inputs import profiles, resolve
 from .options import SourceQuery, options, selected_profile
@@ -128,10 +128,29 @@ class Improvements:
             raise Conflict("This workspace only runs synthetic examples")
         return inputs
 
-    def plan(self, request, synthetic_only):
+    def describe(self, run, synthetic_only, *, explain, coverage):
+        # Never re-dispatch, re-read training data on every poll, or derive evidence
+        # from a newer draft. Old runs must remain readable after the source expires.
+        if (
+            (coverage or explain)
+            and run.plan.order_balance
+            and run.state in {"kept", "recommended"}
+        ):
+            request = Request.model_validate(run.plan.model_dump(include=set(Request.model_fields)))
+            try:
+                inputs = self.inputs(request, synthetic_only)
+            except (KeyError, OSError, ValueError):
+                inputs = None
+            if inputs and inputs.plan == run.plan and inputs.order_coverage:
+                run = RunStatus(**run.model_dump(), order_coverage=inputs.order_coverage)
+        return report(run) if explain else run
+
+    def plan(self, request, synthetic_only, *, coverage=False):
         inputs = self.inputs(request, synthetic_only)
         if inputs.plan.aws:
             dispatch.preview(inputs)
+        if coverage and inputs.order_coverage:
+            return ReviewPlan(**inputs.plan.model_dump(), order_coverage=inputs.order_coverage)
         return inputs.plan
 
     def start(self, body, synthetic_only, actor, *, persist_intent=None):
@@ -246,23 +265,27 @@ def improvement_router(drafts):
         return options(drafts, query, request.app.state.synthetic_only)
 
     @router.post("/preview")
-    def preview(body: Request, request: HTTPRequest):
-        return service.plan(body, request.app.state.synthetic_only)
+    def preview(body: Request, request: HTTPRequest, coverage: bool = False):
+        return service.plan(body, request.app.state.synthetic_only, coverage=coverage)
 
     @router.post("", status_code=202)
-    def start(body: Start, request: HTTPRequest, explain: bool = False):
+    def start(body: Start, request: HTTPRequest, explain: bool = False, coverage: bool = False):
         run = service.start(
             body,
             request.app.state.synthetic_only,
             request.state.principal.get("email") or "operator-token",
             persist_intent=getattr(request.app.state, "persist_aws_intent", None),
         )
-        return report(run) if explain else run
+        return service.describe(
+            run, request.app.state.synthetic_only, explain=explain, coverage=coverage
+        )
 
     @router.get("/{run_id}")
-    def status(run_id: Digest, explain: bool = False):
+    def status(run_id: Digest, request: HTTPRequest, explain: bool = False, coverage: bool = False):
         run = service.status(run_id)
-        return report(run) if explain else run
+        return service.describe(
+            run, request.app.state.synthetic_only, explain=explain, coverage=coverage
+        )
 
     finals = FinalTests(service)
 
