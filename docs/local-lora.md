@@ -109,11 +109,18 @@ faraday serve --host 127.0.0.1
    predictions. The reviewed dataset and environment remain in the workspace.
    Treat the adapter as sensitive. Exported reports include development inputs
    and labels. Check coverage and errors before considering any deployment.
-5. **Try a new input** compares the base and verified adapter on one approved,
-   previously unused prompt. Neither the prompt nor the prediction is saved to
-   the workspace. Each request loads the model and exits. Total time includes startup,
-   while the two generation times exclude loading. The base runs first and may incur
-   additional warmup. Use a separate benchmark to measure sustained performance.
+5. **Try a new input** compares the base and verified adapter on a fresh example.
+   Select **One per line** to compare up to eight approved inputs in one model load.
+   Blank lines are skipped in this mode. Leave it off for a single multiline prompt.
+   Studio shows each result in input order and marks changed decisions. Clear the
+   text and results with **Clear**. The workspace saves neither. These predictions
+   have no reference answers and do not change the development score.
+
+Each request loads the model once, runs the base on each input in its own context,
+applies the saved adapter, repeats the same inputs and exits. Total time includes
+startup. Per-label times measure generation. The base runs first and may incur
+extra warmup. Average time per input divides total time by the number of inputs.
+All answers return together. Use a separate benchmark for sustained serving.
 
 The fixed example keeps its own history. A local-qualification profile can opt into
 dataset trials for synthetic rows only. It still refuses company uploads and custom
@@ -134,3 +141,12 @@ individual rows, label values and predictions.
 When `can_predict` is true, POST `/{result_id}/predict` with `approved: true`,
 `prompt` and the returned `result.adapter_sha256`. Use only inputs you have permission
 to process locally. This reads the saved adapter and cannot launch a training job.
+
+Pass a string for the existing single response with `base` and `tuned`, or send
+a list of 2–8 strings in the same `prompt` field. For example, set
+`"prompt": ["Please credit our extra charge.", "Can the truck arrive on Friday?"]`.
+The list returns `predictions` in input order, each with `base` and `tuned`.
+The shared `seconds` covers the whole comparison. All inputs must pass the same
+384-byte, privacy and saved-split checks before the worker starts. Normalized
+duplicates and incomplete results fail the full request. All inputs share the
+same 60-second worker deadline.

@@ -1,9 +1,9 @@
-"""One fresh input, two local predictions. No persistent endpoint or prompt journal."""
+"""Compare fresh inputs in one local worker without a persistent endpoint or prompt journal."""
 
 import subprocess
 import tempfile
 import time
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import Field, StrictBool
@@ -17,17 +17,19 @@ from .reviewed import MAX_LABEL, MAX_PROMPT, Choice, valid_prompt
 from .runs import gpu_lease, start_worker, stop_worker
 
 DEADLINE = 60
+MAX_PROBES = 8
+Prompt = Annotated[str, Field(min_length=1, max_length=MAX_PROMPT)]
 
 
 class Probe(Contract):
     approved: StrictBool
     adapter_sha256: Digest
-    prompt: str = Field(min_length=1, max_length=MAX_PROMPT)
+    prompt: Prompt | Annotated[list[Prompt], Field(min_length=2, max_length=MAX_PROBES)]
 
 
 class InferenceInput(Contract):
     adapter_sha256: Digest
-    prompt: str = Field(min_length=1, max_length=MAX_PROMPT)
+    prompts: list[Prompt] = Field(min_length=1, max_length=MAX_PROBES)
     labels: tuple[str, ...] = Field(min_length=2, max_length=32)
 
 
@@ -36,20 +38,36 @@ class Answers(Contract):
     tuned: Choice
 
 
+class WorkerOutput(Contract):
+    predictions: list[Answers] = Field(min_length=1, max_length=MAX_PROBES)
+
+
 class Label(Contract):
     label: str | None = Field(max_length=MAX_LABEL)
     ms: float = Field(strict=True, ge=0, le=DEADLINE * 1000, allow_inf_nan=False)
 
 
-class PredictionReceipt(Contract):
+class Pair(Contract):
+    base: Label
+    tuned: Label
+
+
+class Receipt(Contract):
     run_id: UUID
     dataset_id: Digest
     adapter_sha256: Digest
-    base: Label
-    tuned: Label
-    seconds: float = Field(ge=0, allow_inf_nan=False)
+    seconds: float = Field(strict=True, ge=0, allow_inf_nan=False)
     retained: Literal[False] = False
     provider_requests: Literal[0] = 0
+
+
+class PredictionReceipt(Receipt):
+    base: Label
+    tuned: Label
+
+
+class BatchReceipt(Receipt):
+    predictions: list[Pair] = Field(min_length=2, max_length=MAX_PROBES)
 
 
 def invoke(python, directory, lease, request):
@@ -74,23 +92,26 @@ def invoke(python, directory, lease, request):
             stop_worker(process)
             raise Conflict("Local prediction timed out. No retry was started.") from None
         outputs.seek(0)
-        return Answers.model_validate_json(outputs.read(4096))
+        return WorkerOutput.model_validate_json(outputs.read(4096)).predictions
 
 
 def predict(trial, identifier, body):
-    if (
-        not body.approved
-        or not valid_prompt(body.prompt)
-        or (
-            CONTACT.search(body.prompt)
-            or CONTROL.search(body.prompt)
-            or MARKER in body.prompt
-            or redact(body.prompt)[1]
-        )
+    single = isinstance(body.prompt, str)
+    prompts = [body.prompt] if single else body.prompt
+    if not body.approved or any(
+        not valid_prompt(text)
+        or CONTACT.search(text)
+        or CONTROL.search(text)
+        or MARKER in text
+        or redact(text)[1]
+        for text in prompts
     ):
         raise Conflict(
-            "Approve a short input without contact details, credentials or special tokens."
+            "Approve short inputs without contact details, credentials or special tokens."
         )
+    identities = {digest(normalize(text).encode()) for text in prompts}
+    if len(identities) != len(prompts):
+        raise Conflict("Remove duplicate inputs before comparing.")
     started = time.monotonic()
     with gpu_lease(trial.gpu_root) as lease:
         with trial.lock:
@@ -101,10 +122,10 @@ def predict(trial, identifier, body):
             if report["adapter_sha256"] != body.adapter_sha256:
                 raise Conflict("This adapter changed. Reopen the saved run.")
             # Block a pasted example from any existing split, including reserved tests.
-            if digest(normalize(body.prompt).encode()) in plan.known_inputs:
+            if identities & plan.known_inputs:
                 raise Conflict("Use a new input outside the saved dataset.")
             payload = InferenceInput(
-                adapter_sha256=body.adapter_sha256, prompt=body.prompt, labels=plan.batch.labels
+                adapter_sha256=body.adapter_sha256, prompts=prompts, labels=plan.batch.labels
             )
         answers = invoke(trial.python, trial.root / identifier.hex, lease, payload)
         with trial.lock:
@@ -124,11 +145,15 @@ def predict(trial, identifier, body):
                 ms=choice.ms,
             )
 
-        return PredictionReceipt(
+        if len(answers) != len(prompts):
+            raise ValueError("Incomplete prediction set")
+        pairs = [Pair(base=label(item.base), tuned=label(item.tuned)) for item in answers]
+        metadata = dict(
             run_id=identifier,
             dataset_id=trial.dataset,
             adapter_sha256=body.adapter_sha256,
-            base=label(answers.base),
-            tuned=label(answers.tuned),
             seconds=round(time.monotonic() - started, 3),
         )
+        if single:
+            return PredictionReceipt(**metadata, base=pairs[0].base, tuned=pairs[0].tuned)
+        return BatchReceipt(**metadata, predictions=pairs)

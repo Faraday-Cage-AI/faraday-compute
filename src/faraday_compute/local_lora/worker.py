@@ -19,7 +19,7 @@ from transformers import AutoTokenizer
 
 from ..mlx_batch import generate_local
 from ..source_data import encode as canonical
-from .prediction import DEADLINE, Answers, InferenceInput
+from .prediction import DEADLINE, Answers, InferenceInput, WorkerOutput
 from .recipe import (
     LIMIT_SECONDS,
     RECIPE,
@@ -197,11 +197,23 @@ def run(batch, recipe, output=None):
     if output is not None:
         if digest(ADAPTER.read_bytes()) != batch.adapter_sha256:
             raise RuntimeError("Adapter mismatch")
-        base = generate(model, tokenizer, batch.prompt, batch.labels, MAX_LABEL + 1)
+
+        # Generate all base answers before mutating the model in place.
+        # Each prompt has a separate decoding context and the same order in both passes.
+        def compare():
+            return [
+                generate(model, tokenizer, prompt, batch.labels, MAX_LABEL + 1)
+                for prompt in batch.prompts
+            ]
+
+        base = compare()
         reload_adapter(model)
-        tuned = generate(model, tokenizer, batch.prompt, batch.labels, MAX_LABEL + 1)
+        tuned = compare()
+        answers = WorkerOutput(
+            predictions=[Answers(base=x, tuned=y) for x, y in zip(base, tuned, strict=True)]
+        )
         with os.fdopen(int(output), "w") as target:
-            target.write(Answers(base=base, tuned=tuned).model_dump_json())
+            target.write(answers.model_dump_json())
         return
     seconds = fit(model, tokenizer, batch.training if batch else examples(), recipe)
     del model

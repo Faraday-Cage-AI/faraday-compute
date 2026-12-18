@@ -1,20 +1,20 @@
 <script lang="ts">
     import { onDestroy } from "svelte";
+    import { caseFold } from "unicode-case-folding";
     import { useStudio } from "#lib/state/context.ts";
     import { ApiError } from "#lib/api/errors.ts";
     import { Button } from "#lib/components/ui/button/index.js";
 
     type Prediction = { label: string | null; ms: number };
+    type Pair = { base: Prediction; tuned: Prediction };
     type Receipt = {
         dataset_id: string;
         run_id: string;
         adapter_sha256: string;
         retained: false;
         provider_requests: 0;
-        base: Prediction;
-        tuned: Prediction;
         seconds: number;
-    };
+    } & (Pair | { predictions: Pair[] });
     let {
         dataset,
         run,
@@ -29,25 +29,63 @@
         pending?: boolean;
     } = $props();
     const studio = useStudio();
+    const id = $props.id();
     let text = $state("");
+    let multiple = $state(false);
     let issue = $state("");
-    let result = $state<Receipt>();
+    let result = $state<{ seconds: number; pairs: Pair[] }>();
     let alive = true;
-    const bytes = $derived(new TextEncoder().encode(text.trim()).length);
+    const inputs = $derived(
+        (multiple ? text.split(/\r?\n/) : [text])
+            .map((s) => s.trim())
+            .filter(Boolean),
+    );
+    const warning = $derived.by(() => {
+        if (inputs.length > 8) return "Use up to 8 inputs at once.";
+        const encoder = new TextEncoder();
+        const seen: string[] = [];
+        for (const [i, value] of inputs.entries()) {
+            const bytes = encoder.encode(value).length;
+            if (bytes > 384)
+                return (
+                    "Shorten input " +
+                    (i + 1) +
+                    " by " +
+                    (bytes - 384) +
+                    " bytes."
+                );
+            const key = caseFold(value.replace(/\s+/g, " "));
+            if (seen.includes(key))
+                return "Remove the duplicate at input " + (i + 1) + ".";
+            seen.push(key);
+        }
+        return "";
+    });
     onDestroy(() => {
         alive = false;
         pending = false;
     });
 
+    function reset() {
+        result = undefined;
+        issue = "";
+    }
+
     async function predict() {
-        if (!bytes || bytes > 384 || disabled || pending || !studio.connected)
+        if (
+            warning ||
+            !inputs.length ||
+            disabled ||
+            pending ||
+            !studio.connected
+        )
             return;
         const epoch = studio.epoch;
         const current = () =>
             alive && epoch === studio.epoch && studio.connected;
+        const batch = inputs.length > 1;
         pending = true;
-        issue = "";
-        result = undefined;
+        reset();
         try {
             const response = await studio.api<Receipt>(
                 "/v1/local-lora/datasets/" + dataset + "/" + run + "/predict",
@@ -55,13 +93,15 @@
                     method: "POST",
                     timeoutMs: 75000,
                     body: JSON.stringify({
-                        prompt: text.trim(),
+                        prompt: batch ? inputs : inputs[0],
                         approved: true,
                         adapter_sha256: adapter,
                     }),
                 },
             );
             if (!current()) return;
+            const pairs =
+                "predictions" in response ? response.predictions : [response];
             if (
                 response.dataset_id !== dataset ||
                 response.run_id !== run ||
@@ -69,80 +109,147 @@
                 response.provider_requests !== 0 ||
                 response.retained !== false ||
                 !Number.isFinite(response.seconds) ||
-                [response.base, response.tuned].some(
-                    (r) =>
-                        !Number.isFinite(r.ms) ||
-                        r.ms < 0 ||
-                        (r.label !== null && typeof r.label !== "string"),
+                response.seconds < 0 ||
+                "predictions" in response !== batch ||
+                !Array.isArray(pairs) ||
+                pairs.length !== inputs.length ||
+                pairs.some((pair) =>
+                    [pair.base, pair.tuned].some(
+                        (r) =>
+                            !Number.isFinite(r.ms) ||
+                            r.ms < 0 ||
+                            (r.label !== null && typeof r.label !== "string"),
+                    ),
                 )
             )
                 throw new Error();
-            result = response;
+            result = { pairs, seconds: response.seconds };
         } catch (error) {
             if (current())
                 issue =
                     error instanceof ApiError && error.status === 409
                         ? error.message
-                        : "Couldn’t verify this prediction. Reopen the run and try again.";
+                        : "Couldn’t verify the predictions. Reopen the run and try again.";
         } finally {
             if (alive) pending = false;
         }
     }
 </script>
 
-<section class="grid gap-2 border-t pt-3 text-sm" aria-label="Try a new input">
-    <label class="grid gap-2 font-medium">
-        Try a new input
-        <textarea
-            class="w-full rounded-lg border bg-background px-3 py-2 font-normal"
-            rows={2}
-            maxlength={384}
-            bind:value={text}
-            autocomplete="off"
-            autocapitalize="off"
-            spellcheck="false"
-            disabled={disabled || pending}
-            oninput={() => {
-                result = undefined;
-                issue = "";
-            }}
-            placeholder="Enter a new example without personal details."
-        ></textarea>
-    </label>
+<section
+    class="grid min-w-0 gap-2 border-t pt-3 text-sm"
+    aria-label="Try a new input"
+>
     <div class="flex flex-wrap items-center justify-between gap-2">
-        <span class="text-xs text-muted-foreground">
-            {#if bytes > 384}Shorten by {bytes - 384} bytes.{:else}Runs once on
-                this Mac. Studio discards the input.{/if}
-        </span>
-        <Button
-            size="sm"
-            disabled={disabled || pending || !bytes || bytes > 384}
-            onclick={predict}
+        <label for={id} class="font-medium">
+            {multiple ? "Try several inputs" : "Try a new input"}
+        </label>
+        <label
+            class="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground"
         >
-            {pending ? "Loading and comparing…" : "Compare predictions"}
-        </Button>
+            <input
+                type="checkbox"
+                class="accent-primary"
+                bind:checked={multiple}
+                onchange={reset}
+                disabled={pending || disabled}
+            />
+            One per line
+        </label>
+    </div>
+    <textarea
+        {id}
+        class="w-full rounded-lg border bg-background px-3 py-2"
+        rows={multiple ? 4 : 2}
+        bind:value={text}
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck="false"
+        aria-describedby={id + "-hint"}
+        aria-invalid={!!warning}
+        disabled={disabled || pending}
+        oninput={reset}
+        placeholder={multiple
+            ? "Paste up to 8 examples, one per line. Leave out personal details."
+            : "Enter a new example without personal details."}></textarea>
+    <div class="flex flex-wrap items-center justify-between gap-2">
+        <span
+            id={id + "-hint"}
+            class="text-xs text-muted-foreground"
+            class:text-destructive={!!warning}
+        >
+            {#if warning}{warning}{:else if multiple}One model load for up to 8
+                inputs. Studio discards them.{:else}Runs once on this Mac.
+                Studio discards the input.{/if}
+        </span>
+        <div class="ml-auto flex items-center gap-2">
+            {#if text && !pending}
+                <Button
+                    size="sm"
+                    variant="ghost"
+                    onclick={() => {
+                        text = "";
+                        reset();
+                    }}
+                >
+                    Clear
+                </Button>
+            {/if}
+            <Button
+                size="sm"
+                disabled={disabled || pending || !inputs.length || !!warning}
+                onclick={predict}
+            >
+                {pending
+                    ? "Loading and comparing…"
+                    : multiple && inputs.length > 1 && !warning
+                      ? "Compare " + inputs.length + " inputs"
+                      : "Compare predictions"}
+            </Button>
+        </div>
     </div>
     {#if issue}<p role="alert" class="text-sm text-destructive">{issue}</p>{/if}
     {#if result}
-        <div role="status" class="grid gap-2">
-            <div class="grid grid-cols-2 gap-2">
-                {#each [result.base, result.tuned] as guess, i (i)}
-                    <div class="rounded-lg bg-muted/60 px-3 py-2">
-                        <div
-                            class="flex flex-wrap items-baseline justify-between gap-1 text-xs text-muted-foreground"
-                        >
-                            <span>{i ? "With LoRA" : "Base"}</span>
-                            <span>{Math.round(guess.ms)} ms</span>
-                        </div>
-                        <p class="mt-1 font-mono wrap-anywhere">
-                            {guess.label ?? "Invalid"}
-                        </p>
+        <div role="status" class="grid min-w-0 gap-2">
+            {#each result.pairs as pair, row (row)}
+                {#if result.pairs.length > 1}
+                    <div class="mt-1 flex items-baseline gap-2">
+                        <span class="font-mono text-xs text-muted-foreground">
+                            {row + 1}
+                        </span>
+                        <span class="min-w-0 wrap-anywhere">{inputs[row]}</span>
+                        {#if pair.base.label !== pair.tuned.label}
+                            <span
+                                class="ml-auto text-xs font-medium text-primary"
+                            >
+                                Changed
+                            </span>
+                        {/if}
                     </div>
-                {/each}
-            </div>
+                {/if}
+                <div class="grid grid-cols-2 gap-2">
+                    {#each [pair.base, pair.tuned] as guess, i (i)}
+                        <div class="min-w-0 rounded-lg bg-muted/60 px-3 py-2">
+                            <div
+                                class="flex flex-wrap items-baseline justify-between gap-1 text-xs text-muted-foreground"
+                            >
+                                <span>{i ? "With LoRA" : "Base"}</span>
+                                <span>{Math.round(guess.ms)} ms</span>
+                            </div>
+                            <p class="mt-1 font-mono wrap-anywhere">
+                                {guess.label ?? "Invalid"}
+                            </p>
+                        </div>
+                    {/each}
+                </div>
+            {/each}
             <p class="text-xs text-muted-foreground">
-                {result.seconds.toFixed(1)}s including model loading. This input
-                does not affect the scores.
+                {result.seconds.toFixed(1)}s including model loading.
+                {#if result.pairs.length > 1}
+                    {(result.seconds / result.pairs.length).toFixed(2)}s per
+                    input on average.
+                {/if}
+                Scores are unchanged.
             </p>
         </div>
     {/if}
