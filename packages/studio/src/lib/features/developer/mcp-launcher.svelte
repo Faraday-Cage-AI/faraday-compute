@@ -49,6 +49,7 @@
                   selected,
                   directory,
                   datasetId,
+                  studio.workspace?.private_mcp_desktop === true,
               )
             : handoff(
                   window.location.origin,

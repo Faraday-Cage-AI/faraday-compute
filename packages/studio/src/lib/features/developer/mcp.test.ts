@@ -92,6 +92,7 @@ describe("Private Studio MCP", () => {
                 task,
                 dir,
                 id,
+                true,
             )!;
             const mcp = JSON.parse(cfg.json).mcpServers[
                 "faraday-private-studio"
@@ -107,6 +108,32 @@ describe("Private Studio MCP", () => {
             expect(cfg.prompt.includes(id)).toBe(task !== "sample");
             expect(cfg.prompt).toContain("Read-only");
         }
+    });
+    it("uses PATH unless the desktop operator confirms its launcher", () => {
+        const manual = privateHandoff(
+            local,
+            "home",
+            "workbench",
+            "auto",
+            dir,
+            id,
+        )!;
+        expect(manual.installed).toBe(false);
+        expect(
+            JSON.parse(manual.json).mcpServers["faraday-private-studio"]
+                .command,
+        ).toBe("faraday-private-mcp");
+        expect(
+            privateHandoff(
+                local,
+                "home",
+                "workbench",
+                "auto",
+                "/tmp/workspace",
+                id,
+                true,
+            )?.installed,
+        ).toBe(false);
     });
     it("requires a loopback home operator and never accepts a command override", () => {
         const make = (url = local, d = dir, ds = id) =>

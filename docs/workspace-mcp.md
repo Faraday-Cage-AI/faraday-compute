@@ -25,6 +25,8 @@ the run again. Closing Studio stops the link and can interrupt a running trial.
    Copy JSON or Codex TOML to a trusted client on this Mac and restart the client.
    For a source installation put `faraday-private-mcp` on the client's PATH.
    It accepts exactly one argument, the absolute Studio data directory.
+   Studio copies an absolute executable path only when the desktop app confirms
+   that its fixed, owner-controlled launcher is installed and executable.
 3. Copy **Ask your agent** to check the selected dataset. The prompt includes
    the dataset ID and workspace, with no row text. For a new dataset, call
    `list_compute_targets` and `next_step` or start with `preview_paste`.

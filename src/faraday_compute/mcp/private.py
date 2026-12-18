@@ -18,6 +18,26 @@ MAX_CLIENTS = 8
 MAX_LINE = 8 * 1024 * 1024
 
 
+def desktop_launcher_available(folder: Path) -> bool:
+    """Check the desktop launcher's fixed location without accepting a command override."""
+    if folder.name != "workspace":
+        return False
+    launcher = folder.parent / "faraday-private-mcp"
+    try:
+        parent = folder.parent.lstat()
+        info = launcher.lstat()
+        return (
+            stat.S_ISDIR(parent.st_mode)
+            and stat.S_ISREG(info.st_mode)
+            and parent.st_uid == info.st_uid == os.getuid()
+            and not (parent.st_mode | info.st_mode) & 0o022
+            and bool(info.st_mode & stat.S_IXUSR)
+            and os.access(launcher, os.X_OK)
+        )
+    except OSError:
+        return False
+
+
 def address(folder: Path) -> Path:
     """Require a private directory. Never follow a substituted link or remove a normal file."""
     info = folder.lstat()

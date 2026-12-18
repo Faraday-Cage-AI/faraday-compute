@@ -320,7 +320,11 @@ def data_router(
             and request.client.host in {"127.0.0.1", "::1"}
             and request.state.principal.get("method") == "operator_token"
         ):
+            from .mcp.private import desktop_launcher_available
+
             link["private_mcp_directory"] = str(settings.data_dir)
+            if settings.private_mcp_desktop and desktop_launcher_available(settings.data_dir):
+                link["private_mcp_desktop"] = True
         return {
             **link,
             "tenant": settings.tenant,

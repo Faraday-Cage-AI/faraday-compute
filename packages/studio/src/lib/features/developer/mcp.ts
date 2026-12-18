@@ -150,6 +150,7 @@ export function privateHandoff(
     goal: Goal,
     directory: string,
     dataset?: string,
+    desktopLauncher = false,
 ) {
     if (
         !handoff(origin, workspace, tenant, goal) ||
@@ -167,6 +168,7 @@ export function privateHandoff(
     // Never run an arbitrary command specified by a remote server. The desktop
     // build uses a fixed launcher next to its workspace. Source installs use PATH.
     const installed =
+        desktopLauncher === true &&
         /^\/Users\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\/Library\/Application Support\/Faraday Compute\/Private Studio\/workspace$/.test(
             directory,
         );

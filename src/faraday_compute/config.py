@@ -20,6 +20,7 @@ class Settings:
     local_lora_python: Path | None = None
     local_dataset_lora: bool = False
     private_mcp: bool = False
+    private_mcp_desktop: bool = False
 
     def __post_init__(self):
         if self.workflow_engine not in {"recorded", "harbor"}:

@@ -104,6 +104,31 @@ def test_two_clients_share_ui_state_and_isolate_approvals(linked):
     assert len(workers) == 1
 
 
+def test_desktop_launcher_is_opt_in_and_checked_before_copy(linked):
+    settings, _ = linked
+    folder = settings.data_dir / "workspace"
+    folder.mkdir(mode=0o700)
+    settings = replace(settings, data_dir=folder)
+    command = folder.parent / "faraday-private-mcp"
+    command.touch(mode=0o700)
+
+    def advertised(api):
+        return api.get("/v1/data/workspace").json().get("private_mcp_desktop", False)
+
+    with operator(settings) as api:
+        assert not advertised(api)
+    with operator(replace(settings, private_mcp_desktop=True)) as api:
+        assert advertised(api)
+        command.chmod(0o600)
+        assert not advertised(api)
+        command.chmod(0o777)
+        assert not advertised(api)
+        command.unlink()
+        assert not advertised(api)
+        command.symlink_to(sys.executable)
+        assert not advertised(api)
+
+
 def test_private_link_is_explicit_and_rejects_unsafe_directories(linked):
     settings, _ = linked
     with pytest.raises(ValueError, match="standalone"):
