@@ -138,6 +138,67 @@ reaches confirmation there is no score. Omitting `required_cases` keeps the
 original approval format. The CPU demo includes two synthetic checks for
 `stock-sft`. Use separate, unseen examples for a release decision.
 
+## Test a local recommendation
+
+After a trial passes confirmation, choose **Review final test**. Review the
+source, number of cases, checkpoint, time limit and original targets. **Cancel**
+keeps the test available. **Run final test** uses it once. No test runs during
+training, preview or page load.
+
+The worker scores the original model and the recommended checkpoint on the
+same reserved cases. Studio shows correct answers, p50 and p95 per case, how
+many mistakes the checkpoint fixed, how many earlier successes it lost and
+how many cases both models missed. A single lost success blocks an improved
+verdict. A gain also has to meet the accuracy and p95 limits reviewed for this
+run. Timing excludes loading the models. A good result never changes serving.
+
+The local worker supports SFT, DPO, learned-reward GRPO and both replay
+methods. Scoring uses the trial's template, order handling and recorded tool
+results. No tool is called on a live system. Reward-only runs lack a retained
+reference reward head. SageMaker outputs remain on AWS. Neither offers this
+local comparison.
+
+**One use per source.** The workspace records use when it accepts the request,
+including if the worker subsequently fails, stops or times out. It also checks
+for the identical test file from an earlier local test. Workflow comparisons and
+Auto improve share the reservation for a given environment. A later run can
+show scores from a previous test, labeled separately. Use fresh independent
+groups for another test. This check cannot detect copies outside this workspace,
+all reformatted duplicates or tests run in other systems.
+
+The worker checks the approved source, base weights, merged checkpoint and
+receipt. Reports contain aggregate scores and digests. The workspace stores the
+approval and report in its local database. A paid host may still incur compute
+cost. This action provisions no resources and sends no data to model providers.
+
+### HTTP
+
+Use the same authenticated shell as the [API example below](#mcp-and-http).
+Set `id` to a recommended improvement run. Preview first.
+
+```bash
+test_url="$url/$id/final-test"
+review=$(curl -fsS -H "$auth" --json '{}' "$test_url/preview")
+echo "$review" | jq
+```
+
+Only after reviewing that exact test, start it once.
+
+```bash
+approval=$(echo "$review" | jq -e -c '{approved_test_id:.test_id}')
+curl -fsS -H "$auth" --json "$approval" "$test_url"
+```
+
+Check progress or recover a lost reply with a read.
+
+```bash
+curl -fsS -H "$auth" "$test_url" | jq
+```
+
+`test` contains this run's report or is null. If `test_used` is true, another
+comparison has the source. Any `previous_test` belongs to that earlier run.
+Repeat submissions of the exact approved test return its existing state.
+
 ## Register your model
 
 Set `FARADAY_IMPROVEMENT_PROFILES` to an operator-owned JSON file outside any writable

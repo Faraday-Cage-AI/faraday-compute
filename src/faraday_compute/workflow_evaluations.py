@@ -53,6 +53,17 @@ class WorkflowEvaluations:
 
     @staticmethod
     def used(db, environment_id, except_run=""):
+        # Both admissions run under BEGIN IMMEDIATE on this workspace's store.
+        # Neither a worker failure nor deleting a checkpoint restores a blind test.
+        if db.execute(
+            "SELECT 1 FROM improvement_final_tests WHERE source_id=?", (environment_id,)
+        ).fetchone():
+            return True
+        # Standalone training workers can run without initializing EnvironmentService.
+        if not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='environment_benchmarks'"
+        ).fetchone():
+            return False
         # This is an instance-local record of use, not proof of external independence.
         return bool(
             db.execute(

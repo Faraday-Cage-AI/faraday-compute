@@ -1,15 +1,19 @@
 """Real tiny-model integration. No provider, downloads, substituted logits or rewards."""
 
 import json
+import time
 
 import pytest
 
 
 def test_real_lora_search_and_rl_on_grouped_drafts(tmp_path, monkeypatch, offline_model_kernels):
+    from faraday_compute.improvement.api import Improvements
     from faraday_compute.improvement.contracts import Request, Run
     from faraday_compute.improvement.demo import prepare
+    from faraday_compute.improvement.final import FinalTests, TestApproval, evaluate
     from faraday_compute.improvement.inputs import resolve
-    from faraday_compute.improvement.worker import work
+    from faraday_compute.improvement.worker import work, write
+    from faraday_compute.store import Conflict
     from faraday_compute.training_artifact import MANIFEST, TrainingBinding, verify
 
     pytest.importorskip("trl")
@@ -33,8 +37,9 @@ def test_real_lora_search_and_rl_on_grouped_drafts(tmp_path, monkeypatch, offlin
             inputs.plan.search_count + inputs.plan.confirmation_count
             == draft["source"]["counts"]["dev"]
         )
-        directory = root / method
-        directory.mkdir()
+        service = Improvements(drafts)
+        directory = service.root / inputs.plan.run_id
+        directory.mkdir(parents=True)
         work(drafts, directory, Run(plan=inputs.plan))
         run = Run.model_validate_json((directory / "result.json").read_bytes())
         assert run.state in {"kept", "recommended"}
@@ -75,5 +80,33 @@ def test_real_lora_search_and_rl_on_grouped_drafts(tmp_path, monkeypatch, offlin
             receipt = verify(path, binding, run.artifact_sha256)
             assert receipt["training"]["dataset_sha256"] == inputs.training_sha256
             assert receipt["state"] == "requires_evaluation"
+            if method in ("sft", "grpo_env"):
+                write(directory, run)
+                tests = FinalTests(service)
+                key = run.plan.run_id
+                preview = tests.preview(key, True)
+                body = TestApproval(approved_test_id=preview["test_id"])
+                assert tests.status(key) is None
+                assert tests.start(key, body, True, "tester").state == "running"
+                deadline = time.monotonic() + run.plan.timeout_seconds + 10
+                while (
+                    final := tests.status(key)
+                ).state == "running" and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                assert final.state == "completed"
+                assert final.plan.cases == draft["source"]["counts"]["test"]
+                assert final.baseline.total == final.candidate.total == final.plan.cases
+                assert final.candidate.correct > final.baseline.correct
+                assert final.decision == "improved"
+                assert "batch-" not in final.model_dump_json()
+                assert tests.start(key, body, True, "tester") == final
+                assert service.status(key) == run
+                with pytest.raises(Conflict, match="already used"):
+                    tests.preview(key, True)
+                # Model bytes must still match the exact approved receipt.
+                (path / "merged" / "config.json").write_text("{}")
+                with pytest.raises(ValueError):
+                    evaluate(service, final.plan)
+
         else:
             assert not list(directory.glob("trial-*")) and not run.artifact_sha256

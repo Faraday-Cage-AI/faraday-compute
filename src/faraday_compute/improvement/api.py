@@ -17,6 +17,7 @@ from ..source_data import encode
 from ..store import Conflict, now
 from . import dispatch
 from .contracts import Request, Run, Start
+from .final import FinalTests, TestApproval
 from .inputs import profiles, resolve
 from .report import report
 from .worker import fail, write
@@ -270,5 +271,24 @@ def improvement_router(drafts):
     def status(run_id: Digest, explain: bool = False):
         run = service.status(run_id)
         return report(run) if explain else run
+
+    finals = FinalTests(service)
+
+    @router.get("/{run_id}/final-test")
+    def final_status(run_id: Digest):
+        return finals.history(run_id)
+
+    @router.post("/{run_id}/final-test/preview")
+    def preview_final(run_id: Digest, request: HTTPRequest):
+        return finals.preview(run_id, request.app.state.synthetic_only)
+
+    @router.post("/{run_id}/final-test", status_code=202)
+    def start_final(run_id: Digest, body: TestApproval, request: HTTPRequest):
+        return finals.start(
+            run_id,
+            body,
+            request.app.state.synthetic_only,
+            request.state.principal.get("email") or "operator-token",
+        )
 
     return router

@@ -625,6 +625,26 @@ Use `compare_results` with `run_id` and a `baseline` endpoint name for paired
 differences. Inspect or stop runs in the same Studio workspace. On any timeout
 or unclear response, look up the original ID or saved dataset before retrying.
 
+## Test a recommended checkpoint
+
+On a configured [Auto improve](auto-improve.md) operator, use the same
+`compute_target` throughout. Use the full operator connection for these tools.
+The private Mac dataset connection has a smaller tool list.
+
+1. Read `improvement_status` with the `run_id` from `start_improvement`.
+   For a recommended local policy, call `final_test_status` to check for a
+   previous test. If a report exists, show it. When `test_used` is true,
+   `previous_test` describes an earlier checkpoint.
+2. Call `preview_final_test` with `run_id`. Show the exact plan, source, test
+   count, model digests, thresholds and timeout. Accepting spends this test
+   set once, including if the local worker fails. No cloud resources start.
+3. After explicit approval, call `start_final_test` with `review_id`,
+   `approved_test_id` set to the preview's `test_id`, and `approved: true`.
+   The same start switch as training applies. Each review can be used once.
+4. Poll `final_test_status` using the original improvement `run_id`. Use this
+   read after any interruption. Show accuracy, lost successes and paired
+   latency for the same cases. The endpoint stays unchanged.
+
 ## Stop a job
 
 Check the workspace and run ID with `list_runs`. After explicit confirmation, call
