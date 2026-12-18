@@ -172,6 +172,7 @@ def evaluate_batch(model, tokenizer, batch):
         batch_size=width,
         prefill_size=width,
         cache_step=32,
+        direct_labels=True,
     )
     return [
         Choice(

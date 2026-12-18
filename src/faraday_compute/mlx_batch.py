@@ -109,6 +109,58 @@ def _cache_factory(model, cache_step):
     return lambda: [LocalCache() for _ in range(count)]
 
 
+def _single_token_menu(tokenizer, choices):
+    """After choice_samplers validates the menu, is every path one token then stop?"""
+    first = choices[0]
+    if type(first) is not tuple or any(row != first for row in choices):
+        return None
+    paths = [tokenizer.encode(label, add_special_tokens=False) for label in first]
+    if any(len(path) != 1 for path in paths):
+        return None
+    # The constrained decoder breaks ties on the smallest legal token ID.
+    return sorted((path[0], word) for path, word in zip(paths, first, strict=True))
+
+
+def _score_labels(mx, model, ids, order, menu, pad, width, start):
+    """One causal forward pass per group. After the first choice only stops are legal."""
+    legal = mx.array([token for token, _ in menu])
+    results = {}
+    times = {}
+    for offset in range(0, len(ids), width):
+        indexes = order[offset : offset + width]
+        rows = [ids[i] for i in indexes]
+        size = len(rows[-1])  # Uncached prompts in increasing length order.
+        # Causal attention hides right padding at every real prompt position.
+        padded = mx.array([row + [pad] * (size - len(row)) for row in rows])
+        hidden = model.model(padded)
+        last = hidden[mx.arange(len(rows)), mx.array([len(row) - 1 for row in rows])]
+        logits = (
+            model.model.embed_tokens.as_linear(last)
+            if model.args.tie_word_embeddings
+            else model.lm_head(last)
+        )
+        # Use the same log-probabilities and legal tokens as BatchGenerator.
+        scores = (logits - mx.logsumexp(logits, axis=-1, keepdims=True))[:, legal]
+        chosen = mx.argmax(scores, axis=-1)
+        finite = mx.all(mx.isfinite(scores))
+        mx.eval(finite, chosen)
+        if not finite.item():
+            raise ValueError("Invalid local label scores")
+        decisions = chosen.tolist()
+        seconds = perf_counter() - start
+        for i, index in zip(indexes, decisions, strict=True):
+            results[i] = Prediction(menu[index][1], "stop", len(ids[i]), 1, 0)
+            times[i] = seconds
+    mx.synchronize()
+    return LocalBatch(
+        rows=tuple(results[i] for i in range(len(ids))),
+        completion_seconds=tuple(times[i] for i in range(len(ids))),
+        elapsed_seconds=perf_counter() - start,
+        shared_groups=0,
+        prefill_tokens=sum(map(len, ids)),
+    )
+
+
 def generate_local(
     model,
     tokenizer,
@@ -121,6 +173,7 @@ def generate_local(
     prefill_order: Literal["length", "remaining"] = "length",
     allowed_answers: list[tuple[str, ...] | Literal["integer"] | None] | None = None,
     cache_step: int | None = None,
+    direct_labels: bool = False,
 ) -> LocalBatch:
     """Run one bounded call on a loaded MLX-LM Qwen3 model and its HF tokenizer.
 
@@ -133,6 +186,8 @@ def generate_local(
     Pass None for ordinary greedy text. Labels are sequences of token IDs.
     cache_step sets the KV allocation increment in tokens. It does not
     truncate history or change the precision of any stored keys or values.
+    With direct_labels, evaluate a shared single-token menu in one forward
+    pass per group when possible. Other constraints use the regular decoder.
     """
     if any(type(v) is not int for v in (max_tokens, prefill_size, batch_size)) or not (
         1 <= max_tokens <= 256 and 1 <= prefill_size <= batch_size <= 64
@@ -144,6 +199,8 @@ def generate_local(
         raise ValueError("Expected cache step of 16, 32, 64, 128 or 256 tokens")
     if type(prefill_order) is not str or prefill_order not in ("length", "remaining"):
         raise ValueError("Expected length or remaining prefill order")
+    if type(direct_labels) is not bool:
+        raise ValueError("Expected a boolean label scoring option")
     if type(reuse_prefix) is not bool:
         raise ValueError("Expected a boolean prefix option")
     if getattr(model, "model_type", None) != "qwen3":
@@ -199,6 +256,21 @@ def generate_local(
         options["samplers"] = choice_samplers(
             mx, tokenizer, allowed_answers, order, stops, vocab, max_tokens
         )
+        if direct_labels and not reuse_prefix:
+            from mlx_lm.models.qwen3 import Model
+
+            pad = getattr(tokenizer, "pad_token_id", None)
+            if (
+                type(model) is Model
+                and not model.training
+                and not getattr(args, "sliding_window", None)
+                and type(pad) is int
+                and 0 <= pad < vocab
+                and max(map(len, ids)) <= 512
+                and (menu := _single_token_menu(tokenizer, allowed_answers))
+            ):
+                width = min(prefill_size, 16, 2048 // max(map(len, ids)))
+                return _score_labels(mx, model, ids, order, menu, pad, width, start)
     new_cache = _cache_factory(model, cache_step)
     for width, members in groups:
         cache = new_cache()
