@@ -14,7 +14,7 @@
 </script>
 
 {#if available.length}
-    <details class="mt-3 rounded-lg border px-3 py-2 text-sm">
+    <details class="mt-3 text-sm">
         <summary class="cursor-pointer font-medium">
             Additional input fields{selected.length
                 ? " · " + selected.length + " selected"
