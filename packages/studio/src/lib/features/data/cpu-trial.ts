@@ -16,6 +16,8 @@ export const methods = {
 } as const;
 export type Trial = {
     dataset_id: string;
+    previous_dataset?: string | null;
+    labels?: string[];
     dev_sha256: string;
     mode: "labels" | "records";
     method: keyof typeof methods;
@@ -48,6 +50,7 @@ export type Trial = {
 export type ProbeResult = Pick<
     Trial,
     | "dataset_id"
+    | "previous_dataset"
     | "dev_sha256"
     | "mode"
     | "method"
@@ -103,6 +106,20 @@ export function verifyTrial(result: Trial, report: EvalCheck) {
         !canTry(report) ||
         !result ||
         result.dataset_id !== report.dataset_id ||
+        (result.previous_dataset ?? null) !==
+            (report.previous_dataset ?? null) ||
+        (result.labels !== undefined &&
+            (result.method !== "word_classifier" ||
+                !Array.isArray(result.labels) ||
+                result.labels.length < 2 ||
+                result.labels.length > 32 ||
+                new Set(result.labels).size !== result.labels.length ||
+                result.labels.some(
+                    (s) =>
+                        typeof s !== "string" ||
+                        !s.trim() ||
+                        [...s].length > 64,
+                ))) ||
         result.dev_sha256 !== report.dev_sha256 ||
         result.split !== "dev" ||
         result.evidence_kind !== report.evidence_kind ||
@@ -172,6 +189,8 @@ export function verifyPrediction(response: ProbeResult, run: Trial) {
     if (
         !response ||
         response.dataset_id !== run.dataset_id ||
+        (response.previous_dataset ?? null) !==
+            (run.previous_dataset ?? null) ||
         response.dev_sha256 !== run.dev_sha256 ||
         response.mode !== run.mode ||
         response.method !== run.method ||

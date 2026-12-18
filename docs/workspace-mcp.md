@@ -402,6 +402,29 @@ aggregate development scores, timing, fixes and regressions. For word classifier
 hold is needed. Example bodies and manual inputs stay out of this tool.
 Open the [Studio trial](cpu-trials.md) to inspect individual cases.
 
+### Review additions and check fresh cases
+
+Use `preview_cpu_revision` on an eligible supervised dataset after reviewing
+the additions. Keep the same workspace, compute target, `dataset_id`, `mode`,
+`expected_dev_sha256` and `evidence_kind`. Supply the reviewer as `approved_by`,
+`approved_for_training: true` and 1–64 independent `rows`. Each row needs
+`prompt` and `answer`. For company data, also include a `group` alias computed
+as SHA-256 of the UTF-8 bytes of `faraday-upload-v1`, a NUL byte and the
+original group ID, in that order. Keep raw group IDs out of MCP.
+
+Optionally supply up to 64 labeled `checks` in the same format, with
+`approved_for_evaluation: true`. These temporary cases must be separate from
+the existing dataset and the training additions. Check `validation` for fresh
+scores and `comparison` for development scores. Show any new errors alongside
+the fixes. `practice_before` and `practice_after` measure the additions themselves.
+
+Show the exact preview, including the proposed dataset ID. After separate
+storage approval, call `save_cpu_revision` with the returned `review_id`,
+`preview_id` and `approve_storage: true` in the same session. A review is
+single-use and expires after 20 minutes or earlier if evicted. Only training
+additions persist in the new version. Use its ID with `check_dataset` and
+`train_cpu_trial` to compare with the previous version again.
+
 ## Quote training or plan a comparison
 
 1. Choose a compatible method and model from `training_catalog`. Call

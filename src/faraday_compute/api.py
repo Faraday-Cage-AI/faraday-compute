@@ -15,6 +15,7 @@ from .api_schema import register_json_models
 from .body_limit import InferenceBodyLimit
 from .cluster import ClusterProfile, ClusterSetup, check_cluster
 from .config import Settings
+from .cpu_revisions import PreviewRevision, SaveRevision
 from .decision_api import decision_router
 from .decisions import DecisionService
 from .efficiency.api import study_router
@@ -380,6 +381,8 @@ def create_app(
             UploadSource,
             ReviewedUpload,
             EvalSuiteUpload,
+            PreviewRevision,
+            SaveRevision,
             WorkflowCostSubmission,
             WorkflowEvaluationSubmission,
         ],

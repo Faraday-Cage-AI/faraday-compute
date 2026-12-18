@@ -140,7 +140,8 @@ async def prepare(op, goal):
         return (
             "Check your dataset",
             "Managed training is unavailable. Check the split, then review any cpu_trial "
-            "offer before approving train_cpu_trial.",
+            "offer before approving train_cpu_trial. Use preview_cpu_revision for independent "
+            "corrections, then approve the exact preview before save_cpu_revision.",
             "data",
             [check, ("training_catalog", {})],
         )

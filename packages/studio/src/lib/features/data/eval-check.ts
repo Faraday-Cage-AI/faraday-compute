@@ -15,6 +15,7 @@ type Counts = Record<(typeof splits)[number], number>;
 
 export interface EvalCheck {
     cpu_trial?: "records" | "labels";
+    previous_dataset?: string;
     environment_id?: string;
     plan?: ComparisonPlan;
     dataset_id: string;

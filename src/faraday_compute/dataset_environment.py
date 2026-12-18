@@ -2,7 +2,7 @@
 
 from .connectors import strict_json
 from .environment_models import EnvironmentSpec
-from .source_data import jsonl, sha
+from .source_data import encode, jsonl, sha
 from .source_models import DatasetSpec
 from .store import Conflict
 
@@ -52,9 +52,22 @@ def from_dataset(service, identifier, *, destination=None):
         partition = [row for row in lineage if row["split"] == split]
         for row, item in zip(partition, items, strict=True):
             group = sha(row["group"].encode())
+            supplemental = "review_parent" in row
+            if supplemental:
+                # A review supplies an independent training-only group. Its record
+                # lives in the versioned training files, outside the original snapshot.
+                digest = sha(encode([item.get("prompt"), item.get("completion"), row["group"]]))
+                if (
+                    not dataset.get("training_review")
+                    or split != "train"
+                    or group in groups
+                    or digest != row["source_sha256"]
+                    or row["id"] != "case-" + sha(encode([row["review_parent"], digest]))[:40]
+                ):
+                    raise Conflict("Invalid training review lineage")
             if (
                 groups.setdefault(group, split) != split
-                or store._split(row["group"], mapping) != split
+                or (not supplemental and store._split(row["group"], mapping) != split)
                 or row["snapshot_id"] != source["id"]
                 or (split != "train" and item["id"] != row["id"])
             ):
@@ -88,6 +101,8 @@ def from_dataset(service, identifier, *, destination=None):
     ):
         raise Conflict("Partition verification failed")
     metadata.update(dataset_id=identifier, split_method=dataset["split_method"])
+    if "training_review" in dataset:
+        metadata["training_review"] = dataset["training_review"]
     if "training_variants" in dataset:
         metadata["training_variants"] = dataset["training_variants"]
         generated = {r["id"]: r for r in lineage if r.get("synthetic")}

@@ -77,6 +77,7 @@ def _read(store, identifier, settings, profile, synthetic_only):
     if (
         not parent.get("reviewed_upload")
         or parent.get("training_variants")
+        or parent.get("training_review")
         or parent.get("trace_source")
         or len(parent["sources"]) != 1
         or "train.dpo.jsonl" in parent["files"]

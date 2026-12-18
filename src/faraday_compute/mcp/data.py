@@ -235,7 +235,7 @@ def assessment(report):
     return fields(
         report,
         "dataset_id environment_id evidence_kind metric counts group_counts dev_sha256 "
-        "split controls model_requests engine harbor practice cpu_trial",
+        "split controls model_requests engine harbor practice cpu_trial previous_dataset",
     )
 
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { verifyRevision, type Revision } from "./trial-revision.ts";
 import type { EvalCheck } from "./eval-check.ts";
 import {
     canTry,
@@ -76,6 +77,9 @@ describe("CPU trials", () => {
             { method: "unknown" },
             { mode: "records" },
             { fixed: 0 },
+            { previous_dataset: "d".repeat(64) },
+            { labels: ["hold", "hold"] },
+            { labels: [""] },
             { new_wording: null },
             {
                 new_wording: {
@@ -125,4 +129,75 @@ describe("CPU trials", () => {
             verifyPrediction({ ...request, dev_sha256: "c".repeat(64) }, trial),
         ).toThrow();
     });
+});
+
+it("requires the same cases, baseline decisions and saved version on retraining", () => {
+    const id = "e".repeat(64);
+    const next: Revision = {
+        preview_id: id,
+        source_dataset: trial.dataset_id,
+        version: 2,
+        name: "orders-v2",
+        added: 1,
+        practice_before: 0,
+        practice_after: 1,
+        saved: false,
+        comparison: {
+            ...trial,
+            train: 17,
+            baseline: trial.candidate,
+            dataset_id: id,
+            previous_dataset: trial.dataset_id,
+            fixed: 0,
+            regressed: 0,
+            new_wording: {
+                count: 2,
+                baseline_correct: 0,
+                candidate_correct: 0,
+            },
+            examples: trial.examples.map((r) => ({
+                ...r,
+                baseline: r.candidate,
+                baseline_correct: r.candidate_correct,
+            })),
+        },
+    };
+    expect(verifyRevision(next, report, trial, 1)).toBe(next);
+    for (const tamper of [
+        { input: "replaced" },
+        { baseline: "different" },
+        { expected: "changed" },
+    ]) {
+        const stale = structuredClone(next);
+        Object.assign(stale.comparison.examples[0], tamper);
+        expect(() => verifyRevision(stale, report, trial, 1)).toThrow();
+    }
+    const saved = {
+        ...next,
+        saved: true,
+        dataset: {
+            id,
+            name: next.name,
+            kind: "datasets",
+            evidence_kind: "synthetic",
+            counts: { train: 17, dev: 4, test: 5 },
+            training_review: {
+                version: 2,
+                added: 1,
+                source_dataset: trial.dataset_id,
+            },
+        },
+    };
+    expect(verifyRevision(saved, report, trial, 1, next)).toBe(saved);
+    for (const tamper of [
+        { saved: false },
+        { practice_after: 2 },
+        { preview_id: "f".repeat(64) },
+        { dataset: { ...saved.dataset, id: trial.dataset_id } },
+        { dataset: undefined },
+    ]) {
+        expect(() =>
+            verifyRevision({ ...saved, ...tamper }, report, trial, 1, next),
+        ).toThrow();
+    }
 });

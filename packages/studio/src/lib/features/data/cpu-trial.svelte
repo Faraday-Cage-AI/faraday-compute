@@ -15,10 +15,18 @@
     import TrialCases from "./trial-cases.svelte";
     import TrialPrediction from "./trial-prediction.svelte";
 
+    import TrialRevision from "./trial-revision.svelte";
+    import type { Addition } from "./trial-revision.ts";
+    import type { DataArtifact } from "./types.ts";
     let {
         report,
+        onadopt,
         disabled = false,
-    }: { report: EvalCheck; disabled?: boolean } = $props();
+    }: {
+        report: EvalCheck;
+        disabled?: boolean;
+        onadopt?: (dataset: DataArtifact) => Promise<void>;
+    } = $props();
     const studio = useStudio();
     const epoch = untrack(() => studio.epoch);
     const allowed = $derived(
@@ -28,6 +36,14 @@
             canTry(report),
     );
     let result = $state.raw<Trial>();
+    let additions = $state.raw<Addition[]>([]);
+    let locked = $state(false);
+    const capacity = $derived(
+        Math.min(
+            64,
+            1000 - report.counts.train - report.counts.dev - report.counts.test,
+        ),
+    );
     let pending = $state(false);
     let error = $state("");
     let tab = $state<"inspect" | "predict" | null>(null);
@@ -91,9 +107,11 @@
                     <p
                         class="mt-1 text-xs leading-relaxed text-muted-foreground"
                     >
-                        {report.cpu_trial === "records"
-                            ? "Compare two ways to read the numbers in each record."
-                            : "Compare a classifier with the most common training label."}
+                        {report.previous_dataset
+                            ? "Compare this version with the previous one on the same cases."
+                            : report.cpu_trial === "records"
+                              ? "Compare two ways to read the numbers in each record."
+                              : "Compare a classifier with the most common training label."}
                         Train on {report.counts.train} examples and check {report
                             .counts.dev} development cases. No GPU or provider calls.
                         Weights are temporary.
@@ -110,8 +128,11 @@
                 </Button>
             </div>
         {:else}
-            {@const baseline =
-                result.mode === "labels" ? "Most common label" : "Nearby words"}
+            {@const baseline = result.previous_dataset
+                ? "Previous version"
+                : result.mode === "labels"
+                  ? "Most common label"
+                  : "Nearby words"}
             {@const diff = result.candidate.correct - result.baseline.correct}
             {@const missed = result.dev - result.candidate.correct}
             <div class="grid min-w-0 gap-3 p-4">
@@ -289,6 +310,25 @@
                     {baseline}
                     initial={input}
                     {disabled}
+                    {additions}
+                    {capacity}
+                    {locked}
+                    onadd={(row) => (additions = [...additions, row])}
+                />
+            {/if}
+            {#if additions.length}
+                <TrialRevision
+                    {report}
+                    {result}
+                    {disabled}
+                    {additions}
+                    {onadopt}
+                    bind:locked
+                    remove={(row) => {
+                        additions = row
+                            ? additions.filter((r) => r !== row)
+                            : [];
+                    }}
                 />
             {/if}
         {/if}
