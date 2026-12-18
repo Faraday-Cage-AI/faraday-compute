@@ -57,6 +57,7 @@
                 </Table.Header>
                 <Table.Body>
                     {#each rows as r (r.id)}
+                        {@const title = modelLabel(r.endpoint)}
                         <Table.Row>
                             <Table.Cell data-wide>
                                 <div class="flex flex-col items-start">
@@ -64,12 +65,11 @@
                                         variant="link"
                                         size="sm"
                                         class="h-auto max-w-full px-0 text-left wrap-anywhere whitespace-normal"
-                                        aria-label={"Open request " +
-                                            short(r.id)}
+                                        aria-label={`Open request ${short(r.id)} · ${title}`}
                                         onclick={() =>
                                             openInferenceRequest(studio, r.id)}
                                     >
-                                        {modelLabel(r.endpoint)}
+                                        {title}
                                     </Button>
                                     <small
                                         class="text-xs text-muted-foreground"

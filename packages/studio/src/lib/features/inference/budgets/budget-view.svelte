@@ -155,6 +155,9 @@
                     </Table.Header>
                     <Table.Body>
                         {#each holds.items.slice(offset, end) as request (request.id)}
+                            {@const title = request.endpoint
+                                ? modelLabel(request.endpoint)
+                                : "Request"}
                             <Table.Row>
                                 <Table.Cell data-wide>
                                     <div class="flex flex-col items-start">
@@ -162,7 +165,7 @@
                                             variant="link"
                                             size="sm"
                                             class="h-auto max-w-full px-0 text-left wrap-anywhere whitespace-normal"
-                                            aria-label={`Open request ${short(request.id)}`}
+                                            aria-label={`Open request ${short(request.id)} · ${title}`}
                                             onclick={() =>
                                                 openInferenceRequest(
                                                     studio,
@@ -170,9 +173,7 @@
                                                     runId,
                                                 )}
                                         >
-                                            {request.endpoint
-                                                ? modelLabel(request.endpoint)
-                                                : "Request"}
+                                            {title}
                                         </Button>
                                         <small
                                             class="text-xs text-muted-foreground"

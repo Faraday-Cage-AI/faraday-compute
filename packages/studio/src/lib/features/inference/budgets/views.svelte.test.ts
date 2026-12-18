@@ -348,7 +348,9 @@ it("the budget review pages held requests and opens each with the comparison", a
     await held.getByRole("button", { name: "First page" }).click();
     await expect.element(held.getByText("aaaaaaaaaa")).toBeVisible();
 
-    await held.getByRole("button", { name: "Open request aaaaaaaaaa" }).click();
+    await held
+        .getByRole("button", { name: "Open request aaaaaaaaaa · chat" })
+        .click();
     expect(h.studio.detail).toMatchObject({
         key: "inference-request:aaaaaaaaaaaa1",
         params: { id: "aaaaaaaaaaaa1", runId: "run-a" },
@@ -378,7 +380,9 @@ it("keeps long batches of holds readable and paginates without a second read", a
     });
     await expect.element(list.getByText("1–10 of 12 loaded")).toBeVisible();
     expect(
-        list.getByRole("button", { name: /^Open request/ }).elements(),
+        list
+            .getByRole("button", { name: /^Open request .* · Managed model/ })
+            .elements(),
     ).toHaveLength(10);
     expect(list.element().textContent).not.toContain(endpoint);
     const calls = h.calls.length;
