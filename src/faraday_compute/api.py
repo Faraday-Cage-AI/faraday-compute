@@ -25,6 +25,7 @@ from .environment_checks import ComparisonBlocked
 from .environment_models import EnvironmentImport
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
+from .improvement.api import improvement_router
 from .inference import InferenceError, InferenceService
 from .inference_api import inference_router
 from .inference_credential_api import inference_credential_router
@@ -359,6 +360,7 @@ def create_app(
     api.include_router(inference_credential_router(inference.credentials))
     api.include_router(trace_outcome_router(traces.outcomes))
     api.include_router(training_draft_router(training_drafts))
+    api.include_router(improvement_router(training_drafts))
     api.include_router(training_record_router(TrainingRecords(settings)))
     api.include_router(managed_router(managed, local_lora=bool(lab)))
     if lab:

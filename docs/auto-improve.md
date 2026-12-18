@@ -1,0 +1,166 @@
+# Auto improve
+
+Open **Training → Drafts**, resume a saved draft and select **Review trials**.
+Check the model, number of steps, time limit and development split. Set a minimum
+accuracy and a maximum p95 in milliseconds if the task needs them. **Start trials**
+runs the whole search on the configured host. Closing Studio leaves the worker running.
+Reopen the draft to see its latest run.
+
+A candidate must solve more development cases without breaking a previous success.
+A separate confirmation check can still reject it. A passing result saves a checkpoint
+for review. Deployment and final test evaluation are separate decisions.
+
+## Try it on a CPU
+
+From the repository root, use a new directory and a local operator token.
+The example creates a tiny GPT-2 model, fits a synthetic reward model on the training
+pairs, and saves six drafts. It uses fictional inventory decisions with two labels and
+recorded tool responses. The model learns output syntax before the trials. This is a
+functional exercise with repeated patterns, unsuitable for estimating production quality.
+
+```bash
+uv sync --locked --extra training --extra mcp
+npm ci --prefix packages/studio --ignore-scripts
+npm run build --prefix packages/studio
+export FARADAY_DATA_DIR="$PWD/.faraday/improve-demo"
+export FARADAY_TENANT=demo
+export FARADAY_IMPROVEMENT_PROFILES="$FARADAY_DATA_DIR/profiles.json"
+export FARADAY_API_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+.venv/bin/python -m faraday_compute.improvement.demo "$FARADAY_DATA_DIR"
+.venv/bin/faraday serve
+```
+
+Connect [local Studio](http://127.0.0.1:8080/studio/training) with the instance token.
+Try **stock-sft** and **stock-grpo-env**. Expand **Settings and evidence** for the
+trial parameters, policy updates and checkpoint digest. Use a new directory for a
+fresh demo. If the panel is absent, check that the draft has an eligible source
+and exactly one matching profile.
+
+## What runs
+
+| Draft method | Learning signal | Development check |
+| --- | --- | --- |
+| `sft` | Approved completions | Exact or structured JSON match |
+| `dpo` | Preferred and rejected responses | Generated answer against the approved target |
+| `reward` | Ranked pairs with feedback provenance | Chosen score must strictly exceed rejected score |
+| `grpo` | Verified scalar reward model | Generated answer against the approved target |
+| `sft_env` | Recorded tool demonstrations | Replay the required calls and final answer |
+| `grpo_env` | Demonstrations followed by sampled trajectories and verifiable rewards | Same recorded replay check |
+
+Workflow methods use Faraday's portable Harbor JSON action protocol. The runner never
+executes a customer tool or launches a Harbor container. Learned rewards with synthetic
+provenance stay labeled synthetic. Workflow RL must report policy updates. Learned
+GRPO must report a logging interval with within-group reward variation and a nonzero
+gradient. Intervals are distinct from optimizer step counts.
+
+1. The operator verifies the saved draft revision, permissions and artifact hashes.
+   Whole development groups are deterministically reserved for confirmation
+   (one third rounded down, at least one). At least two development groups are needed.
+   Only training rows go into the optimizer. Test artifacts are integrity-checked
+   and never scored. Reward evaluation recovers reviewed development pairs by
+   matching their source snapshot and lineage.
+2. The base checkpoint sets the baseline. For a scalar reward model, the first
+   fit provides the baseline and consumes a trial. Each fit starts from the same
+   pinned weights with a fixed seed. The search varies learning rate, LoRA rank
+   and, for RL, the KL penalty around the best settings so far. Failed reward
+   checks consume trials. Search stops on a perfect score, exhausted settings,
+   patience, trial budget or wall-clock deadline.
+3. Every case counts, including malformed and truncated completions. Any lost
+   correct case or p95 violation vetoes the proposed step. An intermediate gain
+   below the requested accuracy can guide later trials. Only a winner meeting
+   the floor can proceed to confirmation. The final pair must pass all the same
+   gates there too. Confirmation is evaluated once per search. Reusing the same
+   source in another search reuses its groups. Use fresh untouched data for
+   release decisions.
+4. p50 and p95 measure local, sequential case wall time including tokenization,
+   generation and scoring. A workflow case covers the entire replay and a
+   preference case covers both forward passes. These figures exclude model
+   loading, queueing, network and idle time. They do not predict serving cost.
+
+## Register your model
+
+Set `FARADAY_IMPROVEMENT_PROFILES` to an operator-owned JSON file outside any writable
+upload area. Without it the feature is off. The file contains a list of profiles.
+The draft's tenant, project, method and model choice must match exactly. Use
+`faraday_compute.model_snapshot.inspect_model` to calculate the base model digest.
+Supply a real absolute path to a complete local Transformers safetensors snapshot.
+The following is a template. Replace the path and digest before use.
+
+```json
+[
+  {
+    "tenant": "demo",
+    "project": "inventory-review",
+    "method": "sft",
+    "model_choice": "inventory-v1",
+    "base_model_path": "/models/inventory-v1",
+    "base_model_sha256": "<snapshot SHA-256>",
+    "start": {"learning_rate": 0.0002, "lora_rank": 8, "kl_beta": 0.04},
+    "step_limit": 100,
+    "trial_limit": 4,
+    "timeout_seconds": 900,
+    "max_rank": 16,
+    "batch_size": 1,
+    "max_length": 1024,
+    "max_completion_length": 64
+  }
+]
+```
+
+- `source_id` restricts a profile to a dataset or environment. It is mandatory
+  for both reward training and learned GRPO.
+- Reward profiles need `feedback_origin` (human or synthetic) and a review
+  reference in `feedback_ref`. GRPO profiles need `reward_model_path` and
+  `reward_model_sha256` for a verified reward manifest from that dataset's
+  exact training pairs. Never mark synthetic feedback as human.
+- Both GRPO methods use one prompt group per optimizer step. Leave `batch_size`
+  at 1 and set `num_generations` from 2 to 16. Workflow RL needs at least two
+  training steps. For large models, budget for the reference policy, reward
+  head, activation memory and merged checkpoints.
+- The worker uses CPU or available CUDA on the operator host. It creates no cloud
+  resources. An already running paid host can still accrue charges. Choose a host
+  with sufficient RAM, VRAM and disk for the base and concurrent on-disk artifacts.
+  Use `FARADAY_IMPROVEMENT_PYTHON` for a separate local training interpreter.
+  Install training dependencies and isolate the host at the OS/network layer.
+  Offline library flags and a limited child environment are not a network boundary.
+
+## MCP and HTTP
+
+Call `improvement_drafts` on the chosen compute target, then `preview_improvement`
+with a draft ID, digest and trial limits. Show the exact preview. After approval,
+pass its `review_id`, `approved_run_id` (the plan's `run_id`) and `approved: true`
+to `start_improvement`. Use `improvement_status` with that run ID. Keep the
+target fixed. The normal [MCP start switch](workspace-mcp.md) must be enabled.
+No provider reservation is created.
+
+The authenticated operator API uses the same contracts. This example stops for
+review before launching. It uses `jq` and the first eligible draft.
+
+```bash
+url=http://127.0.0.1:8080/v1/improvements
+auth="Authorization: Bearer $FARADAY_API_TOKEN"
+request=$(curl -fsS -H "$auth" "$url" | jq -ce '.items[0] | {draft_id,draft_digest,trials:3,patience:2,min_accuracy_pct:80,max_p95_ms:500}')
+preview=$(curl -fsS -H "$auth" --json "$request" "$url/preview")
+echo "$preview" | jq
+```
+
+After reviewing the plan, run the following in the same shell.
+
+```bash
+id=$(echo "$preview" | jq -er '.run_id')
+body=$(jq -n --argjson request "$request" --arg id "$id" '{request:$request,approved_run_id:$id}')
+curl -fsS -H "$auth" --json "$body" "$url"
+curl -fsS -H "$auth" "$url/$id"
+```
+
+Identical submissions return the existing run. A changed draft, operator profile
+or limits require a new preview. One worker runs per workspace. A timeout or
+interrupted run fails closed. Review the failure, then use a revised draft or
+limits for another attempt.
+
+Results live under `$FARADAY_DATA_DIR/<tenant>/improvements/<run_id>/`. The
+recommended `trial-<number>/` contains the adapter, merged snapshot and verified
+training receipt. The receipt remains in `requires_evaluation`. Rejected trial
+folders are removed. Run summaries expose aggregate scores and hashes. Treat
+retained weights and local records as private workspace data under the operator's
+retention policy.

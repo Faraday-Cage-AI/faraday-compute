@@ -1,0 +1,60 @@
+"""Real tiny-model integration. No provider, downloads, substituted logits or rewards."""
+
+import json
+
+import pytest
+
+
+def test_real_lora_search_and_rl_on_grouped_drafts(tmp_path, monkeypatch, offline_model_kernels):
+    from faraday_compute.improvement.contracts import Request, Run
+    from faraday_compute.improvement.demo import prepare
+    from faraday_compute.improvement.inputs import resolve
+    from faraday_compute.improvement.worker import work
+    from faraday_compute.training_artifact import MANIFEST, TrainingBinding, verify
+
+    pytest.importorskip("trl")
+    root = tmp_path.resolve() / "local"
+    drafts, items = prepare(root)
+    monkeypatch.setenv("FARADAY_IMPROVEMENT_PROFILES", str(root / "profiles.json"))
+    assert set(items) == {"sft", "dpo", "grpo", "reward", "sft_env", "grpo_env"}
+    for method, draft in items.items():
+        request = Request(draft_id=draft["id"], draft_digest=draft["digest"], trials=2)
+        inputs = resolve(drafts, request)
+        assert {row["id"] for row in inputs.search}.isdisjoint(
+            row["id"] for row in inputs.confirmation
+        )
+        assert (
+            inputs.plan.search_count + inputs.plan.confirmation_count
+            == draft["source"]["counts"]["dev"]
+        )
+        directory = root / method
+        directory.mkdir()
+        work(drafts, directory, Run(plan=inputs.plan))
+        run = Run.model_validate_json((directory / "result.json").read_bytes())
+        assert run.state in {"kept", "recommended"}
+        assert run.history[0].decision == "baseline"
+        assert run.history[0].number == int(method == "reward")
+        assert 1 <= sum(t.settings is not None for t in run.history) <= request.trials
+        for t in run.history:
+            if t.score:
+                assert t.score.total == inputs.plan.search_count and t.score.p95_ms > 0
+        if method == "grpo_env":
+            assert any((t.policy_updates or 0) > 0 for t in run.history)
+        elif method == "grpo":
+            assert any(
+                (t.contrast_intervals or 0) > 0 and t.learning_kind == "synthetic_reward_rl"
+                for t in run.history
+            )
+        if run.state == "recommended":
+            assert run.confirmation.decision == "improved" and not run.confirmation.regressions
+            assert run.confirmation.candidate.correct > run.confirmation.baseline.correct
+            path = directory / f"trial-{run.recommended_trial}"
+            assert list(directory.glob("trial-*")) == [path]
+            binding = TrainingBinding.model_validate(
+                json.loads((path / MANIFEST).read_text())["binding"]
+            )
+            receipt = verify(path, binding, run.artifact_sha256)
+            assert receipt["training"]["dataset_sha256"] == inputs.training_sha256
+            assert receipt["state"] == "requires_evaluation"
+        else:
+            assert not list(directory.glob("trial-*")) and not run.artifact_sha256

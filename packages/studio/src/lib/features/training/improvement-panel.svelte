@@ -1,0 +1,459 @@
+<!--
+    @component
+    Review a bounded local search on a saved draft. Show scores and a separate
+    confirmation decision. No action in this view deploys or replaces a model.
+-->
+<script lang="ts">
+    import { onMount } from "svelte";
+    import ActionButton from "#lib/components/studio/action-button.svelte";
+    import { Badge } from "#lib/components/ui/badge/index.js";
+    import { Button } from "#lib/components/ui/button/index.js";
+    import * as Table from "#lib/components/ui/table/index.js";
+    import { labelStatus, short } from "#lib/format/index.ts";
+    import { useStudio } from "#lib/state/context.ts";
+    import type { DraftRecord } from "./drafts.ts";
+
+    interface Option {
+        draft_digest: string;
+        trial_limit: number;
+        step_limit: number;
+        latest_run_id: string | null;
+    }
+    interface Plan {
+        draft_digest: string;
+        run_id: string;
+        method: string;
+        search_count: number;
+        confirmation_count: number;
+        steps_per_trial: number;
+        trials: number;
+        timeout_seconds: number;
+        patience: number;
+        min_accuracy_pct: number;
+        max_p95_ms: number | null;
+        metric: string;
+        base_model_sha256: string;
+        num_generations: number | null;
+        max_rank: number;
+    }
+    interface Score {
+        total: number;
+        correct: number;
+        p50_ms: number;
+        p95_ms: number;
+    }
+    interface Run {
+        plan: Plan;
+        state: "running" | "failed" | "timed_out" | "recommended" | "kept";
+        stop: string | null;
+        phase: string;
+        active_trial: number | null;
+        recommended_trial: number | null;
+        artifact_sha256: string | null;
+        history: {
+            number: number;
+            score: Score | null;
+            decision: string;
+            regressions: number;
+            settings: {
+                learning_rate: number;
+                lora_rank: number;
+                kl_beta: number;
+            } | null;
+            policy_updates: number | null;
+            contrast_intervals: number | null;
+        }[];
+        confirmation: {
+            baseline: Score;
+            candidate: Score;
+            decision: string;
+            regressions: number;
+        } | null;
+    }
+
+    let { draft }: { draft: DraftRecord } = $props();
+    const studio = useStudio();
+    const root = "/v1/improvements";
+    const poll = "training.improvement";
+    const epoch = studio.epoch;
+    const viewer = $derived(studio.workspace?.workspace_role === "viewer");
+    let mounted = false;
+    const current = () => mounted && studio.connected && epoch === studio.epoch;
+    let option = $state<Option>();
+    let preview = $state<Plan>();
+    let run = $state<Run>();
+    let trials = $state(3);
+    let minimum = $state<number | undefined>();
+    let ceiling = $state<number | undefined>();
+    let problem = $state("");
+    let loadError = $state("");
+    let loading = $state(true);
+    let reviewing = $state(false);
+
+    function follow(result: Run) {
+        if (!current() || result.plan.draft_digest !== draft.digest) return;
+        run = result;
+        preview = undefined;
+        if (result.state !== "running") return;
+        studio.polls.start(poll, {
+            scope: "detail",
+            delay: 1200,
+            run: async (tick) => {
+                if (!current() || !tick.active) return null;
+                try {
+                    const next = await studio.api<Run>(
+                        root + "/" + result.plan.run_id,
+                    );
+                    if (!current() || !tick.active) return null;
+                    run = next;
+                    problem = "";
+                    return next.state === "running" ? 2000 : null;
+                } catch {
+                    if (current() && tick.active)
+                        problem = "Updates paused. Retrying…";
+                    return 4000;
+                }
+            },
+        });
+    }
+
+    async function load() {
+        loading = true;
+        option = undefined;
+        loadError = "";
+        try {
+            const catalog = await studio.api<{ items: Option[] }>(
+                root + "?draft_id=" + encodeURIComponent(draft.id),
+            );
+            const item = catalog.items?.find(
+                (i) => i.draft_digest === draft.digest,
+            );
+            if (!current() || !item) return;
+            option = item;
+            trials = Math.min(3, item.trial_limit);
+            if (item.latest_run_id)
+                follow(await studio.api<Run>(root + "/" + item.latest_run_id));
+        } catch {
+            if (current())
+                loadError = option
+                    ? "Could not load the last Auto improve run."
+                    : "Could not check Auto improve availability.";
+        } finally {
+            if (current()) loading = false;
+        }
+    }
+
+    onMount(() => {
+        mounted = true;
+        void load();
+        return () => {
+            mounted = false;
+            studio.polls.stop(poll);
+        };
+    });
+
+    function request() {
+        return {
+            draft_id: draft.id,
+            draft_digest: draft.digest,
+            trials,
+            patience: Math.min(3, trials),
+            min_accuracy_pct: minimum ?? 0,
+            max_p95_ms: ceiling ?? null,
+        };
+    }
+
+    async function review() {
+        if (viewer || !current()) return;
+        reviewing = true;
+        try {
+            const plan = await studio.post<Plan>(root + "/preview", request());
+            if (!current()) return;
+            preview = plan;
+            problem = "";
+        } finally {
+            reviewing = false;
+        }
+    }
+
+    async function start() {
+        if (
+            viewer ||
+            !current() ||
+            !preview ||
+            preview.draft_digest !== draft.digest
+        )
+            return;
+        follow(
+            await studio.post<Run>(root, {
+                request: request(),
+                approved_run_id: preview.run_id,
+            }),
+        );
+    }
+
+    const valid = $derived(
+        Number.isInteger(trials) &&
+            trials >= 2 &&
+            trials <= (option?.trial_limit ?? 0) &&
+            (minimum == null ||
+                (Number.isInteger(minimum) &&
+                    minimum >= 0 &&
+                    minimum <= 100)) &&
+            (ceiling == null ||
+                (Number.isInteger(ceiling) &&
+                    ceiling >= 1 &&
+                    ceiling <= 3600000)),
+    );
+    const fraction = (s: Score) => s.correct + "/" + s.total;
+    const labels: Record<string, string> = {
+        no_reward_signal: "No reward signal",
+        regression: "Lost cases",
+        no_gain: "No gain",
+        too_slow: "Above p95 limit",
+        below_target: "Below minimum accuracy",
+        improved: "Improved",
+        baseline: "Baseline",
+        model_error: "Check the model, context limit and training runtime.",
+        source_changed: "The source or profile changed. Review the draft.",
+        worker_error: "Check the local training worker.",
+        timeout: "Time limit reached.",
+        perfect: "All search cases passed",
+        patience: "No further gains",
+        trial_limit: "Trial limit reached",
+        exhausted: "Settings exhausted",
+    };
+</script>
+
+{#if loadError}
+    <div
+        role="alert"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm"
+    >
+        {loadError}
+        <ActionButton action={load} size="sm" variant="outline">
+            Retry Auto improve
+        </ActionButton>
+    </div>
+{:else if option && !loading}
+    <section
+        class="flex flex-col gap-3 rounded-lg border p-4 text-sm"
+        aria-label="Auto improve"
+    >
+        <div class="flex items-center gap-2">
+            <h3 class="mr-auto font-medium">Auto improve</h3>
+            <Badge variant="secondary">Local worker</Badge>
+        </div>
+        {#if run}
+            <div aria-live="polite">
+                {#if run.state === "running"}
+                    {labelStatus(run.phase)}{run.active_trial
+                        ? " · Trial " +
+                          run.active_trial +
+                          " of " +
+                          run.plan.trials
+                        : ""}
+                {:else if run.state === "recommended"}
+                    <strong>
+                        Trial {run.recommended_trial} passed confirmation
+                    </strong>
+                    <p class="text-xs text-muted-foreground">
+                        Ready for review. Your current model is unchanged.
+                    </p>
+                {:else if run.state === "kept"}
+                    <strong>Kept the baseline</strong>
+                    <p class="text-xs text-muted-foreground">
+                        {labels[run.confirmation?.decision ?? run.stop ?? ""]}
+                    </p>
+                {:else}
+                    Run stopped. {labels[run.stop ?? ""]}
+                {/if}
+            </div>
+            {#if run.plan.min_accuracy_pct || run.plan.max_p95_ms}
+                <p class="text-xs text-muted-foreground">
+                    Run limits{#if run.plan.min_accuracy_pct}
+                        · Accuracy ≥ {run.plan
+                            .min_accuracy_pct}%{/if}{#if run.plan.max_p95_ms}
+                        · p95 ≤ {run.plan.max_p95_ms} ms{/if}
+                </p>
+            {/if}
+            {#if run.history.length}
+                <Table.Root>
+                    <Table.Header>
+                        <Table.Row>
+                            <Table.Head>Trial</Table.Head>
+                            <Table.Head>Correct</Table.Head>
+                            <Table.Head>p50 / p95</Table.Head>
+                            <Table.Head>Result</Table.Head>
+                        </Table.Row>
+                    </Table.Header>
+                    <Table.Body>
+                        {#each run.history as t (t.number)}
+                            <Table.Row>
+                                <Table.Cell>{t.number || "Base"}</Table.Cell>
+                                <Table.Cell>
+                                    {t.score ? fraction(t.score) : "—"}
+                                </Table.Cell>
+                                <Table.Cell>
+                                    {t.score
+                                        ? t.score.p50_ms.toFixed(1) +
+                                          " / " +
+                                          t.score.p95_ms.toFixed(1) +
+                                          " ms"
+                                        : "—"}
+                                </Table.Cell>
+                                <Table.Cell>
+                                    {labels[t.decision]}{t.regressions
+                                        ? " · " + t.regressions
+                                        : ""}
+                                </Table.Cell>
+                            </Table.Row>
+                        {/each}
+                    </Table.Body>
+                </Table.Root>
+            {/if}
+            {#if run.confirmation}
+                <p class="rounded-md bg-muted px-3 py-2 text-xs">
+                    Confirmation · {fraction(run.confirmation.baseline)} → {fraction(
+                        run.confirmation.candidate,
+                    )} correct
+                    {#if run.confirmation.regressions}
+                        · {run.confirmation.regressions} lost{/if}
+                </p>
+            {/if}
+            <details class="text-xs text-muted-foreground">
+                <summary class="cursor-pointer">Settings and evidence</summary>
+                <div class="mt-2 space-y-1 break-words">
+                    <p>
+                        Development cases · {labelStatus(run.plan.metric)} · Local
+                        latency excludes loading.
+                    </p>
+                    {#each run.history as t (t.number)}
+                        {#if t.settings}
+                            <p>
+                                Trial {t.number} · Rate {t.settings
+                                    .learning_rate} · Rank {t.settings
+                                    .lora_rank}
+                                {#if run.plan.num_generations}
+                                    · KL {t.settings.kl_beta}{/if}
+                                {#if t.policy_updates != null}
+                                    · {t.policy_updates} policy updates{/if}
+                                {#if t.contrast_intervals != null}
+                                    · {t.contrast_intervals} intervals with reward
+                                    contrast{/if}
+                            </p>
+                        {/if}
+                    {/each}
+                    <p class="break-all">Run · {run.plan.run_id}</p>
+                    {#if run.artifact_sha256}<p class="break-all">
+                            Checkpoint SHA-256 · {run.artifact_sha256}
+                        </p>{/if}
+                </div>
+            </details>
+        {/if}
+        {#if problem}<p role="alert" class="text-destructive">{problem}</p>{/if}
+        {#if viewer}
+            <p class="text-xs text-muted-foreground">
+                Ask a workspace operator to start trials.
+            </p>
+        {:else if run?.state !== "running"}
+            {#if preview}
+                <p>
+                    Up to {preview.trials} trials × {preview.steps_per_trial} steps
+                    · {preview.timeout_seconds} s limit
+                </p>
+                <p class="text-xs text-muted-foreground">
+                    {preview.search_count} search cases · {preview.confirmation_count}
+                    separate confirmation cases · Final test reserved
+                </p>
+                <p class="text-xs text-muted-foreground">
+                    Model {short(preview.base_model_sha256)} · Rank up to {preview.max_rank}
+                    {#if preview.num_generations}
+                        · {preview.num_generations} rollouts per group{/if}
+                    {#if preview.min_accuracy_pct}
+                        · Accuracy ≥ {preview.min_accuracy_pct}%{/if}
+                    {#if preview.max_p95_ms}
+                        · p95 ≤ {preview.max_p95_ms} ms{/if}
+                </p>
+                <div class="flex items-center gap-2">
+                    <ActionButton
+                        size="sm"
+                        action={start}
+                        disabled={preview.run_id === run?.plan.run_id}
+                    >
+                        Start trials
+                    </ActionButton>
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        onclick={() => (preview = undefined)}
+                    >
+                        Edit limits
+                    </Button>
+                    {#if preview.run_id === run?.plan.run_id}<span
+                            class="text-xs"
+                        >
+                            Already run
+                        </span>{/if}
+                </div>
+            {:else if (draft.spec.max_steps ?? 0) > option.step_limit}
+                <p>
+                    Reduce the draft to {option.step_limit} steps or fewer to run
+                    here.
+                </p>
+            {:else}
+                <p class="text-xs text-muted-foreground">
+                    Try LoRA settings. Keep a candidate only if it solves more
+                    cases without losing a previous success.
+                    {#if draft.spec.method === "reward"}Trial 1 sets the reward
+                        baseline.{/if}
+                </p>
+                <div class="flex flex-wrap items-end gap-3">
+                    <label class="flex flex-col gap-1 text-xs">
+                        Trials
+                        <input
+                            type="number"
+                            class="h-8 w-20 rounded-md border bg-background px-2"
+                            min={2}
+                            max={option.trial_limit}
+                            bind:value={trials}
+                            disabled={reviewing}
+                        />
+                    </label>
+                    <label class="flex flex-col gap-1 text-xs">
+                        Min. accuracy (%)
+                        <input
+                            type="number"
+                            class="h-8 w-28 rounded-md border bg-background px-2"
+                            min={0}
+                            max={100}
+                            placeholder="Optional"
+                            bind:value={minimum}
+                            disabled={reviewing}
+                        />
+                    </label>
+                    <label class="flex flex-col gap-1 text-xs">
+                        p95 limit (ms)
+                        <input
+                            type="number"
+                            class="h-8 w-28 rounded-md border bg-background px-2"
+                            min={1}
+                            max={3600000}
+                            placeholder="Optional"
+                            bind:value={ceiling}
+                            disabled={reviewing}
+                        />
+                    </label>
+                    <ActionButton
+                        size="sm"
+                        variant="outline"
+                        action={review}
+                        disabled={!valid}
+                    >
+                        Review trials
+                    </ActionButton>
+                </div>
+            {/if}
+        {/if}
+    </section>
+{/if}

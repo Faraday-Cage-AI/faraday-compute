@@ -8,6 +8,7 @@ export const trainingMetricLabels: Readonly<Record<string, string>> = {
     loss: "Loss",
     reward: "Reward",
     reward_std: "Reward spread",
+    frac_reward_zero_std: "Fraction of groups with equal rewards",
     grad_norm: "Gradient norm",
     learning_rate: "Learning rate",
     entropy: "Entropy",

@@ -1,0 +1,188 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { render } from "vitest-browser-svelte";
+import { studioContext } from "#lib/state/context.ts";
+import { connectHarness, createHarness } from "#lib/test/studio-harness.ts";
+import ImprovementPanel from "./improvement-panel.svelte";
+import { savedDraft } from "./testing/draft-fixtures.ts";
+
+afterEach(() => {
+    vi.unstubAllGlobals();
+});
+
+it("reviews limits, starts only the reviewed run and polls for a confirmation veto", async () => {
+    const h = connectHarness(createHarness());
+    const draft = savedDraft();
+    const root = "/v1/improvements";
+    const option = {
+        draft_digest: draft.digest,
+        step_limit: 100,
+        trial_limit: 4,
+    };
+    const plan = {
+        draft_digest: draft.digest,
+        run_id: "a".repeat(64),
+        method: "sft",
+        steps_per_trial: 42,
+        trials: 3,
+        metric: "exact_match",
+        min_accuracy_pct: 75,
+        max_p95_ms: 50,
+        confirmation_count: 10,
+        search_count: 25,
+        timeout_seconds: 300,
+        max_rank: 16,
+        base_model_sha256: "b".repeat(64),
+    };
+    const score = { total: 25, correct: 20, p50_ms: 10, p95_ms: 40 };
+    const started = {
+        plan,
+        state: "running",
+        phase: "training",
+        active_trial: 1,
+        history: [],
+    };
+    const result = {
+        ...started,
+        state: "kept",
+        stop: "trial_limit",
+        history: [
+            { number: 0, decision: "baseline", score },
+            {
+                number: 1,
+                decision: "improved",
+                score: { ...score, correct: 24 },
+            },
+        ],
+        confirmation: {
+            baseline: { correct: 7, total: 10 },
+            candidate: { correct: 8, total: 10 },
+            decision: "regression",
+            regressions: 1,
+        },
+    };
+    const writes: unknown[] = [];
+    h.route = async (path, options) => {
+        if (path.startsWith(root + "?"))
+            return h.response(200, { items: [option] });
+        if (options.method === "POST") {
+            writes.push(JSON.parse(String(options.body)));
+            return path === root
+                ? h.response(202, started)
+                : h.response(200, plan);
+        }
+        if (path === root + "/" + plan.run_id) return h.response(200, result);
+        return h.normal(path);
+    };
+    await render(ImprovementPanel, {
+        props: { draft },
+        context: studioContext(h.studio),
+    });
+    const button = (name: string) => page.getByRole("button", { name });
+    await page.getByLabelText("Min. accuracy (%)").fill("75");
+    await page.getByLabelText("p95 limit (ms)").fill("50");
+    await button("Review trials").click();
+    await expect
+        .element(page.getByText(/10\s+separate confirmation cases/))
+        .toBeVisible();
+    expect(writes).toHaveLength(1);
+    await button("Start trials").click();
+    await expect.element(page.getByText(/Trial 1 of 3/)).toBeVisible();
+    expect(writes).toEqual([
+        expect.objectContaining({
+            trials: 3,
+            min_accuracy_pct: 75,
+            max_p95_ms: 50,
+            draft_digest: draft.digest,
+        }),
+        { request: writes[0], approved_run_id: plan.run_id },
+    ]);
+    await h.tick();
+    await expect.element(page.getByText("Kept the baseline")).toBeVisible();
+    await expect
+        .element(page.getByText(/7\/10\s+→\s+8\/10\s+correct/))
+        .toBeVisible();
+    await expect.element(page.getByText("Lost cases")).toBeVisible();
+    expect(h.studio.polls.has("training.improvement")).toBe(false);
+});
+
+it("hides the control without a matching operator profile", async () => {
+    const h = connectHarness(createHarness());
+    h.route = async () => h.response(200, { items: [] });
+    await render(ImprovementPanel, {
+        props: { draft: savedDraft() },
+        context: studioContext(h.studio),
+    });
+    await expect
+        .element(page.getByText("Auto improve"))
+        .not.toBeInTheDocument();
+});
+
+it("offers a retry when the catalog fails and recovers without starting a run", async () => {
+    const h = connectHarness(createHarness());
+    const draft = savedDraft();
+    let failed = true;
+    h.route = async () =>
+        failed
+            ? h.response(409, { detail: "Check operator profiles" })
+            : h.response(200, {
+                  items: [
+                      {
+                          draft_digest: draft.digest,
+                          step_limit: 100,
+                          trial_limit: 3,
+                      },
+                  ],
+              });
+    await render(ImprovementPanel, {
+        props: { draft },
+        context: studioContext(h.studio),
+    });
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Could not check Auto improve availability.");
+    failed = false;
+    await page.getByRole("button", { name: "Retry Auto improve" }).click();
+    await expect
+        .element(page.getByRole("button", { name: "Review trials" }))
+        .toBeVisible();
+    expect(h.calls.every((c) => c.options.method !== "POST")).toBe(true);
+});
+
+it("shows the saved limits to viewers without offering a start action", async () => {
+    const h = connectHarness(createHarness(), { workspace_role: "viewer" });
+    const draft = savedDraft();
+    h.route = async (path) =>
+        path.startsWith("/v1/improvements?")
+            ? h.response(200, {
+                  items: [
+                      {
+                          draft_digest: draft.digest,
+                          step_limit: 100,
+                          trial_limit: 3,
+                          latest_run_id: "a".repeat(64),
+                      },
+                  ],
+              })
+            : h.response(200, {
+                  state: "kept",
+                  plan: {
+                      draft_digest: draft.digest,
+                      run_id: "a".repeat(64),
+                      metric: "exact_match",
+                      min_accuracy_pct: 82,
+                      max_p95_ms: 350,
+                  },
+                  stop: "below_target",
+                  history: [],
+              });
+    await render(ImprovementPanel, {
+        props: { draft },
+        context: studioContext(h.studio),
+    });
+    await expect.element(page.getByText("Kept the baseline")).toBeVisible();
+    await expect.element(page.getByText(/Accuracy ≥ 82%/)).toBeVisible();
+    await expect
+        .element(page.getByRole("button", { name: "Review trials" }))
+        .not.toBeInTheDocument();
+});

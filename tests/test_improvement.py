@@ -1,0 +1,325 @@
+"""Safety and search invariants with explicit, deterministic candidate outcomes."""
+
+import json
+import subprocess
+import sys
+from threading import Event
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+from faraday_compute.api import create_app
+from faraday_compute.environment_data import EnvironmentStore
+from faraday_compute.improvement.api import Improvements, environment, read, supervise
+from faraday_compute.improvement.contracts import Plan, Request, Run, Start
+from faraday_compute.improvement.demo import sources
+from faraday_compute.improvement.inputs import resolve, split_groups
+from faraday_compute.improvement.search import Measurement, compare, optimize
+from faraday_compute.improvement.worker import write
+from faraday_compute.store import Conflict
+from faraday_compute.training_draft_models import TrainingDraftCreate, TrainingDraftUpdate
+from faraday_compute.training_drafts import TrainingDrafts
+from faraday_compute.workflow_training import NoRewardSignalError
+
+
+def plan(**changes):
+    return Plan.model_validate(
+        dict(
+            {
+                "run_id": "1" * 64,
+                "draft_id": uuid4(),
+                "draft_digest": "2" * 64,
+                "method": "sft",
+                "source_id": "3" * 64,
+                "base_model_sha256": "4" * 64,
+                "profile_sha256": "5" * 64,
+                "reward_model_sha256": None,
+                "evidence_kind": "synthetic",
+                "train_count": 7,
+                "search_count": 4,
+                "confirmation_count": 3,
+                "steps_per_trial": 6,
+                "metric": "exact_match",
+                "timeout_seconds": 60,
+                "start": {},
+                "max_rank": 16,
+                "num_generations": None,
+            },
+            **changes,
+        )
+    )
+
+
+def score(bits, ms=5):
+    return Measurement.collect([char == "1" for char in bits], [ms] * len(bits))
+
+
+class Candidates:
+    last_seconds = 1
+
+    def __init__(self, search, confirmation=None):
+        self.search = search
+        self.confirmation = confirmation or {}
+        self.fit_settings, self.discarded, self.checked = [], [], []
+
+    def fit(self, number, knobs):
+        self.fit_settings.append(knobs)
+        if self.search[number] is None:
+            raise NoRewardSignalError()
+        return {"training_seconds": 0.1}
+
+    def measure(self, number, *, confirmation):
+        if confirmation:
+            self.checked.append(number)
+        return score((self.confirmation if confirmation else self.search)[number])
+
+    def verify(self, number):
+        assert number not in self.discarded
+        return "f" * 64
+
+    def discard(self, number):
+        self.discarded.append(number)
+
+
+def test_recenter_on_winner_never_search_confirmation():
+    c = Candidates(["1000", "1100", "1110", "0111"], {0: "100", 2: "110"})
+    run = optimize(Run(plan=plan()), c, lambda _: None)
+    assert [x.learning_rate for x in c.fit_settings] == [0.0002, 0.0004, 0.0008]
+    assert c.checked == [0, 2] and c.discarded == [1, 3]
+    assert run.recommended_trial == 2 and run.state == "recommended" and run.artifact_sha256
+    assert run.history[-1].parent == 2 and run.history[-1].regressions == 1
+    assert [t.decision for t in run.history] == ["baseline", "improved", "improved", "regression"]
+
+
+def test_holdout_can_veto_even_a_perfect_candidate_with_higher_total_accuracy():
+    c = Candidates(["1000", "1111"], {0: "100", 1: "011"})
+    run = optimize(Run(plan=plan()), c, lambda _: None)
+    assert run.state == "kept" and run.stop == "perfect"
+    assert not run.artifact_sha256 and not run.recommended_trial
+    assert run.confirmation.decision == "regression" and run.confirmation.regressions == 1
+    assert len(c.fit_settings) == 1
+
+
+def test_plateau_no_signal_and_latency_gates():
+    missing = Candidates(["0000", None, None])
+    run = optimize(
+        Run(plan=plan(method="grpo_env", num_generations=4, patience=2)), missing, lambda _: None
+    )
+    assert run.stop == "no_reward_signal" and run.state == "kept" and not missing.checked
+    assert missing.discarded == [1, 2]
+    assert compare(score("10"), score("11", 21), 20) == ("too_slow", 0)
+    assert compare(score("10"), score("10"), 20) == ("no_gain", 0)
+    with pytest.raises(ValueError):
+        compare(score("10"), score("111"), 20)
+    with pytest.raises(ValueError):
+        Measurement.collect([True], [])
+
+
+def test_reward_baseline_is_a_real_fit_and_counts_against_limit():
+    c = Candidates([None, "1000", "1000", "1100"], {1: "110", 3: "110"})
+    result = optimize(Run(plan=plan(method="reward")), c, lambda _: None)
+    assert c.checked == [1, 3] and result.confirmation.decision == "no_gain"
+    assert len(c.fit_settings) == 3 and len(result.history) == 3 and result.state == "kept"
+
+
+def test_development_partition_respects_whole_groups_and_rejects_overlap():
+    rows = [dict(id=str(i)) for i in range(4)]
+    lineage = [dict(row, group=str(i // 2), split="dev") for i, row in enumerate(rows)]
+    a, b = split_groups(rows, lineage)
+    assert len(a) == len(b) == 2 and (a == rows[:2] or b == rows[:2])
+    assert split_groups(rows, list(reversed(lineage))) == (a, b)
+    with pytest.raises(Conflict, match="two independent"):
+        split_groups(rows[:2], lineage[:2])
+    with pytest.raises(Conflict, match="crosses"):
+        split_groups(rows, [*lineage, dict(group="1", split="train", id="new")])
+    with pytest.raises(Conflict, match="lineage"):
+        split_groups(rows[1:], lineage)
+
+
+@pytest.fixture
+def workspace(settings, monkeypatch):
+    drafts = TrainingDrafts(settings)
+    data, _ = sources(settings.data_dir, EnvironmentStore(drafts.artifacts.directory))
+    draft = drafts.create(
+        TrainingDraftCreate(
+            spec=dict(
+                name="stock",
+                method="sft",
+                model_choice="tiny",
+                max_steps=3,
+                source=dict(id=data["id"], kind="datasets"),
+            )
+        )
+    )
+    profile = dict(
+        tenant=settings.tenant,
+        project="workflow-example",
+        method="sft",
+        model_choice="tiny",
+        base_model_path="/private-canary",
+        base_model_sha256="2" * 64,
+        trial_limit=3,
+        step_limit=4,
+    )
+    path = settings.data_dir / "profiles.json"
+    path.write_text(json.dumps([profile]))
+    monkeypatch.setenv("FARADAY_IMPROVEMENT_PROFILES", str(path))
+    return drafts, Request(draft_id=draft["id"], draft_digest=draft["digest"]), profile, path
+
+
+def test_api_limits_scope_and_approval(settings, workspace, monkeypatch):
+    drafts, req, p, path = workspace
+    root = "/v1/improvements"
+    args = req.model_dump(mode="json")
+    with TestClient(create_app(settings)) as client:
+        assert client.get(root).status_code in (401, 403)
+        client.headers["Authorization"] = "Bearer " + settings.token
+        catalog = client.get(root, params={"draft_id": str(req.draft_id)}).json()
+        assert len(catalog["items"]) == 1
+        preview = client.post(root + "/preview", json=args)
+        assert preview.status_code == 200 and "private-canary" not in preview.text
+        assert "batch-" not in preview.text and preview.json()["confirmation_count"] > 0
+        approve = dict(request=args, approved_run_id=preview.json()["run_id"])
+        assert client.post(root + "/preview", json={**args, "path": "/tmp"}).status_code == 422
+        assert client.post(root + "/preview", json={**args, "trials": 4}).status_code == 409
+        assert (
+            client.post(root, json={**approve, "request": {**args, "trials": 2}}).status_code == 409
+        )
+        for key, value in (
+            ("step_limit", 2),
+            ("tenant", "other"),
+            ("project", "other"),
+            ("base_model_sha256", "3" * 64),
+        ):
+            path.write_text(json.dumps([{**p, key: value}]))
+            assert client.post(root, json=approve).status_code == 409
+        path.write_text(json.dumps([p]))
+        old = drafts.get(req.draft_id)
+        drafts.update(
+            req.draft_id,
+            TrainingDraftUpdate(
+                expected_digest=old["digest"], spec={**old["spec"], "max_steps": 2}
+            ),
+        )
+        assert client.post(root, json=approve).status_code == 409
+        assert not Improvements(drafts).root.exists()
+        monkeypatch.delenv("FARADAY_IMPROVEMENT_PROFILES")
+        assert not client.get(root).json()["items"]
+
+
+def test_timeout_and_interruption_prune_checkpoints(workspace, monkeypatch):
+    drafts, req, _, _ = workspace
+    service = Improvements(drafts)
+    plan = resolve(drafts, req).plan
+    directory = service.root / plan.run_id
+    directory.mkdir(parents=True)
+    (directory / "trial-1").mkdir()
+    write(directory, Run(plan=plan))
+    lock = service.lock()
+    with pytest.raises(Conflict):
+        service.lock()
+    assert service.status(plan.run_id).state == "running"
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+    supervise(process, directory, lock, 0.05)
+    assert read(directory).state == "timed_out" and not (directory / "trial-1").exists()
+    write(directory, Run(plan=plan))
+    assert service.status(plan.run_id).stop == "worker_error"
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "never-forward")
+    monkeypatch.setenv("FARADAY_API_TOKEN", "never-forward")
+    assert "never-forward" not in environment().values()
+
+
+def test_same_approval_cannot_launch_twice(workspace, monkeypatch):
+    drafts, req, _, _ = workspace
+    service = Improvements(drafts)
+    plan = resolve(drafts, req).plan
+    approval = Start(request=req, approved_run_id=plan.run_id)
+    launched = []
+    go = Event()
+
+    class Process:
+        def wait(self, timeout):
+            go.wait(5)
+            return 1
+
+    def start(*args, **kwargs):
+        launched.append(args)
+        return Process()
+
+    monkeypatch.setattr(subprocess, "Popen", start)
+    try:
+        assert service.start(approval, False, "actor").state == "running"
+        assert service.start(approval, False, "actor").state == "running"
+        with pytest.raises(Conflict, match="already active"):
+            other = req.model_copy(update={"trials": 2})
+            service.start(
+                Start(request=other, approved_run_id=resolve(drafts, other).plan.run_id),
+                False,
+                "actor",
+            )
+        assert len(launched) == 1
+    finally:
+        go.set()
+
+
+def test_target_can_block_search_or_confirmation_without_rounding():
+    c = Candidates(["1000", "1100", "1100"])
+    result = optimize(Run(plan=plan(trials=2, min_accuracy_pct=75)), c, lambda _: None)
+    assert result.state == "kept" and result.stop == "below_target" and not c.checked
+    c = Candidates(["1000", "1100", "1111"], {0: "100", 2: "110"})
+    result = optimize(Run(plan=plan(min_accuracy_pct=67)), c, lambda _: None)
+    assert result.state == "kept" and result.confirmation.decision == "below_target"
+    assert c.checked == [0, 2] and not result.artifact_sha256
+
+
+def test_mcp_requires_the_exact_unconsumed_preview_and_enabled_starts(settings, workspace):
+    import asyncio
+
+    import httpx
+
+    from faraday_compute.mcp.operator import Operator
+    from faraday_compute.mcp.server import call
+
+    drafts, req, _, _ = workspace
+    service = Improvements(drafts)
+
+    async def exercise():
+        op = Operator(
+            "http://127.0.0.1",
+            settings.token,
+            "home",
+            transport=httpx.ASGITransport(app=create_app(settings)),
+        )
+        async with op.http:
+            found = await call(op, "improvement_drafts", {})
+            assert found.structured_content["items"][0]["draft_digest"] == req.draft_digest
+            preview = await call(op, "preview_improvement", req.model_dump(mode="json"))
+            assert not preview.is_error and "private-canary" not in preview.content[0].text
+            result = preview.structured_content
+            key = result["plan"]["run_id"]
+            args = dict(review_id=result["review_id"], approved_run_id=key, approved=True)
+            assert (await call(op, "start_improvement", args)).is_error
+            op.max_hold = 1
+            for change in ({"approved": False}, {"approved_run_id": "1" * 64}, {"trials": 4}):
+                assert (await call(op, "start_improvement", {**args, **change})).is_error
+            assert not service.root.exists()
+            # Re-open an already completed exact plan. No model dependencies required.
+            path = service.root / key
+            path.mkdir(parents=True)
+            write(
+                path,
+                Run(
+                    plan=Plan.model_validate(result["plan"]),
+                    state="kept",
+                    phase="finished",
+                    stop="patience",
+                ),
+            )
+            replay = await call(op, "start_improvement", args)
+            assert replay.structured_content["state"] == "kept"
+            assert (await call(op, "start_improvement", args)).is_error
+            status = await call(op, "improvement_status", dict(run_id=key))
+            assert status.structured_content == replay.structured_content
+
+    asyncio.run(exercise())

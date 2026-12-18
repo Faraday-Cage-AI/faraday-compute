@@ -20,6 +20,7 @@ class InferenceBodyLimit:
                 or scope.get("path", "").startswith("/v1/trace-credentials")
                 or scope.get("path") == "/v1/trace-outcomes"
                 or scope.get("path", "").startswith("/v1/training-drafts")
+                or scope.get("path", "").startswith("/v1/improvements")
                 or scope.get("path", "").startswith("/v1/workspaces")
                 or scope.get("path", "").startswith("/v1/data/synthetic-examples")
             )
@@ -32,6 +33,7 @@ class InferenceBodyLimit:
                 (
                     "/v1/trace",
                     "/v1/training-drafts",
+                    "/v1/improvements",
                     "/v1/workspaces",
                     "/v1/data/synthetic-examples",
                     "/v1/operator/inference-study/predict",

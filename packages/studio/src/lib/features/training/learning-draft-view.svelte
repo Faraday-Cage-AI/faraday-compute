@@ -29,6 +29,7 @@
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
     import DraftDisclosure from "./draft-disclosure.svelte";
+    import ImprovementPanel from "./improvement-panel.svelte";
     import {
         draftCommands,
         draftEventLink,
@@ -237,6 +238,12 @@
                 <dd class="font-medium">{d.spec.max_steps ?? "—"}</dd>
             </div>
         </dl>
+
+        {#if d.ready_for_setup}
+            {#key d.digest}
+                <ImprovementPanel draft={d} />
+            {/key}
+        {/if}
 
         {#if runs}
             <section class="flex flex-col gap-3" aria-labelledby="{d.id}-runs">
