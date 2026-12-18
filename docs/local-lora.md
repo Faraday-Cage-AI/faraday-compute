@@ -156,6 +156,36 @@ predictions. These routes are unavailable to viewers, child workspaces and manag
 cloud targets. GPU jobs within the installation share an exclusive lease. The
 training worker exits within 10 minutes and a prediction has a 60-second deadline.
 
+### Improve a label with new examples
+
+On a standalone Mac, open a completed dataset and score an independent file.
+Choose **Add examples for** the label with the most misses, or open **Add
+training examples** to choose another label. The shortcut selects a label only.
+It never copies a failed evaluation input into the training form.
+
+- Import CSV, TSV, JSON or JSONL with `prompt` and `label` columns, or enter one
+  new request per line. Context is optional. Two contexts and three requests
+  produce six combinations. Keep a row only if the label is right for the whole
+  request. For example, a repair can be complete when someone asks about pickup.
+- Review the staged rows. **Save examples** downloads their text as JSON. Keep
+  that file private if you want to repeat the experiment. Approve the examples
+  and select **Train with examples**. Export the current adapter and report first
+  if you need to keep them. Each fit starts from the base weights.
+- Stay in this view and select **Score the same cases** after training. Studio
+  reuses the selected inputs and expected labels in memory and compares the
+  last two scores. Clear the file or close the view to discard it. The app
+  never automatically runs another evaluation. For another session, use the
+  original evaluation file and a trusted saved score file.
+- Inspect fixes and regressions. Treat a file that informed changes as a
+  development check. Reserve a separate, independently collected set for the
+  next decision. Leave the original final tests untouched.
+
+The operator rejects normalized duplicate inputs within the extra rows and
+matches against any existing split. Studio also checks the last scored file
+in the open view. The operator has no archive of earlier evaluation files.
+Check for paraphrases and shared business records yourself. An observation
+from an evaluation is a reason to collect new examples, never a training row.
+
 ### Dataset routes
 
 Use the operator's authenticated `/v1/local-lora/datasets/{dataset_id}` as the
@@ -193,6 +223,37 @@ on the API contains the previous run's ID, score, hashes, fixes and regressions.
 In each row, `previous` and `previous_ms` refer to that run. Only the latest
 successful run can serve new predictions. Summary responses omit all raw rows,
 codes and names.
+
+#### Add examples to one run
+
+For a standalone reviewed dataset, POST to `/preview` with the original codes
+and optional label mapping. Use `null` for the original vocabulary.
+
+```json
+{
+  "label_names": null,
+  "examples": [
+    {"prompt": "The service is finished. Can our driver collect it on Friday?", "label": "S08"},
+    {"prompt": "The replacement works. Please send an itemized receipt.", "label": "B04"}
+  ]
+}
+```
+
+Pass the same fields to the start request alongside the approved recipe hash,
+run ID and previous attempt ID. Supply 1–64 new examples with existing labels,
+at most 300 training rows in total. The recipe covers the ordered examples,
+the original training rows, label mapping and development split. Extra rows
+can change the training step count. They never change the saved dataset or
+its development and test splits.
+
+A run with additions includes `recipe.added_examples` with the count, hash of
+ordered input and mapped-label pairs, and a verification digest. The operator
+keeps prompt fingerprints and label indices with the local run history to
+verify the adapter and reject its training inputs on subsequent comparisons.
+Treat fingerprints, adapters and exports as sensitive. Extra text goes to the
+worker through a temporary file and stays out of history and the score report.
+The next preview starts with the original data. To drop previous additions,
+preview without `examples` and use that new recipe digest at start.
 
 #### Predict
 

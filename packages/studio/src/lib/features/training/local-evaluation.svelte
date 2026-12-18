@@ -13,12 +13,21 @@
         type Run,
     } from "./local-evaluation.ts";
     import Results from "./local-lora-results.svelte";
+    import { focusLabel, type Checkpoint } from "./local-additions.ts";
 
     let {
         run,
         disabled,
         pending = $bindable(false),
-    }: { run: Run; disabled: boolean; pending?: boolean } = $props();
+        recent = $bindable(),
+        improve,
+    }: {
+        run: Run;
+        disabled: boolean;
+        pending?: boolean;
+        recent?: Checkpoint;
+        improve?: (label: string) => void;
+    } = $props();
     const studio = useStudio();
     let source = $state<ReturnType<typeof openCases>>();
     let receipt = $state<Receipt>();
@@ -37,7 +46,20 @@
               )
             : undefined,
     );
-    const cases = $derived(prepared?.cases);
+    let repeated = $state<Checkpoint>();
+    const cases = $derived(repeated?.cases ?? prepared?.cases);
+    const reusable = $derived(
+        recent?.epoch === studio.epoch &&
+            recent.receipt.dataset_id === run.dataset &&
+            recent.receipt.run_id !== run.run
+            ? recent
+            : undefined,
+    );
+    const focus = $derived(
+        receipt && recent && recent.receipt.run_id === run.run
+            ? focusLabel(recent)
+            : undefined,
+    );
     const locked = $derived(disabled || reading || pending);
     const report = $derived(
         receipt && cases
@@ -53,6 +75,8 @@
     function clear() {
         generation++;
         source = undefined;
+        recent = undefined;
+        repeated = undefined;
         saved = undefined;
         receipt = undefined;
         issue = "";
@@ -92,10 +116,9 @@
         }
     }
 
-    async function evaluate() {
-        if (!cases || !cases.length || locked || !studio.connected || receipt)
-            return;
-        const items = cases;
+    async function evaluate(prior?: Checkpoint) {
+        const items = prior?.cases ?? cases;
+        if (!items?.length || locked || !studio.connected || receipt) return;
         const target = run;
         const epoch = studio.epoch;
         const version = ++generation;
@@ -111,6 +134,7 @@
         try {
             const hash = await caseDigest(items);
             if (!current() || disabled) return;
+            if (prior) verifyReceipt(prior.receipt, items, hash, target, true);
             const data = await studio.api<Receipt>(
                 "/v1/local-lora/datasets/" +
                     target.dataset +
@@ -129,7 +153,12 @@
             );
             if (!current()) return;
             verifyReceipt(data, items, hash, target);
+            if (prior) {
+                repeated = prior;
+                saved = prior.receipt;
+            }
             receipt = data;
+            recent = { receipt: data, cases: items, epoch };
         } catch (error) {
             if (current())
                 issue =
@@ -162,28 +191,47 @@
             disabled={locked}
             onchange={(e) => load(e.currentTarget)}
         />
-        {#if source || reading}
+        {#if source || repeated || reading || reusable}
             <Button
                 size="sm"
                 variant="ghost"
-                disabled={pending}
+                disabled={pending || disabled}
                 onclick={clear}
             >
                 Clear file
             </Button>
-        {:else}
+        {/if}
+        {#if !source && !reading && !repeated}
             <Button
                 variant="outline"
                 size="sm"
-                {disabled}
+                disabled={locked}
                 onclick={() => picker.click()}
             >
                 Choose file
             </Button>
         {/if}
     </div>
-    {#if source}
-        {#if !receipt}
+    {#if reusable && !source && !reading && !repeated}
+        {@const prior = reusable}
+        <div
+            class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/50 p-3"
+        >
+            <p class="text-xs text-muted-foreground">
+                Previous run · {prior.receipt.scores.tuned_correct} of {prior
+                    .cases.length} correct
+            </p>
+            <Button size="sm" disabled={locked} onclick={() => evaluate(prior)}>
+                {pending
+                    ? "Scoring both models…"
+                    : "Score the same " +
+                      prior.cases.length +
+                      (prior.cases.length === 1 ? " case" : " cases")}
+            </Button>
+        </div>
+    {/if}
+    {#if source || repeated}
+        {#if !receipt && source}
             <div class="grid grid-cols-2 gap-3">
                 {#each ["prompt", "answer"] as key (key)}
                     <label class="grid min-w-0 gap-1 text-xs">
@@ -240,7 +288,7 @@
                     size="sm"
                     class="justify-self-end"
                     disabled={locked}
-                    onclick={evaluate}
+                    onclick={() => evaluate()}
                 >
                     {pending
                         ? "Scoring both models…"
@@ -284,7 +332,9 @@
                 {/if}
             </div>
             <p class="text-xs text-muted-foreground">
-                {#if saved}Saved run {saved.run_id.slice(0, 8)} · From your file.
+                {#if saved && repeated?.receipt.run_id === saved.run_id}Compared
+                    with the last file scored in this view.
+                {:else if saved}Saved run {saved.run_id.slice(0, 8)} · From your file.
                     Check its source.{:else}
                     Saved scores include predicted labels and timings. Request
                     text stays out of the download.
@@ -292,6 +342,31 @@
             </p>
         {/if}
         {#if report}
+            {#if recent}
+                <div
+                    class="flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                    <span class="text-muted-foreground">
+                        Reuse these cases here until you clear the file or close
+                        this view.
+                    </span>
+                    {#if improve && focus}
+                        {@const label = focus[0]}
+                        {@const name =
+                            run.names?.find((row) => row.label === label)
+                                ?.name ?? label}
+                        <Button
+                            disabled={locked}
+                            size="sm"
+                            variant="outline"
+                            onclick={() => improve?.(label)}
+                        >
+                            Add examples for {name} · {focus[1]}
+                            {focus[1] === 1 ? "miss" : "misses"}
+                        </Button>
+                    {/if}
+                </div>
+            {/if}
             {#key saved?.run_id}<Results
                     result={report}
                     names={run.names}

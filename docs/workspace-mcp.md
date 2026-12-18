@@ -82,6 +82,15 @@ their digest, and omitting the array selects the original vocabulary.
 After a second successful run, `last_completed.previous` gives the previous
 adapter's score and the number of cases fixed or regressed on the same split.
 
+To add independent training examples on a standalone dataset, supply
+[`examples`](local-lora.md#add-examples-to-one-run) to `quote_local_lora`.
+Use the original label codes even with `label_names`. The quote includes
+`recipe.added_examples` with a count and digests. Confirm the exact examples
+and quote before `start_local_lora`. The preview temporarily holds the raw
+rows in MCP memory until use or expiry. Use Studio directly for inputs that
+must stay out of the assistant. Omit `examples` in the next quote to train
+on the original data alone. Keep all prior evaluation cases separate.
+
 When status returns `can_predict` and `last_completed`, use `predict_local_lora`
 after approval with `dataset_id`, `run_id`, `adapter_sha256`, `confirm_workspace`,
 `approved: true` and a fresh sanitized `prompt`. Pass a string for one input or a

@@ -164,7 +164,7 @@ def predict(trial, identifier, body):
             history = trial._history()
             if not trial._ready() or trial.process or history.result_id != identifier:
                 raise Conflict("Refresh the dataset and choose the latest completed run.")
-            plan = trial._plan(history.result_names)
+            plan = trial._plan(history.result_names, history.result_extra)
             report, _ = trial._verified(identifier, plan)
             if report["adapter_sha256"] != body.adapter_sha256:
                 raise Conflict("This adapter changed. Reopen the saved run.")
@@ -188,9 +188,9 @@ def predict(trial, identifier, body):
             history = trial._history()
             if (
                 history.result_id != identifier
-                or trial._verified(identifier, trial._plan(history.result_names))[0][
-                    "adapter_sha256"
-                ]
+                or trial._verified(
+                    identifier, trial._plan(history.result_names, history.result_extra)
+                )[0]["adapter_sha256"]
                 != body.adapter_sha256
             ):
                 raise Conflict("Reopen the latest approved run before predicting.")

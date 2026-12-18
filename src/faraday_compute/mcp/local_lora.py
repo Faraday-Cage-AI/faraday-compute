@@ -14,7 +14,7 @@ from ..local_lora.prediction import (
     grade,
 )
 from ..local_lora.recipe import RECIPE, Progress
-from ..local_lora.reviewed import MAX_DEV, Description, LabelNames, names_digest
+from ..local_lora.reviewed import MAX_DEV, Description, LabelNames, TrainingExamples, names_digest
 from ..local_lora.runs import Attempt
 from ..source_data import encode, sha
 from .operator import Problem, Stop
@@ -42,6 +42,10 @@ class Source(Contract):
 
 
 class Quote(Source):
+    examples: TrainingExamples | None = Field(
+        default=None,
+        description="New training inputs and codes for this run. Exclude evaluation cases.",
+    )
     label_names: LabelNames | None = Field(
         default=None,
         description="Optional name for each training label. Predictions keep the original labels.",
@@ -64,6 +68,7 @@ def validate_recipe(record, dataset_id):
         value = record["recipe"]
         recipe = Description(
             dataset_id=dataset_id,
+            added_examples=value.get("added_examples"),
             dev_sha256=value["audit_sha256"],
             evidence_kind=value["evidence_kind"],
             test_reserved=value["test_reserved"],
@@ -93,6 +98,8 @@ def summary(record, dataset_id):
     }
     if dataset_id:
         status["can_predict"] = record["can_predict"] is True
+        if "added_examples" in recipe:
+            status["added_examples"] = recipe["added_examples"]
         if "label_names_sha256" in recipe:
             status["label_names_sha256"] = recipe["label_names_sha256"]
         for key, limit in (
@@ -144,18 +151,35 @@ async def local_lora_status(op, args):
 
 async def quote_local_lora(op, args):
     """Preview 4B LoRA. Supply a dataset and optional label names, or omit both for the demo."""
+    extras = args.examples
+    if extras and not args.dataset_id:
+        raise Problem("Choose a saved dataset for additional examples.")
     names = args.label_names
     if names and not args.dataset_id:
         raise Problem("Choose a saved dataset to name its labels.")
     pairs = [p.model_dump() for p in names] if names else None
     # Existing operators support plain trials via GET. A named trial needs
     # an explicit preview, including when reverting to the original vocabulary.
-    record = None if pairs else await op.request(route(args.dataset_id))
-    if record is None or (args.dataset_id and record["recipe"].get("label_names_sha256")):
-        record = await op.request(route(args.dataset_id, "/preview"), {"label_names": pairs})
+    details = {"examples": [v.model_dump() for v in extras]} if extras else {}
+    record = None if pairs or extras else await op.request(route(args.dataset_id))
+    if record is None or (
+        args.dataset_id
+        and (record["recipe"].get("label_names_sha256") or record["recipe"].get("added_examples"))
+    ):
+        record = await op.request(
+            route(args.dataset_id, "/preview"), {"label_names": pairs, **details}
+        )
     status = summary(record, args.dataset_id)
     if status.get("label_names_sha256") != (names_digest(names) if names else None):
         raise Problem("Label names changed. Check the mapping and preview it again.")
+    info = status.get("added_examples")
+    mapping = {p.label: p.name for p in (names or [])}
+    if extras:
+        digest = sha(encode([[p.prompt, mapping.get(p.label, p.label)] for p in extras]))
+        if not info or info["count"] != len(extras) or info["examples_sha256"] != digest:
+            raise Problem("The additional examples changed. Preview the run again.")
+    elif info:
+        raise Problem("Unexpected additional training examples.")
     last = status["attempt"]
     if not status["ready"] or (last and last["status"] == "running"):
         raise Problem("Check local_lora_status and the local MLX installation in Studio.")
@@ -179,6 +203,7 @@ async def quote_local_lora(op, args):
     preview["approval_digest"] = sha(encode(preview))
     if pairs:
         body["label_names"] = pairs
+    body.update(details)
     op.remember("local_lora", {"request": body, **preview}, identifier)
     return preview
 
