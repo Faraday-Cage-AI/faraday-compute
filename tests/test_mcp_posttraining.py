@@ -137,6 +137,37 @@ async def train_and_test(call, source):
     return reserved
 
 
+async def predict_in_workspace(call, client, plan, target):
+    args = dict(
+        run_id=plan["run_id"],
+        evidence_kind="synthetic",
+        examples=[{"prompt": "lot-999 low"}, {"prompt": "lot-999 full"}],
+    )
+    preview = await call("preview_checkpoint_prediction", **args)
+    assert preview["plan"]["checkpoint"] == plan
+    assert preview["review_id"] == preview["plan"]["review_id"]
+    assert preview["plan"]["calls_per_input"] == [0, 0]
+    assert "lot-999" not in json.dumps(preview)
+    approval = dict(
+        review_id=preview["review_id"],
+        approved=True,
+        approved_prediction_id=preview["prediction_id"],
+    )
+    for update in ({"approved": False}, {"approved_prediction_id": "a" * 64}, {"examples": []}):
+        await refused(client, "predict_checkpoint", compute_target=target, **(approval | update))
+    result = await call("predict_checkpoint", **approval)
+    assert result["artifact_sha256"] == plan["artifact_sha256"]
+    assert result["prediction_id"] == preview["prediction_id"]
+    assert result["provider_requests"] == 0 and not result["retained"]
+    assert result["seconds"] > 0 and "lot-999" not in json.dumps(result)
+    assert [row["output"].strip() for row in result["predictions"]] == ["hold", "ship"]
+    for row in result["predictions"]:
+        assert row["status"] == "answered" and row["replayed_calls"] == 0
+        assert row["input_tokens"] > 0 and row["output_tokens"] > 0 and row["ms"] > 0
+    await refused(client, "predict_checkpoint", compute_target=target, **approval)
+    print("Checked new inputs via MCP without registering an endpoint.")
+
+
 def register_candidate(settings, url, digest):
     # The host owns the local route. The client never supplies a URL or path.
     service = InferenceService(settings)
@@ -259,6 +290,7 @@ def test_mcp_stock_from_csv_to_private_inference(settings, monkeypatch, offline_
 
                 source = await save_examples(call)
                 plan = await train_and_test(call, source)
+                await predict_in_workspace(call, client, plan, target)
                 await predict(settings, call, client, plan, target, monkeypatch)
 
     asyncio.run(run())

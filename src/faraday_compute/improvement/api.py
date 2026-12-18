@@ -21,6 +21,7 @@ from .contracts import Request, Run, Start
 from .final import FinalTests, TestApproval
 from .inputs import profiles, resolve
 from .options import SourceQuery, options, selected_profile
+from .predict import CheckpointApproval, CheckpointPredictions, PredictionRequest
 from .report import report
 from .worker import fail, write
 
@@ -271,6 +272,26 @@ def improvement_router(drafts):
     @router.post("/{run_id}/final-test", status_code=202)
     def start_final(run_id: Digest, body: TestApproval, request: HTTPRequest):
         return finals.start(
+            run_id,
+            body,
+            request.app.state.synthetic_only,
+            request.state.principal.get("email") or "operator-token",
+        )
+
+    predictions = CheckpointPredictions(service)
+
+    @router.post("/{run_id}/predict/preview")
+    def preview_prediction(run_id: Digest, body: PredictionRequest, request: HTTPRequest):
+        return predictions.preview(
+            run_id,
+            body,
+            request.app.state.synthetic_only,
+            request.state.principal.get("email") or "operator-token",
+        )
+
+    @router.post("/{run_id}/predict")
+    def predict(run_id: Digest, body: CheckpointApproval, request: HTTPRequest):
+        return predictions.predict(
             run_id,
             body,
             request.app.state.synthetic_only,
