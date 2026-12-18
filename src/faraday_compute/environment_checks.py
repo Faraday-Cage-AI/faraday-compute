@@ -5,6 +5,14 @@ from .source_eligibility import SourceBlocked
 from .store import Conflict
 
 MESSAGES = {
+    "provider_timeout": (
+        "The provider returned a timeout.",
+        "The provider may still charge for this call. Check the receipt before approving a retry.",
+    ),
+    "retry_unavailable": (
+        "No verified development timeouts are eligible for another request.",
+        "Check delivery receipts and the 256-request run limit. Final tests stay frozen.",
+    ),
     "resume_unavailable": (
         "This comparison cannot be resumed safely.",
         "Only interrupted full-split direct answers with untouched tasks can continue.",

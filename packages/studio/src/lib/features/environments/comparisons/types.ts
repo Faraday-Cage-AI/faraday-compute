@@ -72,6 +72,7 @@ export interface ComparisonPlan extends BenchmarkPlan {
     test_used?: boolean;
     resume?: {
         run_id: string;
+        retry_timeouts?: boolean;
         remaining_requests: number;
         remaining_by_model: Record<string, number>;
         previous_requests: number;
@@ -204,6 +205,7 @@ export interface ComparisonReport extends EnvironmentReport {
     execution?: ComparisonExecution;
     resume?: ComparisonPlan["resume"];
     continuation_available?: boolean;
+    retryable_timeouts?: number;
     stop_reason?: string;
     summary?: ComparisonSummary[];
     cases?: ComparisonCase[];

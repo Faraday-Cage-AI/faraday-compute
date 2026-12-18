@@ -298,3 +298,30 @@ def stop(identifier: UUID):
         output(ComparisonRuns(svc).stop(str(identifier)))
     finally:
         svc.inference.close()
+
+
+@environments.command("regrade")
+@handled
+def regrade_answers(
+    identifier: UUID,
+    grader: Annotated[str, typer.Option(help="text-v1, label-v1 or json-v1")],
+    approve_digest: Annotated[
+        str | None, typer.Option(help="Save the exact scorecard from a prior preview.")
+    ] = None,
+):
+    """Preview new development grades on the operator host. No generation or data export."""
+    from pydantic import TypeAdapter
+
+    from .environment_regrade import Grader, SaveRegrade, regrade
+
+    version = TypeAdapter(Grader).validate_python(grader)
+    approval = (
+        SaveRegrade(grader=version, approval_digest=approve_digest, approved=True)
+        if approve_digest is not None
+        else None
+    )
+    svc = service()
+    try:
+        output(regrade(svc, str(identifier), version, save=approval))
+    finally:
+        svc.inference.close()

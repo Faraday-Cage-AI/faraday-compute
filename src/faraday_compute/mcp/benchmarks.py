@@ -81,11 +81,14 @@ async def plan_benchmark(op, args):
     """Quote up to four endpoint names on the same tasks with no model calls.
     Use max_cases="all" for a full split. Keep the total within max_requests (at most 256).
     To continue an interrupted full direct-answer comparison, supply resume_run_id and
-    exactly the same settings. Review the remaining hold and obtain a fresh approval.
+    exactly the same settings. To retry confirmed development timeouts only, also set
+    retry_timeouts=true. Original holds remain. Review the new hold and get fresh approval.
     Use direct_answer for datasets or json_actions for recorded tools with frontier endpoints.
     Review destinations, capture, partition, request limit and holds. Final tests are single use.
     """
     spec = args.model_dump(mode="json", exclude={"environment_id"})
+    if not args.retry_timeouts:
+        spec.pop("retry_timeouts")
     if args.resume_run_id is None:
         spec.pop("resume_run_id")
     if args.task_deadline_ms is None:
@@ -95,6 +98,7 @@ async def plan_benchmark(op, args):
         plan["environment_id"] != args.environment_id
         or plan["spec"] != spec
         or (plan.get("resume") or {}).get("run_id") != spec.get("resume_run_id")
+        or bool((plan.get("resume") or {}).get("retry_timeouts")) != args.retry_timeouts
         or plan["model_requests_made"] != 0
         or not 0 < plan["maximum_model_requests"] <= args.max_requests
         or set(plan["model_contracts"]) != set(args.models)
@@ -168,7 +172,7 @@ async def benchmark_status(op, args):
     return {
         **summary(report),
         "comparison_metrics": report["comparison_metrics"],
-        **fields(report, "responses_received resume continuation_available"),
+        **fields(report, "responses_received resume continuation_available retryable_timeouts"),
         "request_accounting": fields(
             report.get("request_accounting") or {},
             "reserved_attempts pending failed completed unknown not_reserved",

@@ -57,6 +57,8 @@ export function environmentRunState(report: ComparisonReport): string {
 }
 
 export function environmentRunMessage(report: ComparisonReport): string {
+    if (report.retryable_timeouts)
+        return "Some requests timed out. Review the cost before retrying them.";
     const reason = report.execution?.reason || report.stop_reason;
     if (reason === "source_permission_blocked")
         return "Source permission changed. No further requests were authorized. Earlier calls and their budget holds are preserved.";

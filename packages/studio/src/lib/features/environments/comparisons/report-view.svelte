@@ -36,6 +36,7 @@
         stopLabel,
     } from "./messages.ts";
     import { reportPath, ReportView } from "./report-poll.svelte.ts";
+    import Regrade from "./regrade.svelte";
     import RequestLog from "./request-log.svelte";
     import PromptSearch from "./prompt-search.svelte";
     import TaskEconomics from "./task-economics.svelte";
@@ -83,23 +84,28 @@
         studio.saveJson(saved, `workflow-report-${id}.json`);
     }
 
-    async function reviewRemaining(r: ComparisonReport) {
+    async function reviewRemaining(r: ComparisonReport, retry = false) {
         const original = view;
         const env = r.plan?.environment_id;
         if (
             !original?.current() ||
             !env ||
-            !r.continuation_available ||
+            !(retry ? r.retryable_timeouts : r.continuation_available) ||
             original.id !== r.id
         )
             return;
         const preview = await studio.post<ComparisonPlan>(
             `/v1/environments/${encodeURIComponent(env)}/benchmark-plan`,
-            { ...r.plan?.spec, resume_run_id: original.id },
+            {
+                ...r.plan?.spec,
+                resume_run_id: original.id,
+                ...(retry ? { retry_timeouts: true } : {}),
+            },
         );
         if (!original.current() || original !== view) return;
         if (
             preview.resume?.run_id !== original.id ||
+            !!preview.resume.retry_timeouts !== retry ||
             preview.environment_id !== env
         )
             throw new Error("Refresh the original report before continuing.");
@@ -161,6 +167,7 @@
                     c.model === endpoint &&
                     (c.phase ?? "measured") === "measured" &&
                     c.passed === false &&
+                    c.status !== "model_request_failed_or_blocked" &&
                     !casePending(c.status),
             )}
             <section aria-label="Missed tasks" class="flex flex-col gap-2">
@@ -210,6 +217,12 @@
             aria-label="Comparison actions"
             class="flex flex-wrap gap-2"
         >
+            {#if r.retryable_timeouts && !active}
+                <ActionButton action={() => reviewRemaining(r, true)}>
+                    Review {r.retryable_timeouts}
+                    {r.retryable_timeouts === 1 ? "timeout" : "timeouts"}
+                </ActionButton>
+            {/if}
             {#if r.continuation_available && !active}
                 <ActionButton action={() => reviewRemaining(r)}>
                     Review remaining tasks
@@ -244,6 +257,13 @@
             {/if}
         </div>
 
+        {#if r.resume?.retry_timeouts}
+            <p class="text-xs text-muted-foreground">
+                Approved {r.resume.remaining_requests} retries. The request log includes
+                the original timeouts and any new charges. Latency includes both attempts
+                and excludes approval time.
+            </p>
+        {/if}
         {#if r.resume?.unresolved_cases}
             <p role="status" class="text-sm">
                 The worker skipped {r.resume.unresolved_cases} requests without confirmed
@@ -329,7 +349,9 @@
                     ...(r.execution?.issues ?? []),
                     ...(r.request_issues ?? []),
                 ]}
-                title="Recorded stop reason"
+                title={state === "completed"
+                    ? "Request history"
+                    : "Recorded stop reason"}
             />
             {#if spec.prompt_search}<PromptSearch {plan} report={r} />{/if}
             {#if !active && r.status === "completed" && spec.models && spec.models.length > 1 && r.comparison_metrics?.rows?.length}
@@ -343,6 +365,18 @@
                 {/key}
             {/if}
             <Measurements report={r} />
+            {#if !active && state === "completed" && spec.split === "dev" && !spec.prompt_search && !spec.evaluation_policy_id && (spec.protocol === "direct_answer" || spec.protocol === "json_actions")}
+                {#key v}
+                    {#if Object.values(plan.capture_contracts ?? {}).some((c) => c.mode === "content" && c.fields?.includes("output"))}
+                        <Regrade {id} current={() => v.current()} />
+                    {:else}
+                        <p class="text-xs text-muted-foreground">
+                            To regrade future runs, enable output capture with
+                            evaluation permission on the endpoint.
+                        </p>
+                    {/if}
+                {/key}
+            {/if}
             <EvaluationResults report={r} />
             {#if spec.protocol !== "direct_answer"}<p
                     class="text-xs text-muted-foreground"
