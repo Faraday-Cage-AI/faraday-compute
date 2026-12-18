@@ -1,3 +1,4 @@
+import { modelLabels } from "../model-labels.ts";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import {
@@ -93,6 +94,7 @@ export function aliasFields(
     endpoints: readonly InferenceEndpoint[],
     current: InferenceAlias | null,
     preferred = "",
+    label = (name: string) => name,
 ): FieldSpec[] {
     return [
         ...(current ? [] : [slugField("name", "Model name", "")]),
@@ -103,7 +105,7 @@ export function aliasFields(
             value: preferred || current?.endpoint || endpoints[0]?.config.name,
             options: endpoints.map((e) => ({
                 value: e.config.name,
-                label: `${e.config.name} · ${e.config.model_revision}`,
+                label: `${label(e.config.name)} · ${e.config.model_revision}`,
             })),
         },
         reasonField({
@@ -162,7 +164,7 @@ export async function editInferenceAlias(
     studio.openForm({
         title: current ? `Switch ${current.name}` : "Create model name",
         description: "Choose the endpoint your application should use.",
-        fields: aliasFields(endpoints, current, preferred),
+        fields: aliasFields(endpoints, current, preferred, modelLabels(studio)),
         submitLabel: "Review target",
         onSubmit: (values) => {
             reviewInferenceAlias(

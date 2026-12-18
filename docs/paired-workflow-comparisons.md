@@ -1,5 +1,74 @@
 # Compare with a baseline
 
+Open **Data → select a dataset → Model results** for the saved scores on that
+version. Choose a model name to open the original report or a missed count to
+inspect its failed tasks. A renamed or disconnected endpoint still shows the
+model and revision in the original approval. The history includes comparisons
+made from that dataset's evaluation package. A separate upload with the same
+name has its own history.
+
+`GET /v1/environments/datasets/{dataset_id}/benchmarks?offset=0&limit=10`
+returns newest reports first. Follow `next_offset` until null. Only compare
+matching, non-null `comparison_group` values. These bind the dataset version,
+partition, task IDs, trials, grading runtime and evaluation settings. Each
+model keeps its own row. A missing rate, percentile or recorded cost is
+unknown. Recorded charges include warm-ups when present and exclude shared
+infrastructure. Prompt searches show the original prompt only. Opening the
+history makes no model calls.
+
+## Check what changed between two saved models
+
+Under **Model results**, open **Compare task outcomes**. Pick a baseline
+and a candidate, then choose **Show changes**. Both can come from one report
+or from separate runs on the same tasks. Two models can each pass 36 of 37
+orders and miss different orders. That comparison shows one fix, one regression
+and 35 orders both got right. Swapping the selections reverses the direction.
+
+Open a count to see task IDs and grader outcomes. Each measured repeat counts
+once. Warm-ups are excluded. The view is descriptive and makes no deployment
+decision. For training examples, investigate development misses. Keep final
+test inputs and labels out of training.
+
+Use `GET /v1/environments/datasets/{dataset_id}/benchmarks/changes` with
+`run_id`, `baseline`, `candidate_run_id` and `candidate` as query parameters.
+Both endpoint names come from the saved reports. The server verifies the dataset
+and original approvals, matches task IDs and repeat numbers, and rejects
+incomplete, incompatible or prompt-search results. All four counts are included.
+Individual entries omit shared passes, task text and model output.
+
+## Cover the whole split
+
+In **Compare models**, select up to four endpoints, then select **Use every
+task in this split**. Studio fills in the direct-answer request limit until
+you edit it. The review step shows the maximum number of requests and budget
+holds. Stay on development while iterating. Admitting even a partial held-out
+test consumes the one final comparison for that environment.
+
+The API and MCP take `max_cases: "all"`. The CLI takes `--full-split`.
+The operator runs at most 20 tasks per batch, with the same task IDs for each
+model, under a single approval. Each batch continues where the previous
+batch ended. The shared limit of 256 requests covers tools, trials and warm-ups.
+An oversized run stops at preview. Prompt search still takes a numeric limit
+of at most 20 development tasks. A restart leaves the original report incomplete.
+
+## Continue an interrupted full split
+
+For direct answers, open the original report and choose **Review remaining
+tasks**. Check the additional hold and any unconfirmed outcomes, then approve
+**Resume comparison**. The original task set, model contracts, test claim and
+run ID stay fixed. Each already journaled request is skipped, even if the worker
+stopped before it could record the response. Unresolved cases keep that model's
+score incomplete. A partially timed batch has no published throughput.
+
+The API accepts the original settings plus `resume_run_id` on the same
+`benchmark-plan` and `runs` routes. Send the new approval digest and the
+original ID as the idempotency key. A duplicate, stale approval, manual stop
+or changed contract cannot authorize additional calls. The request ceiling
+still applies across the entire run. The reviewed time limit starts again for
+the remaining work. Automatic recovery stays off.
+
+## Paired comparisons
+
 Per Datta's Compute build requests and FC3 acceptance criteria, compare models on
 the same reviewed tasks and keep uncertain results visible. In a saved workflow
 comparison, choose **Compare with baseline**. Select the baseline, inspect the

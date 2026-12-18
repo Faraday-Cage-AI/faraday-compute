@@ -269,28 +269,33 @@
         This example creates synthetic spans only. In your application, keep its existing
         provider and instrumentation; attach the exporter instead of running the fixture.
     </p>
-    <div class="grid gap-4 border-t pt-3 md:grid-cols-3">
-        <p class="text-xs text-muted-foreground">
-            <strong class="block text-foreground">Bounded delivery.</strong>
-            The example keeps up to 128 spans in the application's memory and exports
-            batches of 16. Original span attributes can remain in that queue; selection
-            and redaction happen before sending.
-            {node
-                ? "The Node exporter additionally caps concurrent delivery at eight batches, 128 prepared captures and 1 MiB."
-                : ""}
-            No local payload files are created.
-        </p>
-        <p class="text-xs text-muted-foreground">
-            <strong class="block text-foreground">Separate access.</strong>
-            Company browser sign-in does not authenticate an application. A protected
-            operator URL also needs an approved machine route and explicit service-access
-            credentials.
-        </p>
-        <p class="text-xs text-muted-foreground">
-            <strong class="block text-foreground">Honest coverage.</strong>
-            Unselected or unsampled operations stay out of Faraday. Span status is
-            reported execution metadata, not a verified business outcome. Tool events
-            are not converted into training actions.
-        </p>
-    </div>
+    <details class="border-t pt-3">
+        <summary class="cursor-pointer text-sm font-medium">
+            Delivery, access and coverage
+        </summary>
+        <div class="mt-3 grid gap-4 md:grid-cols-3">
+            <p class="text-xs text-muted-foreground">
+                <strong class="block text-foreground">Bounded delivery.</strong>
+                The example keeps up to 128 spans in the application's memory and
+                exports batches of 16. Original span attributes can remain in that
+                queue; selection and redaction happen before sending.
+                {node
+                    ? "The Node exporter additionally caps concurrent delivery at eight batches, 128 prepared captures and 1 MiB."
+                    : ""}
+                No local payload files are created.
+            </p>
+            <p class="text-xs text-muted-foreground">
+                <strong class="block text-foreground">Separate access.</strong>
+                Company browser sign-in does not authenticate an application. A protected
+                operator URL also needs an approved machine route and explicit service-access
+                credentials.
+            </p>
+            <p class="text-xs text-muted-foreground">
+                <strong class="block text-foreground">Honest coverage.</strong>
+                Unselected or unsampled operations stay out of Faraday. Span status
+                is reported execution metadata, not a verified business outcome. Tool
+                events are not converted into training actions.
+            </p>
+        </div>
+    </details>
 </div>

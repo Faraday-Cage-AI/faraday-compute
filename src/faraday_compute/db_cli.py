@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Annotated
 
@@ -41,11 +42,15 @@ def migrate_command(
 def import_command(
     data_dir: Annotated[Path, typer.Option(help="Operator data directory with state.sqlite3.")],
     database_url: Annotated[str | None, typer.Option(help="Owner connection.")] = None,
+    tenant: Annotated[
+        str | None, typer.Option(help="Home tenant. Defaults to FARADAY_TENANT, as the operator.")
+    ] = None,
 ):
     """Copy SQLite-era state into an empty, migrated database and verify every table."""
     from .db_import import import_sqlite
 
-    report = import_sqlite(_url(database_url), data_dir.absolute())
+    tenant = tenant or os.getenv("FARADAY_TENANT", "demo")
+    report = import_sqlite(_url(database_url), data_dir.absolute(), tenant=tenant)
     for schema, tables in sorted(report.items()):
         total = sum(tables.values())
         typer.echo(f"{schema}: {len(tables)} tables, {total} rows verified")

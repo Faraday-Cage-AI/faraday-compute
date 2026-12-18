@@ -48,7 +48,7 @@
             </Alert.Root>
         {/if}
         {#if credentials.length}
-            <Table.Root>
+            <Table.Root data-stacked>
                 <Table.Header>
                     <Table.Row>
                         <Table.Head>Application</Table.Head>
@@ -63,7 +63,7 @@
                 <Table.Body>
                     {#each credentials as credential, index (credential.id ?? index)}
                         <Table.Row>
-                            <Table.Cell>
+                            <Table.Cell data-wide>
                                 <div class="flex flex-col items-start">
                                     <Button
                                         variant="link"
@@ -84,7 +84,7 @@
                                     </small>
                                 </div>
                             </Table.Cell>
-                            <Table.Cell>
+                            <Table.Cell data-label="Access">
                                 <div class="flex flex-col items-start gap-1">
                                     <StatusBadge status={credential.status} />
                                     <small
@@ -94,7 +94,7 @@
                                     </small>
                                 </div>
                             </Table.Cell>
-                            <Table.Cell>
+                            <Table.Cell data-label="Captured records">
                                 <div class="flex flex-col">
                                     <span>
                                         {credential.used} / {credential.max_records}
@@ -106,7 +106,7 @@
                                     </small>
                                 </div>
                             </Table.Cell>
-                            <Table.Cell>
+                            <Table.Cell data-label="Expires">
                                 {date(credential.expires_at)}
                             </Table.Cell>
                             <Table.Cell class="text-right">

@@ -1,9 +1,7 @@
-import type { FieldSpec, FieldValues } from "#lib/forms/index.ts";
+import type { FieldSpec, FieldValues, FormValues } from "#lib/forms/index.ts";
 import { inferenceKeyProvider } from "#lib/features/inference/key-provider.ts";
 import type { InferenceEndpoint } from "#lib/features/inference/types.ts";
 import { endpointConfig, type ComparisonSpec } from "./types.ts";
-
-const jsonActionProviders = ["openai", "anthropic", "gemini", "river"];
 
 /** The tool protocol a form starts with: native only when every chosen model supports it. */
 export function comparisonProtocol(
@@ -42,61 +40,61 @@ export function comparisonFields(
     return [
         {
             name: "models",
-            label: "Your model and baselines (up to four)",
+            label: "Models",
             type: "choices",
             value: (previous.models ?? []).filter((name) =>
                 names.includes(name),
             ),
-            options: endpoints.map((e) => {
-                const config = endpointConfig(e);
-                return {
-                    value: config.name ?? "",
-                    label: `${config.name} · ${config.model}${!direct && jsonActionProviders.includes(config.provider ?? "") ? " · JSON actions" : ""}`,
-                };
-            }),
         },
         {
             name: "protocol",
             label: direct ? "Response format" : "How the model uses tools",
             value: comparisonProtocol(endpoints, previous),
             required: true,
-            advanced: !direct,
+            advanced: true,
             options: [
                 {
                     value: "direct_answer",
-                    label: "Direct answers · no recorded tools",
+                    label: "Direct answers",
                 },
                 {
                     value: "native_tools",
-                    label: "Native tool calls · matches workflow RL",
+                    label: "Native tool calls",
                 },
                 {
                     value: "json_actions",
-                    label: "JSON actions · text-only endpoints",
+                    label: "JSON actions",
                 },
             ],
-            hint: "Direct answers send just the input. For recorded tools, choose JSON actions or an endpoint with native tool support.",
+            hint: "Use direct answers for tasks without tools.",
         },
         {
             name: "split",
-            label: "Evaluation partition",
+            label: "Task split",
             value: previous.split || "dev",
             required: true,
             options: [
-                { value: "dev", label: "Development · use while iterating" },
+                { value: "dev", label: "Development" },
                 {
                     value: "test",
-                    label: "Test · reserve for the final comparison",
+                    label: "Test · final results",
                 },
             ],
+        },
+        {
+            name: "full_split",
+            label: "Use every task in this split",
+            type: "checkbox",
+            value: previous.max_cases === "all",
+            live: true,
         },
         {
             name: "max_cases",
             label: "Tasks per model",
             type: "number",
-            value: previous.max_cases || 3,
+            value: previous.max_cases === "all" ? 3 : previous.max_cases || 3,
             min: 1,
-            max: 20,
+            max: 256,
             required: true,
         },
         ...(direct
@@ -105,6 +103,7 @@ export function comparisonFields(
                       name: "prompt_search",
                       type: "checkbox" as const,
                       label: "Try to improve the prompt",
+                      advanced: true,
                       value: previous.prompt_search ?? false,
                       hint: "One model on development tasks. Try up to two more prompts if the original misses a task.",
                   },
@@ -112,7 +111,7 @@ export function comparisonFields(
             : []),
         {
             name: "max_requests",
-            label: "Maximum requests across models",
+            label: "Total request limit",
             type: "number",
             value: previous.max_requests || 24,
             min: 1,
@@ -128,7 +127,7 @@ export function comparisonFields(
             max: 10,
             required: true,
             advanced: true,
-            hint: "Repeats measure variation; they do not add independent test examples.",
+            hint: "Repeats measure variation on the same tasks.",
         },
         {
             name: "concurrency",
@@ -213,6 +212,14 @@ export function benchmarkRequest(
     if (!models.length || models.length > 4)
         throw new Error("Select one to four endpoints.");
     const spec: ComparisonSpec = { ...values, models };
+    if (values.full_split === true) {
+        if (spec.prompt_search)
+            throw new Error("Turn off prompt search to use the full split.");
+        spec.max_cases = "all";
+    }
+    delete spec.full_split;
+    if (spec.prompt_search && Number(spec.max_cases) > 20)
+        throw new Error("Choose up to 20 tasks for prompt search.");
     if (!spec.prompt_search) delete spec.prompt_search;
     else if (
         models.length !== 1 ||
@@ -227,4 +234,57 @@ export function benchmarkRequest(
     const providers = personalProviders(endpoints, models);
     if (providers.length) spec.personal_providers = providers;
     return spec;
+}
+
+/** Fill a new direct-answer comparison's request limit only until the user edits it. */
+export function coverageControls(
+    counts: { dev?: number; test?: number } | undefined,
+    previous: ComparisonSpec,
+) {
+    let edited = previous.max_requests !== undefined;
+    const size = (values: FormValues) =>
+        values.split === "test" ? counts?.test : counts?.dev;
+    const requests = (values: FormValues) => {
+        const tasks = size(values);
+        if (
+            !tasks ||
+            values.protocol !== "direct_answer" ||
+            !Array.isArray(values.models)
+        )
+            return 0;
+        return (
+            values.models.length *
+            (tasks * Number(values.repetitions || 1) +
+                Math.min(tasks, Number(values.warmup_cases || 0)))
+        );
+    };
+    return {
+        change(name: string, values: FormValues) {
+            if (name === "max_requests") edited = true;
+            if (edited) return;
+            if (values.full_split && requests(values))
+                values.max_requests = Math.min(requests(values), 256);
+            else if (name === "full_split") values.max_requests = 24;
+        },
+        update(values: FormValues) {
+            const count = size(values);
+            const needed = requests(values);
+            return {
+                full_split: {
+                    hidden: !!values.prompt_search,
+                    hint:
+                        values.full_split && count
+                            ? `${count} tasks per model${needed ? " · " + needed + " requests total" : ""}${needed > 256 ? ". Over the 256 request limit. Choose fewer models or tasks." : ""}`
+                            : values.split === "test"
+                              ? "A held-out split can be used once. Include every model you want to compare."
+                              : undefined,
+                },
+                max_cases: {
+                    hidden: !!values.full_split,
+                    max: values.prompt_search ? 20 : 256,
+                },
+                prompt_search: { hidden: !!values.full_split },
+            };
+        },
+    };
 }

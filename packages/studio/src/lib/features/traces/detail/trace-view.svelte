@@ -231,6 +231,10 @@
             <div class="mt-3">
                 <KeyValues
                     entries={[
+                        ["Trace ID", record.trace_id],
+                        ...(body.context
+                            ? [["Request ID", body.context.trace_id] as const]
+                            : []),
                         ["Project", record.project],
                         ["Workflow", body.workflow],
                         ["Operation", body.operation || "Not recorded"],

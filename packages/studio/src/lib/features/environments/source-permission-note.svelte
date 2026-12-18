@@ -37,7 +37,12 @@
         {/if}
         <Alert.Title>{sourcePermissionTitle(status)}</Alert.Title>
         <Alert.Description class="flex flex-col items-start gap-1">
-            <p>{status.reason}</p>
+            <p>
+                {status.usable &&
+                status.reason?.startsWith("Independent import. ")
+                    ? status.reason.slice("Independent import. ".length)
+                    : status.reason}
+            </p>
             {#if status.expires_at}
                 <p class="text-xs text-muted-foreground">
                     Earliest source expiry: {timestamp(status.expires_at)}.

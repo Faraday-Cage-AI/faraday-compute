@@ -5,24 +5,31 @@
 -->
 <script lang="ts">
     import InboxIcon from "@lucide/svelte/icons/inbox";
-    import ActionButton from "#lib/components/studio/action-button.svelte";
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import EmptyState from "#lib/components/studio/empty-state.svelte";
     import StatusBadge from "#lib/components/studio/status-badge.svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import * as Table from "#lib/components/ui/table/index.js";
-    import { date, filtered, short } from "#lib/format/index.ts";
+    import { date, filtered } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { openTrace } from "../open.ts";
     import type { TraceRecord } from "../types.ts";
-    import { tryTraceExample } from "./actions.ts";
     import { needsReview, traceSearchText, traceTitle } from "./logic.ts";
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
 
     const items = $derived(
-        [...filtered(studio.traces.items, traceSearchText, studio.filter)].sort(
-            (a, b) => Number(needsReview(b)) - Number(needsReview(a)),
-        ),
+        [
+            ...filtered(
+                studio.traces.items,
+                (r) =>
+                    traceSearchText(r) +
+                    " " +
+                    (r.body.model ? modelLabel(String(r.body.model)) : ""),
+                studio.filter,
+            ),
+        ].sort((a, b) => Number(needsReview(b)) - Number(needsReview(a))),
     );
 
     const comparisonLabel = (record: TraceRecord) => {
@@ -66,9 +73,7 @@
                             <small class="text-xs text-muted-foreground">
                                 {body.operation
                                     ? `${String(body.workflow)} · `
-                                    : ""}{record.project} · {short(
-                                    record.trace_id,
-                                )}
+                                    : ""}{record.project}
                             </small>
                             {#if record.status === "metadata_only"}<small
                                     class="text-xs text-muted-foreground"
@@ -81,7 +86,9 @@
                         <div class="flex flex-col">
                             <span>{String(body.source_kind ?? "")}</span>
                             <small class="text-xs text-muted-foreground">
-                                {String(body.model || "No model recorded")}
+                                {body.model
+                                    ? modelLabel(String(body.model))
+                                    : "No model recorded"}
                             </small>
                         </div>
                     </Table.Cell>
@@ -138,11 +145,5 @@
         title="Bring one useful example"
         description="Try a synthetic order with a wrong answer, or record a trace from your application."
         icon={InboxIcon}
-    >
-        {#snippet action()}
-            <ActionButton action={() => tryTraceExample(studio)}>
-                Try an example
-            </ActionButton>
-        {/snippet}
-    </EmptyState>
+    />
 {/if}

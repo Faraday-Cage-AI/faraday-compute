@@ -68,7 +68,7 @@
     </div>
     <Button
         variant="ghost"
-        class="h-10 min-w-10 rounded-full text-muted-foreground sm:w-52 sm:justify-start sm:border-border/85 sm:bg-muted sm:px-3 sm:hover:border-input sm:hover:bg-background sm:hover:shadow-xs lg:w-full"
+        class="h-10 min-w-10 rounded-xl text-muted-foreground sm:w-52 sm:justify-start sm:border-border/85 sm:bg-muted sm:px-3 sm:hover:border-input sm:hover:bg-background sm:hover:shadow-xs lg:w-full"
         aria-keyshortcuts="Meta+K Control+K"
         onclick={onsearch}
     >

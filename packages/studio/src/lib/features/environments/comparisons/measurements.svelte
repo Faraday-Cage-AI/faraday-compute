@@ -5,6 +5,7 @@
     reports without metrics show the pass summary instead.
 -->
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
     import { Button, buttonVariants } from "#lib/components/ui/button/index.js";
     import * as Collapsible from "#lib/components/ui/collapsible/index.js";
@@ -18,6 +19,7 @@
     let { report }: { report: ComparisonReport } = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const measured = $derived(comparisonMeasurements(report));
 </script>
 
@@ -34,7 +36,9 @@
         <Table.Body>
             {#each measured.rows as row, index (index)}
                 <Table.Row>
-                    <Table.Cell data-label="Endpoint">{row.model}</Table.Cell>
+                    <Table.Cell data-label="Endpoint" title={row.model}>
+                        {modelLabel(row.model)}
+                    </Table.Cell>
                     <Table.Cell data-label="Passed">{row.passed}</Table.Cell>
                     <Table.Cell data-label="Coverage gaps">
                         {row.coverage_gaps}
@@ -85,7 +89,9 @@
                 {#each measured.rows as row, index (index)}
                     <Table.Row>
                         <Table.Cell data-wide>
-                            <strong class="block">{row.model}</strong>
+                            <strong title={row.model} class="block">
+                                {modelLabel(row.model)}
+                            </strong>
                             <small class="text-xs text-muted-foreground">
                                 {row.state}
                             </small>

@@ -6,6 +6,7 @@
     closed or the connection changed is dropped.
 -->
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { onMount, untrack } from "svelte";
     import KeyValues from "#lib/components/studio/key-values.svelte";
     import StatusBadge from "#lib/components/studio/status-badge.svelte";
@@ -24,6 +25,7 @@
     let { detail }: DetailViewProps = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const id = untrack(() => detail.params?.id ?? "");
     const runId = untrack(() => detail.params?.runId ?? "");
     const key = untrack(() => detail.key);
@@ -89,7 +91,7 @@
         </p>
         <KeyValues
             entries={[
-                ["Endpoint", record.endpoint],
+                ["Endpoint", modelLabel(record.endpoint)],
                 ["Request", record.id],
                 ["Started", timestamp(record.started_at)],
                 [

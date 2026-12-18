@@ -5,6 +5,10 @@
     model; "Try model" opens the playground and checks an AWS connection only.
 -->
 <script lang="ts">
+    import {
+        modelLabels,
+        modelChoices,
+    } from "#lib/features/inference/model-labels.ts";
     import CodeIcon from "@lucide/svelte/icons/code";
     import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
     import SparklesIcon from "@lucide/svelte/icons/sparkles";
@@ -32,13 +36,30 @@
     } from "./catalog.ts";
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const id = $props.id();
 
     let search = $state<HTMLInputElement | null>(null);
 
     const query = $derived(studio.inference.catalogQuery);
     const total = $derived(inferenceCatalogEntries(studio).length);
-    const entries = $derived(matchingCatalogEntries(studio, query));
+    const matches = $derived(matchingCatalogEntries(studio, query));
+    let includeInactive = $state(false);
+    const paused = $derived(
+        matches.filter(
+            (e) => !e.alias && inferenceCatalogState(e) === "Paused",
+        ),
+    );
+    const entries = $derived(
+        !query.trim() && !includeInactive
+            ? matches.filter(
+                  (e) => e.alias || inferenceCatalogState(e) !== "Paused",
+              )
+            : matches,
+    );
+    const byName = $derived(
+        new Map(modelChoices(studio).map((m) => [m.name, m])),
+    );
     const pending = $derived(studio.inference.pending);
 
     const price = (value: unknown) =>
@@ -62,10 +83,21 @@
                 type="search"
                 placeholder="Search models"
                 maxlength={120}
-                class="min-w-0 flex-1 sm:w-72 sm:flex-none"
+                class="min-w-0 max-sm:w-full sm:w-72"
                 bind:ref={search}
                 bind:value={studio.inference.catalogQuery}
             />
+        {/if}
+        {#if !query.trim() && paused.length}
+            <Button
+                variant="ghost"
+                onclick={() => (includeInactive = !includeInactive)}
+                aria-pressed={includeInactive}
+            >
+                {includeInactive
+                    ? "Hide paused"
+                    : "Show paused (" + paused.length + ")"}
+            </Button>
         {/if}
         <ActionButton
             variant={total || query ? "outline" : "ghost"}
@@ -89,7 +121,19 @@
         </Alert.Root>
     {/if}
 
-    {#if entries.length}
+    {#if paused.length && !entries.length && !query.trim()}
+        <EmptyState
+            artwork="inference"
+            title="No active endpoints"
+            description="Start inference from a saved model or connect a provider."
+        >
+            {#snippet action()}
+                <Button href={resolve("/(app)/models")}>
+                    View saved models
+                </Button>
+            {/snippet}
+        </EmptyState>
+    {:else if entries.length}
         <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {#each entries as entry, index (entryKey(entry))}
                 {@const e = entry.endpoint}
@@ -101,9 +145,10 @@
                             <div class="flex items-start justify-between gap-2">
                                 <h2
                                     id="{id}-card-{index}"
-                                    class="font-medium break-all"
+                                    class="font-medium wrap-anywhere"
+                                    title={entry.name}
                                 >
-                                    {entry.name}
+                                    {modelLabel(entry.name)}
                                 </h2>
                                 <Badge
                                     variant={status === "Configured"
@@ -113,11 +158,23 @@
                                     {status}
                                 </Badge>
                             </div>
-                            <p class="text-sm break-all text-muted-foreground">
-                                {c?.model ||
-                                    entry.alias?.endpoint ||
-                                    "Target unavailable"}
-                            </p>
+                            {#if c?.model !== entry.name || !c?.model}
+                                <p
+                                    class="text-sm wrap-anywhere text-muted-foreground"
+                                >
+                                    {modelLabel(
+                                        c?.model ||
+                                            entry.alias?.endpoint ||
+                                            "Target unavailable",
+                                    )}
+                                </p>
+                            {:else if byName.get(entry.name)?.subtitle}
+                                <p
+                                    class="text-sm wrap-anywhere text-muted-foreground"
+                                >
+                                    {byName.get(entry.name)?.subtitle}
+                                </p>
+                            {/if}
                         </Card.Header>
                         <Card.Content
                             class="flex flex-1 flex-col gap-3 text-sm"

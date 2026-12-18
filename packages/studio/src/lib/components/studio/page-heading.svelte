@@ -46,7 +46,7 @@
     .studio-actions :global([data-slot="dropdown-menu-trigger"]) {
         min-height: 2.5rem;
         padding-inline: 1rem;
-        border-radius: 99px;
+        border-radius: 0.68rem;
     }
     @media (max-width: 40rem) {
         .studio-actions :global([data-slot="button"]),

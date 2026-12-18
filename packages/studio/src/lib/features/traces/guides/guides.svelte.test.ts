@@ -50,14 +50,8 @@ it("the linked guide shows the handoff and copies the two-service example", asyn
     await expect
         .element(detail.getByText("headers = orders.propagation_headers()"))
         .toBeVisible();
-    await expect
-        .element(
-            detail.getByRole("heading", {
-                level: 3,
-                name: "Try two services locally",
-            }),
-        )
-        .toBeVisible();
+    await detail.getByText("Try two services locally").click();
+    await expect.element(detail.getByText("uv pip install .")).toBeVisible();
     await detail.getByRole("button", { name: "Python example" }).click();
     await expect
         .element(detail.getByText("Synthetic HTTP handoff.", { exact: false }))

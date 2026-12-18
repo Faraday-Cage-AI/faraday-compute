@@ -44,7 +44,7 @@
     </p>
     {#each files.groups as group (group.group)}
         <h4 class="text-sm font-medium">{group.label}</h4>
-        <Table.Root aria-label={group.label}>
+        <Table.Root data-stacked aria-label={group.label}>
             <Table.Header>
                 <Table.Row>
                     <Table.Head>File</Table.Head>
@@ -58,10 +58,10 @@
                 {#each group.files as file (file.path)}
                     {@const large = file.bytes > managedDownloadLimit}
                     <Table.Row>
-                        <Table.Cell class="font-mono text-xs">
+                        <Table.Cell data-wide class="font-mono text-xs">
                             {file.name}
                         </Table.Cell>
-                        <Table.Cell>
+                        <Table.Cell data-label="Size">
                             {(file.bytes / 1048576).toFixed(2)} MB
                         </Table.Cell>
                         <Table.Cell class="text-right">

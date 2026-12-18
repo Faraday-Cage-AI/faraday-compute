@@ -13,6 +13,7 @@ CREATE TABLE corrections (
                 );
 CREATE TABLE decision_records (id TEXT PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE environment_benchmarks (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE environment_dataset_runs (run_id TEXT PRIMARY KEY, dataset_id TEXT NOT NULL, environment_id TEXT NOT NULL);
 CREATE TABLE environment_runs (id TEXT PRIMARY KEY, state TEXT NOT NULL, owner TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE events (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT, plan_id TEXT NOT NULL,

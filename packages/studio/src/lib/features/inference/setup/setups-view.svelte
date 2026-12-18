@@ -77,7 +77,7 @@
             </Alert.Root>
         {/if}
         {#if records.items.length}
-            <Table.Root>
+            <Table.Root data-stacked>
                 <Table.Header>
                     <Table.Row>
                         <Table.Head>Model</Table.Head>
@@ -88,7 +88,7 @@
                 <Table.Body>
                     {#each records.items as record (record.id)}
                         <Table.Row>
-                            <Table.Cell>
+                            <Table.Cell data-wide>
                                 <div class="flex flex-col items-start gap-0.5">
                                     <ActionButton
                                         variant="link"
@@ -105,7 +105,7 @@
                                     </small>
                                 </div>
                             </Table.Cell>
-                            <Table.Cell>
+                            <Table.Cell data-label="Status">
                                 <div class="flex flex-col items-start gap-0.5">
                                     <StatusBadge
                                         status={record.status === "draft"
@@ -119,7 +119,9 @@
                                     </small>
                                 </div>
                             </Table.Cell>
-                            <Table.Cell>{date(record.updated_at)}</Table.Cell>
+                            <Table.Cell data-label="Saved">
+                                {date(record.updated_at)}
+                            </Table.Cell>
                         </Table.Row>
                     {/each}
                 </Table.Body>

@@ -6,6 +6,7 @@
 <script lang="ts">
     import TriangleAlertIcon from "@lucide/svelte/icons/triangle-exclamation-point";
     import ActionButton from "#lib/components/studio/action-button.svelte";
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import KeyValues from "#lib/components/studio/key-values.svelte";
     import * as Alert from "#lib/components/ui/alert/index.js";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -19,6 +20,7 @@
     let { detail }: DetailViewProps = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
 
     const draft = $derived.by(() => {
         const pending = pendingAliasChange(studio);
@@ -56,12 +58,12 @@
     <div class="flex flex-col gap-4">
         <p class="text-sm break-all">
             {draft.current
-                ? `${draft.current.endpoint} → `
-                : "Target: "}<strong>{config.name}</strong>
+                ? `${modelLabel(draft.current.endpoint)} → `
+                : "Target: "}<strong>{modelLabel(config.name)}</strong>
         </p>
         <KeyValues
             entries={[
-                ["Model", config.model],
+                ["Model", modelLabel(config.model)],
                 ["Revision", config.model_revision],
                 ["Destination", config.base_url],
                 ["Data permission", config.data_policy_ref],

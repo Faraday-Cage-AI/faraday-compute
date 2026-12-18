@@ -20,7 +20,7 @@ export interface ComparisonSpec extends BenchmarkSpec {
     models?: string[];
     protocol?: string;
     split?: string;
-    max_cases?: number;
+    max_cases?: number | "all";
     max_requests?: number;
     repetitions?: number;
     concurrency?: number;
@@ -70,6 +70,13 @@ export interface ComparisonPlan extends BenchmarkPlan {
     issues?: ComparisonIssue[];
     blockers?: string[];
     test_used?: boolean;
+    resume?: {
+        run_id: string;
+        remaining_requests: number;
+        remaining_by_model: Record<string, number>;
+        previous_requests: number;
+        unresolved_cases: number;
+    };
     unique_tasks_per_model?: number;
     cases_per_model?: number;
     measured_cases_per_model?: number;
@@ -101,6 +108,7 @@ export interface ComparisonSummary {
 }
 
 export interface ComparisonCase {
+    passed?: boolean;
     batch_id?: number;
     model?: string;
     task_id?: string;
@@ -194,6 +202,8 @@ export interface ComparisonReport extends EnvironmentReport {
     status?: string;
     plan?: ComparisonPlan;
     execution?: ComparisonExecution;
+    resume?: ComparisonPlan["resume"];
+    continuation_available?: boolean;
     stop_reason?: string;
     summary?: ComparisonSummary[];
     cases?: ComparisonCase[];

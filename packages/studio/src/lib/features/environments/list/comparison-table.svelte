@@ -5,6 +5,8 @@
     show their own state; nothing here marks a run as passed.
 -->
 <script lang="ts">
+    import type { Snippet } from "svelte";
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import ChartIcon from "@lucide/svelte/icons/chart-column";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import EmptyState from "#lib/components/studio/empty-state.svelte";
@@ -18,6 +20,7 @@
     import { comparisonRow } from "./list.ts";
 
     interface Props {
+        prepareData?: Snippet;
         reports: readonly EnvironmentReport[];
         /** How many comparison runs are loaded before filtering. */
         total: number;
@@ -25,9 +28,10 @@
         environments: Environments;
     }
 
-    let { reports, total, environments }: Props = $props();
+    let { reports, total, environments, prepareData }: Props = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
 </script>
 
 {#if reports.length}
@@ -69,7 +73,13 @@
                             <StatusBadge status={row.evidence} />
                         </div>
                     </Table.Cell>
-                    <Table.Cell data-label="Models">{row.models}</Table.Cell>
+                    <Table.Cell data-label="Models" class="whitespace-normal">
+                        {#each (report.plan?.spec?.models as string[]) ?? [] as model, index (index)}
+                            <span class="block wrap-anywhere" title={model}>
+                                {modelLabel(model)}
+                            </span>
+                        {/each}
+                    </Table.Cell>
                     <Table.Cell data-label="Responses" class="tabular-nums">
                         {row.responses}
                     </Table.Cell>
@@ -93,12 +103,20 @@
     <EmptyState
         artwork="evaluation"
         title="No comparisons yet"
-        description="Run your model and frontier baselines on the same tasks."
+        description={prepareData
+            ? "Start a comparison with a saved task set, or prepare new data."
+            : "Compare models on the same tasks."}
     >
         {#snippet action()}
-            <ActionButton action={() => startModelComparison(studio)}>
-                Benchmark models
-            </ActionButton>
+            {#if prepareData}
+                <div class="flex flex-wrap justify-center gap-2">
+                    {@render prepareData()}
+                </div>
+            {:else}
+                <ActionButton action={() => startModelComparison(studio)}>
+                    Benchmark models
+                </ActionButton>
+            {/if}
         {/snippet}
     </EmptyState>
 {/if}

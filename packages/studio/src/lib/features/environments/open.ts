@@ -18,13 +18,17 @@ export function openEnvironment(
 }
 
 /** Opens a workflow comparison report, which follows the run while it is active. */
-export function openEnvironmentReport(studio: Studio, runId: string): void {
+export function openEnvironmentReport(
+    studio: Studio,
+    runId: string,
+    missed?: string,
+): void {
     studio.openDetail({
         key: `environment-report:${runId}`,
         title: "Workflow comparison",
         label: "Recorded-path benchmark",
         view: "environment-report",
-        params: { id: runId },
+        params: { id: runId, ...(missed ? { missed } : {}) },
     });
 }
 

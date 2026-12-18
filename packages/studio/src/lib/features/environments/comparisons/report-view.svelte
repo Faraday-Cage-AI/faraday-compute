@@ -6,6 +6,7 @@
     "Refresh report" opens it again with a fresh retry count.
 -->
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { untrack } from "svelte";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import KeyValues from "#lib/components/studio/key-values.svelte";
@@ -20,13 +21,9 @@
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
-    import {
-        openEnvironment,
-        openEnvironmentReport,
-        openWorkflowCosts,
-    } from "../open.ts";
+    import { openEnvironment, openWorkflowCosts } from "../open.ts";
     import EvaluationResults from "../workflow/evaluation-results.svelte";
-    import { compareEnvironment } from "./actions.ts";
+    import { compareEnvironment, showEnvironmentPreview } from "./actions.ts";
     import Contracts from "./contracts.svelte";
     import Issues from "./issues.svelte";
     import Measurements from "./measurements.svelte";
@@ -47,18 +44,27 @@
     let { detail }: DetailViewProps = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     let view = $state.raw<ReportView | null>(null);
     let results = $state<HTMLElement>();
 
-    // Opening the same report again, as "Refresh report" does, starts a fresh view.
-    $effect(() => {
-        const opened = detail;
-        const next = untrack(
-            () => new ReportView(studio, opened.params?.id ?? "", opened.key),
+    // Refresh the report in place. Reopening the dialog loses the filter and
+    // can load the report twice while the detail host replaces the old view.
+    function refresh() {
+        view?.dispose();
+        const next = new ReportView(
+            studio,
+            detail.params?.id ?? "",
+            detail.key,
         );
         view = next;
         void next.open();
-        return () => next.dispose();
+    }
+
+    $effect(() => {
+        const opened = detail;
+        if (opened) untrack(refresh);
+        return () => view?.dispose();
     });
 
     const report = $derived(view?.report ?? null);
@@ -75,6 +81,29 @@
     async function download(id: string) {
         const saved = await studio.api(reportPath(id));
         studio.saveJson(saved, `workflow-report-${id}.json`);
+    }
+
+    async function reviewRemaining(r: ComparisonReport) {
+        const original = view;
+        const env = r.plan?.environment_id;
+        if (
+            !original?.current() ||
+            !env ||
+            !r.continuation_available ||
+            original.id !== r.id
+        )
+            return;
+        const preview = await studio.post<ComparisonPlan>(
+            `/v1/environments/${encodeURIComponent(env)}/benchmark-plan`,
+            { ...r.plan?.spec, resume_run_id: original.id },
+        );
+        if (!original.current() || original !== view) return;
+        if (
+            preview.resume?.run_id !== original.id ||
+            preview.environment_id !== env
+        )
+            throw new Error("Refresh the original report before continuing.");
+        showEnvironmentPreview(studio, env, preview);
     }
 
     function reviewAgain(r: ComparisonReport) {
@@ -102,18 +131,12 @@
         <Skeleton class="h-24 w-full" />
     </div>
 {:else if !report}
-    {@const id = view.id}
     <div class="flex flex-col gap-3">
         <Alert.Root variant="destructive">
             <Alert.Title>{view.error}</Alert.Title>
         </Alert.Root>
         <div>
-            <Button
-                variant="outline"
-                onclick={() => openEnvironmentReport(studio, id)}
-            >
-                Refresh report
-            </Button>
+            <Button variant="outline" onclick={refresh}>Refresh report</Button>
         </div>
     </div>
 {:else}
@@ -131,6 +154,32 @@
     {@const current = (r.cases ?? []).find((c) => casePending(c.status))}
     {@const accounting = r.request_accounting ?? {}}
     <div class="flex flex-col gap-4 text-sm">
+        {#if detail.params?.missed}
+            {@const endpoint = detail.params.missed}
+            {@const missed = (r.cases ?? []).filter(
+                (c) =>
+                    c.model === endpoint &&
+                    (c.phase ?? "measured") === "measured" &&
+                    c.passed === false &&
+                    !casePending(c.status),
+            )}
+            <section aria-label="Missed tasks" class="flex flex-col gap-2">
+                <h3 class="font-medium break-all">
+                    {missed.length} missed · {modelLabel(endpoint)}
+                </h3>
+                <ul class="max-h-48 divide-y overflow-auto text-xs">
+                    {#each missed as task, index (index)}
+                        <li class="flex justify-between gap-3 py-2">
+                            <span class="font-mono" title={task.task_id}>
+                                {short(task.task_id)}{#if load}
+                                    · Round {task.repetition}{/if}
+                            </span>
+                            {labelStatus(task.status)}
+                        </li>
+                    {/each}
+                </ul>
+            </section>
+        {/if}
         {#if plan.environment_id}
             {@const environmentId = plan.environment_id}
             <div>
@@ -161,6 +210,11 @@
             aria-label="Comparison actions"
             class="flex flex-wrap gap-2"
         >
+            {#if r.continuation_available && !active}
+                <ActionButton action={() => reviewRemaining(r)}>
+                    Review remaining tasks
+                </ActionButton>
+            {/if}
             {#if active}
                 <ActionButton
                     variant="outline"
@@ -170,12 +224,7 @@
                     {stopLabel(r)}
                 </ActionButton>
             {/if}
-            <Button
-                variant="outline"
-                onclick={() => openEnvironmentReport(studio, id)}
-            >
-                Refresh report
-            </Button>
+            <Button variant="outline" onclick={refresh}>Refresh report</Button>
             <ActionButton variant="outline" action={() => download(id)}>
                 Download report
             </ActionButton>
@@ -195,6 +244,12 @@
             {/if}
         </div>
 
+        {#if r.resume?.unresolved_cases}
+            <p role="status" class="text-sm">
+                The worker skipped {r.resume.unresolved_cases} requests without confirmed
+                outcomes. Affected scores remain incomplete.
+            </p>
+        {/if}
         <div bind:this={results} class="flex flex-col gap-4">
             <section
                 aria-label="Progress"
@@ -251,7 +306,10 @@
                 />
                 {#if current && active}
                     <p class="text-xs text-muted-foreground">
-                        Current task: <strong>{current.model}</strong> ·
+                        Current task: <strong title={current.model}>
+                            {modelLabel(current.model)}
+                        </strong>
+                        ·
                         <span class="font-mono">{short(current.task_id)}</span>
                     </p>
                 {/if}
@@ -325,7 +383,9 @@
                         {#each r.cases as c, index (index)}
                             <Table.Row>
                                 <Table.Cell data-wide>
-                                    <span class="block">{c.model}</span>
+                                    <span class="block" title={c.model}>
+                                        {modelLabel(c.model)}
+                                    </span>
                                     <small
                                         class="text-xs text-muted-foreground"
                                     >

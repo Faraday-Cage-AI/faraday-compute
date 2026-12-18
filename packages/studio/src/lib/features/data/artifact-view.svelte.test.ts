@@ -8,6 +8,7 @@ import { studioContext } from "#lib/state/context.ts";
 import type { Detail } from "#lib/state/types.ts";
 import { gotoCalls } from "#lib/test/app-navigation.ts";
 import { connectHarness, createHarness } from "#lib/test/studio-harness.ts";
+import PreviewTable from "./preview-table.svelte";
 import ArtifactView from "./artifact-view.svelte";
 import { openArtifact } from "./open.ts";
 import {
@@ -41,6 +42,7 @@ const evalRows = '{"id":"1","input":"Where?","expected":"Shipped"}\n';
 
 interface Options {
     kind?: "datasets" | "snapshots";
+    scores?: unknown[];
     manifest?: ArtifactManifest;
     files?: Record<string, string>;
 }
@@ -49,6 +51,7 @@ async function show({
     kind = "datasets",
     manifest = datasetManifest(),
     files = {},
+    scores = [],
 }: Options = {}) {
     const h = connectHarness(createHarness(), {
         artifacts: [snapshot(), dataset()],
@@ -57,6 +60,16 @@ async function show({
     const id = manifest.id;
     const base = `/v1/data/artifacts/${kind}/${id}`;
     h.route = async (url) => {
+        if (
+            url ===
+            `/v1/environments/datasets/${id}/benchmarks?offset=0&limit=10`
+        )
+            return h.response(200, {
+                dataset_id: id,
+                items: scores,
+                model_requests_made: 0,
+                next_offset: null,
+            });
         if (url === base) return h.response(200, manifest);
         if (url.startsWith(`${base}/files/`)) {
             const name = decodeURIComponent(url.slice(base.length + 7));
@@ -329,4 +342,190 @@ it("renders untrusted names, approvals and files as text", async () => {
         .element(page.getByText("<script>x</script>", { exact: true }))
         .toBeVisible();
     expect(document.querySelector("img, b, i")).toBeNull();
+});
+
+const run = {
+    id: "run-one",
+    split: "test",
+    split_size: 37,
+    unique_tasks: 37,
+    comparison_group: "abc",
+    metric: "exact_match",
+    grader: "grader-one",
+    status: "completed",
+    repetitions: 1,
+    created_at: "2026-12-18T09:30:00Z",
+    rows: [
+        {
+            endpoint: "endpoint-1",
+            model: "Order checker",
+            revision: "v1",
+            complete: true,
+            passed: 36,
+            planned_cases: 37,
+            completed_cases: 37,
+            pass_rate: 36 / 37,
+            p50_ms: 101,
+            p95_ms: 202,
+            tokens: 900,
+            recorded_usd: "0.18",
+            usd_per_correct: "0.005",
+            warmup_trials: 0,
+        },
+    ],
+};
+
+it("groups matching runs, keeps partial scores separate and opens the exact missed tasks", async () => {
+    const h = await show({
+        scores: [
+            run,
+            {
+                ...run,
+                id: "run-two",
+                rows: [
+                    {
+                        ...run.rows[0],
+                        model: "Reference",
+                        passed: 37,
+                        pass_rate: 1,
+                    },
+                ],
+            },
+            {
+                ...run,
+                id: "run-three",
+                comparison_group: "def",
+                status: "stopped",
+                unique_tasks: 10,
+                rows: [
+                    {
+                        ...run.rows[0],
+                        model: "Interrupted",
+                        complete: false,
+                        passed: 1,
+                        completed_cases: 2,
+                        planned_cases: 10,
+                        pass_rate: null,
+                        recorded_usd: null,
+                        estimated_tokens_usd: null,
+                        usd_per_correct: null,
+                    },
+                ],
+            },
+        ],
+    });
+    await expect.element(page.getByText("97.3%")).toBeVisible();
+    expect(
+        page.getByRole("table", { name: "Saved scores" }).elements(),
+    ).toHaveLength(2);
+    await expect
+        .element(page.getByText("Incomplete · 2 finished"))
+        .toBeVisible();
+    await expect.element(page.getByText("Unconfirmed")).toBeVisible();
+    await page.getByRole("button", { name: "1 missed" }).click();
+    expect(h.studio.detail).toMatchObject({
+        view: "environment-report",
+        params: { id: run.id, missed: "endpoint-1" },
+    });
+});
+
+it("removes saved scores when the workspace changes", async () => {
+    const h = await show({ scores: [run] });
+    await expect.element(page.getByText("97.3%")).toBeVisible();
+    h.studio.disconnect(false);
+    await expect.element(page.getByText("97.3%")).not.toBeInTheDocument();
+});
+
+it("keeps repeated group hashes out of the preview but makes exact values recoverable", async () => {
+    const group = "a".repeat(64);
+    const props = preview({
+        sample: [
+            { input: "Check a shipment", entity: group },
+            { input: "Check again", entity: group },
+            { input: "A different group", entity: "b".repeat(64) },
+        ],
+    });
+    const { container } = await render(PreviewTable, {
+        props: { preview: props },
+    });
+    await expect.element(page.getByText("Check a shipment")).toBeVisible();
+    expect(container.textContent).not.toContain(group);
+    expect(page.getByText("#1", { exact: true }).elements()).toHaveLength(2);
+    await expect.element(page.getByText("#2", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Show original IDs" }).click();
+    expect(container.textContent).toContain(group);
+    await page.getByRole("button", { name: "Hide original IDs" }).click();
+    expect(container.textContent).not.toContain(group);
+    expect(props.sample[0].entity).toBe(group);
+});
+it("compares saves in the same group, resets on swap and hides stale deltas", async () => {
+    const h = await show({
+        scores: [
+            run,
+            {
+                ...run,
+                id: "run-two",
+                rows: [
+                    { ...run.rows[0], endpoint: "endpoint-2", revision: "v2" },
+                ],
+            },
+        ],
+    });
+    const seen: string[] = [];
+    const base =
+        "/v1/environments/datasets/" + datasetId + "/benchmarks/changes?";
+    const original = h.route;
+    h.route = async (path, ...args) => {
+        if (!path.startsWith(base)) return original!(path, ...args);
+        seen.push(path);
+        const params = new URLSearchParams(path.slice(base.length));
+        return h.response(200, {
+            dataset_id: datasetId,
+            comparison_group: "abc",
+            model_requests_made: 0,
+            ...Object.fromEntries(params),
+            unique_tasks: 37,
+            trials: 37,
+            counts: { regressed: 1, fixed: 1, both_missed: 0, both_passed: 35 },
+            items: [
+                {
+                    category: "regressed",
+                    task_id: "case-4",
+                    repetition: 1,
+                    before: "passed",
+                    after: "incorrect",
+                },
+                {
+                    category: "fixed",
+                    task_id: "case-7",
+                    repetition: 1,
+                    before: "incorrect",
+                    after: "passed",
+                },
+            ],
+        });
+    };
+    await page.getByText("Compare task outcomes").click();
+    expect(seen).toEqual([]);
+    const compare = () =>
+        page.getByRole("button", { name: "Show changes" }).click();
+    await compare();
+    const view = () => page.getByRole("region", { name: "Task changes" });
+    await expect.element(view()).toHaveTextContent("1 fixed · 1 regressed");
+    expect(seen).toEqual([
+        base +
+            "run_id=run-one&baseline=endpoint-1&candidate_run_id=run-two&candidate=endpoint-2",
+    ]);
+    await view().getByText("Regressed (1)").click();
+    await expect.element(view().getByText("case-4")).toBeVisible();
+    await page.getByRole("button", { name: "Swap models" }).click();
+    await expect.element(view()).not.toBeInTheDocument();
+    await compare();
+    await expect.element(view()).toBeVisible();
+    expect(seen[1]).toBe(
+        base +
+            "run_id=run-two&baseline=endpoint-2&candidate_run_id=run-one&candidate=endpoint-1",
+    );
+    h.studio.disconnect(false);
+    await expect.element(view()).not.toBeInTheDocument();
 });

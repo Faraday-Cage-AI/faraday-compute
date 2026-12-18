@@ -313,7 +313,7 @@ it("the budget review pages held requests and opens each with the comparison", a
     mountHosts(h);
     openInferenceBudget(h.studio, "pilot", "run-a");
     await expect
-        .element(detail().getByText(/Token\s+estimates do not release funds/))
+        .element(detail().getByText("Token estimates do not release funds."))
         .toBeVisible();
     await expect
         .element(
@@ -322,6 +322,10 @@ it("the budget review pages held requests and opens each with the comparison", a
             ),
         )
         .toBeVisible();
+    await expect
+        .element(detail().getByText("Approval and billing scope"))
+        .toBeVisible();
+    await detail().getByText("Approval and billing scope").click();
     await expect
         .element(detail().getByText(/Approval: TICKET-1\./))
         .toBeVisible();
@@ -344,12 +348,52 @@ it("the budget review pages held requests and opens each with the comparison", a
     await held.getByRole("button", { name: "First page" }).click();
     await expect.element(held.getByText("aaaaaaaaaa")).toBeVisible();
 
-    await held.getByRole("button", { name: "Open request aaaaaaaaaa" }).click();
+    await held
+        .getByRole("button", { name: "Open request aaaaaaaaaa · chat" })
+        .click();
     expect(h.studio.detail).toMatchObject({
         key: "inference-request:aaaaaaaaaaaa1",
         params: { id: "aaaaaaaaaaaa1", runId: "run-a" },
     });
     expect(writes(h)).toEqual([]);
+});
+
+it("keeps long batches of holds readable and paginates without a second read", async () => {
+    const endpoint = "managed-" + "f".repeat(32);
+    const items = Array.from({ length: 12 }, (_, i) =>
+        charge({
+            id: "request-" + i,
+            endpoint,
+            started_at: "2026-12-15T12:10:01Z",
+        }),
+    );
+    const h = harness({
+        "GET /v1/inference/budgets/pilot": () => h.response(200, budget()),
+        "GET /v1/inference/budgets/pilot/events": () => h.response(200, []),
+        "GET /v1/inference/budgets/pilot/holds?after=0": () =>
+            h.response(200, { items, next_cursor: 50 }),
+    });
+    mountHosts(h);
+    openInferenceBudget(h.studio, "pilot");
+    const list = detail().getByRole("region", {
+        name: "Requests with held funds",
+    });
+    await expect.element(list.getByText("1–10 of 12 loaded")).toBeVisible();
+    expect(
+        list
+            .getByRole("button", { name: /^Open request .* · Managed model/ })
+            .elements(),
+    ).toHaveLength(10);
+    expect(list.element().textContent).not.toContain(endpoint);
+    const calls = h.calls.length;
+    await list.getByRole("button", { name: "Next", exact: true }).click();
+    await expect.element(list.getByText("11–12 of 12 loaded")).toBeVisible();
+    await expect
+        .element(list.getByRole("button", { name: "Next holds" }))
+        .toBeVisible();
+    await list.getByRole("button", { name: "Previous" }).click();
+    await expect.element(list.getByText("1–10 of 12 loaded")).toBeVisible();
+    expect(h.calls).toHaveLength(calls);
 });
 
 function reviewRoutes(h: () => Harness, b: () => InferenceBudget): Routes {

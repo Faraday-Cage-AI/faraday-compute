@@ -4,6 +4,7 @@
     allowances and expiry.
 -->
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { onMount } from "svelte";
     import PlusIcon from "@lucide/svelte/icons/plus";
     import TriangleAlertIcon from "@lucide/svelte/icons/triangle-exclamation-point";
@@ -27,10 +28,24 @@
     let { detail }: DetailViewProps = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const epoch = studio.epoch;
 
     let records = $state<InferenceGrants | null>(null);
     let error = $state("");
+    let showInactive = $state(false);
+    const inactive = (grant: InferenceGrants["items"][number]) =>
+        grant.status === "revoked" || grant.status === "expired";
+    const items = $derived(records?.items ?? []);
+    const currentGrants = $derived(items.filter((grant) => !inactive(grant)));
+    const archived = $derived(items.filter(inactive));
+    const visible = $derived(showInactive ? archived : currentGrants);
+    const pageSize = 8;
+    let page = $state(0);
+    const last = $derived(
+        Math.max(0, Math.ceil(visible.length / pageSize) - 1),
+    );
+    const offset = $derived(Math.min(page, last) * pageSize);
 
     const current = () =>
         studio.epoch === epoch && studio.detail?.key === detail.key;
@@ -41,6 +56,7 @@
         );
         if (!current()) return;
         records = loaded;
+        if (!loaded.items.some(inactive)) showInactive = false;
         studio.selected = { type: "inference-applications" };
     }
 
@@ -101,67 +117,132 @@
             </Alert.Root>
         {/each}
         {#if records.items.length}
-            <Table.Root>
-                <Table.Header>
-                    <Table.Row>
-                        <Table.Head>Name</Table.Head>
-                        <Table.Head>Models</Table.Head>
-                        <Table.Head>Allowance</Table.Head>
-                        <Table.Head>Expires</Table.Head>
-                    </Table.Row>
-                </Table.Header>
-                <Table.Body>
-                    {#each records.items as record (record.id)}
-                        <Table.Row>
-                            <Table.Cell>
-                                <div class="flex flex-col items-start">
-                                    <Button
-                                        variant="link"
-                                        class="h-auto p-0"
-                                        onclick={() =>
-                                            openInferenceApplication(
-                                                studio,
-                                                record,
-                                            )}
-                                    >
-                                        {record.name}
-                                    </Button>
-                                    <small
-                                        class="text-xs text-muted-foreground"
-                                    >
-                                        {record.member_email || record.project}
-                                    </small>
-                                </div>
-                            </Table.Cell>
-                            <Table.Cell>
-                                <div class="flex flex-col items-start gap-1">
-                                    <StatusBadge status={record.status} />
-                                    <small
-                                        class="text-xs text-muted-foreground"
-                                    >
-                                        {record.models
-                                            .map((model) => model.endpoint)
-                                            .join(", ")}
-                                    </small>
-                                </div>
-                            </Table.Cell>
-                            <Table.Cell>
-                                <div class="flex flex-col">
-                                    <span>
-                                        {record.used} / {record.max_requests}
-                                    </span>
-                                    <small
-                                        class="text-xs text-muted-foreground"
-                                    >
-                                        {budgetMoney(record.available_usd)} available
-                                    </small>
-                                </div>
-                            </Table.Cell>
-                            <Table.Cell>{date(record.expires_at)}</Table.Cell>
-                        </Table.Row>
+            {#if archived.length}
+                <div
+                    class="flex flex-wrap gap-1"
+                    role="group"
+                    aria-label="Access status"
+                >
+                    {#each [false, true] as history (history)}
+                        <Button
+                            size="sm"
+                            aria-pressed={showInactive === history}
+                            variant={showInactive === history
+                                ? "secondary"
+                                : "ghost"}
+                            onclick={() => {
+                                showInactive = history;
+                                page = 0;
+                            }}
+                        >
+                            {history ? "Expired & revoked" : "Current"} · {history
+                                ? archived.length
+                                : currentGrants.length}
+                        </Button>
                     {/each}
-                </Table.Body>
-            </Table.Root>
+                </div>
+            {/if}
+            {#if visible.length}
+                <Table.Root data-stacked>
+                    <Table.Header>
+                        <Table.Row>
+                            <Table.Head>Name</Table.Head>
+                            <Table.Head>Models</Table.Head>
+                            <Table.Head>Allowance</Table.Head>
+                            <Table.Head>Expires</Table.Head>
+                        </Table.Row>
+                    </Table.Header>
+                    <Table.Body>
+                        {#each visible.slice(offset, offset + pageSize) as record (record.id)}
+                            <Table.Row>
+                                <Table.Cell data-wide>
+                                    <div class="flex flex-col items-start">
+                                        <Button
+                                            variant="link"
+                                            class="h-auto p-0"
+                                            onclick={() =>
+                                                openInferenceApplication(
+                                                    studio,
+                                                    record,
+                                                )}
+                                        >
+                                            {record.name}
+                                        </Button>
+                                        <small
+                                            class="text-xs text-muted-foreground"
+                                        >
+                                            {record.member_email ||
+                                                record.project}
+                                        </small>
+                                    </div>
+                                </Table.Cell>
+                                <Table.Cell data-label="Models">
+                                    <div
+                                        class="flex flex-col items-start gap-1"
+                                    >
+                                        <StatusBadge status={record.status} />
+                                        <small
+                                            class="text-xs text-muted-foreground"
+                                        >
+                                            {modelLabel(
+                                                record.models[0]?.endpoint,
+                                            )}
+                                            {#if record.models.length > 1}
+                                                +{record.models.length - 1} more{/if}
+                                        </small>
+                                    </div>
+                                </Table.Cell>
+                                <Table.Cell data-label="Allowance">
+                                    <div class="flex flex-col">
+                                        <span>
+                                            {record.used} / {record.max_requests}
+                                        </span>
+                                        <small
+                                            class="text-xs text-muted-foreground"
+                                        >
+                                            {budgetMoney(record.available_usd)} available
+                                        </small>
+                                    </div>
+                                </Table.Cell>
+                                <Table.Cell data-label="Expires">
+                                    {date(record.expires_at)}
+                                </Table.Cell>
+                            </Table.Row>
+                        {/each}
+                    </Table.Body>
+                </Table.Root>
+                {#if last > 0}
+                    <div
+                        class="flex items-center justify-end gap-2 text-xs text-muted-foreground"
+                    >
+                        {offset + 1}–{Math.min(
+                            offset + pageSize,
+                            visible.length,
+                        )} of {visible.length}
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={!offset}
+                            onclick={() => (page = Math.min(page, last) - 1)}
+                        >
+                            Previous
+                        </Button>
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={page >= last}
+                            onclick={() => page++}
+                        >
+                            Next
+                        </Button>
+                    </div>
+                {/if}
+            {:else}
+                <EmptyState
+                    title="No current access"
+                    description="Add a teammate or connect an application."
+                />
+            {/if}
         {:else}
             <EmptyState
                 title="No access granted"
@@ -170,9 +251,7 @@
         {/if}
     {/if}
     <p class="text-xs text-muted-foreground">
-        Inference credentials can call approved models and read their own
-        request status. They cannot read the workspace, capture new traces,
-        change budgets, train or deploy. Network access is configured
-        separately.
+        Credentials allow inference and request status only. Configure network
+        access separately.
     </p>
 </div>

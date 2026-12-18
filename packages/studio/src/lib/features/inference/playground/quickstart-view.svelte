@@ -5,6 +5,7 @@
     sends no model request.
 -->
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
     import { onMount, untrack } from "svelte";
     import CodeBlock from "#lib/components/studio/code-block.svelte";
@@ -26,6 +27,7 @@
     type Step = "check" | "body" | "call" | "status";
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const key = untrack(() => detail.key);
     const model = untrack(() => studio.inference.model);
     const endpoint = untrack(() => selectedInferenceEndpoint(studio, model));
@@ -74,7 +76,8 @@
     );
 
     onMount(() => {
-        if (endpoint && model) studio.retitleDetail(key, `Use ${model}`, "API");
+        if (endpoint && model)
+            studio.retitleDetail(key, `Use ${modelLabel(model)}`, "API");
         else studio.retitleDetail(key, "Choose a model", "API");
     });
 
@@ -216,7 +219,7 @@
                 <Alert.Title>{examples.error}</Alert.Title>
             </Alert.Root>
         {:else}
-            <CodeBlock class="max-h-96" code={selected} />
+            <CodeBlock class="max-h-56" code={selected} />
             <div class="flex flex-wrap gap-2">
                 <ActionButton
                     requiresConnection={false}

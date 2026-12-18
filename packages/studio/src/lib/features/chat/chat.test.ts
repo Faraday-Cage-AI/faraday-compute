@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-    chatMessages,
-    requestState,
-    statusUnavailable,
-    unconfirmedAccess,
-    unknownOutcome,
-} from "./chat.svelte.ts";
+import { chatMessages, requestState } from "./chat.svelte.ts";
 import { receiptLabel, usd } from "./format.ts";
 import {
     chatHarness,
@@ -107,7 +101,7 @@ describe("opening the chat", () => {
             question: "q",
             model: "m",
             reply: "PRIVATE-REPLY",
-            receipt: "r",
+            receipt: { id: "r" },
         });
         const [timer] = h.timers.values();
         expect(timer.delay).toBe(3_600_000 - 999);
@@ -172,7 +166,7 @@ describe("sending a message", () => {
                 question: "  Line one\nline two  ",
                 model: "support-assistant",
                 reply: "Hello from the model.",
-                receipt: "840 ms · request-1",
+                receipt: { id: "request-1", elapsed_ms: 840 },
             },
         ]);
         expect(h.chat.input).toBe("");
@@ -244,7 +238,7 @@ describe("sending a message", () => {
         await h.chat.send();
         expect(h.chat.turns).toEqual([]);
         expect(h.chat.unknown).toBe("request-1");
-        expect(h.chat.status).toBe(unknownOutcome("request-1"));
+        expect(h.chat.status).toBe(chatMessages.unknownOutcome);
         expect(h.chat.canSend).toBe(false);
         expect(h.chat.input).toBe("What is our refund policy?");
         expect(h.posts()).toHaveLength(1);
@@ -296,7 +290,7 @@ describe("sending a message", () => {
                 call.method === "POST" ? failure() : h.normal(call);
             await h.chat.send();
             expect(h.chat.unknown).toBe("request-1");
-            expect(h.chat.status).toBe(unknownOutcome("request-1"));
+            expect(h.chat.status).toBe(chatMessages.unknownOutcome);
             expect(h.posts()).toHaveLength(1);
             expect(h.timers.size).toBe(1);
         }
@@ -310,7 +304,8 @@ describe("sending a message", () => {
                 : changed.normal(call);
         await changed.chat.send();
         expect(changed.chat.phase).toBe("closed");
-        expect(changed.chat.message).toBe(unconfirmedAccess("request-1"));
+        expect(changed.chat.message).toBe(chatMessages.unconfirmedAccess);
+        expect(changed.chat.reference).toBe("request-1");
         expect(changed.chat.turns).toEqual([]);
 
         const failed = await openChat(chatHarness());
@@ -320,7 +315,7 @@ describe("sending a message", () => {
                 : failed.normal(call);
         await failed.chat.send();
         expect(failed.chat.phase).toBe("closed");
-        expect(failed.chat.message).toBe(unconfirmedAccess("request-1"));
+        expect(failed.chat.message).toBe(chatMessages.unconfirmedAccess);
     });
 
     it("updates the allowance from the grant read after a send", async () => {
@@ -386,7 +381,7 @@ describe("checking an unknown request", () => {
                 ? { id: "request-1", status: "running" }
                 : h.normal(call);
         await h.chat.check();
-        expect(h.chat.status).toBe(requestState("request-1", "running"));
+        expect(h.chat.status).toBe(requestState("running"));
         expect(h.chat.unknown).toBe("request-1");
         expect(h.chat.input).toBe("What is our refund policy?");
         expect(h.posts()).toHaveLength(1);
@@ -400,7 +395,8 @@ describe("checking an unknown request", () => {
                     ? { id: "request-1", status: state }
                     : h.normal(call);
             await h.chat.check();
-            expect(h.chat.status).toBe(requestState("request-1", state));
+            expect(h.chat.status).toBe(requestState(state));
+            expect(h.chat.reference).toBe("request-1");
             expect(h.chat.unknown).toBeNull();
             expect(h.chat.input).toBe("");
             expect(h.calls.at(-1)?.path).toBe("/v1/inference/credentials/self");
@@ -436,7 +432,7 @@ describe("checking an unknown request", () => {
                 ? status(404)
                 : missing.normal(call);
         await missing.chat.check();
-        expect(missing.chat.status).toBe(statusUnavailable("request-1"));
+        expect(missing.chat.status).toBe(chatMessages.statusUnavailable);
         expect(missing.chat.checkingRequest).toBe(false);
         expect(missing.chat.unknown).toBe("request-1");
     });
@@ -447,8 +443,8 @@ describe("formatting", () => {
         expect(usd("0.05")).toBe("$0.05");
         expect(usd(0.000125)).toBe("$0.000125");
         expect(usd("1234.5")).toBe("$1,234.50");
-        expect(receiptLabel({ id: "r", elapsed_ms: 0 })).toBe("0 ms · r");
-        expect(receiptLabel({ id: "r", elapsed_ms: null })).toBe("r");
-        expect(receiptLabel({ id: "r" })).toBe("r");
+        expect(receiptLabel({ id: "r", elapsed_ms: 0 })).toBe("0 ms · Receipt");
+        expect(receiptLabel({ id: "r", elapsed_ms: null })).toBe("Receipt");
+        expect(receiptLabel({ id: "r" })).toBe("Receipt");
     });
 });

@@ -12,6 +12,14 @@ def package(ui, output):
     with zipfile.ZipFile(output, "x") as archive:
         for directory, paths, prefix in [
             (root, root.glob("*.py"), "cloud/"),
+            (
+                root.parents[1] / "qualification",
+                [
+                    root.parents[1] / "qualification" / name
+                    for name in ("gpu.py", "verify.py", "modal_job.py", "shade_node.py")
+                ],
+                "deploy/qualification/",
+            ),
             (ui, ui.rglob("*"), "cloud/static/"),
         ]:
             for path in sorted(paths):

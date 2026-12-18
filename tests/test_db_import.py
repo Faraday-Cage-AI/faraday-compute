@@ -1,5 +1,6 @@
 """SQLite-era state imports into Postgres with every row and value verified."""
 
+import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -9,6 +10,7 @@ import pytest
 
 from faraday_compute.config import Settings
 from faraday_compute.db_import import CONTROL_TABLES, import_sqlite
+from faraday_compute.source_data import encode, sha
 from faraday_compute.store import Store
 from faraday_compute.workspaces import WorkspaceDirectory
 
@@ -125,3 +127,40 @@ def test_import_rolls_back_everything_on_a_failure(installation, database_url):
     with psycopg.connect(url) as conn:
         assert conn.execute("SELECT count(*) FROM home.plans").fetchone()[0] == 0
         assert conn.execute("SELECT count(*) FROM control.workspaces").fetchone()[0] == 0
+
+
+def test_import_indexes_reports_that_predate_dataset_history(installation, database_url):
+    payload = {
+        "schema_version": 1,
+        "kind": "environments",
+        "files": {"records.jsonl": "0" * 64},
+        "dataset_id": "d" * 64,
+    }
+    env = sha(encode(payload))
+    reports = [
+        ("run-1", json.dumps({"plan": {"environment_id": env}})),
+        ("run-2", json.dumps({"plan": {"environment_id": "e" * 64}})),  # Its copy is gone.
+    ]
+    homes = {
+        installation / "state.sqlite3": installation / "demo",
+        installation / "workspaces" / SPACE / "state.sqlite3": installation
+        / "workspaces"
+        / SPACE
+        / SPACE,
+    }
+    for file, home in homes.items():
+        folder = home / "sources" / "environments" / env
+        folder.mkdir(parents=True)
+        (folder / "manifest.json").write_bytes(encode({**payload, "id": env}))
+        with closing(sqlite3.connect(file)) as db:
+            db.execute("DROP TABLE environment_dataset_runs")
+            db.execute("DELETE FROM environment_benchmarks")
+            db.executemany("INSERT INTO environment_benchmarks VALUES (?,?)", reports)
+            db.commit()
+    import_sqlite(migrated(database_url), installation, tenant="demo")
+    with psycopg.connect(database_url) as conn:
+        for schema in ("home", "ws_0123456789abcdef"):
+            rows = conn.execute(
+                f"SELECT run_id, dataset_id, environment_id FROM {schema}.environment_dataset_runs"
+            ).fetchall()
+            assert rows == [("run-1", "d" * 64, env)]

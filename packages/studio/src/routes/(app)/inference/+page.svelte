@@ -69,7 +69,7 @@
         </DropdownMenu.Content>
     </DropdownMenu.Root>
     <ActionButton
-        class="rounded-full bg-foreground px-4 text-background hover:bg-foreground/85"
+        class="rounded-lg px-4"
         action={() => startInferenceSetup(studio)}
     >
         <PlusIcon data-icon="inline-start" />

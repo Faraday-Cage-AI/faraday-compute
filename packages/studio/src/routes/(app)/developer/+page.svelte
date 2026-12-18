@@ -23,25 +23,32 @@
 </script>
 
 {#snippet actions()}
-    <McpLauncher setup />
-    <Button variant="ghost" href={resolve("/(app)/inference")}>
-        Try inference
-    </Button>
-    <Button variant="outline" onclick={() => newTraceCredential(studio)}>
-        <KeyRoundIcon data-icon="inline-start" />
-        Connect an application
-    </Button>
-    <ActionButton variant="outline" action={() => openProviderSetup(studio)}>
-        Set up model providers
-    </ActionButton>
-    <Button
-        variant="ghost"
-        href="/docs"
-        target="_blank"
-        rel="external noreferrer"
-    >
-        API reference <span aria-hidden="true">↗</span>
-    </Button>
+    <div class="flex flex-wrap items-center gap-1">
+        <McpLauncher setup />
+        <Button variant="ghost" href={resolve("/(app)/inference")}>
+            Try inference
+        </Button>
+        <Button
+            variant="ghost"
+            href="/docs"
+            target="_blank"
+            rel="external noreferrer"
+        >
+            API reference <span aria-hidden="true">↗</span>
+        </Button>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+        <Button variant="outline" onclick={() => newTraceCredential(studio)}>
+            <KeyRoundIcon data-icon="inline-start" />
+            Connect an application
+        </Button>
+        <ActionButton
+            variant="outline"
+            action={() => openProviderSetup(studio)}
+        >
+            Set up model providers
+        </ActionButton>
+    </div>
 {/snippet}
 
 <div class="flex flex-col gap-4">
@@ -64,17 +71,20 @@
         </div>
     </Panel>
     <TraceCredentialsPanel />
-    <div class="grid gap-4 lg:grid-cols-2">
-        {#each columns as cards, index (index)}
-            <div class="flex min-w-0 flex-col gap-4">
-                {#each cards as card (card.title)}
-                    <CodeCard
-                        title={card.title}
-                        description={card.description}
-                        code={card.code}
-                    />
-                {/each}
-            </div>
-        {/each}
-    </div>
+    <details class="rounded-lg border bg-card">
+        <summary class="cursor-pointer p-4 font-medium">CLI commands</summary>
+        <div class="grid gap-4 px-4 pb-4 lg:grid-cols-2">
+            {#each columns as cards, index (index)}
+                <div class="flex min-w-0 flex-col gap-4">
+                    {#each cards as card (card.title)}
+                        <CodeCard
+                            title={card.title}
+                            description={card.description}
+                            code={card.code}
+                        />
+                    {/each}
+                </div>
+            {/each}
+        </div>
+    </details>
 </div>

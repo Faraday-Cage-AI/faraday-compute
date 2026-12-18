@@ -3,17 +3,18 @@
 from decimal import Decimal
 from typing import ClassVar, Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from pydantic import TypeAdapter
 
-from ..environment_models import EnvironmentBenchmark
+from ..environment_models import EnvironmentReview
 from ..environment_runs import ACTIVE
 from ..learning_models import Digest, Name
 from . import training
 from .operator import Page, Problem, dollars, fields, money
 
 
-class Benchmark(EnvironmentBenchmark):
+class Benchmark(EnvironmentReview):
     environment_id: Digest
     protocol: Literal["direct_answer", "json_actions", "native_tools"] = "direct_answer"
     # Only workspace-funded endpoints. Neither headers nor provider keys are tool inputs.
@@ -23,10 +24,14 @@ class Benchmark(EnvironmentBenchmark):
 
 class History(Page):
     kind: Literal["training", "benchmark"]
+    dataset_id: Digest | None = None
 
 
 class Compare(training.Run):
     baseline: Name
+    dataset_id: Digest | None = None
+    candidate_run_id: UUID | None = None
+    candidate: Name | None = None
 
 
 def destination(config):
@@ -74,16 +79,22 @@ async def list_endpoints(op, args):
 
 async def plan_benchmark(op, args):
     """Quote up to four endpoint names on the same tasks with no model calls.
+    Use max_cases="all" for a full split. Keep the total within max_requests (at most 256).
+    To continue an interrupted full direct-answer comparison, supply resume_run_id and
+    exactly the same settings. Review the remaining hold and obtain a fresh approval.
     Use direct_answer for datasets or json_actions for recorded tools with frontier endpoints.
     Review destinations, capture, partition, request limit and holds. Final tests are single use.
     """
     spec = args.model_dump(mode="json", exclude={"environment_id"})
+    if args.resume_run_id is None:
+        spec.pop("resume_run_id")
     if args.task_deadline_ms is None:
         spec.pop("task_deadline_ms")  # The operator omits unused optional deadlines.
     plan = await op.request(f"environments/{args.environment_id}/benchmark-plan", spec)
     if (
         plan["environment_id"] != args.environment_id
         or plan["spec"] != spec
+        or (plan.get("resume") or {}).get("run_id") != spec.get("resume_run_id")
         or plan["model_requests_made"] != 0
         or not 0 < plan["maximum_model_requests"] <= args.max_requests
         or set(plan["model_contracts"]) != set(args.models)
@@ -93,18 +104,19 @@ async def plan_benchmark(op, args):
     result = {
         **fields(
             plan,
-            "environment_id evidence_kind spec unique_tasks_per_model cases_per_model "
+            "environment_id evidence_kind spec partition_size unique_tasks_per_model "
+            "cases_per_model "
             "measured_cases_per_model maximum_model_requests budgets capture_contracts "
-            "model_requests_made blockers issues approval_digest test_used",
+            "model_requests_made blockers issues approval_digest test_used resume",
         ),
         "model_contracts": {k: destination(v) for k, v in plan["model_contracts"].items()},
         "worker": fields(plan["worker"], "accepting running available_slots queued"),
-        "consumes_final_test": args.split == "test",
+        "consumes_final_test": args.split == "test" and not args.resume_run_id,
     }
     if (
         plan["blockers"]
         or plan["issues"]
-        or plan.get("test_used")
+        or (plan.get("test_used") and not args.resume_run_id)
         or plan["worker"]["accepting"] is not True
     ):
         return {**result, "run_id": None, "total_hold_usd": None}
@@ -119,7 +131,7 @@ async def plan_benchmark(op, args):
         "approval_digest": digest,
         "total_hold_usd": dollars(total),
     }
-    return {**result, **entry, "run_id": op.remember("benchmark", entry)}
+    return {**result, **entry, "run_id": op.remember("benchmark", entry, args.resume_run_id)}
 
 
 def summary(report):
@@ -156,7 +168,7 @@ async def benchmark_status(op, args):
     return {
         **summary(report),
         "comparison_metrics": report["comparison_metrics"],
-        **fields(report, "responses_received"),
+        **fields(report, "responses_received resume continuation_available"),
         "request_accounting": fields(
             report.get("request_accounting") or {},
             "reserved_attempts pending failed completed unknown not_reserved",
@@ -166,7 +178,33 @@ async def benchmark_status(op, args):
 
 
 async def compare_results(op, args):
-    """Read paired differences versus one baseline endpoint in a saved report. No new requests."""
+    """Read paired differences within one run. For fixes, regressions and shared misses,
+    also supply dataset_id, candidate_run_id and candidate from list_runs. The candidate
+    can be in the same or a different matching run. No prompts, answers or model calls.
+    """
+    if any((args.dataset_id, args.candidate_run_id, args.candidate)):
+        if not all((args.dataset_id, args.candidate_run_id, args.candidate)):
+            raise Problem("Provide dataset_id, candidate_run_id and candidate together.")
+        result = await op.request(
+            f"environments/datasets/{args.dataset_id}/benchmarks/changes"
+            f"?run_id={args.run_id}&baseline={args.baseline}"
+            f"&candidate_run_id={args.candidate_run_id}&candidate={args.candidate}"
+        )
+        if result.get("model_requests_made") != 0 or any(
+            result.get(k) != v for k, v in args.model_dump(mode="json").items()
+        ):
+            raise Problem("Check the selected runs in Studio.")
+        return {
+            **fields(
+                result,
+                "dataset_id run_id baseline candidate_run_id candidate "
+                "comparison_group counts trials unique_tasks model_requests_made",
+            ),
+            "items": [
+                fields(item, "task_id repetition category before after") for item in result["items"]
+            ],
+        }
+
     result = await op.request(
         f"environments/reports/{args.run_id}/paired-comparison?baseline={args.baseline}"
     )
@@ -178,7 +216,19 @@ async def compare_results(op, args):
 
 
 async def list_runs(op, args):
-    """Find the latest training jobs or benchmark reports in this workspace by ID."""
+    """Find saved training jobs or benchmarks. For benchmarks pass dataset_id for all pages
+    of model scores, latency, tokens and reviewed charges. Compare only matching non-null
+    comparison_group values. No model calls.
+    """
+    if args.dataset_id:
+        if args.kind != "benchmark":
+            raise Problem("Use the dataset filter with benchmark history.")
+        page = await op.request(
+            f"environments/datasets/{args.dataset_id}/benchmarks?offset={args.offset}&limit={args.limit}"
+        )
+        if page["dataset_id"] != args.dataset_id or page["model_requests_made"] != 0:
+            raise Problem("Check the dataset history in Studio.")
+        return page
     if args.kind == "training":
         records = await op.request("managed-runs")
         rows = [training.summary(r) for r in records["items"]]

@@ -425,7 +425,7 @@
                         through cleanup.
                     </small>
                 {/if}
-                <Table.Root aria-label="Compute charges">
+                <Table.Root data-stacked aria-label="Compute charges">
                     <Table.Header>
                         <Table.Row>
                             <Table.Head>Compute</Table.Head>
@@ -437,16 +437,16 @@
                     <Table.Body>
                         {#each run.compute ?? [] as charge, index (index)}
                             <Table.Row>
-                                <Table.Cell>
+                                <Table.Cell data-wide>
                                     {labelStatus(charge.stage)}
                                 </Table.Cell>
-                                <Table.Cell>
+                                <Table.Cell data-label="Allowance">
                                     {managedMoney(charge.reserved_usd)}
                                 </Table.Cell>
-                                <Table.Cell>
+                                <Table.Cell data-label="Held">
                                     {managedMoney(charge.held_usd)}
                                 </Table.Cell>
-                                <Table.Cell>
+                                <Table.Cell data-label="Recorded charge">
                                     {managedMoney(charge.recorded_charge_usd)}
                                 </Table.Cell>
                             </Table.Row>

@@ -37,6 +37,11 @@ class ComparisonExecution:
         self.target_met = False
         self.verify_externally = False
         self.guard = RLock()
+        self.batches = report["plan"]["batches"]
+        if report.get("resume"):
+            from .environment_resume import remaining
+
+            _, self.batches, _ = remaining(report)
 
     @synchronized
     def case(self, model, task, batch=None):
@@ -56,6 +61,13 @@ class ComparisonExecution:
 
     @synchronized
     def begin_batch(self, batch):
+        if self.report.get("resume"):
+            for prior in self.report["batches"]:
+                if prior["id"] == batch["id"]:
+                    # We cannot reconstruct the duration before the process died.
+                    prior.update(resumed=True, status="running", elapsed_ms=None)
+                    self.service._save(self.report)
+                    return prior, time.monotonic()
         row = {**batch, "status": "running", "started_at": now()}
         self.report.setdefault("batches", []).append(row)
         self.service._save(self.report)
@@ -72,7 +84,9 @@ class ComparisonExecution:
         row.update(
             status="stopped" if self.stopped else "completed",
             finished_at=now(),
-            elapsed_ms=round((time.monotonic() - started) * 1000, 3),
+            elapsed_ms=None
+            if row.get("resumed")
+            else round((time.monotonic() - started) * 1000, 3),
         )
         self.service._save(self.report)
 
@@ -92,7 +106,7 @@ class ComparisonExecution:
 
     def run(self):
         tasks = {task["id"]: task for task in self.tasks}
-        for batch in self.report["plan"]["batches"]:
+        for batch in self.batches:
             if self.stopped or self.target_met:
                 break
             row, started = self.begin_batch(batch)

@@ -11,13 +11,16 @@ from .api_examples import ENVIRONMENT_EXAMPLES
 from .api_schema import json_request
 from .company_example import CompanyExample, company_example, preview
 from .connectors import strict_json
+from .dataset_changes import changes
 from .dataset_environment import from_dataset
+from .dataset_history import history
 from .environment_checks import ComparisonAdmission
 from .environment_demo import example
 from .environment_models import (
     DatasetEnvironment,
     EnvironmentBenchmark,
     EnvironmentImport,
+    EnvironmentReview,
     EnvironmentRun,
     EnvironmentSpec,
     EnvironmentSubmission,
@@ -25,7 +28,7 @@ from .environment_models import (
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
 from .inference_api import RUN_KEY_HEADERS, read_personal_key
-from .learning_models import Name
+from .learning_models import Digest, Name
 from .workflow_comparisons import WorkflowComparisons
 
 
@@ -54,6 +57,34 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
     @router.get("/reports")
     def reports():
         return service.reports()
+
+    @router.get("/datasets/{dataset_id}/benchmarks")
+    def dataset_benchmarks(
+        dataset_id: Digest,
+        offset: Annotated[int, Query(ge=0, le=2**31 - 1)] = 0,
+        limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    ):
+        """Read this dataset version's saved scores and charges. Makes no model requests."""
+        try:
+            return history(service, dataset_id, offset, limit)
+        except FileNotFoundError:
+            raise HTTPException(404, "Dataset unavailable") from None
+
+    @router.get("/datasets/{dataset_id}/benchmarks/changes")
+    def dataset_changes(
+        dataset_id: Digest,
+        run_id: UUID,
+        baseline: Name,
+        candidate_run_id: UUID,
+        candidate: Name,
+    ):
+        """Compare two saved scores by measured task and repeat. Does not call a model."""
+        try:
+            return changes(
+                service, dataset_id, str(run_id), baseline, str(candidate_run_id), candidate
+            )
+        except FileNotFoundError:
+            raise HTTPException(404, "Dataset unavailable") from None
 
     @router.get("/reports/{run_id}")
     def report(run_id: UUID):
@@ -162,9 +193,15 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
         return service.verify(identifier)
 
     @router.post("/{identifier}/benchmark-plan")
-    def plan(identifier: str, body: EnvironmentBenchmark, request: Request):
+    def plan(identifier: str, body: EnvironmentReview, request: Request):
         comparison_keys(request)
-        return {**service.plan(identifier, body), "worker": comparisons.status()}
+        spec = EnvironmentBenchmark.model_validate(body.model_dump(exclude={"resume_run_id"}))
+        plan = (
+            comparisons.resume_plan(identifier, spec, str(body.resume_run_id))
+            if body.resume_run_id
+            else service.plan(identifier, spec)
+        )
+        return {**plan, "worker": comparisons.status()}
 
     @router.post(
         "/{identifier}/runs",
@@ -194,7 +231,7 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
         idempotency_key: Annotated[UUID, Header()],
     ):
         spec = EnvironmentBenchmark.model_validate(
-            body.model_dump(exclude={"approved", "approved_plan"})
+            body.model_dump(exclude={"approved", "approved_plan", "resume_run_id"})
         )
         actor = request.state.principal.get("email") or "operator-token"
         try:
@@ -205,6 +242,7 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
                 str(idempotency_key),
                 actor,
                 provider_keys=comparison_keys(request, spec.personal_providers),
+                resume_run_id=body.resume_run_id,
             )
         except ComparisonAdmission as error:
             return JSONResponse(

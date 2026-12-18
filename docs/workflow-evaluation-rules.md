@@ -47,8 +47,8 @@ trial of a critical task must pass. Tool thresholds use trials containing that t
 Optional group confidence uses the lower end of a two-sided 95% Wilson interval
 over independent business groups. A group passes only if every measured trial in
 that group passes. See the [NIST interval definition](https://www.itl.nist.gov/div898/handbook/prc/section2/prc241.htm).
-Independence and representative sampling remain assumptions. At most 20 selected
-tasks cannot establish arbitrary confidence thresholds. This does not adjust for
+Independence and representative sampling remain assumptions. A small sample
+can leave high confidence thresholds out of reach. This does not adjust for
 multiple model comparisons or repeated model selection.
 
 Latency is recorded model rollout p95, excluding live tool work and Harbor

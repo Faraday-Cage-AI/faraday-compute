@@ -9,7 +9,9 @@ import time
 from contextlib import closing
 from functools import cache
 
-from . import ledger, providers, routing
+from botocore.exceptions import ClientError
+
+from . import fleet, ledger, lora, providers, routing
 from .access import aws
 
 ID = r"[a-zA-Z0-9_.-]{1,96}"
@@ -76,24 +78,54 @@ def valid(action, args):
 
 
 def public(job):
-    return {key: job[key] for key in PUBLIC}
+    result = {key: job[key] for key in PUBLIC}
+    for field in (
+        "stage",
+        "selected_sku",
+        "billable_seconds",
+        "compute_usd",
+        "result",
+        "capacity",
+        "attempts",
+        "routes",
+        "qualify_all",
+        "selected_provider",
+    ):
+        if field in job:
+            result[field] = job[field]
+    return result
 
 
 def inspect(job, stop=False):
+    if job.get("recipe") == fleet.WORK:
+        return public(fleet.advance(job, stop))
     if job["state"] in TERMINAL:
         return public(job)
     now = int(time.time())
+    if job["state"] == "queued":
+        if stop or now >= job["dispatch_before"]:
+            job = ledger.transition(
+                job["job_id"], job, state="stopped", stage="Cancelled before launch", updated=now
+            )
+        return public(job)
     if not job.get("handle"):
         # An interrupted create is ambiguous. Never spend again to find out.
         return dict(public(job), state="unconfirmed" if now - job["created"] > 30 else job["state"])
+    updates = {}
     try:
-        state = providers.inspect(job, stop=stop or now >= job["stop_at"])
+        cancel = stop or now >= job["stop_at"]
+        if job.get("recipe") == lora.WORKLOAD:
+            state, updates = lora.inspect(job, cancel)
+        else:
+            state = providers.inspect(job, stop=cancel)
     except Exception:
-        return dict(public(job), state="unconfirmed")
-    if state != job["state"] and not (
-        job["state"] == "stopping" and state in ("submitted", "running")
+        # An unknown state must also block other launches in the persistent ledger.
+        state = "unconfirmed"
+    changed = state != job["state"] or any(job.get(k) != v for k, v in updates.items())
+    if changed and not (
+        job["state"] == "stopping" and state in ("submitted", "running", "unconfirmed")
     ):
-        job = ledger.transition(job["job_id"], job, state=state, updated=now)
+        job = ledger.transition(job["job_id"], job, state=state, updated=now, **updates)
     return public(job)
 
 
@@ -127,6 +159,11 @@ def bind(work, item, binding):
 
 
 def preview(workload, jobs, now):
+    if workload == fleet.WORK:
+        cfg = policy()
+        return fleet.preview(
+            cfg.get("fleet"), jobs, cfg["limit_cents"] - ledger.committed(jobs), now, fingerprint
+        )
     matches = [w for w in routing.study() if w["id"] == workload]
     if len(matches) != 1:
         return {"error": "Unknown workload"}, None
@@ -213,6 +250,9 @@ def preview(workload, jobs, now):
         region=choice["region"],
         **spec,
     )
+    if plan.get("recipe") == lora.WORKLOAD:
+        plan["capacity"] = lora.capacity(plan, options, runtime, work)
+        report["capacity"] = plan["capacity"]
     expires = min(ticket["expires"], (now // 300 + 1) * 300)
     quote = fingerprint([plan, work, ticket, expires, os.environ["POLICY_SHA"]])
     return dict(
@@ -245,19 +285,59 @@ def submit(args, jobs, etag, now):
         handle=providers.name(plan) if plan["provider"] == "aws" else None,
         stop_at=now + plan["runtime_s"],
     )
+    if plan.get("recipe") == fleet.WORK:
+        job.update(
+            state="queued", policy=os.environ["POLICY_SHA"], dispatch_before=result["expires"]
+        )
+    if plan.get("recipe") == lora.WORKLOAD:
+        job.update(
+            state="queued", dispatch_before=result["expires"], policy=os.environ["POLICY_SHA"]
+        )
+    # Persist the ticket and full hold together before contacting the provider.
     jobs[job_id] = job
-    # One conditional write takes both the ticket and the full shared reservation.
-    # Only its winner may call create. Never retry an ambiguous provider response.
     ledger.save(jobs, etag)
+    saved = dispatch(job) if job["state"] == "queued" else start(job)
+    return {"job": public(saved), "replayed": False}
+
+
+def dispatch(job):
+    """The request and scheduled recovery compete for the same single-use claim."""
+    jobs, etag = ledger.load()
+    key = job["job_id"]
+    if jobs[key] != job or job["state"] != "queued":
+        return jobs[key]
+    now = int(time.time())
+    if job["policy"] != os.environ["POLICY_SHA"] or now >= job["dispatch_before"]:
+        return ledger.transition(key, job, state="stopped", stage="Approval expired", updated=now)
+    if job.get("recipe") == fleet.WORK:
+        return fleet.advance(job)
+    claimed = dict(job, state="submitting", updated=now)
+    jobs[key] = claimed
+    try:
+        ledger.save(jobs, etag)
+    except ledger.Conflict:
+        return ledger.load()[0][key]
+    return start(claimed)
+
+
+def start(job):
+    # A lost response is reconciled by the stable SageMaker job name. Never create twice.
+    changes = {"state": "unconfirmed"}
     try:
         handle = providers.start(job)
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code")
+        if job.get("recipe") and code in (
+            "AccessDeniedException",
+            "ValidationException",
+            "ResourceLimitExceeded",
+        ):
+            changes = dict(state="failed", stage="AWS rejected launch · " + code)
     except Exception:
-        job = ledger.transition(job_id, job, state="unconfirmed", updated=int(time.time()))
+        pass
     else:
-        job = ledger.transition(
-            job_id, job, state="submitted", handle=handle, updated=int(time.time())
-        )
-    return {"job": public(job), "replayed": False}
+        changes = dict(state="submitted", handle=handle)
+    return ledger.transition(job["job_id"], job, updated=int(time.time()), **changes)
 
 
 def sweep(jobs, etag, now):
@@ -265,7 +345,10 @@ def sweep(jobs, etag, now):
     active = [j for j in jobs.values() if j["state"] not in TERMINAL]
     if active:
         for job in sorted(active, key=lambda j: j["stop_at"])[:2]:
-            inspect(job)
+            if job["state"] == "queued":
+                dispatch(job)
+            else:
+                inspect(job)
         return dict(active=len(active))
     config = policy()
     if config["limit_cents"] <= ledger.committed(jobs):
@@ -297,6 +380,8 @@ def run(action, args):
         held = ledger.committed(jobs)
         remaining = max(0, config["limit_cents"] - held)
         approved = []
+        if config.get("fleet") and preview(fleet.WORK, jobs, now)[0].get("launch_enabled"):
+            approved.append(fleet.WORK)
         for work in routing.study():
             ticket = config["tickets"].get(work["id"])
             if (

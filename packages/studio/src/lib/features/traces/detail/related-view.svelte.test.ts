@@ -75,7 +75,11 @@ it("shows children after their parents, the honest warnings and the selected ste
     expect(items[1].textContent).toContain("Selected");
     expect(items[0].textContent).toContain("Root step");
     expect(items[0].textContent).toContain("tiny-model");
-    expect(items[0].textContent).toContain("Code abcdef1234");
+    expect(items[0].textContent).not.toContain("abcdef1234");
+    const revision = page.getByText(/^abcdef1234/);
+    await expect.element(revision).not.toBeVisible();
+    await page.getByText("Request and step IDs").click();
+    await expect.element(revision).toBeVisible();
     for (const text of [
         /partial view/,
         /parent step is outside/,

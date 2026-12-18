@@ -6,6 +6,7 @@
     stay disabled and say why.
 -->
 <script lang="ts">
+    import Identifier from "#lib/components/studio/identifier.svelte";
     import { onMount } from "svelte";
     import InfoIcon from "@lucide/svelte/icons/info";
     import TriangleAlertIcon from "@lucide/svelte/icons/triangle-exclamation-point";
@@ -219,7 +220,7 @@
         {/if}
         <KeyValues>
             <KeyValue label="Plan ID">
-                <span class="font-mono text-xs break-all">{record.id}</span>
+                <Identifier label="plan ID" value={record.id} />
             </KeyValue>
             <KeyValue
                 label="Cluster context"
@@ -229,7 +230,7 @@
                 <span class="font-mono text-xs">{record.namespace}</span>
             </KeyValue>
             <KeyValue label="Digest">
-                <span class="font-mono text-xs break-all">{record.digest}</span>
+                <Identifier label="digest" value={record.digest} />
             </KeyValue>
             <KeyValue label="Created" value={timestamp(record.created_at)} />
             {#if record.endpoint}

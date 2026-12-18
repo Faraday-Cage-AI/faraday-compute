@@ -139,7 +139,7 @@ it("shows the trace and its content as text and retitles the detail", async () =
     await expect
         .element(
             page.getByRole("heading", {
-                name: "Keep the next request connected",
+                name: "Connect services",
             }),
         )
         .toBeVisible();
@@ -415,9 +415,10 @@ it("follows a linked request to its related work", async () => {
         trace({ body: { ...base.body, context: { trace_id: "4bf92f35" } } }),
     );
 
-    await expect
-        .element(page.getByText("4bf92f35", { exact: true }))
-        .toBeVisible();
+    const requestId = page.getByText("4bf92f35", { exact: true });
+    await expect.element(requestId).not.toBeVisible();
+    await page.getByText("Capture details", { exact: true }).click();
+    await expect.element(requestId).toBeVisible();
     await page.getByRole("button", { name: "View related work" }).click();
 
     expect(h.studio.detail).toMatchObject({

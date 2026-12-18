@@ -871,8 +871,19 @@
             </p>{/if}
     {:else if study && !hasReplay}
         <div class="rounded-lg border p-5 text-sm text-muted-foreground">
-            No study installed. Set <code>FARADAY_INFERENCE_STUDY</code> on the operator
-            to a folder with a model, synthetic prompts and reference answers.
+            <h3 class="font-medium text-foreground">No benchmark study yet</h3>
+            <p class="mt-1">
+                Connect a study to compare latency, quality and cost.
+            </p>
+            <details class="mt-3 text-xs">
+                <summary class="cursor-pointer font-medium text-foreground">
+                    Operator setup
+                </summary>
+                <p class="mt-2">
+                    Set <code>FARADAY_INFERENCE_STUDY</code> to a folder with a model,
+                    synthetic prompts and reference answers.
+                </p>
+            </details>
         </div>
     {/if}
 </div>

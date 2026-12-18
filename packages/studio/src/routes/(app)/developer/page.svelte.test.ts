@@ -72,6 +72,7 @@ it("offers the page actions and the host-local commands", async () => {
         )
         .toBeVisible();
 
+    await page.getByText("CLI commands", { exact: true }).click();
     for (const title of [
         "Start Studio",
         "Import local sources",
@@ -94,6 +95,7 @@ it("copies a command", async () => {
     const h = show();
     const writeText = clipboard();
 
+    await page.getByText("CLI commands", { exact: true }).click();
     await page.getByRole("button", { name: "Copy Start Studio" }).click();
 
     await expect.poll(() => h.studio.notice.message).toBe("Command copied.");

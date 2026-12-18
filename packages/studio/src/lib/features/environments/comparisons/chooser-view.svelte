@@ -6,6 +6,7 @@
     sources no longer permit use are never offered. Opening it runs and charges nothing.
 -->
 <script lang="ts">
+    import Search from "@lucide/svelte/icons/search";
     import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
     import { untrack } from "svelte";
     import { resolve } from "$app/paths";
@@ -31,6 +32,15 @@
     );
     const model = untrack(() => detail.params?.model ?? "");
     const items = $derived(eligibleEnvironments(studio));
+    let query = $state("");
+    const matches = $derived(
+        items.filter((item) =>
+            [item.name, item.id, item.evidence_kind]
+                .join(" ")
+                .toLowerCase()
+                .includes(query.trim().toLowerCase()),
+        ),
+    );
 </script>
 
 <div class="flex flex-col gap-4 text-sm">
@@ -59,12 +69,26 @@
             </Button>
         </div>
     {:else}
-        <ul aria-label="Evaluation tasks" class="flex flex-col gap-2">
-            {#each items as environment (environment.id)}
+        {#if items.length > 5}
+            <label
+                class="flex items-center gap-2 rounded-lg border px-3 focus-within:border-primary"
+            >
+                <Search class="size-4 text-muted-foreground" />
+                <input
+                    type="search"
+                    aria-label="Search task sets"
+                    placeholder="Search task sets"
+                    class="h-11 min-w-0 flex-1 outline-none"
+                    bind:value={query}
+                />
+            </label>
+        {/if}
+        <ul aria-label="Evaluation tasks" class="divide-y">
+            {#each matches as environment (environment.id)}
                 <li>
                     <Button
-                        variant="outline"
-                        class="h-auto w-full justify-between gap-3 py-3 text-left whitespace-normal"
+                        variant="ghost"
+                        class="h-auto w-full justify-between gap-3 py-4 text-left whitespace-normal"
                         onclick={() =>
                             compareEnvironment(
                                 studio,
@@ -72,17 +96,33 @@
                                 model ? { models: [model] } : {},
                             )}
                     >
-                        <span class="flex flex-col gap-0.5">
+                        <span
+                            class="flex min-w-0 flex-col gap-0.5 wrap-anywhere"
+                        >
                             <strong class="font-medium">
-                                {environment.name}
+                                {environment.name ||
+                                    "Task set " + environment.id.slice(0, 8)}
                             </strong>
                             <small class="text-xs text-muted-foreground">
                                 {environment.counts?.dev ?? 0} development · {environment
-                                    .counts?.test ?? 0} held-out · {environment.evidence_kind}
+                                    .counts?.test ?? 0} held-out{environment.evidence_kind
+                                    ? " · " + environment.evidence_kind
+                                    : ""}
                             </small>
                         </span>
-                        <ArrowRightIcon />
+                        <ArrowRightIcon data-icon="inline-end" />
                     </Button>
+                </li>
+            {:else}
+                <li class="py-5 text-center text-muted-foreground">
+                    No matching task sets.
+                    <button
+                        class="text-primary hover:underline"
+                        type="button"
+                        onclick={() => (query = "")}
+                    >
+                        Clear search
+                    </button>
                 </li>
             {/each}
         </ul>

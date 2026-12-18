@@ -187,7 +187,7 @@ it("explains empty lists and offers their forms", async () => {
             ),
         )
         .toBeVisible();
-    await panel().getByRole("button", { name: "Record correction" }).click();
+    await page.getByRole("button", { name: "Record correction" }).click();
     await expect
         .element(page.getByRole("dialog", { name: "Record correction" }))
         .toBeVisible();
@@ -203,7 +203,7 @@ it("explains empty lists and offers their forms", async () => {
             panel().getByText("Build a version from approved corrections."),
         )
         .toBeVisible();
-    await panel().getByRole("button", { name: "Build lesson set" }).click();
+    await page.getByRole("button", { name: "Build lesson set" }).click();
     expect(h.studio.form).toBeNull();
     expect(h.studio.notice.message).toBe(
         "Approve at least one correction before building a lesson set.",

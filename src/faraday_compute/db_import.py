@@ -17,8 +17,9 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 
-from . import comparison_traces
+from . import comparison_traces, dataset_history
 from .db import CONTROL, HOME_SCHEMA, Connection, _check_url, _configure, workspace_schema
+from .environment_data import EnvironmentStore
 
 CONTROL_TABLES = {"workspaces", "workspace_members", "workspace_events"}
 BATCH = 1000
@@ -136,7 +137,7 @@ def _reset_sequences(conn, schema):
         )
 
 
-def import_sqlite(url: str, data_dir: Path) -> dict[str, dict[str, int]]:
+def import_sqlite(url: str, data_dir: Path, *, tenant: str = "demo") -> dict[str, dict[str, int]]:
     """Copy an installation into an empty, migrated database. Returns rows per table."""
     _check_url(url)
     files = sources(data_dir)
@@ -162,13 +163,19 @@ def import_sqlite(url: str, data_dir: Path) -> dict[str, dict[str, int]]:
                     count = _copy_table(source, conn, target, table)
                     report.setdefault(target, {})[table] = count
                 _reset_sequences(conn, schema)
-                if "comparison_trace_sources" not in tables:
+                legacy = {"comparison_trace_sources", "environment_dataset_runs"} - set(tables)
+                if legacy:
                     conn.execute(
                         sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(schema))
                     )
                     wrapper = Connection(conn, schema)
                     wrapper._transaction = wrapper._locked = True
-                    comparison_traces.backfill(wrapper)
+                    if "comparison_trace_sources" in legacy:
+                        comparison_traces.backfill(wrapper)
+                    if "environment_dataset_runs" in legacy:
+                        # Workspace apps run with the workspace ID as their tenant.
+                        folder = data_dir / tenant if space == HOME_SCHEMA else file.parent / space
+                        dataset_history.backfill(wrapper, EnvironmentStore(folder / "sources"))
                     conn.execute("SET LOCAL search_path TO DEFAULT")
         _reset_sequences(conn, CONTROL)
         # Workspaces that had no state file still need their schema.

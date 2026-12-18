@@ -32,7 +32,9 @@
 </script>
 
 <Card.Root size="sm" class={cn("gap-3", className)}>
-    <Card.Header class="items-center">
+    <Card.Header
+        class="items-center max-sm:flex max-sm:flex-col max-sm:items-stretch max-sm:gap-3"
+    >
         <Card.Title>
             <svelte:element
                 this={level === 3 ? "h3" : "h2"}

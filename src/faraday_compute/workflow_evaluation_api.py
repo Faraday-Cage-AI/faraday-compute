@@ -8,6 +8,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .api_schema import json_request
 from .connectors import strict_json
+from .environment_models import CaseLimit
 from .workflow_evaluation_models import WorkflowEvaluationSubmission
 
 
@@ -15,7 +16,7 @@ def workflow_evaluation_router(service):
     router = APIRouter(prefix="/v1/environments", tags=["Workflow evaluation rules"])
 
     @router.get("/{identifier}/evaluation-policies")
-    def options(identifier: str, max_cases: Annotated[int, Query(ge=1, le=20)] = 20):
+    def options(identifier: str, max_cases: Annotated[CaseLimit, Query()] = 20):
         return service.options(identifier, max_cases)
 
     @router.get("/evaluation-policies/{identifier}")

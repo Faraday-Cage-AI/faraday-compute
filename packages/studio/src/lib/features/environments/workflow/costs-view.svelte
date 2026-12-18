@@ -6,6 +6,7 @@
     Totals stay hidden while charges or source evidence changed since the last save.
 -->
 <script lang="ts">
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { onMount } from "svelte";
     import TriangleAlertIcon from "@lucide/svelte/icons/triangle-exclamation-point";
     import ActionButton from "#lib/components/studio/action-button.svelte";
@@ -35,6 +36,7 @@
     let { detail }: DetailViewProps = $props();
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
     const epoch = studio.epoch;
     const runId = $derived(detail.params?.id ?? "");
 
@@ -183,15 +185,17 @@
             )}
             <section
                 class="flex flex-col gap-2 rounded-md border p-3"
-                aria-label={row.endpoint}
+                aria-label={modelLabel(row.endpoint)}
             >
                 <div class="flex items-center justify-between gap-2">
-                    <h3 class="font-medium break-words">{row.endpoint}</h3>
+                    <h3 class="font-medium break-words">
+                        {modelLabel(row.endpoint)}
+                    </h3>
                     <Button
                         variant="outline"
                         size="sm"
                         disabled={active}
-                        aria-label="Edit costs {row.endpoint}"
+                        aria-label="Edit costs {modelLabel(row.endpoint)}"
                         onclick={() =>
                             openModelCosts(studio, handle, row.endpoint)}
                     >

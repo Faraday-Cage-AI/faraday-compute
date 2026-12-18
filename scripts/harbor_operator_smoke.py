@@ -6,6 +6,7 @@ loopback HTTP are used. This is runtime/integration evidence, never a trained-mo
 or paid-provider benchmark.
 """
 
+import asyncio
 import json
 import os
 import socket
@@ -19,6 +20,7 @@ from threading import Thread
 from uuid import uuid4
 
 import uvicorn
+from mcp import Client, StdioServerParameters
 
 from faraday_compute.api import create_app
 from faraday_compute.config import Settings
@@ -28,6 +30,34 @@ from faraday_compute.environment_service import EnvironmentService
 from faraday_compute.harbor_bridge import HARBOR_VERSION, reference_check, runtime_available
 from faraday_compute.inference_budget import InferenceBudget
 from faraday_compute.inference_models import InferenceEndpoint
+
+
+async def verify_packaged_mcp(origin, token, run_id):
+    """Use the installed executable and read back a job with paid starts disabled."""
+    server = StdioServerParameters(
+        command="faraday-mcp",
+        args=[],
+        env={
+            "FARADAY_URL": origin,
+            "FARADAY_API_TOKEN": token,
+            "FARADAY_WORKSPACE": "home",
+            "FARADAY_CLOUD_ONLY": "1",
+            "HARBOR_TELEMETRY": "off",
+            "DO_NOT_TRACK": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        },
+    )
+    async with Client(server) as client:
+        targets = await client.call_tool("list_compute_targets", {})
+        assert not targets.is_error and targets.structured_content["model_requests_made"] == 0
+        (target,) = targets.structured_content["targets"]
+        assert target["connected"] and not target["starts_enabled"]
+        saved = await client.call_tool(
+            "benchmark_status", {"compute_target": target["compute_target"], "run_id": run_id}
+        )
+        assert not saved.is_error
+        report = saved.structured_content
+        assert report["id"] == run_id and report["status"] == "completed" and not report["active"]
 
 
 def main():
@@ -190,6 +220,7 @@ def main():
                 duplicate = request(prefix + "/runs", submission, run_id, expected=409)
                 assert duplicate["comparison_admission"]["state"] == "existing"
                 assert len(calls) == previous
+            asyncio.run(verify_packaged_mcp(origin, settings.token, run_id))
             assert len(calls) == len(request("/v1/inference/requests")) == 16
             assert len(request("/v1/environments/reports")) == 2
             assert request("/v1/environments/worker")["active"] == 0
@@ -198,6 +229,7 @@ def main():
                 json.dumps(
                     {
                         "harbor_version": HARBOR_VERSION,
+                        "packaged_mcp_read": True,
                         "reference_tasks": 2,
                         "verified_model_cases": 8,
                         "synthetic_http_requests": 16,

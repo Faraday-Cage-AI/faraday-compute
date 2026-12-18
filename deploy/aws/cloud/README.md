@@ -17,7 +17,7 @@ can require another sign-in. There is no desktop relay, stored IAM user key or p
 3. Get the `cloud-release` artifact from the **Cloud Studio bundle** workflow for the
    reviewed commit. Verify the GitHub run owner, event and commit, then record the SHA-256 of
    the enclosed `cloud.zip`. Never use an artifact from a contributor fork.
-4. In AWS CloudShell with boto3, run `python3 deploy/aws/cloud_stack.py private.json cloud.zip`.
+4. In AWS CloudShell with boto3, run `python3 -m deploy.aws.cloud_stack private.json cloud.zip`.
    Keep the input outside source control. It contains `stack`, the private Studio `plan`,
    `identity` (Pool and Client stack outputs), `operators` (subject to email), `tenant`,
    `role` (IAM role name allowed to sign MCP requests), `sha256` and optional `study`.
@@ -194,3 +194,92 @@ in-flight handlers. Match each job ID to the provider record, confirm terminatio
 billing, preserve the existing receipts and record the accounting decision. Leave unknown
 costs reserved. Keep the same provider permissions and image bindings while jobs run.
 Never erase a receipt to repeat a job.
+
+### Qwen3-4B LoRA on SageMaker
+
+The private workload ID is `qwen3-4b-lora-balance-v1`. Open **Workspace → Review
+Qwen3-4B LoRA run**. For a signed MCP client, call `list_jobs`, then `preview_job`
+with that workload. Inspect every GPU choice, rate, estimated cost, time limit and
+hold in the preview. Submit the exact approved quote once. A new preview never
+extends an old quote. The browser and MCP use the same reservation and receipt.
+
+This job trains on 256 synthetic orders with the inventory balance supplied. It
+chooses a checkpoint on 48 separate examples and tests a fresh reload on 96
+other examples. **Check status** and `get_job` report the selected GPU, stage,
+billable seconds and estimated compute cost. A completed receipt includes the
+checkpoint digest, test digest, base and adapter scores, unsafe approvals and
+warm model latency. The job ends after evaluation. It publishes no endpoint.
+Treat this as an infrastructure test. The supplied inventory calculation makes
+it a different task from interpreting raw orders.
+
+For a private deployment, add an `execution.lora` object to the release policy
+above instead of `execution.role`. Use an `image` pinned to the same-account
+`faraday-training` ECR repository, the SHA-256 of the release's
+`deploy/qualification/gpu.py` as `worker_sha`, and the existing, verified
+`<pilot>/inputs/qwen4b/<revision>/` object prefix as `model_prefix` in the
+release bucket. The deployer stages only the hash-checked worker from the CI
+bundle. The stack creates a dedicated SageMaker role. The controller reads only
+the job archive, checks the model and adapter hashes and recomputes scores from
+the submitted predictions. See [GPU qualification](../../qualification/README.md)
+for the source of the model and split digests.
+
+Bind each approved training profile to the same image and worker SHA, a
+measured option with this workload ID, a 300–1,200 second runtime and a hold
+that covers the most expensive approved choice. The preview groups only
+independently eligible L4 and A10G options with identical constraints. One
+SageMaker request asks for one instance, preferring the cheapest measured run.
+A queued request is recoverable until its quote expires. A claimed request is
+never automatically submitted twice. When a response is lost, reconcile by
+`fc-batch-<job_id>`. Keep the hold until billing reconciliation.
+
+Stack updates require all existing jobs to be terminal. The deployer conditionally
+locks the versioned ledger during replacement and preserves the receipts. If
+an update is interrupted, check CloudFormation for completion or rollback,
+confirm the live worker policy and verify no active job before clearing the
+`deploying` marker. Restore only the version field to 1 with a fresh release
+nonce and an If-Match write against the inspected ETag. Never overwrite a
+newer ledger version.
+
+### Route one synthetic LoRA run
+
+Open **Compare GPU routes** or call `preview_job` with
+`qwen3-4b-lora-routed-v1`. Confirm the mode, options, rates, estimates, deadlines,
+hold and quote before calling `submit_job`. Use `get_job` for progress. Closing
+Studio leaves an AWS schedule polling the same ledger every two minutes. An
+operator can request cancellation with `stop_job`. Keep monitoring until shutdown
+is confirmed.
+
+The normal mode chooses the least expensive measured training run that meets the
+reviewed quality and latency thresholds. Each run reloads its adapter and makes
+96 held-out predictions. A controller can decline before allocation, for example
+when the regional VM price changes. Only a confirmed refusal advances to another
+approved route. An ambiguous response, failed quality check or cancellation
+cannot automatically rent a substitute. The explicit **comparison** mode
+continues to the other quoted providers after a verified result and records each
+receipt. A failed provider makes the comparison incomplete. A stopped rental ends
+the job in both modes, including a provider timeout. The study deadline bounds
+each GPU runtime and the entire normal job. A comparison combines one deadline
+per provider, up to one hour in total.
+
+Only the fixed synthetic recipe is eligible. The worker may never receive
+customer data. The Shadeform VM downloads public model weights and receives
+short-lived upload forms for its own result and progress files. Modal runs with
+network access blocked. The AWS role requires SageMaker network isolation.
+A successful batch checks the checkpoint and benchmark. It does not publish
+an online endpoint or certify a provider for private data.
+
+For the release, keep `execution.lora`, set `providers` to the three providers,
+set `tickets` to an empty object, and supply `execution.fleet` with a new
+`serial`, epoch `expires`, explicit boolean `qualify_all` and reviewed `study`.
+Use a single train study with the routed workload ID, 96 samples, approved
+regions, deadline, minimum correct, maximum unsafe and maximum p95. Each
+option also binds its worker SHA-256 and both split digests. Include the
+controller estimate in `other_usd`. Refresh evidence after seven days.
+Keep previously committed amounts in the workspace limit. The full hold
+covers every authorized attempt, including the case where no provider runs.
+
+If an attempt is unconfirmed, inspect the AWS state machine and the matching
+CodeBuild project named `fc-route-<provider>-<job_id>`, the private dispatch
+status and the provider account. For SageMaker check `fc-batch-<job_id>`.
+Do not restart an ambiguous job. Confirm termination and reconcile provider
+billing first. Every release preserves the claim and receipt history.

@@ -59,6 +59,29 @@
     const page = $derived(
         preview?.variants.slice(offset, offset + pageSize) ?? [],
     );
+    // Collapse repetition only if the exact proposed JSON is reproducible from the original.
+    const wrapped = $derived(
+        preview?.recipe === "format-v1" &&
+            page.length > 0 &&
+            page.every(
+                (v) =>
+                    typeof v.original === "string" &&
+                    v.prompt === JSON.stringify({ request: v.original }),
+            ),
+    );
+    const sharedLine = $derived.by(() => {
+        if (!wrapped || page.length < 2) return "";
+        const first = page[0].original;
+        const line = first.slice(0, first.indexOf("\n") + 1);
+        return line.trim() &&
+            page.every(
+                (v) =>
+                    v.original.startsWith(line) &&
+                    v.original.slice(line.length).trim(),
+            )
+            ? line
+            : "";
+    });
     const capacity = $derived(preview?.max_additions ?? 0);
     const api = $derived(
         "/v1/data/datasets/" + source.id + "/training-variants",
@@ -103,6 +126,7 @@
                 result.variants.length > result.training_rows
             )
                 throw new Error("Check the source dataset and preview again.");
+            showInput = false;
             preview = result;
         } catch (e) {
             if (alive && epoch === studio.epoch)
@@ -295,7 +319,15 @@
                     {preview.variants.length} suggestions · Less frequent answers
                     first
                 </p>
-                {#if preview.rule}
+                {#if wrapped}
+                    <Button
+                        size="sm"
+                        variant="link"
+                        onclick={() => (showInput = !showInput)}
+                    >
+                        {showInput ? "Show changes" : "Show full inputs"}
+                    </Button>
+                {:else if preview.rule}
                     <Button
                         size="sm"
                         variant="link"
@@ -305,6 +337,17 @@
                     </Button>
                 {/if}
             </div>
+            {#if wrapped && !showInput}
+                <p class="mt-2 text-sm">
+                    Each prompt moves into the JSON field <code>request</code>.
+                    The text stays the same.
+                </p>
+                {#if sharedLine}
+                    <p class="mt-1 text-sm break-words text-muted-foreground">
+                        First line of each prompt · {sharedLine}
+                    </p>
+                {/if}
+            {/if}
             {#each page as v (v.id)}
                 <label
                     class="mt-2 flex cursor-pointer gap-3 rounded-md border p-3 has-checked:border-primary"
@@ -322,7 +365,18 @@
                     <span
                         class="grid min-w-0 flex-1 gap-2 wrap-anywhere sm:grid-cols-[1fr_minmax(7rem,0.3fr)]"
                     >
-                        {#if preview.rule && !showInput}
+                        {#if wrapped && !showInput}
+                            <span class="min-w-0">
+                                <span
+                                    class="mb-1 block text-xs text-muted-foreground"
+                                >
+                                    Row {v.source_row}
+                                </span>
+                                <span class="whitespace-pre-wrap">
+                                    {v.original.slice(sharedLine.length)}
+                                </span>
+                            </span>
+                        {:else if preview.rule && !showInput}
                             <span
                                 class="flex min-w-0 flex-wrap items-start gap-x-6 gap-y-2"
                             >

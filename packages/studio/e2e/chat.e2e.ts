@@ -128,7 +128,14 @@ test("a member sends one message and reads the reply", async ({
     const log = page.getByRole("log", { name: "Requests" });
     await expect(log.getByText("Refunds take five days.")).toBeVisible();
     await expect(log.getByText("How long do refunds take?")).toBeVisible();
-    await expect(log.getByText(/^840 ms · [0-9a-f-]{36}$/)).toBeVisible();
+    const receipt = log.getByText("840 ms · Receipt");
+    const id = posts[0].headers["idempotency-key"];
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    await expect(log.getByText(id)).toBeHidden();
+    await receipt.click();
+    await expect(log.getByText(id)).toBeVisible();
+    await receipt.click();
+    await expect(log.getByText(id)).toBeHidden();
     await expect(message).toHaveValue("");
 
     expect(posts).toHaveLength(1);
