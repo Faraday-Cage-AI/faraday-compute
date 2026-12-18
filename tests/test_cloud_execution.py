@@ -892,6 +892,7 @@ def test_fleet_provider_boundaries(routed):
         assert r.id in json.dumps(resources[p + "Runner"])
         assert "StartBuild" in json.dumps(resources[p + "LaunchRole"])
         assert "Override" not in json.dumps(resources[p + "Flow"])
+        assert ": null" not in json.dumps(resources[p + "Flow"])
 
 
 def test_routed_public_vm_is_never_a_private_recommendation(routed):

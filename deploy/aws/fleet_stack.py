@@ -146,7 +146,7 @@ def controllers(add, plan, region, account, digest, execution, grants):
                         Type="Task",
                         Resource="arn:aws:states:::codebuild:startBuild",
                         Parameters={"ProjectName": ref(title + "Runner"), "IdempotencyToken": job},
-                        ResultPath=None,
+                        ResultSelector=dict(accepted=True),
                         End=True,
                     )
                 ),
