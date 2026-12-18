@@ -157,10 +157,10 @@ def generate(model, tokenizer, prompt, labels, max_tokens, *, indexed=True):
     return Prediction(label=item.text if valid else "invalid", ms=ms)
 
 
-def evaluate_batch(model, tokenizer, batch):
+def predict_batch(model, tokenizer, batch):
     # Completion times include waiting within a pass. They are not single-request latencies.
     labels = batch.labels
-    # Bound the largest padded prefill on longer inputs. Each evaluation is isolated.
+    # Bound the largest padded prefill on longer inputs. Each request is isolated.
     longest = max(len(prompt.encode()) for prompt in batch.prompts)
     width = 32 if longest <= 128 else 16 if longest <= 256 else 8
     result = generate_local(
@@ -241,12 +241,9 @@ def infer(model, tokenizer, batch):
         )
 
     def compare(inputs):
-        if inputs.evaluate:
-            return evaluate_batch(model, tokenizer, inputs)
-        return [
-            generate(model, tokenizer, prompt, inputs.labels, MAX_LABEL + 1)
-            for prompt in inputs.prompts
-        ]
+        if inputs.evaluate or len(inputs.prompts) > 1:
+            return predict_batch(model, tokenizer, inputs)
+        return [generate(model, tokenizer, inputs.prompts[0], inputs.labels, MAX_LABEL + 1)]
 
     def pairs(base, tuned):
         return [Answers(base=x, tuned=y) for x, y in zip(base, tuned, strict=True)]

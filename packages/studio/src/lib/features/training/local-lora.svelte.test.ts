@@ -267,7 +267,9 @@ it("compares several inputs only on request and refuses a partial reply", async 
     const status = view.getByRole("status");
     await expect
         .element(status)
-        .toHaveTextContent(/2.10s per input on average/);
+        .toHaveTextContent(
+            /2.10s per input on average. Label times include waiting in the batch/,
+        );
     await expect
         .element(status)
         .toHaveTextContent(

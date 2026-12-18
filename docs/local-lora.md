@@ -160,8 +160,10 @@ faraday serve --host 127.0.0.1
 
 Each request loads the model once, runs the base on each input in its own context,
 repeats the same inputs for each selected adapter and exits. Total time includes
-startup. For **Try a new input**, per-label times measure generation. The base runs first and may incur
-extra warmup. Average time per input divides total time by the number of inputs.
+startup. For **Try a new input**, a single input shows generation time. With multiple
+inputs, each label time includes the wait from the start of its base or adapter pass.
+The base runs first and may incur extra warmup. Average time per input divides
+total time by the number of inputs.
 All answers return together. Use a separate benchmark for sustained serving.
 
 The fixed example keeps its own history. A local-qualification profile can opt into
@@ -365,7 +367,8 @@ to process locally. This reads the saved adapter and cannot launch a training jo
 Pass a string for the existing single response with `base` and `tuned`, or send
 a list of 2–8 strings in the same `prompt` field. For example, set
 `"prompt": ["Please credit our extra charge.", "Can the truck arrive on Friday?"]`.
-The list returns `predictions` in input order, each with `base` and `tuned`.
+The worker batches the list once per model pass and returns `predictions` in input
+order, each with `base` and `tuned`. Each `ms` includes waiting within that pass.
 The shared `seconds` covers the whole comparison. All inputs must pass the same
 384-byte, privacy and saved-split checks before the worker starts. Normalized
 duplicates and incomplete results fail the full request. All inputs share the
@@ -426,4 +429,4 @@ In a scored batch, each `ms` measures elapsed time from the start of that
 model's pass to that answer's completion, including waiting in the batch.
 P50 and P95 summarize those finish times. Total seconds include startup and
 all passes. Dividing the total by the case count gives amortized time per
-case. Measure single-request latency separately with `/predict`.
+case. Measure single-input latency with one string in `/predict`.

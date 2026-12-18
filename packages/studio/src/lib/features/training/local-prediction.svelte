@@ -275,7 +275,7 @@
                 {result.seconds.toFixed(1)}s including model loading.
                 {#if result.pairs.length > 1}
                     {(result.seconds / result.pairs.length).toFixed(2)}s per
-                    input on average.
+                    input on average. Label times include waiting in the batch.
                 {/if}
                 Scores are unchanged.
             </p>

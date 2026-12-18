@@ -278,6 +278,35 @@ def _worker_model(monkeypatch, tied):
     return result
 
 
+@pytest.mark.parametrize("labels", [("9", "3"), ("97", "93", "4")])
+@pytest.mark.parametrize("count", [1, 2, 8])
+def test_prediction_uses_one_pass_per_model_and_matches_single_inputs(monkeypatch, labels, count):
+    pytest.importorskip("mlx.core")
+    from faraday_compute.local_lora import worker
+
+    model = _worker_model(monkeypatch, tied=False)
+    tok = Tokenizer()
+    tok.pad_token_id = 20
+    prompts = ["14", "25", "2235", "1253910", "12123", "10349", "383", "8"][:count]
+    inputs = worker.InferenceInput(adapter_sha256="a" * 64, labels=labels, prompts=prompts)
+    expected = [worker.generate(model, tok, p, labels, worker.MAX_LABEL + 1).index for p in prompts]
+    calls = []
+
+    def decode(model, tokenizer, chats, **options):
+        calls.append(([row[0]["content"] for row in chats], options.get("direct_labels", False)))
+        return generate_local(model, tokenizer, chats, **options)
+
+    monkeypatch.setattr(worker, "generate_local", decode)
+    monkeypatch.setattr(worker, "checked_adapter", lambda *args: b"adapter")
+    monkeypatch.setattr(worker, "reload_adapter", lambda model, data: calls.append(data))
+
+    output = worker.infer(model, tok, inputs)
+    assert calls == [(prompts, count > 1), b"adapter", (prompts, count > 1)]
+    assert None not in expected
+    assert [pair.base.index for pair in output.predictions] == expected
+    assert [pair.tuned.index for pair in output.predictions] == expected
+
+
 def test_direct_labels_use_worker_precision_for_ties_and_close_scores(monkeypatch):
     mx = pytest.importorskip("mlx.core")
     model = _worker_model(monkeypatch, tied=False)
