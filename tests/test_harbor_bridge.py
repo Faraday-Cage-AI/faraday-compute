@@ -57,12 +57,16 @@ def test_real_harbor_lifecycle_and_partitions(source, monkeypatch):
     runtime()
     service, package = source
     monkeypatch.setenv("OPENAI_API_KEY", "must-not-reach-worker")
+    monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "false")
+    monkeypatch.setenv("LITELLM_MODEL_COST_MAP_URL", "https://prices.invalid/catalog")
     original = subprocess.run
     temporary = []
 
     def inspect_worker(args, **kwargs):
         temporary.append(Path(args[-1]))
         assert kwargs["env"]["HARBOR_TELEMETRY"] == "off"
+        assert kwargs["env"]["LITELLM_LOCAL_MODEL_COST_MAP"] == "True"
+        assert "LITELLM_MODEL_COST_MAP_URL" not in kwargs["env"]
         assert "OPENAI_API_KEY" not in kwargs["env"]
         assert "FARADAY_API_TOKEN" not in kwargs["env"]
         assert kwargs["timeout"] == 75 and not kwargs.get("shell")
