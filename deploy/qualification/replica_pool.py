@@ -1,0 +1,422 @@
+"""Temporary transports for one private, fixed-cost AWS-hosted load exercise."""
+
+import base64
+import hashlib
+import io
+import json
+import os
+import re
+import select
+import subprocess
+import sys
+import tarfile
+import time
+import uuid
+from contextlib import ExitStack, contextmanager
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
+
+from deploy.aws.cloud import controller, live
+from deploy.qualification import traffic, verify
+
+HERE = Path(__file__).parent
+
+
+def package(files):
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz") as tar:
+        for name, data in files.items():
+            item = tarfile.TarInfo(name)
+            item.size = len(data)
+            item.mode = 0o600
+            tar.addfile(item, io.BytesIO(data))
+    return stream.getvalue()
+
+
+def pull(proc, timeout):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if not select.select([proc.stdout], [], [], max(0, end - time.monotonic()))[0]:
+            break
+        line = proc.stdout.readline(16384)
+        if not line:
+            raise RuntimeError("Modal process ended")
+        if line.startswith(b"FC "):
+            return json.loads(line[3:])
+    raise TimeoutError("Modal request deadline")
+
+
+def emit(proc, query):
+    proc.stdin.write(json.dumps(query).encode() + b"\n")
+    proc.stdin.flush()
+
+
+def prepare_modal(folder, creds):
+    minimal = dict(
+        HOME=str(folder),
+        PATH=os.environ["PATH"],
+        LANG="C.UTF-8",
+        TERM="dumb",
+        NO_COLOR="1",
+        COLUMNS="240",
+        PYTHONUNBUFFERED="1",
+    )
+    exe = str(folder / "env/bin/python")
+    subprocess.run(
+        [sys.executable, "-m", "venv", str(folder / "env")], check=True, env=minimal, timeout=60
+    )
+    subprocess.run(
+        [exe, "-m", "pip", "install", "-q", "modal==1.7.0"], check=True, env=minimal, timeout=150
+    )
+    env = dict(minimal, MODAL_TOKEN_ID=creds["token_id"], MODAL_TOKEN_SECRET=creds["token_secret"])
+    check = subprocess.run(
+        [str(folder / "env/bin/modal"), "token", "info"],
+        env=env,
+        check=True,
+        timeout=40,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    info = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", check.stdout.decode())
+    if not re.search(r"(?m)^Workspace:\s+datta\s+\(", info):
+        raise ValueError("Unexpected Modal workspace")
+    return exe, env
+
+
+@contextmanager
+def modal(folder, setup, summary):
+    exe, env = setup
+    summary["modal_start"] = time.time()
+    with subprocess.Popen(
+        [exe, "-u", "replica_modal.py"],
+        cwd=folder,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        bufsize=0,
+    ) as proc:
+        try:
+            first = pull(proc, 360)
+            summary.update(modal_app=first["app_id"], modal_ready=first["ready"])
+
+            def send(query, timeout):
+                emit(proc, query)
+                return pull(proc, timeout)
+
+            yield send
+        finally:
+            try:
+                if proc.poll() is None:
+                    emit(proc, {"drill": "close"})
+                    proc.wait(timeout=40)
+            except (OSError, subprocess.TimeoutExpired):
+                proc.terminate()
+                try:
+                    proc.wait(10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(10)
+            summary.update(modal_end=time.time(), modal_closed=proc.returncode == 0)
+
+
+def bootstrap(store, bucket, base, folder, expires):
+    def form(name):
+        return store.generate_presigned_post(
+            Bucket=bucket,
+            Key=base + name,
+            Fields={"x-amz-server-side-encryption": "AES256"},
+            Conditions=[
+                {"x-amz-server-side-encryption": "AES256"},
+                ["content-length-range", 1, 8192],
+            ],
+            ExpiresIn=1500,
+        )
+
+    def get(name):
+        return store.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": bucket, "Key": base + name},
+            ExpiresIn=1500,
+        )
+
+    bits = package(
+        {
+            n: (folder / n).read_bytes()
+            for n in ("gpu.py", "replica.py", verify.CONFIG, verify.WEIGHTS)
+        }
+    )
+    store.put_object(
+        Bucket=bucket,
+        Key=base + "bundle",
+        Body=bits,
+        IfNoneMatch="*",
+        ServerSideEncryption="AES256",
+    )
+    ctx = dict(
+        bundle=get("bundle"),
+        sha=hashlib.sha256(bits).hexdigest(),
+        read=get("in"),
+        write=form("out"),
+        progress=form("progress"),
+        expires=expires,
+    )
+    raw = package(
+        {
+            "replica_shade.py": (HERE / "replica_shade.py").read_bytes(),
+            "shade_node.py": (HERE / "shade_node.py").read_bytes(),
+            "urls.json": json.dumps(ctx).encode(),
+        }
+    )
+    header = b"""#!/bin/bash
+set -euo pipefail
+umask 077
+d=$(mktemp -d /var/tmp/fc.XXXXXXXX)
+cd "$d"
+base64 -d <<'PACKAGE' | tar xzf -
+"""
+    script = (
+        header
+        + base64.b64encode(raw)
+        + b"\nPACKAGE\ntimeout 1350 python3 replica_shade.py > worker.log 2>&1\n"
+    )
+    return base64.b64encode(script).decode()
+
+
+@contextmanager
+def shade(key, name, folder, bucket, base, summary, progress):
+    s3 = boto3.client(
+        "s3",
+        region_name="us-east-1",
+        endpoint_url="https://s3.us-east-1.amazonaws.com",
+        config=Config(
+            signature_version="s3v4",
+            s3={"addressing_style": "virtual"},
+            connect_timeout=2,
+            read_timeout=3,
+            retries={"total_max_attempts": 1},
+        ),
+    )
+
+    def api(path, body=None):
+        return controller.shade("/v1/instances" + path, key, body)
+
+    def listed():
+        return [r for r in api("?search=" + name)["instances"] if r["name"] == name]
+
+    def write(query):
+        nonce = uuid.uuid4().hex
+        s3.put_object(
+            Bucket=bucket,
+            Key=base + "in",
+            ServerSideEncryption="AES256",
+            Body=json.dumps(dict(query=query, nonce=nonce)).encode(),
+        )
+        return nonce
+
+    def read(filename):
+        try:
+            with s3.get_object(Bucket=bucket, Key=base + filename)["Body"] as f:
+                return json.loads(f.read(8193))
+        except ClientError as exc:
+            if exc.response["ResponseMetadata"]["HTTPStatusCode"] in (403, 404):
+                return {}
+            raise
+
+    def send(query, timeout):
+        deadline = time.monotonic() + timeout
+        nonce = write(query)
+        while time.monotonic() < deadline:
+            msg = read("out")
+            if msg.get("nonce") == nonce:
+                return msg["result"]
+            time.sleep(0.022)
+        raise TimeoutError("Shadeform reply overdue")
+
+    route = dict(sku="L40S", region="desmoines-usa-1", hourly_usd=0.98)
+    if listed() or not controller.available(api("/types?available=true"), route):
+        raise live.Unavailable("No exact capacity at approved price")
+    stop = int(time.time()) + 1260
+    data = bootstrap(s3, bucket, base, folder, stop)
+    write({"drill": "idle"})
+    summary["shade_start"] = time.time()
+    params = dict(
+        name=name,
+        cloud="massedcompute",
+        shade_cloud=True,
+        region=route["region"],
+        shade_instance_type="L40S",
+        auto_delete=dict(
+            spend_threshold="0.85",
+            date_threshold=datetime.fromtimestamp(stop, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        ),
+        launch_configuration=dict(type="script", script_configuration=dict(base64_script=data)),
+    )
+    try:
+        iid = str(uuid.UUID(api("/create", params)["id"]))
+    except Exception:
+        matches = listed()
+        if len(matches) != 1:
+            raise
+        iid = str(uuid.UUID(matches[0]["id"]))
+    path = "/" + iid
+    summary["shade_id"] = iid
+    try:
+        while time.time() < stop - 550:
+            row = api(path + "/info")
+            guard = row["auto_delete"]
+            if (
+                row["id"] != iid
+                or row["name"] != name
+                or row["shade_instance_type"] != "L40S"
+                or row["region"] != route["region"]
+                or row["shade_cloud"] is not True
+                or row["hourly_price"] != 98
+                or Decimal(guard["spend_threshold"]) != Decimal("0.85")
+                or datetime.fromisoformat(
+                    guard["date_threshold"].replace("Z", "+00:00")
+                ).timestamp()
+                > stop
+            ):
+                raise ValueError("Shadeform price or deadline changed")
+            stage = read("progress")
+            progress("shadeform", stage=stage.get("step", "starting"), status=row["status"])
+            if stage.get("step") == "ready":
+                summary.update(shade_ready=stage)
+                yield send
+                return
+            if stage.get("step") == "failed" or row["status"] in ("error", "deleting", "deleted"):
+                raise RuntimeError("Shadeform boot failed")
+            time.sleep(6)
+        raise TimeoutError("Shadeform missed readiness deadline")
+    finally:
+        try:
+            summary["shade_estimate"] = api(path + "/info").get("cost_estimate")
+        finally:
+            if any(x["id"] == iid for x in listed()):
+                api(path + "/delete", {})
+            for _ in range(45):
+                if not listed():
+                    summary.update(shade_deleted=True, shade_end=time.time())
+                    break
+                time.sleep(3)
+
+
+@contextmanager
+def endpoint(name, watchdog, summary, progress):
+    config = Config(connect_timeout=3, read_timeout=6, retries={"total_max_attempts": 1})
+    sm = boto3.client("sagemaker", config=config)
+    runtime = boto3.client("sagemaker-runtime", config=config)
+    sf = boto3.client("stepfunctions", config=config)
+    if not re.fullmatch(r"fc-load-[0-9]{6}-v[1-9]", name) or not watchdog.endswith(":" + name):
+        raise ValueError("Unknown endpoint")
+    summary["started"] = time.time()
+    summary["guard"] = sf.start_execution(stateMachineArn=watchdog, name=name, input="{}")[
+        "executionArn"
+    ]
+    if sf.describe_execution(executionArn=summary["guard"])["status"] != "RUNNING":
+        raise ValueError("Watchdog missing")
+
+    def detail():
+        try:
+            return sm.describe_endpoint(EndpointName=name)
+        except ClientError as exc:
+            if (
+                exc.response["Error"]["Code"] == "ValidationException"
+                and "could not find" in str(exc).lower()
+            ):
+                return None
+            raise
+
+    def send(query, timeout):
+        try:
+            with runtime.invoke_endpoint(
+                EndpointName=name, Body=json.dumps(query).encode(), ContentType="application/json"
+            )["Body"] as response:
+                return json.load(response)
+        except ClientError as exc:
+            if exc.response.get("OriginalStatusCode") == 503 or exc.response["Error"]["Code"] in {
+                "ServiceUnavailable",
+                "ModelNotReadyException",
+            }:
+                raise live.Unavailable("SageMaker unavailable") from exc
+            raise
+
+    try:
+        sm.create_endpoint(EndpointName=name, EndpointConfigName=name)
+
+        def ready():
+            while time.time() - summary["started"] < 780:
+                row = detail()
+                if row and row["EndpointStatus"] == "InService":
+                    summary.update(aws_ready=time.time())
+                    return send
+                if row and row["EndpointStatus"] not in ("Creating", "SystemUpdating"):
+                    raise RuntimeError("SageMaker startup failed")
+                progress("aws", stage="Starting")
+                time.sleep(8)
+            raise TimeoutError("Startup limit")
+
+        yield ready
+    finally:
+        row = detail()
+        if row and row["EndpointStatus"] != "Deleting":
+            sm.delete_endpoint(EndpointName=name)
+        for _ in range(70):
+            if not detail():
+                summary.update(aws_deleted=True, aws_end=time.time())
+                break
+            time.sleep(4)
+
+
+def exercise(folder, plan, secret, progress, write):
+    """The caller already holds the full ceiling and a unique, conditional run claim."""
+    name = plan["name"]
+    summary = {}
+    try:
+        progress("dependencies")
+        setup = prepare_modal(folder, secret("modal-datta-deploy"))
+        key = secret("shadeform")["key"]
+        with ExitStack() as stack:
+            progress("armed")
+            ready = stack.enter_context(endpoint(name, plan["guard"], summary, progress))
+            shade_send = stack.enter_context(
+                shade(key, name, folder, plan["bucket"], plan["prefix"], summary, progress)
+            )
+            aws_send = ready()
+            progress("modal")
+            modal_send = stack.enter_context(modal(folder, setup, summary))
+            transports = dict(aws=aws_send, modal=modal_send, shadeform=shade_send)
+
+            def call(provider, query, timeout):
+                if (
+                    time.time() - summary["started"] > 1340
+                    or time.time() - summary["shade_start"] > 1210
+                ):
+                    raise TimeoutError("Shutdown margin reached")
+                reply = transports[provider](query, timeout)
+                if reply.get("unavailable") is True:
+                    raise live.Unavailable(provider)
+                return reply
+
+            def send(provider, key, indices, timeout):
+                return call(provider, dict(id=key, indices=list(indices)), timeout)
+
+            def kill(provider):
+                return call(provider, {"drill": "terminate"}, 20)
+
+            prices = dict(aws=2.03, shadeform=0.98, modal=1.122048)
+            record = traffic.run(send, kill, prices, progress)
+            write("traffic.json", record)
+            summary["result"] = traffic.verify(record)
+            summary.update(ranking=record["ranking"], faults=record["faults"])
+            progress("shutting_down", ranking=record["ranking"])
+    finally:
+        write("shutdown.json", summary)
+    if not all(summary.get(k) for k in ("aws_deleted", "modal_closed", "shade_deleted")):
+        raise RuntimeError("Confirm cleanup")
+    return summary

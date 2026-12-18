@@ -1,7 +1,9 @@
 """One small, versioned ledger for the private workspace. No model data or secrets."""
 
+import hashlib
 import json
 import os
+import re
 from contextlib import closing
 
 from botocore.exceptions import ClientError
@@ -37,10 +39,53 @@ def load():
     return data["jobs"], obj["ETag"]
 
 
-def committed(jobs):
-    if any(type(j["hold_cents"]) is not int or j["hold_cents"] <= 0 for j in jobs.values()):
+def receipt_hash(job):
+    original = {k: v for k, v in job.items() if k != "reconciliation"}
+    return hashlib.sha256(
+        json.dumps(original, sort_keys=True, allow_nan=False).encode()
+    ).hexdigest()
+
+
+def charge(key, job):
+    hold = job["hold_cents"]
+    if type(hold) is not int or hold <= 0:
         raise ValueError("Invalid reservation")
-    return sum(j["hold_cents"] for j in jobs.values())
+    if "reconciliation" not in job:
+        return hold
+    row = job["reconciliation"]
+    if (
+        not isinstance(row, dict)
+        or job.get("job_id") != key
+        or job.get("state") != "completed"
+        or any(a.get("state") != "completed" for a in job.get("attempts", []))
+        or set(row) != {"original_sha256", "evidence_sha256", "metered_cents", "buffer_cents"}
+        or row["original_sha256"] != receipt_hash(job)
+        or not isinstance(row["evidence_sha256"], str)
+        or not re.fullmatch("[a-f0-9]{64}", row["evidence_sha256"])
+        or type(row["metered_cents"]) is not int
+        or type(row["buffer_cents"]) is not int
+        or row["metered_cents"] <= 0
+        or row["buffer_cents"] < 0
+        or row["metered_cents"] + row["buffer_cents"] > hold
+    ):
+        raise ValueError("Invalid reconciliation")
+    return row["metered_cents"] + row["buffer_cents"]
+
+
+def committed(jobs):
+    return sum(charge(key, job) for key, job in jobs.items())
+
+
+def reconcile(jobs, updates):
+    """Admin-only offline preparation. Persist only after reviewing evidence, with the same ETag."""
+    amended = jobs.copy()
+    for key, adjustment in updates.items():
+        job = jobs[key]
+        if "reconciliation" in job and job["reconciliation"] != adjustment:
+            raise Conflict
+        amended[key] = dict(job, reconciliation=adjustment)
+    committed(amended)
+    return amended
 
 
 def save(jobs, etag):

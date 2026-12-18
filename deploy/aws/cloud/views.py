@@ -167,11 +167,18 @@ def job_line(row):
                 text += f" · ${attempt['compute_usd']:.4f} estimated"
             detail += "<li>" + escape(text) + "</li>"
         detail += "</ul>"
+    reservation = f"${row['hold_cents'] / 100:.2f} reserved"
+    if rec := row.get("reconciliation"):
+        reservation = (
+            f"${rec['metered_cents'] / 100:.2f} usage rounded up · "
+            f"${rec['buffer_cents'] / 100:.2f} contingency · "
+            f"original hold ${row['hold_cents'] / 100:.2f}"
+        )
     buttons = action("get_job", "Check status", **fields)
     if row["state"] not in ("stopped", "completed", "failed", "stopping"):
         buttons += action("stop_job", "Request stop", **fields)
     return f"""<li><div><strong>{escape(provider)} · {escape(row.get("selected_sku", sku))} · {status}</strong>{detail}
-    <br><span>{escape(profile)} · ${row["hold_cents"] / 100:.2f} reserved</span>
+    <br><span>{escape(profile)} · {escape(reservation)}</span>
     <br><code>{escape(row["job_id"])}</code></div>{buttons}</li>"""
 
 

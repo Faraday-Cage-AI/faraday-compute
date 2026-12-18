@@ -90,6 +90,7 @@ def public(job):
         "routes",
         "qualify_all",
         "selected_provider",
+        "reconciliation",
     ):
         if field in job:
             result[field] = job[field]

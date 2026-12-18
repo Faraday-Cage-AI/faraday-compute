@@ -1,0 +1,221 @@
+"""Control-plane tests only. Never launch a GPU or impersonate a provider receipt."""
+
+import dataclasses
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from deploy.aws.cloud import ledger, live
+from deploy.qualification import gpu, replica, traffic
+
+
+def sample(provider="aws", **updates):
+    row = live.Measurement(
+        provider, "gpu", "checkpoint", "fixture", 16, 96, 93, 2, 60, 1, 1, 900, True
+    )
+    return dataclasses.replace(row, **updates)
+
+
+def router(*rows, public_fixture=False):
+    policy = live.Requirements(
+        "checkpoint", "fixture", 16, 96, 90, 3, 100, synthetic=public_fixture
+    )
+    return live.WarmPool(policy, rows, wall=lambda: 1000, clock=lambda: 1)
+
+
+def test_economics():
+    expensive = sample(hourly_usd=0.5, seconds=4)
+    faster = sample("modal", hourly_usd=1.2, seconds=1)
+    slower = sample("shadeform", hourly_usd=1, seconds=1, other_usd=0.002)
+    assert router(expensive, slower, faster).rank() == [faster, expensive, slower]
+    assert router(sample(correct=92), sample("modal", correct=93)).rank()[0].provider == "modal"
+    with pytest.raises(ValueError):
+        router(expensive, expensive)
+
+
+@pytest.mark.parametrize(
+    "delta",
+    [
+        dict(correct=89),
+        dict(correct=True),
+        dict(unsafe=4),
+        dict(unsafe=2, correct=96),
+        dict(seconds=0),
+        dict(failures=1),
+        dict(fixture="different"),
+        dict(model="different"),
+        dict(p95_ms=101),
+        dict(isolated=False),
+        dict(batch_size=8),
+        dict(measured_at=-3000),
+        dict(measured_at=1001),
+        dict(hourly_usd=float("inf")),
+        dict(seconds=float("nan")),
+        dict(hourly_usd=0),
+        dict(other_usd=-1),
+        dict(samples=90),
+        dict(provider="unknown"),
+    ],
+)
+def test_unqualified(delta):
+    assert router(sample(**delta)).rank() == []
+
+
+def test_eligibility_never_changes_the_privacy_policy():
+    external = sample("shadeform", isolated=False)
+    assert router(external, public_fixture=True).rank() == [external]
+    assert not router(external).rank()
+
+
+def test_quarantine_and_idempotent_replay():
+    r = router(sample(), sample("modal"), sample("shadeform"))
+    calls = []
+
+    def send(provider, key, indices, timeout):
+        assert timeout == 2 and indices == tuple(range(16))
+        calls.append((provider, key))
+        if provider == "aws":
+            raise live.Unavailable
+        if provider == "modal":
+            raise TimeoutError
+        return key
+
+    for key in ("a", "b"):
+        which, _, attempts = r.dispatch(
+            key, range(16), send, deadline=3, verify=lambda _, reply, k, indices: reply == k
+        )
+        assert which.provider == "shadeform"
+        assert len(attempts) == (3 if key == "a" else 1)
+    assert calls == [("aws", "a"), ("modal", "a"), ("shadeform", "a"), ("shadeform", "b")]
+    assert len(r.failures) == 2
+
+
+def test_reject_late_malformed_and_exhausted():
+    r = router(sample(), sample("modal"))
+
+    def call():
+        return r.dispatch("a", range(16), lambda *a: None, deadline=2, verify=lambda *a: False)
+
+    with r.lock, pytest.raises(live.NoCapacity):
+        call()
+    with pytest.raises(live.BadReply):
+        call()
+    assert len(r.failures) == 1
+    r.clock = iter((1, 2)).__next__
+    with pytest.raises(live.NoCapacity):
+        call()
+    r.clock = lambda: 1
+    with pytest.raises(live.NoCapacity):
+        call()
+    assert r.rank() == []
+
+
+def test_batch_contract():
+    assert replica.batch(dict(id="0" * 32, indices=[0, 95])) == [0, 95]
+    for query in (
+        dict(drill="terminate"),
+        dict(id="x", indices=[0]),
+        dict(id="0" * 32, indices=[True]),
+        dict(id="0" * 32, indices=[96]),
+        dict(id="0" * 32, indices=[1], prompt="x"),
+    ):
+        with pytest.raises(ValueError):
+            replica.batch(query)
+
+
+def test_stopped_process_has_no_replacement():
+    import subprocess
+
+    worker = object.__new__(replica.Replica)
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) as process:
+        worker.process = process
+        assert worker.request({"drill": "terminate"}) == {"exit_code": -9}
+        assert worker.request({"id": "0" * 32, "indices": [0]}) == dict(
+            unavailable=True, exit_code=-9
+        )
+
+
+def test_evidence_replay(monkeypatch):
+    # A logical clock exercises accounting and verification, never a benchmark result.
+    now = [0.0]
+    monkeypatch.setattr(
+        traffic, "time", SimpleNamespace(monotonic=lambda: now[0], time=lambda: 1000)
+    )
+    truth = gpu.split("balance")[2]
+    dropped = set()
+
+    def send(provider, key, indices, deadline):
+        now[0] += 0.2
+        if provider in dropped:
+            raise live.Unavailable
+        return dict(
+            id=key,
+            indices=list(indices),
+            adapter=replica.ADAPTER,
+            fixture=replica.FIXTURE,
+            answers=[truth[i]["answer"] for i in indices],
+            ms=50,
+            cuda="test",
+            gpu=traffic.DEVICES[provider],
+        )
+
+    def terminate(provider):
+        dropped.add(provider)
+        return {"exit_code": -9}
+
+    monkeypatch.setattr(live.WarmPool, "__init__", clocked(live.WarmPool.__init__, now))
+    evidence = traffic.run(
+        send,
+        terminate,
+        dict(aws=2.03, modal=1.12, shadeform=0.98),
+        lambda *a, **kw: None,
+        period_s=30,
+    )
+    assert evidence["ranking"] == ["shadeform", "modal", "aws"]
+    assert len(traffic.verify(evidence)) == 3
+    evidence["requests"][2]["id"] = evidence["requests"][1]["id"]
+    with pytest.raises(ValueError, match="Duplicate"):
+        traffic.verify(evidence)
+
+
+def clocked(original, clock):
+    def init(self, policy, rows):
+        original(self, policy, rows, clock=lambda: clock[0], wall=lambda: 1000)
+
+    return init
+
+
+def test_reviewed_metering_preserves_receipt_and_rejects_repricing():
+    original = dict(
+        job_id="abc", state="completed", hold_cents=330, attempts=[dict(state="completed")]
+    )
+    rec = dict(
+        original_sha256=ledger.receipt_hash(original),
+        evidence_sha256="f" * 64,
+        metered_cents=21,
+        buffer_cents=19,
+    )
+    jobs = dict(abc=original)
+    amended = ledger.reconcile(jobs, dict(abc=rec))
+    assert ledger.committed(jobs) == 330
+    assert ledger.committed(amended) == 40
+    assert ledger.reconcile(amended, dict(abc=rec)) == amended
+    with pytest.raises(ledger.Conflict):
+        ledger.reconcile(amended, dict(abc=dict(rec, buffer_cents=0)))
+    for change in (
+        dict(metered_cents=True),
+        dict(metered_cents=0),
+        dict(buffer_cents=-1),
+        dict(evidence_sha256=""),
+        dict(original_sha256="0" * 64),
+        dict(metered_cents=330),
+    ):
+        with pytest.raises(ValueError):
+            ledger.reconcile(jobs, dict(abc=dict(rec, **change)))
+    for state in ("queued", "unconfirmed", "failed", "running", "stopped"):
+        job = dict(original, state=state)
+        with pytest.raises(ValueError):
+            ledger.reconcile(
+                dict(abc=job), dict(abc=dict(rec, original_sha256=ledger.receipt_hash(job)))
+            )
