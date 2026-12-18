@@ -321,7 +321,13 @@ it.each([
             confirmation_count: 16,
         };
         const writes: unknown[] = [];
-        const phases = ["pending", "downloading", "training", "uploading"];
+        const phases = [
+            "pending",
+            "downloading",
+            "offline",
+            "training",
+            "uploading",
+        ];
         h.route = async (path, options) => {
             if (path.startsWith(root + "?draft_id="))
                 return h.response(200, { items: [option] });
@@ -338,13 +344,20 @@ it.each([
             if (
                 path === root + "/" + plan.run_id + "?explain=true" &&
                 phases.length
-            )
+            ) {
+                const phase = phases.shift();
                 return h.response(200, {
                     plan,
                     state: "running",
-                    phase: phases.shift(),
+                    ...(phase === "offline"
+                        ? {
+                              phase: "downloading",
+                              status_issue: "aws_access_required",
+                          }
+                        : { phase }),
                     history: [],
                 });
+            }
             if (path === root + "/" + plan.run_id + "?explain=true")
                 return h.response(200, {
                     plan,
@@ -409,11 +422,32 @@ it.each([
         for (const stage of [
             "Waiting for an instance",
             "Downloading training inputs",
+            "AWS updates paused",
             "Running training and evaluation",
             "Saving results to S3",
         ]) {
             await h.tick();
             await expect.element(page.getByText(stage)).toBeVisible();
+            if (stage === "AWS updates paused") {
+                await expect
+                    .element(
+                        page.getByText(
+                            /Last update · Downloading training inputs/,
+                        ),
+                    )
+                    .toBeVisible();
+                await expect
+                    .element(page.getByText(/Charges may\s+continue/))
+                    .toBeVisible();
+                expect(writes).toHaveLength(2);
+                expect(h.studio.polls.has("training.improvement")).toBe(true);
+            }
+            if (stage === "Running training and evaluation") {
+                await expect
+                    .element(page.getByText("AWS updates paused"))
+                    .not.toBeInTheDocument();
+                expect(writes).toHaveLength(2);
+            }
         }
         await h.tick();
         if (balance)

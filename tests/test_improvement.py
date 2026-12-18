@@ -451,6 +451,110 @@ def aws_workspace(workspace):
     return drafts, req, profile, path
 
 
+def test_interrupted_aws_sign_in_preserves_progress_across_api_and_mcp(
+    settings, aws_workspace, monkeypatch
+):
+    import asyncio
+    from io import BytesIO
+    from unittest.mock import Mock
+
+    import httpx
+    from botocore.exceptions import ClientError, TokenRetrievalError
+
+    from faraday_compute.improvement import dispatch
+    from faraday_compute.improvement.contracts import RunStatus
+    from faraday_compute.mcp.operator import Operator
+    from faraday_compute.mcp.server import call
+
+    drafts, req, _, _ = aws_workspace
+    service = Improvements(drafts)
+    inputs = resolve(drafts, req)
+    plan = inputs.plan
+    directory = service.root / plan.run_id
+    directory.mkdir(parents=True)
+    dispatch.bind(directory, inputs)
+    write(directory, Run(plan=plan, phase="downloading"))
+    checkpoint = directory / "progress.json"
+    original = checkpoint.read_bytes()
+    sdk = Mock()
+    monkeypatch.setattr(
+        dispatch.botocore.session.Session, "create_client", lambda *args, **kwargs: sdk
+    )
+    sdk.invoke.side_effect = TokenRetrievalError(provider="sso", error_msg="private-canary")
+    app = create_app(settings)
+    root = "/v1/improvements/"
+    with TestClient(app) as client:
+        client.headers["Authorization"] = "Bearer " + settings.token
+        denied = client.post(root + "preview", json=req.model_dump(mode="json"))
+        assert denied.status_code == 409 and "private-canary" not in denied.text
+        response = client.get(root + plan.run_id + "?explain=true")
+        assert response.status_code == 200 and "private-canary" not in response.text
+        stale = response.json()
+        assert stale["phase"] == "downloading" and stale["status_issue"] == "aws_access_required"
+        assert stale["billable_seconds"] is None and "estimated_compute_usd" not in stale
+        with pytest.raises(ValueError):
+            Run.model_validate(stale)
+        with pytest.raises(ValueError, match="pending AWS"):
+            RunStatus.model_validate(dict(stale, state="kept"))
+
+    async def status():
+        op = Operator(
+            "http://127.0.0.1", settings.token, "home", transport=httpx.ASGITransport(app=app)
+        )
+        async with op.http:
+            result = await call(op, "improvement_status", dict(run_id=plan.run_id))
+            assert not result.is_error
+            assert result.structured_content == dict(
+                stale, compute_target="default", workspace_id="home"
+            )
+
+    sdk.invoke.side_effect = ClientError({"Error": {"Code": "ExpiredTokenException"}}, "Invoke")
+    asyncio.run(status())
+    sdk.invoke.side_effect = ClientError({"Error": {"Code": "ThrottlingException"}}, "Invoke")
+    with pytest.raises(Conflict, match="verify the private"):
+        service.status(plan.run_id)
+    assert checkpoint.read_bytes() == original
+    sdk.invoke.side_effect = None
+    payload = json.dumps(
+        dict(state="training", run_id=plan.run_id, job=plan.aws.model_dump(mode="json"))
+    )
+    sdk.invoke.return_value = dict(
+        ExecutedVersion="1", StatusCode=200, Payload=BytesIO(payload.encode())
+    )
+    fresh = Improvements(drafts).status(plan.run_id)
+    assert fresh.phase == "training" and "status_issue" not in report(fresh)
+    assert read(directory) == fresh
+    events = [json.loads(c.kwargs["Payload"]) for c in sdk.invoke.call_args_list]
+    assert [e["action"] for e in events] == ["preview", "status", "status", "status", "status"]
+    assert {e["run_id"] for e in events} == {plan.run_id}
+
+
+def test_aws_access_lost_after_review_never_blindly_resubmits(aws_workspace, monkeypatch):
+    from faraday_compute.improvement import dispatch
+
+    drafts, req, _, _ = aws_workspace
+    service = Improvements(drafts)
+    plan = resolve(drafts, req).plan
+    start = Start(request=req, approved_run_id=plan.run_id, approved_hold_cents=plan.aws.hold_cents)
+    calls = []
+
+    def invoke(route, plan, action):
+        calls.append(action)
+        if action == "preview":
+            return dict(state="ready")
+        if action == "status" and len(calls) > 3:
+            return dict(state="queued", phase="pending")
+        raise dispatch.AWSAccessRequired()
+
+    monkeypatch.setattr(dispatch, "invoke", invoke)
+    paused = service.start(start, True, "operator")
+    assert paused.status_issue == "aws_access_required" and paused.phase == "checking"
+    assert Improvements(drafts).start(start, True, "operator") == paused
+    assert "status_issue" not in read(service.root / plan.run_id).model_dump()
+    assert Improvements(drafts).status(plan.run_id).phase == "pending"
+    assert calls == ["preview", "start", "status", "status"]
+
+
 def test_paid_preview_bound_to_draft_and_cost_and_recovered_after_restart(
     aws_workspace, monkeypatch
 ):

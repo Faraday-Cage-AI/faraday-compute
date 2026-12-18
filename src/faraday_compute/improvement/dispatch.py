@@ -5,13 +5,32 @@ from datetime import UTC, datetime
 
 import botocore.session
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import (
+    BotoCoreError,
+    ClientError,
+    CredentialRetrievalError,
+    NoCredentialsError,
+    PartialCredentialsError,
+    ProfileNotFound,
+    SSOError,
+    TokenRetrievalError,
+)
 
 from ..connectors import strict_json
 from ..source_data import encode
 from ..store import Conflict
-from .contracts import AWSRoute, Run
+from .contracts import AWSRoute, Run, RunStatus
 from .worker import fail, write
+
+
+class AWSAccessRequired(Conflict):
+    def __init__(self):
+        super().__init__("Restore AWS access on the operator host and check this job again.")
+
+
+def _last_known(run):
+    # This response is never written to progress.json. The next read checks AWS again.
+    return RunStatus(**run.model_dump(), status_issue="aws_access_required")
 
 
 def invoke(route, plan, action):
@@ -46,8 +65,28 @@ def invoke(route, plan, action):
         ):
             raise ValueError
         return reply
-    except (ValueError, KeyError, OSError, RecursionError, BotoCoreError, ClientError):
-        raise Conflict("Could not verify the private AWS dispatcher. Check AWS access.") from None
+    except (
+        SSOError,
+        TokenRetrievalError,
+        NoCredentialsError,
+        PartialCredentialsError,
+        ProfileNotFound,
+        CredentialRetrievalError,
+    ):
+        raise AWSAccessRequired() from None
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") in {
+            "ExpiredToken",
+            "ExpiredTokenException",
+            "InvalidClientTokenId",
+            "UnrecognizedClientException",
+            "AccessDenied",
+            "AccessDeniedException",
+        }:
+            raise AWSAccessRequired() from None
+    except (ValueError, KeyError, OSError, RecursionError, BotoCoreError):
+        pass
+    raise Conflict("Could not verify the private AWS dispatcher. Check AWS access.")
 
 
 def preview(inputs):
@@ -72,6 +111,8 @@ def submit(directory, run):
     # a second write. Status reconciles the exact job after an operator restart.
     try:
         result = invoke(route_for(directory, run.plan), run.plan, "start")
+    except AWSAccessRequired:
+        return _last_known(run)
     except Conflict:
         return run
     if result.get("state") == "submitted":
@@ -83,7 +124,10 @@ def submit(directory, run):
 def refresh(directory, run):
     if run.state != "running":
         return run
-    reply = invoke(route_for(directory, run.plan), run.plan, "status")
+    try:
+        reply = invoke(route_for(directory, run.plan), run.plan, "status")
+    except AWSAccessRequired:
+        return _last_known(run)
     state = reply.get("state")
     if state == "unconfirmed":
         at = strict_json((directory / "approval.json").read_text())["at"]

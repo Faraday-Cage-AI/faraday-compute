@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import Field, StrictBool
 
-from ..improvement.contracts import Plan, Request, Run, Start
+from ..improvement.contracts import Plan, Request, RunStatus, Start
 from ..improvement.report import report
 from ..learning_models import Contract, Digest
 from ..models import Slug, TrainingMethod
@@ -67,6 +67,7 @@ async def preview_improvement(op, args: Request):
 async def start_improvement(op, args):
     """Start the exact approved preview. AWS starts incur charges and require approval
     of approved_hold_cents matching plan.aws.hold_cents. No deployment.
+    If status_issue is set, use improvement_status for this run. Never submit a replacement.
     """
     request, plan = op.review("improve", args.review_id)
     if op.max_hold is None or not args.approved or args.approved_run_id != plan.run_id:
@@ -79,15 +80,20 @@ async def start_improvement(op, args):
     body = Start(
         request=request, approved_run_id=plan.run_id, approved_hold_cents=args.approved_hold_cents
     )
-    result = Run.model_validate(await op.request("improvements", body.model_dump(mode="json")))
+    result = RunStatus.model_validate(
+        await op.request("improvements", body.model_dump(mode="json"))
+    )
     if result.plan != plan:
         raise Problem("Unexpected improvement plan. Check Studio.")
     return report(result)
 
 
 async def improvement_status(op, args):
-    """Read scores, RL evidence, regressions, confirmation, required checks and accuracy gaps."""
-    run = Run.model_validate(await op.request(f"improvements/{args.run_id}"))
+    """Read scores, RL evidence, regressions, confirmation, required checks and accuracy gaps.
+    With status_issue="aws_access_required", the displayed phase is the last known phase.
+    Restore AWS access on the operator host and recheck this run. Never start another job.
+    """
+    run = RunStatus.model_validate(await op.request(f"improvements/{args.run_id}"))
     if run.plan.run_id != args.run_id:
         raise Problem("Unexpected improvement run.")
     return report(run)

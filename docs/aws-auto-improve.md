@@ -23,6 +23,20 @@ The preview shows the count. Include the extra scoring time in the runtime
 limit and rebuild the package if any case changes. The dispatcher and Studio
 receive only the aggregate results.
 
+## When AWS access expires
+
+If the operator can no longer read a submitted job, Studio shows **AWS updates
+paused** and its last known phase. A job can keep running and incur charges
+while access is unavailable. Refresh the operator host’s AWS session or
+restore its existing permission to invoke the pinned dispatcher. Studio polls
+the same run every 15 seconds while this warning is visible.
+
+In HTTP and MCP, `status_issue` is `aws_access_required` during this interruption.
+Treat the phase as historical. Read `improvement_status` with the same
+`run_id` again after access returns. This check never submits a replacement.
+Studio keeps the last verified progress on disk and drops the warning on a
+successful refresh. A failed preview still blocks approval.
+
 ## Optional order inputs
 
 Set `"order_balance": "v1"` in both the request and the operator's AWS preset for
