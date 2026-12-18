@@ -129,6 +129,8 @@ async def capabilities(op, args):
                 "preview_final_test",
                 "start_final_test",
                 "final_test_status",
+                "preview_checkpoint_prediction",
+                "predict_checkpoint",
             ],
             "checkpoints": [
                 "quote_checkpoint_transfer",
@@ -222,6 +224,10 @@ READS = {
     "improvement_drafts": (Page, improvement.improvement_drafts),
     "preview_improvement": (improvement.Request, improvement.preview_improvement),
     "improvement_status": (improvement.Status, improvement.improvement_status),
+    "preview_checkpoint_prediction": (
+        improvement.PredictionInputs,
+        improvement.preview_checkpoint_prediction,
+    ),
     "preview_final_test": (improvement.Status, improvement.preview_final_test),
     "final_test_status": (improvement.Status, improvement.final_test_status),
     "training_catalog": (Contract, training.training_catalog),
@@ -255,6 +261,7 @@ WRITES = {
     "retain_evaluation": (data.Retain, data.retain_evaluation),
     "save_improvement_draft": (drafts.Approval, drafts.save_improvement_draft),
     "start_improvement": (improvement.Approval, improvement.start_improvement),
+    "predict_checkpoint": (improvement.PredictionApproval, improvement.predict_checkpoint),
     "start_final_test": (improvement.FinalApproval, improvement.start_final_test),
     "start_training": (Start, training.start_training),
     "start_benchmark": (Start, benchmarks.start_benchmark),

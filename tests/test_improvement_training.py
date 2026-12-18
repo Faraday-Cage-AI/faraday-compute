@@ -103,6 +103,42 @@ def test_real_lora_search_and_rl_on_grouped_drafts(tmp_path, monkeypatch, offlin
                 assert service.status(key) == run
                 with pytest.raises(Conflict, match="already used"):
                     tests.preview(key, True)
+                if method == "grpo_env":
+                    from faraday_compute.improvement.predict import (
+                        CheckpointApproval,
+                        CheckpointPredictions,
+                        PredictionRequest,
+                    )
+
+                    cases = PredictionRequest(
+                        evidence_kind="synthetic",
+                        examples=[
+                            dict(
+                                prompt=f"shipment-{n} lookup",
+                                calls=[
+                                    dict(
+                                        name="stock",
+                                        description="Read status",
+                                        arguments={},
+                                        result=level,
+                                    )
+                                ],
+                            )
+                            for n, level in enumerate(("low", "full"))
+                        ],
+                    )
+                    predictions = CheckpointPredictions(service)
+                    review = predictions.preview(key, cases, True, "tester")
+                    request_body = CheckpointApproval(
+                        **cases.model_dump(),
+                        approved=True,
+                        review_id=review["plan"].review_id,
+                        approved_prediction_id=review["prediction_id"],
+                    )
+                    result = predictions.predict(key, request_body, True, "tester")
+                    assert [p.output for p in result.predictions] == ["hold", "ship"]
+                    assert all(p.replayed_calls == 1 for p in result.predictions)
+                    assert tests.status(key) == final
                 # Model bytes must still match the exact approved receipt.
                 (path / "merged" / "config.json").write_text("{}")
                 with pytest.raises(ValueError):

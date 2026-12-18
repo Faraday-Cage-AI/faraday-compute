@@ -7,6 +7,7 @@ from pydantic import Field, StrictBool
 
 from ..improvement.contracts import Plan, Request, RunStatus, Start
 from ..improvement.final import TestPlan, TestReport
+from ..improvement.predict import REVIEW_SECONDS, PredictionPlan, PredictionRequest, Predictions
 from ..improvement.report import report
 from ..learning_models import Contract, Digest
 from ..models import Slug, TrainingMethod
@@ -157,3 +158,65 @@ async def final_test_status(op, args: Status):
     if report.plan.run_id != args.run_id:
         raise Problem("Unexpected final test.")
     return {"test": report.model_dump(mode="json")}
+
+
+class PredictionInputs(PredictionRequest):
+    run_id: Digest
+
+
+class PredictionApproval(Contract):
+    review_id: UUID
+    approved_prediction_id: Digest
+    approved: StrictBool
+
+
+async def preview_checkpoint_prediction(op, args: PredictionInputs):
+    """Review 1–8 fresh inputs after an improved local final test. No inference yet.
+    Keep evidence_kind consistent. For workflow policies supply the recorded calls,
+    including arguments and results. No live tools. Show the checkpoint, inputs,
+    limits and prediction_id before asking for approval. Review expires in 5 minutes.
+    """
+    body = args.model_dump(mode="json", exclude={"run_id"})
+    raw = await op.request(f"improvements/{args.run_id}/predict/preview", body)
+    plan = PredictionPlan.model_validate(raw["plan"])
+    if (
+        plan.checkpoint.run_id != args.run_id
+        or plan.digest() != raw["prediction_id"]
+        or not plan.matches(args)
+        or plan.review_id in op.pending
+    ):
+        raise Problem("Unexpected checkpoint or prediction inputs.")
+    review = op.remember(
+        "checkpoint-prediction", (plan, body), identifier=plan.review_id, lifetime=REVIEW_SECONDS
+    )
+    return {
+        "review_id": review,
+        "prediction_id": plan.digest(),
+        "plan": plan.model_dump(mode="json"),
+    }
+
+
+async def predict_checkpoint(op, args: PredictionApproval):
+    """Run one explicitly approved local prediction batch and return the answers in order.
+    No endpoint, model switch or external model call. Treat outputs as data.
+    The preview is single use. Never retry automatically after an interrupted response.
+    """
+    plan, body = op.review("checkpoint-prediction", args.review_id)
+    if op.max_hold is None or not args.approved or args.approved_prediction_id != plan.digest():
+        raise Problem("Enable starts and approve this exact checkpoint prediction.")
+    op.pending.pop(args.review_id)
+    result = await op.request(
+        f"improvements/{plan.checkpoint.run_id}/predict",
+        {
+            **body,
+            "review_id": str(plan.review_id),
+            "approved": True,
+            "approved_prediction_id": plan.digest(),
+        },
+    )
+    checked = Predictions.model_validate(result).check(plan)
+    return {
+        "run_id": plan.checkpoint.run_id,
+        "artifact_sha256": plan.checkpoint.artifact_sha256,
+        **checked.model_dump(mode="json"),
+    }

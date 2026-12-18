@@ -161,9 +161,31 @@ def test_cases(inputs, manifest, filename, plan):
     return rows
 
 
-def evaluate(service, plan):
+def verify_checkpoint(service, plan, inputs):
+    """Check the approved model and receipt before and after each use."""
     from ..model_snapshot import inspect_model
     from ..training_artifact import verify_recommendation
+
+    base = Path(inputs.profile.base_model_path)
+    artifact = service.root / plan.run_id / f"trial-{plan.trial}"
+    inspect_model(base, plan.base_model_sha256)
+    receipt = verify_recommendation(artifact, plan.artifact_sha256)
+    binding = receipt["binding"]
+    if (
+        binding["tenant"] != service.settings.tenant
+        or binding["method"] != plan.method
+        or binding["base_model_sha256"] != plan.base_model_sha256
+        or binding["dataset_sha256"] != inputs.training_sha256
+        or binding["max_steps"] != inputs.plan.steps_per_trial
+        or receipt["training"]["steps"] != inputs.plan.steps_per_trial
+        or binding.get("order_balance") != inputs.plan.order_balance
+        or receipt["training"].get("order_grades") != inputs.plan.order_grades
+    ):
+        raise Conflict("Checkpoint does not match the approved trial")
+    return artifact / "merged"
+
+
+def evaluate(service, plan):
     from .local import release
     from .scoring import score
 
@@ -177,31 +199,13 @@ def evaluate(service, plan):
 
     inputs, manifest, filename = current()
     base = Path(inputs.profile.base_model_path)
-    artifact = service.root / plan.run_id / f"trial-{plan.trial}"
-
-    def verify():
-        inspect_model(base, plan.base_model_sha256)
-        receipt = verify_recommendation(artifact, plan.artifact_sha256)
-        binding = receipt["binding"]
-        if (
-            binding["tenant"] != service.settings.tenant
-            or binding["method"] != plan.method
-            or binding["base_model_sha256"] != plan.base_model_sha256
-            or binding["dataset_sha256"] != inputs.training_sha256
-            or binding["max_steps"] != inputs.plan.steps_per_trial
-            or receipt["training"]["steps"] != inputs.plan.steps_per_trial
-            or binding.get("order_balance") != inputs.plan.order_balance
-            or receipt["training"].get("order_grades") != inputs.plan.order_grades
-        ):
-            raise Conflict("Checkpoint does not match the approved trial")
-
-    verify()
+    merged = verify_checkpoint(service, plan, inputs)
     rows = test_cases(inputs, manifest, filename, plan)
     reference = score(base, inputs.profile, plan.metric, rows)
     release()
     current()
-    candidate = score(artifact / "merged", inputs.profile, plan.metric, rows)
-    verify()
+    candidate = score(merged, inputs.profile, plan.metric, rows)
+    verify_checkpoint(service, plan, inputs)
     current()
     decision, lost = compare(reference, candidate, plan.max_p95_ms)
     if (

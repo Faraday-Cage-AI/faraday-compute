@@ -3,6 +3,7 @@
     Test one reviewed checkpoint on the reserved split. Keep admission separate from trial review.
 -->
 <script lang="ts">
+    import CheckpointPrediction from "./checkpoint-prediction.svelte";
     import { onMount } from "svelte";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -16,6 +17,7 @@
         base_model_sha256: string;
         test_sha256: string;
         trial: number;
+        metric: "exact_match" | "json_match" | "replay";
         cases: number;
         timeout_seconds: number;
         evidence_kind: "synthetic" | "customer";
@@ -232,6 +234,12 @@
                 report.regressions} missed by both
         </p>
         <p class="text-muted-foreground">Times exclude model loading.</p>
+        {#if report.decision === "improved" && !viewer}
+            <CheckpointPrediction
+                checkpoint={report.plan}
+                bind:pending={locked}
+            />
+        {/if}
     {:else if report?.state === "running" || locked}
         <p role="status">
             Comparing the base model and checkpoint on the same cases…

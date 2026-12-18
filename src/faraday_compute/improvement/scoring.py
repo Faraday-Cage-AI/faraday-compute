@@ -10,7 +10,7 @@ from ..workflow_policy import prompt_ids
 from .search import Measurement
 
 
-def score(path, profile, metric, rows, *, required_count=0):
+def decoder(path, profile, metric):
     import torch
     from transformers import AutoModelForCausalLM, AutoModelForSequenceClassification, AutoTokenizer
 
@@ -38,7 +38,7 @@ def score(path, profile, metric, rows, *, required_count=0):
         profile.max_length, getattr(model.config, "max_position_embeddings", profile.max_length)
     )
 
-    def generate(prompt):
+    def generate(prompt, *, usage=None):
         if not prompt or len(prompt) + profile.max_completion_length > limit:
             raise ValueError("A development example exceeds the reviewed context limit")
         ids = torch.tensor([prompt], device=model.device)
@@ -52,6 +52,9 @@ def score(path, profile, metric, rows, *, required_count=0):
             eos_token_id=tokenizer.eos_token_id,
             use_cache=True,
         )[0, len(prompt) :].tolist()
+        if usage is not None:
+            usage["input_tokens"] += len(prompt)
+            usage["output_tokens"] += len(answer)
         if not answer or answer[-1] != tokenizer.eos_token_id:
             return None
         return tokenizer.decode(
@@ -69,6 +72,21 @@ def score(path, profile, metric, rows, *, required_count=0):
             raise ValueError("Invalid reward")
         return value
 
+    return tokenizer, generate, reward
+
+
+def text_ids(tokenizer, method, prompt):
+    # TRL consumes plain prompts for DPO and learned-reward GRPO.
+    if method == "sft":
+        return prompt_tokens(tokenizer, prompt, False)
+    return tokenizer(prompt)["input_ids"]
+
+
+def score(path, profile, metric, rows, *, required_count=0):
+    import torch
+
+    tokenizer, generate, reward = decoder(path, profile, metric)
+
     def check(row):
         if metric == "preference":
             return reward(row["input"], row["expected"]) > reward(row["input"], row["rejected"])
@@ -85,12 +103,7 @@ def score(path, profile, metric, rows, *, required_count=0):
                 if session.status != "running":
                     return session.status == "passed"
             return False
-        # TRL consumes plain prompt strings for DPO and learned-reward GRPO.
-        ids = (
-            prompt_tokens(tokenizer, row["input"], False)
-            if profile.method == "sft"
-            else tokenizer(row["input"])["input_ids"]
-        )
+        ids = text_ids(tokenizer, profile.method, row["input"])
         answer = generate(ids)
         return answer is not None and score_answer(answer, row["expected"], metric)
 

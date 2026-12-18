@@ -153,13 +153,13 @@ class Operator:
                 raw.extend(chunk)
         return strict_json(raw.decode())
 
-    def remember(self, kind, value, identifier=None):
+    def remember(self, kind, value, identifier=None, *, lifetime=1200):
         # Bound both the number and lifetime of in-memory previews, including while idle.
         identifier = identifier or uuid4()
         if len(self.pending) >= 8:
             self.pending.pop(next(iter(self.pending)))
         self.pending[identifier] = (kind, value)
-        asyncio.get_running_loop().call_later(1200, self.pending.pop, identifier, None)
+        asyncio.get_running_loop().call_later(lifetime, self.pending.pop, identifier, None)
         return str(identifier)
 
     def review(self, kind, identifier):
