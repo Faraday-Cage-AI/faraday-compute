@@ -8,7 +8,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
@@ -237,10 +237,18 @@ def execute(folder, job, req, study, expected, info, lock):
     except Exception:
         info["state"] = "failed"
     finally:
+        # Keep the visible state running until another job can acquire the GPU.
         try:
-            save(job / "summary.json", info)
+            save(job / "terminal.json", info)
         finally:
             lock.close()
+        _publish_terminal(job)
+
+
+def _publish_terminal(job):
+    # A polling reader may win the rename after release, including after a crash.
+    with suppress(FileNotFoundError):
+        (job / "terminal.json").replace(job / "summary.json")
 
 
 def new_run(folder, key, stamp, source):
@@ -258,8 +266,7 @@ def new_run(folder, key, stamp, source):
 
 
 def _claim(lock):
-    # A reader can see the terminal summary just before execute() closes
-    # the descriptor. Allow a short handoff without waiting on a GPU job.
+    # Tolerate a concurrent status check without waiting on a GPU job.
     for delay in (0.002, 0.008, 0.020, None):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -336,6 +343,8 @@ def overview(folder, tenant, run_id: UUID | None = None):
         if info["state"] == "running":
             try:
                 with locked(folder):
+                    if info.get("source") == "local":
+                        _publish_terminal(path.parent)
                     info = json.loads(path.read_bytes())
                     if info["study"] != stamp or info["id"] != path.parent.name:
                         continue

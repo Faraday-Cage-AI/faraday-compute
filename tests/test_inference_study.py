@@ -330,3 +330,44 @@ def test_terminal_summary_lock_handoff_is_bounded(tmp_path, monkeypatch):
         with pytest.raises(runs.Busy):
             runs._claim(extra)
         assert len(pauses) == 4 and sum(pauses) < 0.05
+
+
+@pytest.mark.parametrize("recover", [False, True])
+@pytest.mark.parametrize("repeats,expected", [(1, "completed"), (2, "partial")])
+def test_publish_after_gpu_release(study, monkeypatch, recover, repeats, expected):
+    folder, settings = study
+    config, stamp = load_study(folder, settings.tenant)
+    req = runs.Request(
+        id=uuid4(),
+        study=stamp,
+        model="test",
+        approved=True,
+        repeats=repeats,
+        variants=[dict(bits=16, mode="prefix", width=4)],
+    )
+    job, info = runs.new_run(folder, req.id, stamp, "local")
+    runs.save(job / "summary.json", info)
+
+    def worker(folder, tenant, job, bits, fd):
+        (job / "receipts.jsonl").write_text(json.dumps(receipt()) + "\n")
+
+    def state():
+        return runs.overview(folder, settings.tenant, req.id)["runs"][0]["state"]
+
+    monkeypatch.setattr(runs, "work", worker)
+    with runs.locked(folder) as handle:
+
+        class Handoff:
+            fileno = handle.fileno
+
+            def close(self):
+                # Pause either side of release without depending on a scheduler or sleep.
+                assert state() == "running"
+                handle.close()
+                if recover:
+                    assert state() == expected
+
+        runs.execute(folder, job, req, config, labels(folder, config), info, Handoff())
+    assert state() == expected
+    with runs.locked(folder):
+        assert state() == expected
