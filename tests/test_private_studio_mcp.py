@@ -160,6 +160,34 @@ def test_private_link_is_explicit_and_rejects_unsafe_directories(linked):
     assert not path.exists()
 
 
+def test_long_private_directory_supports_reconnect_and_cleans_up(linked):
+    settings, _ = linked
+    folder = settings.data_dir / ("台" * 48)
+    folder.mkdir(mode=0o700)
+    settings = replace(settings, data_dir=folder)
+    path = folder / private.SOCKET_NAME
+    assert len(bytes(path)) > 108
+
+    stale, actual, _ = private.bind(folder)
+    with stale:
+        alias = Path(stale.getsockname())
+        assert not alias.parent.exists()
+    assert actual == path and actual.is_socket()
+
+    async def discover():
+        async with client(settings) as c:
+            result = await tool(c, "list_compute_targets")
+            assert result["targets"][0]["per_action_hold_usd"] == "0.00"
+
+    with operator(settings):
+        assert path.is_socket() and not path.stat().st_mode & 0o077
+        with pytest.raises(ValueError, match="in use"):
+            private.bind(folder)
+        asyncio.run(discover())
+        asyncio.run(discover())
+    assert not path.exists()
+
+
 def test_preview_and_save_follow_the_same_studio_permissions(linked):
     settings, workers = linked
 

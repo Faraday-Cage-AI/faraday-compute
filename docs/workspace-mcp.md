@@ -25,6 +25,10 @@ the run again. Closing Studio stops the link and can interrupt a running trial.
    Copy JSON or Codex TOML to a trusted client on this Mac and restart the client.
    For a source installation put `faraday-private-mcp` on the client's PATH.
    It accepts exactly one argument, the absolute Studio data directory.
+   Long paths work without moving your workspace. For a path that exceeds
+   the macOS socket limit, the launcher uses a temporary owner-only directory
+   under `/tmp` to reach the same socket in your private directory. It removes
+   the temporary link immediately after opening the connection.
    Studio copies an absolute executable path only when the desktop app confirms
    that its fixed, owner-controlled launcher is installed and executable.
 3. Copy **Ask your agent** to check the selected dataset. The prompt includes
