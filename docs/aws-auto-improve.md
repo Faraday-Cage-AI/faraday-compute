@@ -63,6 +63,7 @@ job and the entire request object for the empty preset.
     "region": "us-east-1",
     "job_name": "fc-auto-0123456789abcdef0123",
     "runtime_seconds": 1050,
+    "hourly_usd": "2.03",
     "hold_cents": 73
   },
   "preset": {}
@@ -76,6 +77,16 @@ operator's budget ledger before deploying the stack. The builder checks
 the provided rate and a buffer. It cannot check the actual invoice, enforce
 an account-wide budget or guarantee capacity. Provisioning time and storage
 can add cost.
+
+The sample rate is illustrative. Pin the verified `hourly_usd` as a decimal string in
+the job before review. The builder rejects a different deployment rate. Studio and
+MCP show the [SageMaker stage](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_DescribeTrainingJob.html)
+and keep the budget hold separate. With the rate and billable seconds available,
+the explained status (`?explain=true`) and MCP report include `estimated_compute_usd`
+for this single instance. This equals the hourly rate times billable seconds divided
+by 3,600, before credits and excluding storage and other services. Older presets
+without a rate keep reporting seconds only. Existing pinned dispatchers keep their
+original phase detail until the next job is prepared.
 
 Create a separate deployment file with these operator-owned fields.
 
