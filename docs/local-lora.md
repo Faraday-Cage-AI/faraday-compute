@@ -201,7 +201,13 @@ adapter trained with this option, apply `local_lora.orders.format_order`
 to each raw input before inference.
 
 Reports count predictions of either `ship` or `release` on a `hold` example
-under **False releases**. Always check new orders before replacing a model.
+under **False releases**. Studio flags orders with a QA grade absent from
+that adapter’s training rows, including its additional examples. Check the
+decision by hand before using it. Predictions and scores always include
+these orders, even if the model answers every unfamiliar grade incorrectly.
+Added examples contribute only dataset-specific grade hashes to this check.
+The small grade alphabet makes those hashes guessable, so keep the local
+run directory private. Always check new orders before replacing a model.
 If a company already has an exact shipping policy, a direct policy check can
 serve as a simple baseline without a GPU.
 

@@ -411,3 +411,63 @@ it("discards both sides if either receipt or its approval changed", async () => 
     expect(button("Save earlier scores").query()).toBeNull();
     expect(button("Save new scores").query()).toBeNull();
 });
+
+it("counts false shipments in both files and keeps unseen grades in the denominator", async () => {
+    const labels = ["hold", "ship"];
+    const items = cases.map((c, i) => ({
+        ...c,
+        expected: i === 1 ? "ship" : "hold",
+    }));
+    const data: Receipt = {
+        ...(await scores()),
+        review_qa: [3],
+        cases_sha256: await caseDigest(items),
+        predictions: [
+            { base: guess("ship", 10), tuned: guess("hold", 10) },
+            { base: guess("ship", 10), tuned: guess("ship", 10) },
+            { base: guess("ship", 10), tuned: guess("ship", 10) },
+        ],
+        scores: { base_correct: 1, tuned_correct: 2, fixed: 1, regressions: 0 },
+    };
+    const earlier = {
+        ...data,
+        review_qa: [1, 3],
+        predictions: data.predictions.map((row) => ({
+            ...row,
+            tuned: row.base,
+        })),
+    };
+    const report = comparison(items, labels, data, earlier);
+    expect(report.rows).toHaveLength(3);
+    expect(report.tuned.false_releases).toBe(1);
+    expect(report.base.false_releases).toBe(2);
+    expect(report.previous?.tuned.false_releases).toBe(2);
+    expect(report.previous?.review_qa).toEqual([1, 3]);
+    const model = { ...run, labels };
+    verifyReceipt(data, items, data.cases_sha256, model);
+    for (const bad of [[0], [1, 1], [4], [2, 1]]) {
+        expect(() =>
+            verifyReceipt(
+                { ...data, review_qa: bad },
+                items,
+                data.cases_sha256,
+                model,
+            ),
+        ).toThrow();
+    }
+    const h = connectHarness(createHarness());
+    h.route = async () => h.response(200, data);
+    const view = await render(Evaluation, {
+        props: { run: model, disabled: false },
+        context: studioContext(h.studio),
+    });
+    await upload(
+        "prompt,expected\n" +
+            items.map((q) => q.prompt + "," + q.expected).join("\n"),
+    );
+    await button("Score 3 cases").click();
+    const warning = view.getByText(/All rows count toward the score/);
+    await expect.element(warning).toBeVisible();
+    await expect.element(warning).toHaveTextContent(/Review\s+1\s+order/);
+    await expect.element(view.getByText(/2 of 3 correct/)).toBeVisible();
+});

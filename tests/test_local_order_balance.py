@@ -208,3 +208,72 @@ def test_mcp_pins_format_and_previews_reversion_without_order_text(enabled):
     with operator(settings) as api:
         ds = save(api, sheet())["dataset_id"]
         asyncio.run(exercise())
+
+
+def test_grade_review_tracks_original_and_added_orders_after_restore(enabled, monkeypatch):
+    settings, workers = enabled
+
+    def fake(*args):
+        return [answer(0, 1) for _ in args[-1].prompts]
+
+    monkeypatch.setattr(prediction, "invoke", fake)
+    with authorized(settings) as api:
+        url = BASE + save(api, sheet())["dataset_id"]
+        opts = {
+            "order_balance": True,
+            "examples": [{"prompt": order(83).replace("QA A", "QA D"), "label": "hold"}],
+        }
+        preview = api.post(url + "/preview", json=opts).json()
+        assert api.post(url, json=start(preview, **opts)).status_code == 202
+        finish(workers[0])
+        state = wait(api, url, "completed")
+    with authorized(settings) as api:
+        assert api.get(url).json() == state
+        path = url + "/" + state["result_id"]
+        inputs = [order(101).replace("QA A", "QA " + qa) for qa in "ADZ"]
+        batch = example([{"prompt": q, "expected": "hold"} for q in inputs])
+        scores = api.post(path + "/evaluate", json=batch).json()
+        assert scores["review_qa"] == [3]
+        assert scores["scores"]["tuned_correct"] == 0 and len(scores["predictions"]) == 3
+        assert prediction.EvaluationReceipt.model_validate(scores).review_qa == [3]
+        for bad in ([4], [2, 2], [1, 0], ["1"], [2, 1]):
+            with pytest.raises(ValueError):
+                prediction.EvaluationReceipt.model_validate({**scores, "review_qa": bad})
+        probe = {"adapter_sha256": batch["adapter_sha256"], "approved": True}
+        result = api.post(path + "/predict", json={**probe, "prompt": inputs}).json()
+        assert result["review_qa"] == [3]
+        assert api.post(path + "/predict", json={**probe, "prompt": inputs[-1]}).json()[
+            "review_qa"
+        ] == [1]
+        assert (
+            "review_qa"
+            not in api.post(path + "/predict", json={**probe, "prompt": inputs[0]}).json()
+        )
+
+
+def test_fresh_mcp_order_scores_count_ship_and_release_separately_from_warnings():
+    from types import SimpleNamespace
+
+    from faraday_compute.mcp.local_lora import diagnostics
+
+    cases = [
+        prediction.Case(prompt=order(i), expected=y) for i, y in enumerate(["hold", "ship", "hold"])
+    ]
+
+    def replies(values):
+        return SimpleNamespace(
+            predictions=[
+                SimpleNamespace(tuned=SimpleNamespace(label=v), base=SimpleNamespace(label="hold"))
+                for v in values
+            ]
+        )
+
+    first = replies(["ship", "ship", "release"])
+    latest = replies(["hold", "hold", "hold"])
+    assert diagnostics(cases, latest, first) == {
+        "false_releases": {"earlier": 2, "latest": 0},
+        "prediction_warnings": {"latest": "single_label"},
+    }
+    assert diagnostics(cases[:1], replies(["ship"]), None) == {
+        "false_releases": {"base": 0, "tuned": 1}
+    }

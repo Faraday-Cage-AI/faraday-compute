@@ -4,6 +4,7 @@
     import { Button } from "#lib/components/ui/button/index.js";
     import {
         breakdown,
+        isRelease,
         type Comparison,
         type LabelName,
     } from "./local-lora.ts";
@@ -52,9 +53,7 @@
     type Filter = keyof typeof groups;
     const orders = $derived(
         !result.labels ||
-            (result.labels.includes("hold") &&
-                (result.labels.includes("release") ||
-                    result.labels.includes("ship"))),
+            (result.labels.includes("hold") && result.labels.some(isRelease)),
     );
     const labels = $derived(
         (Object.keys(groups) as Filter[]).filter(
@@ -326,6 +325,23 @@
             They count as misses for both models.
         </p>
     {/if}
+    {#each [result.review_qa, previous?.review_qa] as rowsToCheck, side (side)}
+        {#if rowsToCheck?.length}
+            <p role="status" class="rounded-lg border bg-muted p-3 text-sm">
+                <strong>
+                    {side ? referenceName : previous ? "New model" : "LoRA"} · Review
+                    {rowsToCheck.length}
+                    {rowsToCheck.length === 1 ? "order" : "orders"}
+                </strong>
+                <br />
+                QA grades in {rowsToCheck.length === 1 ? "row" : "rows"}
+                {rowsToCheck.slice(0, 6).join(", ")}{rowsToCheck.length > 6
+                    ? " and " + (rowsToCheck.length - 6) + " more"
+                    : ""}
+                were missing from training. All rows count toward the score.
+            </p>
+        {/if}
+    {/each}
     {#if orders && all["False releases"].length}
         <p
             class="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-100"

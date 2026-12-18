@@ -6,7 +6,7 @@ import time
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, StrictBool
+from pydantic import Field, StrictBool, model_serializer, model_validator
 
 from ..learning_models import Contract, Digest
 from ..reviewed_uploads import CONTACT, CONTROL, MARKER, redact
@@ -102,6 +102,24 @@ class Receipt(Contract):
     seconds: float = Field(strict=True, ge=0, allow_inf_nan=False)
     retained: Literal[False] = False
     provider_requests: Literal[0] = 0
+    review_qa: list[Annotated[int, Field(strict=True, ge=1, le=MAX_CASES)]] = Field(
+        default_factory=list, max_length=MAX_CASES
+    )
+
+    @model_validator(mode="after")
+    def validate_review(self):
+        if self.review_qa:
+            count = len(self.predictions) if hasattr(self, "predictions") else 1
+            if self.review_qa != sorted(set(self.review_qa)) or self.review_qa[-1] > count:
+                raise ValueError("Unexpected QA review positions.")
+        return self
+
+    @model_serializer(mode="wrap")
+    def receipt(self, handler):
+        data = handler(self)
+        if not self.review_qa:
+            data.pop("review_qa", None)
+        return data
 
 
 class PredictionReceipt(Receipt):
@@ -201,6 +219,7 @@ def score(dataset, body, saved, answers, seconds):
         cases_sha256=body.case_digest,
         predictions=pairs,
         scores=grade(body.cases, pairs),
+        review_qa=saved.plan.review_qa([c.prompt for c in body.cases]),
     )
 
 
@@ -306,6 +325,7 @@ def predict(trial, identifier, body):
             run_id=identifier,
             dataset_id=trial.dataset,
             adapter_sha256=body.adapter_sha256,
+            review_qa=plan.review_qa(prompts),
             seconds=seconds,
         )
         if isinstance(body.prompt, str):

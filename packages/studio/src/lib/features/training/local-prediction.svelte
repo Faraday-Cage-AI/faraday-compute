@@ -1,5 +1,5 @@
 <script lang="ts">
-    import type { LabelName } from "./local-lora.ts";
+    import { validReview, type LabelName } from "./local-lora.ts";
     import { onDestroy } from "svelte";
     import { caseFold } from "unicode-case-folding";
     import { useStudio } from "#lib/state/context.ts";
@@ -9,6 +9,7 @@
     type Prediction = { label: string | null; ms: number };
     type Pair = { base: Prediction; tuned: Prediction };
     type Receipt = {
+        review_qa?: number[];
         dataset_id: string;
         run_id: string;
         adapter_sha256: string;
@@ -38,7 +39,7 @@
     let text = $state("");
     let multiple = $state(false);
     let issue = $state("");
-    let result = $state<{ seconds: number; pairs: Pair[] }>();
+    let result = $state<{ seconds: number; pairs: Pair[]; review: number[] }>();
     let alive = true;
     const inputs = $derived(
         (multiple ? text.split(/\r?\n/) : [text])
@@ -113,6 +114,7 @@
                 response.adapter_sha256 !== adapter ||
                 response.provider_requests !== 0 ||
                 response.retained !== false ||
+                !validReview(response.review_qa, inputs.length) ||
                 !Number.isFinite(response.seconds) ||
                 response.seconds < 0 ||
                 "predictions" in response !== batch ||
@@ -128,7 +130,11 @@
                 )
             )
                 throw new Error();
-            result = { pairs, seconds: response.seconds };
+            result = {
+                pairs,
+                seconds: response.seconds,
+                review: response.review_qa ?? [],
+            };
         } catch (error) {
             if (current())
                 issue =
@@ -232,6 +238,14 @@
                             </span>
                         {/if}
                     </div>
+                {/if}
+                {#if result.review.includes(row + 1)}
+                    <p
+                        class="rounded-lg border bg-muted px-3 py-2 text-sm font-medium"
+                    >
+                        Review this order. The model hasn’t seen this QA grade
+                        in training.
+                    </p>
                 {/if}
                 <div class="grid grid-cols-2 gap-2">
                     {#each [pair.base, pair.tuned] as guess, i (i)}

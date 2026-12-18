@@ -339,6 +339,8 @@ class LocalRuns:
                 result = models.latest.result
                 if saved and history.previous:
                     history.previous.attach(saved, result)
+                if saved and (unseen := saved.review_qa(saved.batch.prompts)):
+                    result["review_qa"] = unseen
             return {
                 **selection,
                 "ready": self._ready(),

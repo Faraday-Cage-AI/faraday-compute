@@ -44,12 +44,14 @@ type Order = {
     previous_ms?: number;
 };
 export type Comparison = {
+    review_qa?: number[];
     base: Score;
     tuned: Score;
     train_seconds: number;
     adapter_sha256: string;
     rows: Order[];
     previous?: {
+        review_qa?: number[];
         run_id: string;
         adapter_sha256: string;
         recipe_sha256: string;
@@ -140,14 +142,27 @@ export function trialProgress({ progress, recipe }: Trial) {
     };
 }
 
+export function validReview(rows: unknown, count: number) {
+    return (
+        rows === undefined ||
+        (Array.isArray(rows) &&
+            rows.every(
+                (n, i) =>
+                    Number.isInteger(n) && n > (rows[i - 1] ?? 0) && n <= count,
+            ))
+    );
+}
+
+export function isRelease(label: string | null) {
+    return label === "ship" || label === "release";
+}
+
 export function breakdown(rows: Order[]) {
     return {
         Changed: rows.filter((x) => x.base !== x.tuned),
         Misses: rows.filter((x) => x.tuned !== x.expected),
         "False releases": rows.filter(
-            (x) =>
-                (x.tuned === "release" || x.tuned === "ship") &&
-                x.expected === "hold",
+            (x) => isRelease(x.tuned) && x.expected === "hold",
         ),
         Regressions: rows.filter(
             (x) => x.tuned !== x.expected && x.base === x.expected,

@@ -52,6 +52,7 @@ class AddedRows(Contract):
 
     training_sha256: Digest
     examples_sha256: Digest
+    extra_grade_keys: list[Digest] | None = Field(default=None, min_length=1, max_length=26)
     identities: list[Digest] = Field(min_length=1, max_length=MAX_EXTRA)
     labels: list[Annotated[int, Field(strict=True, ge=0, le=31)]] = Field(
         min_length=1, max_length=MAX_EXTRA
@@ -89,6 +90,9 @@ class Batch(Contract):
             training_sha256=digest(encode(self.training)),
             examples_sha256=digest(encode(tail)),
             identities=[orders.identity(prompt) for prompt, _ in tail],
+            extra_grade_keys=sorted({orders.grade_key(self.dataset_id, q) for q, _ in tail})
+            if self.order_balance
+            else None,
             labels=[labels.index(label) for _, label in tail],
         )
 
@@ -114,7 +118,9 @@ class Batch(Contract):
             info = ExtraInfo(
                 count=len(extra.identities),
                 examples_sha256=extra.examples_sha256,
-                index_sha256=digest(encode([digest(encode(base)), extra.model_dump()])),
+                index_sha256=digest(
+                    encode([digest(encode(base)), extra.model_dump(exclude_none=True)])
+                ),
             )
         return Description(
             order_balance=self.order_balance,
@@ -203,6 +209,16 @@ class Plan:
     label_names: list[LabelName] | None = None
     replay: AddedRows | None = None
     can_calculate_balance: bool = False
+
+    def review_qa(self, prompts):
+        """One-based rows whose QA grade the adapter never saw during training."""
+        if not self.batch.order_balance:
+            return []
+        dataset = self.batch.dataset_id
+        known = {orders.grade_key(dataset, q) for q, _ in self.batch.training}
+        if self.replay and self.replay.extra_grade_keys:
+            known.update(self.replay.extra_grade_keys)
+        return [i for i, q in enumerate(prompts, 1) if orders.grade_key(dataset, q) not in known]
 
     def with_balance(self, enabled):
         if not enabled:

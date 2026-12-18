@@ -184,13 +184,12 @@ def evaluate_batch(model, tokenizer, batch):
     ]
 
 
-def measure(phase, model, tokenizer, batch):
+def measure(phase, model, tokenizer, batch, max_tokens):
     progress(phase)
     model.eval()
     answers = []
     labels = batch.labels if batch else ("hold", "release")
     prompts = batch.prompts if batch else [prompt for prompt, _ in examples(audit=True)]
-    max_tokens = batch.recipe()["max_tokens"] if batch else 12
     for prompt in prompts:
         answers.append(
             generate(model, tokenizer, prompt, labels, max_tokens, indexed=batch is not None)
@@ -295,7 +294,10 @@ def run(batch, recipe, output=None):
     # Compare the adapter we can actually export, loaded on a fresh copy of the base.
     progress("baseline")
     model = load()
-    baseline = measure("baseline", model, tokenizer, batch)
+    # Use the approved raw recipe. Never parse the formatted inputs again as
+    # original rows while constructing an additions index.
+    max_tokens = recipe["max_tokens"] if batch else 12
+    baseline = measure("baseline", model, tokenizer, batch, max_tokens)
     progress("checking")
     reload_adapter(model)
     report_type = ReviewedReport if batch else Report
@@ -304,7 +306,7 @@ def run(batch, recipe, output=None):
         adapter_sha256=digest(ADAPTER.read_bytes()),
         train_seconds=seconds,
         baseline=baseline,
-        tuned=measure("checking", model, tokenizer, batch),
+        tuned=measure("checking", model, tokenizer, batch, max_tokens),
     )
     Path("report.json").write_text(report.model_dump_json())
 

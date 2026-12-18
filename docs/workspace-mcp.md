@@ -133,6 +133,13 @@ It omits request text, answer values and predictions. Results are temporary.
 Changing a case, answer or their order changes the digest. Use the same cases
 and dataset to compare successive runs.
 
+For order datasets, inspect `review_qa` before acting on a prediction. It lists
+one-based rows with a QA grade the balance adapter did not train on.
+Paired evaluations report it independently under `earlier` and `latest`.
+Those rows still count. If the expected labels are all shipping decisions
+and include `hold`, `false_releases` counts predicted `ship` or `release` on
+those holds for each model. The summary omits the order contents.
+
 For two or more cases, the optional `prediction_warnings` object flags each
 affected model. Its keys are `base` and `tuned` for one adapter or `earlier`
 and `latest` for a pair. A `single_label` result means every answer was the

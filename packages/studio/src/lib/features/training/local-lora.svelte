@@ -22,6 +22,7 @@
     import Results from "./local-lora-results.svelte";
     import {
         trialProgress,
+        validReview,
         labelWarning,
         sameLabels,
         type LabelName,
@@ -271,7 +272,11 @@
                     !next.recipe.test_reserved ||
                     !next.recipe.label_count ||
                     (next.result &&
-                        (next.result.rows.length !== next.recipe.cases ||
+                        (!validReview(
+                            next.result.review_qa,
+                            next.recipe.cases,
+                        ) ||
+                            next.result.rows.length !== next.recipe.cases ||
                             next.result.labels?.length !==
                                 next.recipe.label_count)))
             ) {

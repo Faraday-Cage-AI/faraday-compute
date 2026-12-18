@@ -147,3 +147,34 @@ def test_second_adapter_cannot_inherit_the_first_adapters_weights(exercise, prob
     with pytest.raises(ValueError, match="Incomplete adapter|Adapter failed to reload"):
         infer(("A", "B"))
     assert events == [((), ("A", "B")), "attach", ((3, 4), ("A", "B"))]
+
+
+def test_added_balance_orders_use_approved_raw_token_budget_during_scoring(worker):
+    data = worker.Batch(
+        dataset_id="1" * 64,
+        dev_sha256="2" * 64,
+        evidence_kind="synthetic",
+        order_balance="v1",
+        test_reserved=1,
+        added=1,
+        training=[
+            (f"QA A | Stock {i} | Order 2 | Reserved 1", "ship" if i >= 3 else "hold")
+            for i in range(5)
+        ],
+        prompts=["Stock 9 | Reserved 1 | QA Z | Order 9"],
+    )
+    recipe = data.recipe()
+    batch = data.for_model()
+    worker.progress = MagicMock()
+    worker.generate = MagicMock()
+    model = MagicMock()
+    for phase in ("baseline", "checking"):
+        worker.measure(phase, model, None, batch, recipe["max_tokens"])
+        worker.generate.assert_called_with(
+            model,
+            None,
+            "Order 9 | Reserved 1 | Stock 9\nQA Z | Balance -1",
+            ("hold", "ship"),
+            recipe["max_tokens"],
+            indexed=True,
+        )

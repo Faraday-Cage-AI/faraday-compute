@@ -71,14 +71,22 @@ def _parse(text: str, *, matching: bool) -> Order | None:
         return None
 
 
-def format_order(text: str) -> str:
+def require_order(text: str) -> Order:
     order = parse(text)
     if order is None:
         raise Conflict(
             "Use only Stock, Reserved and Order as nonnegative whole numbers up to "
             "9 digits, plus QA as one uppercase letter."
         )
-    return order.format_v1()
+    return order
+
+
+def format_order(text: str) -> str:
+    return require_order(text).format_v1()
+
+
+def grade_key(dataset: str, text: str) -> str:
+    return digest(f"{dataset}:qa:{require_order(text).qa}".encode())
 
 
 def identity(text: str) -> str:
