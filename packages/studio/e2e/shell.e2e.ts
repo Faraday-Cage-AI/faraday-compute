@@ -158,3 +158,40 @@ test("each connected page has one visible title and keeps its workspace navigati
         ).toBeVisible();
     }
 });
+
+test("a failed page download offers a fresh load of the same screen", async ({
+    page,
+}) => {
+    await page.goto(url("/developer"));
+    await expectSignedOutGate(page);
+    const nav = await navigation(page);
+    const chunks = "**/studio/_app/immutable/nodes/*.js";
+    await page.route(chunks, (route) => route.abort("failed"));
+    await nav.getByRole("link", { name: "Deployment", exact: true }).click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+        "Couldn’t open Deployment",
+    );
+    await expect(page.getByText("Internal Error")).toHaveCount(0);
+
+    await page.unroute(chunks);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(page).toHaveURL(url("/deployment"));
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+        "Deployment",
+    );
+    await expectSignedOutGate(page);
+});
+
+test("an unknown link never echoes the URL or a private identifier", async ({
+    page,
+}) => {
+    const id = "managed-0b3c642ef8214edefcc4725ccdf7aad1";
+    await page.goto(url(`/old/${id}`));
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+        "Page not found",
+    );
+    await expect(page.locator("body")).not.toContainText(id);
+    await page.getByRole("link", { name: "Back to overview" }).click();
+    await expect(page).toHaveURL(url("/"));
+    await expectSignedOutGate(page);
+});
