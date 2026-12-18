@@ -325,7 +325,7 @@ LOCAL_TOOLS = frozenset(
 
 
 def exposed_tools(op):
-    names = PRIVATE_TOOLS if op.private_studio else TOOLS.keys()
+    names = PRIVATE_TOOLS if op.private_studio else frozenset(TOOLS)
     return names - LOCAL_TOOLS if cloud_only() else names
 
 

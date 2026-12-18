@@ -176,3 +176,14 @@ def test_aws_study_remains_quotable_without_local_studies(plan, restricted):
     with pytest.raises(Problem, match="permission"):
         asyncio.run(mcp_study.preview(op, JOB))
     assert not (target / "approval").exists()
+
+
+def test_mcp_discovery_without_restrictions(restricted):
+    pytest.importorskip("mcp")
+    from faraday_compute.mcp import server
+
+    restricted.unlink()
+    op = SimpleNamespace(private_studio=False, max_hold=None)
+    info = asyncio.run(server.capabilities(op, None))
+    assert set().union(*info["workflows"].values()) == set(server.TOOLS) - {"capabilities"}
+    assert info["requires_approval"] == sorted(server.WRITES)
