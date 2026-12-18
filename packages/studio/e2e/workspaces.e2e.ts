@@ -136,7 +136,7 @@ test("generate stock and QA cases, extend the preview and build evals", async ({
         .getByRole("combobox", { name: "Task", exact: true })
         .selectOption("order_release");
     await expect(
-        page.getByText(/unreserved stock covers the order/),
+        page.getByText("unreserved stock covers the order"),
     ).toBeVisible();
     await page
         .getByRole("spinbutton", { name: "Examples", exact: true })
