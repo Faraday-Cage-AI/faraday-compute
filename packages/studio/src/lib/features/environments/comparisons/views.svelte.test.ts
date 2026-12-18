@@ -730,3 +730,151 @@ it("requires a new budget review to resume the same interrupted comparison", asy
         new Headers(writes(h)[1].options.headers).get("Idempotency-Key"),
     ).toBe(runId);
 });
+
+it("previews a versioned scorecard without running inference, saves once and opens the changed request", async () => {
+    const { h } = await setup();
+    const original = report("completed", 3, {
+        plan: plan({
+            capture_contracts: {
+                baseline: { mode: "content", fields: ["output"] },
+            },
+            spec: {
+                models: ["baseline"],
+                protocol: "direct_answer",
+                split: "dev",
+            },
+        }),
+    });
+    const score = {
+        run_id: runId,
+        grader: "label-v1",
+        approval_digest: "a".repeat(64),
+        model_requests_made: 0,
+        rows: [{ model: "baseline", before: 1, after: 2, graded: 2 }],
+        graded: 2,
+        excluded: { unavailable: 1 },
+        changes: [
+            {
+                request_id: "receipt",
+                model: "baseline",
+                task_id: "task3",
+                reason: "case",
+                repetition: 1,
+                before: false,
+                after: true,
+            },
+        ],
+    };
+    h.route = async (path) => {
+        if (path === reportPath(runId)) return h.response(200, original);
+        if (path === reportPath(runId) + "/regrades?grader=label-v1")
+            return h.response(200, { ...score, history: [] });
+        if (path === reportPath(runId) + "/regrades")
+            return h.response(200, {
+                ...score,
+                history: [{ ...score, saved_at: "2026-12-18T11:00:00Z" }],
+            });
+        return h.normal(path);
+    };
+    openEnvironmentReport(h.studio, runId);
+    await dialog()
+        .getByText(/Regrade saved answers/)
+        .click();
+    await dialog().getByRole("button", { name: "Preview scores" }).click();
+    await expect
+        .element(dialog().getByText(/1 answer unavailable/))
+        .toBeVisible();
+    await expect.element(dialog().getByText(/1 changed score/)).toBeVisible();
+    expect(writes(h)).toEqual([]);
+    await dialog().getByRole("button", { name: "Save scorecard" }).click();
+    await expect.element(dialog().getByText("Scorecard saved")).toBeVisible();
+    expect(writes(h).map((c) => c.path)).toEqual([
+        reportPath(runId) + "/regrades",
+    ]);
+    expect(JSON.parse(String(writes(h)[0].options.body))).toEqual({
+        grader: score.grader,
+        approval_digest: score.approval_digest,
+        approved: true,
+    });
+    await dialog()
+        .getByText(/1 changed score/)
+        .first()
+        .click();
+    await expect
+        .element(dialog().getByText("Capitalization").first())
+        .toBeVisible();
+    await dialog()
+        .getByRole("button", { name: /Missed → Passed/ })
+        .first()
+        .click();
+    expect(h.studio.detail?.params?.request).toBe("receipt");
+    expect(writes(h)).toHaveLength(1);
+});
+
+it("requires a separate quote for provider timeouts and preserves the existing comparison", async () => {
+    const { h } = await setup();
+    const spec = {
+        models: ["baseline"],
+        protocol: "direct_answer",
+        split: "dev",
+    };
+    const original = report("completed", 97, {
+        retryable_timeouts: 3,
+        plan: plan({ spec }),
+    });
+    h.route = async (path) => {
+        if (path === reportPath(runId)) return h.response(200, original);
+        if (path === "/v1/environments/env/benchmark-plan")
+            return h.response(
+                200,
+                plan({
+                    spec: {
+                        ...spec,
+                        resume_run_id: runId,
+                        retry_timeouts: true,
+                    },
+                    budgets: {
+                        synthetic: { reserved_usd: "0.03", available_usd: "5" },
+                    },
+                    maximum_model_requests: 3,
+                    resume: {
+                        retry_timeouts: true,
+                        run_id: runId,
+                        remaining_requests: 3,
+                        remaining_by_model: { baseline: 3 },
+                        previous_requests: 100,
+                        unresolved_cases: 0,
+                    },
+                }),
+            );
+        return h.normal(path);
+    };
+    openEnvironmentReport(h.studio, runId);
+    await dialog().getByRole("button", { name: "Review 3 timeouts" }).click();
+    await expect
+        .element(dialog().getByText("Retry only timed-out requests"))
+        .toBeVisible();
+    await expect
+        .element(dialog().getByText(/provider may charge for both attempts/))
+        .toBeVisible();
+    expect(writes(h)).toHaveLength(1);
+    expect(JSON.parse(String(writes(h)[0].options.body))).toMatchObject({
+        resume_run_id: runId,
+        retry_timeouts: true,
+    });
+    const retry = dialog().getByRole("button", { name: "Retry timeouts" });
+    await expect.element(retry).toBeDisabled();
+    await dialog()
+        .getByRole("checkbox", { name: /I approve/ })
+        .click();
+    await retry.click();
+    await vi.waitFor(() => expect(writes(h)).toHaveLength(2));
+    expect(JSON.parse(String(writes(h)[1].options.body))).toMatchObject({
+        resume_run_id: runId,
+        retry_timeouts: true,
+        approved: true,
+    });
+    expect(
+        new Headers(writes(h)[1].options.headers).get("Idempotency-Key"),
+    ).toBe(runId);
+});

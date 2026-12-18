@@ -38,6 +38,7 @@ def execution_contract(settings):
         "harbor_recorded.py",
         "environment_execution.py",
         "environment_resume.py",
+        "environment_timeouts.py",
         "comparison_protocol.py",
     )
     return {

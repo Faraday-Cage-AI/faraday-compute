@@ -66,6 +66,7 @@
     const issues = $derived(Array.isArray(plan.issues) ? plan.issues : []);
     const destinations = $derived(
         (spec.models ?? []).flatMap((name) => {
+            if (plan.resume && !plan.resume.remaining_by_model[name]) return [];
             const endpoint = studio.endpoints.find(
                 (e) => endpointConfig(e).name === name,
             );
@@ -205,8 +206,10 @@
             <div class="flex flex-wrap items-baseline justify-between gap-1">
                 <h3 class="font-medium">Budget allowance</h3>
                 <span class="text-xs text-muted-foreground tabular-nums">
-                    {plan.unique_tasks_per_model ?? plan.cases_per_model ?? "–"} tasks
-                    per model · {plan.maximum_model_requests ?? "–"} requests max
+                    {#if !plan.resume}{plan.unique_tasks_per_model ??
+                            plan.cases_per_model ??
+                            "–"} tasks per model ·
+                    {/if}{plan.maximum_model_requests ?? "–"} requests max
                 </span>
             </div>
             {#each Object.entries(plan.budgets ?? {}) as [name, budget] (name)}
@@ -254,11 +257,19 @@
                 aria-label="Resume comparison"
                 class="flex flex-col gap-1 rounded-lg border p-3"
             >
-                <h3 class="font-medium">Continue this comparison</h3>
-                <p>
-                    The original run keeps its results. The new hold covers only
-                    the remaining {plan.resume.remaining_requests} requests.
-                </p>
+                {#if plan.resume.retry_timeouts}
+                    <h3 class="font-medium">Retry only timed-out requests</h3>
+                    <p>
+                        The provider may charge for both attempts. All received
+                        answers keep their scores, including wrong answers.
+                    </p>
+                {:else}
+                    <h3 class="font-medium">Continue this comparison</h3>
+                    <p>
+                        The original run keeps its results. The new hold covers
+                        only the remaining {plan.resume.remaining_requests} requests.
+                    </p>
+                {/if}
                 {#each Object.entries(plan.resume.remaining_by_model) as [name, count] (name)}
                     <p class="text-xs break-all text-muted-foreground">
                         {name} · {count} remaining
@@ -417,7 +428,11 @@
                     disabled={!approved || p.started || p.needsReview}
                     action={run}
                 >
-                    {plan.resume ? "Resume comparison" : "Run comparison"}
+                    {plan.resume?.retry_timeouts
+                        ? "Retry timeouts"
+                        : plan.resume
+                          ? "Resume comparison"
+                          : "Run comparison"}
                 </ActionButton>
             {/if}
         </div>

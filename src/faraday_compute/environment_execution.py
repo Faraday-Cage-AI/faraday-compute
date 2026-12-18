@@ -7,6 +7,7 @@ from decimal import Decimal
 from functools import wraps
 from threading import RLock
 
+from . import environment_timeouts
 from .comparison_protocol import accept_reply
 from .environment_accounting import failure_code
 from .inference import InferenceError
@@ -38,7 +39,13 @@ class ComparisonExecution:
         self.verify_externally = False
         self.guard = RLock()
         self.batches = report["plan"]["batches"]
-        if report.get("resume"):
+        self.request_limit = report["plan"]["maximum_model_requests"]
+        if report.get("original_timeouts"):
+            details, self.batches, _ = environment_timeouts.schedule(report)
+            if details != report["resume"]:
+                raise environment_timeouts.unavailable()
+            self.request_limit = details["previous_requests"] + details["remaining_requests"]
+        elif report.get("resume"):
             from .environment_resume import remaining
 
             _, self.batches, _ = remaining(report)
@@ -164,6 +171,16 @@ class ComparisonCase:
         self.row["status"] = "awaiting_verification" if waiting else status
         self.row["passed"] = status == "passed" and not waiting
         self.row["elapsed_ms"] = round((time.monotonic() - self.started) * 1000, 3)
+        if self.execution.report.get("original_timeouts"):
+            # Keep the first attempt's service time in p50/p95 and deadline checks.
+            # The wait for an operator to approve the retry is outside both attempts.
+            original = next(
+                c
+                for c in self.execution.report["original_timeouts"]
+                if all(c[k] == self.row[k] for k in ("batch_id", "task_id", "model"))
+            )
+            self.row["retry_elapsed_ms"] = self.row["elapsed_ms"]
+            self.row["elapsed_ms"] = round(self.row["elapsed_ms"] + original["elapsed_ms"], 3)
         self.finished = True
         if stop_reason:
             self.execution.abort(stop_reason)
@@ -180,7 +197,7 @@ class ComparisonCase:
         if time.monotonic() - execution.started > execution.spec.deadline_seconds:
             self.end("run_deadline", stop_reason="run_deadline")
             return None
-        if len(report["request_ids"]) >= report["plan"]["maximum_model_requests"]:
+        if len(report["request_ids"]) >= execution.request_limit:
             self.end("request_allowance", stop_reason="request_allowance")
             return None
         request_id = str(uuid.uuid4())
@@ -242,9 +259,19 @@ class ComparisonCase:
                     isinstance(error, InferenceError) and error.before_reservation
                 )
                 row["usage_complete"], row["estimated_token_cost_usd"] = False, None
-                self.end(
-                    "model_request_failed_or_blocked", stop_reason="model_request_failed_or_blocked"
-                )
+                if (
+                    attempt["failure_code"] in environment_timeouts.TIMEOUTS
+                    and not attempt["before_reservation"]
+                    and row.get("phase") == "measured"
+                    and environment_timeouts.eligible(execution.report["plan"]["spec"])
+                ):
+                    # A timed-out request has no model answer. Finish this trial and let
+                    # the other, already-approved tasks run. Never dispatch it again here.
+                    self.finish_reason = "provider_timeout"
+                    self.session.status = environment_timeouts.FAILED
+                    self.end(environment_timeouts.FAILED)
+                else:
+                    self.end(environment_timeouts.FAILED, stop_reason=environment_timeouts.FAILED)
             return None
         return self.accept(result)
 

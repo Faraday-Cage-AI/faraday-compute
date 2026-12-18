@@ -515,6 +515,10 @@ class InferenceService:
             RecursionError,
         ) as exc:
             failure_code = "aws_" + exc.code if isinstance(exc, AwsFailure) else "response_failed"
+            # A client disconnect or a local socket timeout has no confirmed provider outcome.
+            if isinstance(exc, urllib.error.HTTPError) and exc.code in {408, 504}:
+                failure_code = "provider_timeout"
+                exc.close()
             self._settle(
                 request_id,
                 status="failed",

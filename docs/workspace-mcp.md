@@ -656,6 +656,55 @@ be rejected. This continues the existing run and preserves its test claim.
 A manual stop, changed model or altered policy cannot qualify. An attempted
 request with an unknown outcome will never be replayed.
 
+### Change the grader without paying for new answers
+
+Open a completed development report in Studio and expand **Regrade saved answers**.
+Choose a grader, preview the changes, then save a separate scorecard. Each changed
+trial links to the original request. Changing a grader measures the same answers
+under another rule. It cannot establish a model improvement.
+
+| Grader | What counts as a match |
+| --- | --- |
+| `text-v1` | Exact text after trimming leading and trailing whitespace |
+| `label-v1` | Same label after folding case and collapsing whitespace |
+| `json-v1` | Same JSON structure and types, independent of object field order. Duplicate keys and nonfinite values fail. The references must all be valid JSON. |
+
+For MCP, call `preview_regrade` with the `run_id` and `grader`. Review the
+per-model counts, exclusions and changed trials. After approval call
+`save_regrade` with the returned `preview_id`, `approval_digest` and
+`approved: true`. Preview again to retrieve saved scorecards. The API also supports
+`GET /v1/environments/reports/{run_id}/regrades?grader=label-v1` and
+`POST /v1/environments/reports/{run_id}/regrades` with the grader, approval digest
+and explicit approval. On the operator host, use `faraday env regrade RUN_ID --grader label-v1`
+and add `--approve-digest DIGEST` to save that preview.
+
+Use fixed-prompt, direct-answer or JSON-action development comparisons. The
+operator checks the final answer captured by the host against the original
+grade and task. Output capture needs evaluation rights. Unavailable, expired,
+withdrawn, rejected or redacted answers are excluded. Saved scorecards contain
+scores and identifiers only and are hidden if any included answer becomes
+unavailable. No regrade writes a training label, calls a model or opens a final test.
+
+### Retry confirmed timeouts
+
+A direct-answer development run can finish with missing scores if a provider
+reports HTTP 408 or 504. It continues the other approved measured tasks without
+retrying the failed request. Other failures still stop dispatch. If
+`benchmark_status` includes `retryable_timeouts`, choose **Review timeouts**
+in Studio or call `plan_benchmark` with the exact original options,
+`resume_run_id` set to the same run and `retry_timeouts: true`. The API uses
+the same fields on the plan and run routes. Check the failed request IDs,
+counts per model and additional hold, then obtain fresh approval before
+`start_benchmark`. A prior timeout might still be billed.
+
+One retry pass is allowed within the 256-request cumulative limit. It preserves
+all original receipts, holds and answered trials. The report keeps the replaced
+timeout cases in `original_timeouts`. Task latency sums both attempts, excluding
+the approval wait. Resumed batch throughput stays unavailable. Wrong answers,
+unconfirmed deliveries, local disconnects, stopped runs and final tests never
+qualify. The operator rechecks the journal, source, budget and endpoints
+before dispatch.
+
 ## Run the complete local check
 
 From the repository root, with uv and Python 3.12 installed, run
