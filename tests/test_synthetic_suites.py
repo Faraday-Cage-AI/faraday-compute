@@ -108,6 +108,72 @@ def test_isolated_auto_evals(settings, task):
         assert api.get(prefix + "/v1/inference/requests").json() == []
 
 
+@pytest.mark.parametrize("edge_percent", [0, 37, 100])
+def test_order_release_is_reproducible_and_replays_the_real_input_format(settings, edge_percent):
+    from string import ascii_uppercase
+
+    from faraday_compute.local_lora.orders import identity, require_order
+
+    spec = dict(task="order_release", count=96, edge_percent=edge_percent, pairs=True, seed=9)
+    with client(settings) as api:
+        data = api.post(BASE, json=spec).json()
+        assert data["version"] == "order-release-v1"
+        assert data["labels"] == {"ship": 24, "hold": 72}
+        assert data["model_requests"] == 0
+        rows = data["rows"]
+        assert api.post(BASE, json={**spec, "count": 19}).json()["rows"] == rows[:19]
+        assert api.post(BASE, json={**spec, "count": 77, "offset": 19}).json()["rows"] == rows[19:]
+        assert len({r["group"] for r in rows}) == 96
+        assert api.post(BASE, json={**spec, "seed": 10}).json()["rows"] != rows
+        edges = 0
+        for block in (rows[:48], rows[48:]):
+            assert {require_order(r["prompt"]).qa for r in block} == set(ascii_uppercase)
+            for row in block:
+                assert row["group"] == identity(row["prompt"])
+                order = require_order(row["prompt"])
+                balance = order.stock - order.reserved - order.order
+                if order.qa not in "AB":
+                    assert balance >= 0
+                edges += abs(balance) <= 1
+                assert row["answer"] == ("ship" if order.qa in "AB" and balance >= 0 else "hold")
+                assert {row["answer"], row["rejected"]} == {"ship", "hold"}
+        assert edges == data["edge_cases"] == (96 * edge_percent + 50) // 100
+        for bad in ({"yes": "allow"}, {"left": "changed"}, {"task": "compare"}):
+            assert api.post(BASE, json={**spec, **bad}).status_code == 422
+
+
+def test_order_release_through_workspace_mcp_and_restart(settings):
+    import asyncio
+
+    from test_workspace_mcp import REVIEW, operator, refused, stdio, tool
+
+    async def exercise(api):
+        recipe = dict(task="order_release", seed=83, count=48, pairs=True)
+        async with stdio(api, settings) as first:
+            preview = await tool(first, "preview_synthetic", **recipe)
+            assert preview["groups"] == 48 and preview["model_requests"] == 0
+        async with stdio(api, settings) as current:
+            # A stopped client loses its pending review, never the reproducible recipe.
+            await refused(current, "save_data", **REVIEW, preview_id=preview["preview_id"])
+            second = await tool(current, "preview_synthetic", **recipe)
+            assert preview["rows"] == second["rows"]
+            key = second["preview_id"]
+            page, rows = second, second["rows"][:]
+            while page["next_offset"] is not None:
+                page = await tool(current, "review_data", preview_id=key, offset=len(rows))
+                rows.extend(page["rows"])
+            assert rows == api.post(BASE, json=recipe).json()["rows"]
+            saved = await tool(current, "save_data", preview_id=key, **REVIEW)
+            evaluation = saved["evaluation"]
+            assert sum(evaluation["counts"].values()) == 48
+            assert evaluation["controls"]["wrong_rejected"] == evaluation["counts"]["dev"] > 0
+            assert evaluation["model_requests"] == 0
+            await refused(current, "save_data", preview_id=key, **REVIEW)
+
+    with operator(settings) as api:
+        asyncio.run(exercise(api))
+
+
 def test_harbor_build_from_generated_rows(settings):
     pytest.importorskip("harbor")
     with client(replace(settings, workflow_engine="harbor")) as api:

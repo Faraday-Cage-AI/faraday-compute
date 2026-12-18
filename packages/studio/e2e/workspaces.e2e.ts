@@ -125,3 +125,56 @@ test("paste spreadsheet rows locally without a file or an API write", async ({
     ).toBeDisabled();
     expect(writes).toEqual([]);
 });
+test("generate stock and QA cases, extend the preview and build evals", async ({
+    page,
+}) => {
+    await openConnected(page, "/evals");
+    const button = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+    await button("Generate data").click();
+    await page
+        .getByRole("combobox", { name: "Task", exact: true })
+        .selectOption("order_release");
+    await expect(
+        page.getByText(/unreserved stock covers the order/),
+    ).toBeVisible();
+    await page
+        .getByRole("spinbutton", { name: "Examples", exact: true })
+        .fill("48");
+    const preview = page.waitForResponse((r) =>
+        r.url().endsWith("/synthetic-examples"),
+    );
+    await button("Preview 48 examples").click();
+    const data = await (await preview).json();
+    expect(data).toMatchObject({
+        version: "order-release-v1",
+        labels: { ship: 12, hold: 36 },
+        model_requests: 0,
+    });
+    expect(
+        new Set(
+            data.rows.map(
+                (row: { prompt: string }) =>
+                    row.prompt.match(/QA ([A-Z])\b/)?.[1],
+            ),
+        ).size,
+    ).toBe(26);
+    await page.getByRole("spinbutton", { name: "Rows to add" }).fill("48");
+    await button("Generate more").click();
+    await button("Review all 96 examples").click();
+    await expect(page.getByText("96 ready")).toBeVisible();
+    await page
+        .getByRole("checkbox", { name: /I reviewed these examples/ })
+        .check();
+    const save = page.waitForResponse((r) => r.url().endsWith("/eval-suites"));
+    await button("Save and build evals").click();
+    const saved = await save;
+    expect(saved.request().postDataJSON().rows.slice(0, 48)).toEqual(data.rows);
+    expect(await saved.json()).toMatchObject({
+        dataset: { evidence_kind: "synthetic" },
+        evaluation: { model_requests: 0, metric: "exact_match" },
+    });
+    await expect(page.getByText("Grader checked")).toBeVisible({
+        timeout: 15000,
+    });
+});

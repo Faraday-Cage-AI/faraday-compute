@@ -4,14 +4,33 @@ In Studio, open **Data** or **Evaluations** and choose **Generate data**. Choose
 
 **Save and build evals** saves the approved rows and a separate task environment. Review the split and grader results. To train, use the home workspace with an approved project. Choose the [model and GPU](managed-runs.md#choose-a-gpu) and review the separate run cost. A configured local qualification profile also accepts synthetic examples for CPU checks. It rejects company examples. New workspaces can prepare data and evals without compute.
 
+## Check stock and quality together
+
+Choose **Release an order · stock and QA**. Each order has a quantity, stock,
+reservations and a QA grade. The rule allows shipment only for grade A or B
+when stock minus reservations covers the order. All other orders are held.
+
+Use the same request in MCP `preview_synthetic` or
+`POST /v1/data/synthetic-examples` with the following JSON.
+
+```json
+{"task":"order_release","count":96,"edge_percent":50,"seed":42,"pairs":true}
+```
+
+Each complete block of 48 includes all 26 grades. Twelve orders ship, twelve
+are short on stock, and 24 have enough stock but fail QA. Edge cases sit at
+the stock limit or one unit away. Use **Generate more** to extend a preview
+without repeating its inputs. Review the split before training. A grade in
+the preview can still be missing from confirmation.
+
 ## Control the amount
 
 | Control | Effect |
 | --- | --- |
 | `count` | 3 to 1,000 unique inputs per preview, default 60. At least three independent groups are needed to form the splits. |
-| `edge_percent` | 0 to 100, default 25. This many percent of rows have equal numbers or numbers one apart. The count rounds to the nearest row, with ties up. |
+| `edge_percent` | 0 to 100, default 25. This share of rows has values within one unit of each other. For order release, compare unreserved stock with the order quantity. The count rounds to the nearest row, with ties up. |
 | `seed` | Integer from 0 to 2,147,483,647, default 42. Repeat the same recipe and seed on the same generator version to reproduce the preview. |
-| `task` | `compare` selects `yes` for left ≥ right and `no` otherwise. `difference` returns left minus right. `extract` outputs both numbers keyed by the field names in JSON. |
+| `task` | `order_release` checks stock and QA. `compare` selects `yes` for left ≥ right and `no` otherwise. `difference` returns left minus right. `extract` outputs both numbers keyed by the field names in JSON. |
 | `pairs` | When true, adds one incorrect answer per example. This doubles the number of answers and keeps the same number of rows. The pairs are synthetic. |
 
 Select **Generate more** in the preview or during review. Enter the additional row count. Existing rows stay in place, including edits and exclusions. Reapprove after adding rows. Studio accepts 1,000 rows per dataset. To bring existing data in directly, use **Upload and train** and drop a file or choose **Paste a table or JSON**.

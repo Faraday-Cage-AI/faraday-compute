@@ -184,7 +184,10 @@ async def preview_paste(op, args):
 
 
 async def preview_synthetic(op, args):
-    """Generate numeric examples without saving or calling a model. Compare uses left >= right."""
+    """Preview synthetic examples without saving or calling a model. Compare uses left >= right.
+    For order_release, supply task, seed and count. Every 48 orders cover QA A–Z. Only A/B
+    with Stock minus Reserved covering Order can ship. Review the split before training.
+    """
     preview = await op.request("data/synthetic-examples", args.model_dump())
     rows = TypeAdapter(list[Example]).validate_python(preview["rows"])
     if len(rows) != args.count or preview["evidence_kind"] != "synthetic":
