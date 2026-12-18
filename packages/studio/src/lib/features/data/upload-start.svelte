@@ -1,7 +1,7 @@
 <script lang="ts">
     import type { Recipe } from "./synthetic.ts";
     import SyntheticGenerator from "./synthetic-generator.svelte";
-    import UploadCloudIcon from "@lucide/svelte/icons/cloud-upload";
+    import TrainingFiles from "#lib/components/studio/training-files.svelte";
     import SheetIcon from "@lucide/svelte/icons/sheet";
     import BoxesIcon from "@lucide/svelte/icons/boxes";
     import MessagesIcon from "@lucide/svelte/icons/messages-square";
@@ -30,6 +30,7 @@
         ) => void;
     } = $props();
 
+    const uid = $props.id();
     let text = $state("");
     function paste() {
         const data = text.trim();
@@ -76,9 +77,9 @@
         your browser before saving.
     </p>
     <label
-        class="group relative mt-6 flex min-h-52 flex-col items-center justify-center rounded-2xl border border-dashed border-primary/40 bg-primary/[0.025] p-6 text-center transition-colors focus-within:ring-2 focus-within:ring-ring hover:border-primary/60 hover:bg-primary/5"
+        class="group relative mt-6 flex min-h-52 flex-col items-center justify-center rounded-2xl border border-dashed border-foreground/20 bg-muted/45 p-6 text-center transition-colors focus-within:ring-2 focus-within:ring-ring hover:border-primary/60 hover:bg-primary/5"
     >
-        <UploadCloudIcon class="mb-3 size-8 text-primary" strokeWidth={1.65} />
+        <TrainingFiles compact />
         <span class="text-base font-semibold">
             Drop a file here or <span
                 class="text-primary group-hover:underline"
@@ -131,14 +132,18 @@
             <button
                 class="group flex cursor-pointer items-center gap-3 rounded-lg border p-4 text-left transition-colors hover:border-primary/50 hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring"
                 type="button"
-                aria-label={sample.label}
+                aria-describedby={uid + sample.file}
                 disabled={busy}
                 onclick={() => load(sample.generate(), sample.file, true)}
             >
                 <Icon class="size-5 shrink-0 text-primary" />
                 <span class="flex-1 text-sm">
                     <span class="block font-medium">{sample.label}</span>
-                    <span class="mt-1 block text-xs text-muted-foreground">
+                    <span
+                        id={uid + sample.file}
+                        aria-hidden="true"
+                        class="mt-1 block text-xs text-muted-foreground"
+                    >
                         {sample.detail}
                     </span>
                 </span>

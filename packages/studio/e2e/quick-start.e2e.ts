@@ -71,6 +71,32 @@ test("MCP handoff follows the page and contains no credential", async ({
     ).toBe(true);
 });
 
+test("choosing a file on Overview previews it locally and restores focus", async ({
+    page,
+}) => {
+    await page.goto(url("/"));
+    await connect(page);
+    const writes: string[] = [];
+    page.on("request", (request) => {
+        if (request.method() === "POST")
+            writes.push(new URL(request.url()).pathname);
+    });
+    const input = page.getByLabel("Choose a training file");
+    await input.setInputFiles({
+        name: "orders.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from("ID,Question,Answer\n1,Where?,Here\n2,Who?,Me"),
+    });
+    const flow = page.getByRole("region", { name: "Upload and train" });
+    await expect(
+        flow.getByRole("heading", { name: "Check your examples" }),
+    ).toBeVisible();
+    await expect(flow.getByText("orders.csv")).toBeVisible();
+    await flow.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(input).toBeFocused();
+    expect(writes).toEqual([]);
+});
+
 test("dropping a file on Overview enters local review without saving anything", async ({
     page,
 }) => {

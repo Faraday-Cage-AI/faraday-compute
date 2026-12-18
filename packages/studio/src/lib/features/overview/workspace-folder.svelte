@@ -17,22 +17,25 @@
         children: Snippet;
         compact: boolean;
     } = $props();
+    const hideCount = $derived(!compact && stat.value === "0");
 </script>
 
 <a
     href={resolve(route)}
-    aria-label={`${action} · ${stat.label} ${stat.value} ${stat.note}`}
+    aria-label={hideCount
+        ? `${action} · ${stat.label} ${stat.note} · 0`
+        : `${action} · ${stat.label} ${stat.value} ${stat.note}`}
     class={[
         "group relative flex min-w-0 items-center gap-3 transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring",
-        compact ? "px-2 py-3" : "flex-col rounded-xl pt-3 pb-4",
+        compact ? "px-2 py-3" : "flex-col rounded-xl pt-3 pb-5",
     ]}
 >
     <span class="folder" class:small={compact} aria-hidden="true">
         <svg viewBox="0 0 96 72" fill="none">
             <path
                 d="M2 11C2 6.6 5.6 3 10 3H34Q37 3 39 5L44 10Q46 12 49 12H86Q94 12 94 20V61Q94 69 86 69H10Q2 69 2 61Z"
-                fill="#8ba7e6"
-                stroke="#718fcb"
+                fill="#7395d2"
+                stroke="#6686c2"
             />
         </svg>
         <span class="sheet" class:filled={Number(stat.value) > 0}></span>
@@ -40,7 +43,7 @@
     </span>
     <span
         class={[
-            "inline-flex items-center gap-2 text-sm font-medium",
+            "inline-flex items-center gap-2 text-[.98rem] font-medium",
             compact && "min-w-32",
         ]}
     >
@@ -48,7 +51,7 @@
         <span
             class={[
                 "text-xs font-normal text-muted-foreground tabular-nums",
-                !compact && stat.value === "0" && "sr-only",
+                hideCount && "sr-only",
             ]}
         >
             {stat.value}
@@ -59,7 +62,7 @@
             "text-xs text-muted-foreground",
             compact
                 ? "ml-auto text-right"
-                : "absolute inset-x-0 top-full -mt-4 px-1 text-center opacity-0 transition-opacity sm:group-hover:opacity-100 sm:group-focus-visible:opacity-100",
+                : "absolute inset-x-0 top-full -mt-5 px-1 text-center opacity-0 transition-opacity sm:group-hover:opacity-100 sm:group-focus-visible:opacity-100",
         ]}
     >
         {stat.note}
@@ -73,7 +76,7 @@
     .folder {
         position: relative;
         flex-shrink: 0;
-        width: clamp(5.35rem, 7.3vw, 7.75rem);
+        width: clamp(4.75rem, 6.55vw, 6.75rem);
         aspect-ratio: 4/3;
         filter: drop-shadow(0 3px 2px #344b7d10);
         perspective: 250px;
@@ -90,13 +93,13 @@
         inset: 26% 0 3%;
         display: grid;
         place-items: center;
-        color: #4469a6;
+        color: #3b5f96;
         border: 1px solid #91afe1;
         background: linear-gradient(
             170deg,
-            #e1ecff 0%,
-            #c7ddff 35%,
-            #b0cdfc 100%
+            #deedff 0%,
+            #c6defe 35%,
+            #a4c6f4 100%
         );
         box-shadow:
             inset 0 1px 0 white,

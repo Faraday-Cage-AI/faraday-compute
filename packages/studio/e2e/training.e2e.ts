@@ -1,7 +1,7 @@
 import { openConnected } from "./helpers.ts";
 import { expect, test } from "./fixtures.ts";
 
-test("the training page lists runs with filters and keeps drafts and job plans reachable", async ({
+test("an empty training page opens an example and keeps drafts and job plans reachable", async ({
     page,
 }) => {
     await openConnected(page, "/training");
@@ -10,25 +10,26 @@ test("the training page lists runs with filters and keeps drafts and job plans r
     await expect(runs).toHaveAttribute("aria-selected", "true");
     const panel = page.getByRole("tabpanel");
     await expect(
-        panel.getByRole("group", { name: "Run status" }),
-    ).toBeVisible();
-    await expect(
-        panel.getByRole("button", { name: "All", exact: true }),
-    ).toHaveAttribute("aria-pressed", "true");
-    await expect(
-        panel.getByRole("combobox", { name: "Filter by base model" }),
-    ).toBeVisible();
-    await expect(
         panel.getByRole("button", { name: "Refresh training runs" }),
     ).toBeVisible();
-
     const search = panel.getByRole("searchbox", { name: "Search runs" });
-    await search.fill("no-such-run");
     await expect(
-        panel.getByRole("heading", {
-            name: /^(No matching runs|No training runs yet)$/,
-        }),
+        panel.getByRole("heading", { name: "No training runs yet" }),
     ).toBeVisible();
+    await expect(search).toBeHidden();
+    await expect(panel.getByRole("group", { name: "Run status" })).toBeHidden();
+    const example = panel.getByRole("button", { name: "Try Orders.csv" });
+    const writes: string[] = [];
+    page.on("request", (r) => {
+        if (r.method() === "POST") writes.push(new URL(r.url()).pathname);
+    });
+    await example.click();
+    const review = page.getByRole("region", { name: "Upload and train" });
+    await expect(review.getByText("60 ready")).toBeVisible();
+    await expect(review.getByText("5 excluded")).toBeVisible();
+    await review.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(example).toBeFocused();
+    expect(writes).toEqual([]);
 
     await page.getByRole("tab", { name: /^Drafts/ }).click();
     await expect(search).toBeHidden();

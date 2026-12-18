@@ -1,6 +1,7 @@
 <script lang="ts">
     import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
     import UploadIcon from "@lucide/svelte/icons/upload";
+    import TrainingFiles from "#lib/components/studio/training-files.svelte";
     import FieldLines from "./field-lines.svelte";
     import PlusIcon from "@lucide/svelte/icons/plus";
     import { resolve } from "$app/paths";
@@ -22,7 +23,10 @@
     } from "#lib/features/training/run-form.ts";
     import ActionButton from "#lib/components/studio/action-button.svelte";
 
-    let { upload }: { upload: () => void } = $props();
+    let {
+        upload,
+        choose,
+    }: { upload: () => void; choose: (file: File) => void } = $props();
     const studio = useStudio();
     const current = $derived(
         studio.managed.error
@@ -56,12 +60,12 @@
 
 <section
     aria-label="Next step"
-    class="@container flex min-w-0 items-center justify-between gap-3 py-2 sm:py-4"
+    class="@container relative flex min-w-0 items-center justify-between gap-3 py-3 sm:py-5"
 >
     <div class="flex min-w-0 flex-1 flex-col items-start gap-6">
         {#if pending}
             <h2
-                class="text-[clamp(2.25rem,3.4vw,3.4rem)] leading-[1.07] font-semibold tracking-[-0.042em]"
+                class="text-[clamp(2.25rem,3.6vw,3.75rem)] leading-[1.06] font-semibold tracking-[-0.038em]"
             >
                 Check your last submission
             </h2>
@@ -80,7 +84,7 @@
                 {managedMethodLabel(run)}
             </div>
             <h2
-                class="max-w-full text-[clamp(2.25rem,3.4vw,3.4rem)] leading-[1.07] font-semibold tracking-[-0.042em] wrap-anywhere"
+                class="max-w-full text-[clamp(2.25rem,3.6vw,3.75rem)] leading-[1.06] font-semibold tracking-[-0.038em] wrap-anywhere"
             >
                 {run.request?.name || run.id}
             </h2>
@@ -95,7 +99,7 @@
             </Button>
         {:else if viewer}
             <h2
-                class="text-[clamp(2.25rem,3.4vw,3.4rem)] leading-[1.07] font-semibold tracking-[-0.042em]"
+                class="text-[clamp(2.25rem,3.6vw,3.75rem)] leading-[1.06] font-semibold tracking-[-0.038em]"
             >
                 Workspace activity
             </h2>
@@ -103,9 +107,9 @@
                 View evaluations <ArrowRightIcon data-icon="inline-end" />
             </Button>
         {:else}
-            <div class="flex flex-col gap-2">
+            <div class="flex flex-col gap-3">
                 <h2
-                    class="text-[clamp(2.25rem,3.4vw,3.4rem)] leading-[1.07] font-semibold tracking-[-0.042em]"
+                    class="text-[clamp(2.25rem,3.6vw,3.75rem)] leading-[1.06] font-semibold tracking-[-0.038em]"
                 >
                     {prepared
                         ? available
@@ -142,7 +146,7 @@
                 <Button
                     variant={prepared || drafts ? "outline" : "default"}
                     class={[
-                        "h-11 rounded-full px-5 has-data-[icon=inline-start]:pl-4",
+                        "h-11 rounded-full px-5 text-[.98rem] has-data-[icon=inline-start]:pl-4",
                         !prepared &&
                             !drafts &&
                             "bg-foreground text-background hover:bg-foreground/85",
@@ -155,7 +159,7 @@
                 {#if !prepared && !drafts}
                     <Button
                         variant="ghost"
-                        class="h-11 rounded-full text-muted-foreground"
+                        class="h-11 rounded-full text-[.98rem] text-muted-foreground"
                         onclick={() => openNewLearningDraft(studio)}
                     >
                         <PlusIcon data-icon="inline-start" /> New draft
@@ -165,7 +169,34 @@
         {/if}
     </div>
 
-    <div class="hidden shrink-0 basis-[42%] @min-[40rem]:block">
-        <FieldLines />
+    <div
+        class={[
+            "shrink-0 basis-[42%] @min-[40rem]:block",
+            viewer || pending || current || returning
+                ? "hidden"
+                : "max-[380px]:hidden @max-[40rem]:absolute @max-[40rem]:top-0 @max-[40rem]:right-1 @max-[40rem]:w-23",
+        ]}
+    >
+        {#if viewer || pending || current}
+            <FieldLines />
+        {:else}
+            <label
+                class="relative block cursor-pointer rounded-2xl focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-4"
+            >
+                <TrainingFiles />
+                <input
+                    type="file"
+                    data-quick="picker"
+                    aria-label="Choose a training file"
+                    accept=".csv,.tsv,.json,.jsonl,.ndjson"
+                    class="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                    onchange={(event) => {
+                        const file = event.currentTarget.files?.[0];
+                        event.currentTarget.value = "";
+                        if (file) choose(file);
+                    }}
+                />
+            </label>
+        {/if}
     </div>
 </section>
