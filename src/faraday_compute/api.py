@@ -34,6 +34,7 @@ from .kubernetes import ClusterError
 from .learning import LearningService
 from .learning_api import learning_router
 from .local_lora.datasets import DatasetLabs, dataset_router
+from .local_lora.issues import WORKER_HEADER, LocalWorkerConflict
 from .local_lora.runs import LocalRuns, local_router
 from .managed_api import managed_router
 from .managed_controller import ManagedController
@@ -236,7 +237,8 @@ def create_app(
 
     @api.exception_handler(Conflict)
     def conflict(_, exc):
-        return JSONResponse(status_code=409, content={"detail": str(exc)})
+        headers = {WORKER_HEADER: exc.reason} if isinstance(exc, LocalWorkerConflict) else {}
+        return JSONResponse(status_code=409, content={"detail": str(exc)}, headers=headers)
 
     @api.exception_handler(ComparisonBlocked)
     def comparison_blocked(_, exc):

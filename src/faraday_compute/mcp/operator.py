@@ -13,6 +13,7 @@ from ..config import Settings
 from ..connectors import strict_json
 from ..inference_budget import USD
 from ..learning_models import Contract, Digest
+from ..local_lora.issues import WORKER_HEADER, WORKER_HINTS
 from ..source_data import encode
 
 money = TypeAdapter(USD).validate_python
@@ -144,6 +145,9 @@ class Operator:
                     413: "Reduce the input size.",
                     422: "Check the fields and operator version.",
                 }.get(response.status_code, "Check the operator connection and health.")
+                # Do not forward response text or unknown header values to the client.
+                if response.status_code == 409 and route.split("/", 1)[0] == "local-lora":
+                    hint = WORKER_HINTS.get(response.headers.get(WORKER_HEADER, ""), hint)
                 error = OperatorConflict if response.status_code == 409 else Problem
                 raise error(f"Operator HTTP {response.status_code}. {hint}")
             raw = bytearray()

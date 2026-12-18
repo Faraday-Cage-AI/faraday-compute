@@ -13,6 +13,7 @@ from ..reviewed_uploads import CONTACT, CONTROL, MARKER, redact
 from ..source_data import encode, normalize
 from ..store import Conflict
 from . import orders
+from .issues import LocalWorkerConflict
 from .recipe import digest
 from .reviewed import MAX_LABEL, MAX_PROMPT, Choice, valid_prompt
 from .runs import gpu_lease, start_worker, stop_worker
@@ -183,7 +184,7 @@ def invoke(python, directory, lease, request):
                 raise Conflict("Could not run local inference. Check the adapter and cached model.")
         except subprocess.TimeoutExpired:
             stop_worker(process)
-            raise Conflict("Local prediction timed out. No retry was started.") from None
+            raise LocalWorkerConflict("prediction_timeout") from None
         outputs.seek(0)
         raw = outputs.read(32769)
         if len(raw) > 32768:

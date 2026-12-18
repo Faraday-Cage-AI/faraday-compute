@@ -23,6 +23,7 @@ from ..source_data import encode
 from ..store import Conflict
 from . import reviewed
 from .choices import Models, Pair, Saved, Select
+from .issues import LocalWorkerConflict
 from .recipe import (
     LIMIT_SECONDS,
     PIN,
@@ -90,7 +91,7 @@ def gpu_lease(root):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise Conflict("A previous local worker is still shutting down.") from None
+            raise LocalWorkerConflict("busy") from None
         yield fd
     finally:
         os.close(fd)
