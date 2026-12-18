@@ -20,6 +20,7 @@
 </script>
 
 <section
+    data-row-repair
     class="mt-3 space-y-3 rounded-lg border bg-muted/25 p-3 text-sm"
     aria-label="Edit row"
 >

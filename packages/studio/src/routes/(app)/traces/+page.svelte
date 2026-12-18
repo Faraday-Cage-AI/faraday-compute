@@ -53,11 +53,7 @@
 {/snippet}
 
 <div class="flex flex-col gap-4">
-    <PageHeading
-        title="Trace inbox"
-        description="Open a pending request, check the answer against the tool results and write the correction."
-        {actions}
-    />
+    <PageHeading title="Trace inbox" {actions} />
     <LivePanel />
 
     {#if retentionAttention.includes(studio.traceRetention?.state ?? "")}

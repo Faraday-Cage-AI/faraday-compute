@@ -124,7 +124,7 @@
     />
 {:else}
     <EmptyState
-        icon={FlaskIcon}
+        artwork="environment"
         title="No environments yet"
         description="Start with reviewed traces or a sample workflow."
     >

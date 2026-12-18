@@ -17,64 +17,102 @@
     );
     let choice = $state<Filter>();
     const selected = $derived(
-        choice ?? (groups.Misses.length ? "Misses" : "All"),
+        choice ??
+            (groups.Misses.length
+                ? "Misses"
+                : groups.Changed.length
+                  ? "Changed"
+                  : "All"),
     );
     const total = $derived(result.rows.length);
     const scores = $derived([result.base, result.tuned]);
     const percent = (n: number) => ((100 * n) / total).toFixed(1) + "%";
+    const summary = $derived(
+        `${groups.Fixed.length} fixed · ${groups.Regressions.length} ${groups.Regressions.length === 1 ? "regression" : "regressions"}`,
+    );
+    const gain = $derived(result.tuned.correct - result.base.correct);
+    const change = $derived(
+        gain === 0
+            ? "Same accuracy"
+            : Math.abs(gain) +
+                  (gain > 0 ? " more" : " fewer") +
+                  (Math.abs(gain) === 1
+                      ? " correct answer"
+                      : " correct answers"),
+    );
+    const ms = (value: number) =>
+        (value < 1 ? "<1" : Math.round(value)) + " ms";
 </script>
 
-<div class="grid gap-4 border-t pt-4">
+<div class="studio-appear @container grid gap-4 border-t pt-5">
     <div class="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 class="text-sm font-medium">
-            {result.labels
-                ? "Development set · " + total + " checks"
-                : "Same " + total + " orders · before and after"}
-        </h3>
-        <span class="text-xs text-muted-foreground">
+        <div>
+            <h3 class="text-2xl font-semibold tracking-tight">{change}</h3>
+            <p class="mt-1 text-sm text-muted-foreground">
+                {result.labels
+                    ? "Development set · " +
+                      total +
+                      (total === 1 ? " check" : " checks")
+                    : "Same " + total + " orders"} · {summary}
+            </p>
+        </div>
+        <span class="text-sm text-muted-foreground">
             Training took {result.train_seconds.toFixed(1)}s
         </span>
     </div>
-    <div class="grid gap-3 sm:grid-cols-2">
+    <div
+        class="divide-y rounded-xl bg-muted/65 px-4 tabular-nums @min-[44rem]:px-6"
+    >
         {#each scores as score, i (i)}
-            <div class="grid gap-2 rounded-lg border p-3 tabular-nums">
-                <div class="flex items-center justify-between gap-2">
-                    <span class="text-sm font-medium">
-                        {i === 0 ? "Base" : "With LoRA"}
-                    </span>
-                    <span class="text-xs text-muted-foreground">
-                        {score.correct} of {total} correct
-                    </span>
-                </div>
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                    <strong class="text-2xl font-semibold tracking-tight">
-                        {percent(score.correct)}
-                    </strong>
-                    <span class="text-xs">
-                        {#if orders}
-                            {score.false_releases} false {score.false_releases ===
-                            1
-                                ? "release"
-                                : "releases"}
-                        {:else}
-                            {total - score.correct}
-                            {total - score.correct === 1 ? "miss" : "misses"}
-                        {/if}
-                    </span>
-                </div>
-                <div class="h-1.5 overflow-hidden rounded-full bg-muted">
+            <div
+                class="grid gap-x-6 gap-y-2 py-4 @min-[44rem]:grid-cols-[6rem_1fr_17rem] @min-[44rem]:items-center"
+            >
+                <h4 class="font-medium">{i === 0 ? "Base" : "With LoRA"}</h4>
+                <div class="grid gap-2">
                     <div
-                        class={i === 0
-                            ? "h-full bg-muted-foreground"
-                            : "h-full bg-primary"}
-                        style:width={percent(score.correct)}
-                    ></div>
+                        class="flex flex-wrap items-baseline justify-between gap-2"
+                    >
+                        <span class="text-xl font-semibold tracking-tight">
+                            {percent(score.correct)}
+                        </span>
+                        <span class="text-sm">
+                            {score.correct} of {total} correct
+                        </span>
+                    </div>
+                    <div
+                        class="h-2 overflow-hidden rounded-full bg-border"
+                        aria-hidden="true"
+                    >
+                        <div
+                            class={i === 0
+                                ? "h-full rounded-full bg-muted-foreground"
+                                : "h-full rounded-full bg-primary"}
+                            style:width={percent(score.correct)}
+                        ></div>
+                    </div>
                 </div>
-                <p class="text-xs text-muted-foreground">
-                    p50 {Math.round(score.p50_ms)} ms · p95 {Math.round(
-                        score.p95_ms,
-                    )} ms
-                </p>
+                <dl
+                    class="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs @min-[44rem]:text-sm"
+                >
+                    <div>
+                        <dt class="text-muted-foreground">
+                            {orders ? "False releases" : "Misses"}
+                        </dt>
+                        <dd class="font-medium">
+                            {orders
+                                ? score.false_releases
+                                : total - score.correct}
+                        </dd>
+                    </div>
+                    <div>
+                        <dt class="text-muted-foreground">P50</dt>
+                        <dd class="font-medium">{ms(score.p50_ms)}</dd>
+                    </div>
+                    <div>
+                        <dt class="text-muted-foreground">P95</dt>
+                        <dd class="font-medium">{ms(score.p95_ms)}</dd>
+                    </div>
+                </dl>
             </div>
         {/each}
     </div>
@@ -83,8 +121,8 @@
             Both models chose from the same {result.labels.length} training labels.
             Latency covers one input at a time after loading.
         {:else}
-            Both models chose hold or release. Latency covers one order at a
-            time on the loaded model.
+            Times cover one order at a time after the model loads. An invalid
+            answer counts as a miss.
         {/if}
     </p>
     {#if result.unseen}
@@ -114,6 +152,7 @@
             {#each labels as label (label)}
                 <Button
                     size="sm"
+                    class="rounded-full px-3"
                     variant={selected === label ? "secondary" : "ghost"}
                     aria-pressed={selected === label}
                     onclick={() => (choice = label)}
@@ -122,50 +161,60 @@
                 </Button>
             {/each}
         </div>
-        <ul
-            class="max-h-80 divide-y overflow-auto rounded-lg border"
-            aria-label={result.labels ? "Development results" : "Order results"}
-        >
-            {#each groups[selected] as row (row.order)}
-                <li
-                    class="grid items-center gap-2 p-3 text-sm lg:grid-cols-[minmax(0,1fr)_auto] lg:gap-6"
-                >
-                    <span class="wrap-anywhere whitespace-pre-wrap">
-                        {result.labels
-                            ? row.order
-                            : row.order.replace(
-                                  / Reply hold or release\.$/,
-                                  "",
-                              )}
-                    </span>
-                    <dl
-                        class="grid grid-cols-3 gap-3 text-xs wrap-anywhere lg:max-w-96 lg:min-w-56"
+        {#key selected}
+            <ul
+                class="max-h-80 divide-y overflow-auto rounded-xl border"
+                aria-label={result.labels
+                    ? "Development results"
+                    : "Order results"}
+            >
+                {#each groups[selected] as row (row.order)}
+                    <li
+                        class="grid items-center gap-2 p-3 text-sm lg:grid-cols-[minmax(0,1fr)_auto] lg:gap-6"
                     >
-                        <div>
-                            <dt class="text-muted-foreground">Expected</dt>
-                            <dd class="font-medium">{row.expected}</dd>
-                        </div>
-                        <div>
-                            <dt class="text-muted-foreground">Base</dt>
-                            <dd>{row.base ?? "Invalid"}</dd>
-                        </div>
-                        <div>
-                            <dt class="text-muted-foreground">LoRA</dt>
-                            <dd
-                                class={row.tuned !== row.expected
-                                    ? "font-medium text-destructive"
-                                    : "font-medium"}
-                            >
-                                {row.tuned ?? "Invalid"}
-                            </dd>
-                        </div>
-                    </dl>
-                </li>
-            {:else}
-                <li class="p-3 text-sm text-muted-foreground">
-                    No matches in this group.
-                </li>
-            {/each}
-        </ul>
+                        <span class="wrap-anywhere whitespace-pre-wrap">
+                            {result.labels
+                                ? row.order
+                                : row.order.replace(
+                                      / Reply hold or release\.$/,
+                                      "",
+                                  )}
+                        </span>
+                        <dl
+                            class="grid grid-cols-3 gap-3 text-xs wrap-anywhere lg:max-w-96 lg:min-w-56"
+                        >
+                            <div>
+                                <dt class="text-muted-foreground">Expected</dt>
+                                <dd class="font-medium">{row.expected}</dd>
+                            </div>
+                            <div>
+                                <dt class="text-muted-foreground">Base</dt>
+                                <dd
+                                    class={row.base !== row.expected
+                                        ? "font-medium text-destructive"
+                                        : "font-medium"}
+                                >
+                                    {row.base ?? "Invalid"}
+                                </dd>
+                            </div>
+                            <div>
+                                <dt class="text-muted-foreground">LoRA</dt>
+                                <dd
+                                    class={row.tuned !== row.expected
+                                        ? "font-medium text-destructive"
+                                        : "font-medium"}
+                                >
+                                    {row.tuned ?? "Invalid"}
+                                </dd>
+                            </div>
+                        </dl>
+                    </li>
+                {:else}
+                    <li class="p-3 text-sm text-muted-foreground">
+                        No matches in this group.
+                    </li>
+                {/each}
+            </ul>
+        {/key}
     </div>
 </div>

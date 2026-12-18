@@ -51,8 +51,10 @@
         {actions}
     />
     <Tabs.Root bind:value={studio.reviewTab} class="gap-3">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-            <Tabs.List aria-label="Review view">
+        <div
+            class="flex flex-wrap items-center justify-between gap-3 border-b max-sm:pb-2"
+        >
+            <Tabs.List variant="line" aria-label="Review view">
                 <Tabs.Trigger value="corrections">
                     Corrections
                     <Badge variant="secondary">

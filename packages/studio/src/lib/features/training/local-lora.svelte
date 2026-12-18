@@ -157,12 +157,12 @@
 />
 <section
     aria-label="Local LoRA"
-    class="flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4 text-card-foreground shadow-xs sm:p-5"
+    class="studio-appear flex min-w-0 flex-col gap-4 rounded-2xl border bg-card p-4 text-card-foreground shadow-xs sm:p-6"
 >
     <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="grid gap-1.5">
             <div class="flex flex-wrap items-center gap-2">
-                <h2 class="text-base font-semibold tracking-tight">
+                <h2 class="text-xl font-semibold tracking-tight">
                     Qwen3-4B · LoRA
                 </h2>
                 <Badge variant="secondary">Local GPU</Badge>
@@ -209,6 +209,7 @@
             {:else if trial?.ready && !issue && studio.workspace?.workspace_role !== "viewer"}
                 <Button
                     size="sm"
+                    class="h-10 rounded-full px-4"
                     variant={trial.result ? "outline" : "default"}
                     disabled={writing || downloading || disabled || predicting}
                     onclick={() => update("start")}
@@ -261,9 +262,13 @@
             </p>
         {/if}
         <details class="text-xs text-muted-foreground">
-            <summary class="cursor-pointer">
-                {#if dataset}{trial.recipe.label_count} labels ·
-                {/if}Apple GPU · No provider charges · View training examples
+            <summary class="cursor-pointer py-1">
+                <span class="font-medium text-foreground">
+                    View training examples
+                </span>
+                {#if dataset}
+                    · {trial.recipe.label_count} labels{/if} · Apple GPU · No provider
+                charges
             </summary>
             <div class="mt-3 grid gap-2 rounded-lg bg-muted/50 p-3">
                 {#each trial.sample as [prompt, label] (prompt)}
@@ -291,6 +296,7 @@
                 <Button
                     size="sm"
                     variant="secondary"
+                    class="rounded-full px-4"
                     aria-expanded={expanded}
                     onclick={() => (expanded = !expanded)}
                 >
@@ -330,8 +336,8 @@
                         1,
                     )}s.{:else}Last completed run.{/if}
                 {dataset
-                    ? "Training again replaces this dataset’s files on success."
-                    : "A successful run replaces these files."}
+                    ? "A successful run replaces this dataset’s report and adapter."
+                    : "Save both files before the next successful run replaces them."}
             </p>
             {#if dataset && trial.can_predict && !running && trial.ready && !issue}
                 {#key id}

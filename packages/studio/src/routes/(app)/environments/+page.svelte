@@ -140,7 +140,12 @@
 {/snippet}
 
 {#snippet list()}
-    <Card.Root size="sm">
+    <Card.Root
+        size="sm"
+        class={(comparisons ? reportCount : environmentCount)
+            ? undefined
+            : "ring-0"}
+    >
         <Card.Content>
             {#if comparisons}
                 <ComparisonTable {reports} total={reportCount} {environments} />
@@ -199,8 +204,10 @@
         }
         class="gap-3"
     >
-        <div class="flex flex-wrap items-center justify-between gap-3">
-            <Tabs.List aria-label="Environment views">
+        <div
+            class="flex flex-wrap items-center justify-between gap-3 border-b max-sm:pb-2"
+        >
+            <Tabs.List variant="line" aria-label="Environment views">
                 <Tabs.Trigger value="environments">
                     Environments
                     <Badge variant="secondary">{environmentCount}</Badge>

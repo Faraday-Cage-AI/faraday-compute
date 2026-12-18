@@ -3,6 +3,7 @@ import { render } from "vitest-browser-svelte";
 import { studioContext } from "#lib/state/context.ts";
 import { connectHarness, createHarness } from "#lib/test/studio-harness.ts";
 import Lab from "./local-lora.svelte";
+import Results from "./local-lora-results.svelte";
 import type { Trial } from "./local-lora.ts";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -91,6 +92,15 @@ it("only trains on click and reconciles an uncertain write without resubmission"
     await button("Refresh run").click();
     await button(/Review results/).click();
     await expect.element(view.getByText(/released one order/)).toBeVisible();
+    await expect
+        .element(view.getByRole("heading", { name: "Same accuracy" }))
+        .toBeVisible();
+    await expect
+        .element(view.getByText(/1 fixed · 1 regression/))
+        .toBeVisible();
+    await button(/Changed · 2/).click();
+    await expect.element(view.getByText("Order 1 is blocked.")).toBeVisible();
+    await expect.element(view.getByText("Order 2 is ready.")).toBeVisible();
     await button(/Regressions · 1/).click();
     await expect.element(view.getByText("Order 1 is blocked.")).toBeVisible();
     await button(/Fixed · 1/).click();
@@ -148,6 +158,8 @@ const reviewed: Trial = {
     ],
     result: {
         ...completed.result!,
+        base: { ...completed.result!.base, correct: 2 },
+        tuned: { ...completed.result!.tuned, false_releases: 0 },
         labels: ["damaged", "invoice", "other"],
         rows: [
             {
@@ -219,6 +231,19 @@ it("shows label gaps and binds a fresh prediction to the reviewed adapter", asyn
     await view.getByRole("button", { name: /Review results/ }).click();
     await expect.element(view.getByText("Broken unit")).toBeVisible();
     expect(view.getByText(/False releases/).query()).toBeNull();
+    await expect
+        .element(view.getByText("1 fewer correct answer"))
+        .toBeVisible();
+    await expect
+        .element(
+            view.getByText(
+                /Development set · 2 checks · 0 fixed · 1 regression/,
+            ),
+        )
+        .toBeVisible();
+    await view.getByRole("button", { name: "Changed · 1" }).click();
+    await expect.element(view.getByText("Broken unit")).toBeVisible();
+    expect(view.getByText("New billing issue").query()).toBeNull();
     const input = view.getByRole("textbox", { name: "Try a new input" });
     await input.fill("Please update this bill");
     expect(writes).toHaveLength(0);
@@ -235,4 +260,27 @@ it("shows label gaps and binds a fresh prediction to the reviewed adapter", asyn
     ]);
     await input.fill("Another question");
     expect(view.getByRole("status").query()).toBeNull();
+});
+
+it("keeps custom inputs and invalid predictions legible without order-specific labels", async () => {
+    const result = reviewed.result!;
+    const prompt = "Billing follow-up. Reply hold or release.";
+    const view = await render(Results, {
+        props: {
+            result: {
+                ...result,
+                rows: [
+                    result.rows[0],
+                    { ...result.rows[1], order: prompt, tuned: null },
+                ],
+            },
+        },
+    });
+    const list = view.getByRole("list", { name: "Development results" });
+    await expect.element(list.getByText(prompt)).toBeVisible();
+    await expect.element(list.getByText("Invalid")).toBeVisible();
+    await view.getByRole("button", { name: "Fixed · 0" }).click();
+    await expect
+        .element(view.getByText("No matches in this group."))
+        .toBeVisible();
 });

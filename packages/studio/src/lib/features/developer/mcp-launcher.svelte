@@ -74,9 +74,11 @@
         {#if !palette}
             <Dialog.Trigger
                 class={buttonVariants(
-                    quiet
-                        ? { variant: "ghost", size: "sm" }
-                        : { variant: "outline" },
+                    setup
+                        ? { variant: "default", class: "rounded-full px-4" }
+                        : quiet
+                          ? { variant: "ghost", size: "sm" }
+                          : { variant: "outline" },
                 )}
             >
                 <TerminalIcon data-icon="inline-start" />{setup
@@ -88,7 +90,11 @@
             class="max-h-[90dvh] min-w-0 grid-cols-[minmax(0,1fr)] gap-4 overflow-y-auto sm:max-w-xl"
         >
             <Dialog.Header>
-                <Dialog.Title>Faraday MCP</Dialog.Title>
+                <Dialog.Title
+                    class="font-sans text-2xl font-semibold tracking-tight"
+                >
+                    Faraday MCP
+                </Dialog.Title>
                 <Dialog.Description class="wrap-anywhere">
                     Workspace · {studio.workspace?.workspace_name ??
                         studio.workspace?.tenant}

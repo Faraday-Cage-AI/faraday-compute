@@ -1,5 +1,11 @@
 import { pages } from "../src/lib/navigation.ts";
-import { expectSignedOutGate, isPhone, navigation, url } from "./helpers.ts";
+import {
+    connect,
+    expectSignedOutGate,
+    isPhone,
+    navigation,
+    url,
+} from "./helpers.ts";
 import { expect, test } from "./fixtures.ts";
 
 test("every page loads from the fallback page under the strict CSP and waits for a workspace", async ({
@@ -127,4 +133,28 @@ test("on phones the header opens the navigation and Escape closes it", async ({
     await expect(sheet).toBeHidden();
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expect(toggle).toBeFocused();
+});
+
+test("each connected page has one visible title and keeps its workspace navigation", async ({
+    page,
+}) => {
+    await page.goto(url("/"));
+    await connect(page);
+    for (const item of pages) {
+        if (item.id !== "overview") {
+            const nav = await navigation(page);
+            await nav
+                .getByRole("navigation")
+                .getByRole("link", { name: item.label, exact: true })
+                .click();
+            await expect(page).toHaveURL(url(item.path));
+        }
+        const heading = page.getByRole("heading", { level: 1 });
+        await expect(heading).toHaveCount(1);
+        await expect(heading).toHaveText(item.label);
+        await expect(heading).toBeVisible();
+        await expect(
+            page.getByRole("button", { name: "Search workspace" }),
+        ).toBeVisible();
+    }
 });

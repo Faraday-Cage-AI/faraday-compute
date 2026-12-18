@@ -282,3 +282,39 @@ test("paste from Overview focuses an empty local editor and keeps approval expli
     ).toBeDisabled();
     expect(writes).toEqual([]);
 });
+
+test("repair an excluded sample in place without sending anything", async ({
+    page,
+}) => {
+    await page.goto(url("/"));
+    await connect(page);
+    const writes: string[] = [];
+    page.on("request", (r) => {
+        if (r.method() === "POST") writes.push(new URL(r.url()).pathname);
+    });
+    const button = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+    const examples = button("Examples");
+    if ((await examples.getAttribute("aria-expanded")) === "false")
+        await examples.click();
+    await button("Why 5 were excluded").click();
+    const fix = button("Fix row 63");
+    await fix.click();
+    const dialog = page.getByRole("region", { name: "Edit row" });
+    await expect(
+        dialog.getByRole("heading", { name: "Edit row 63" }),
+    ).toBeVisible();
+    const answer = dialog.getByLabel("Approved Answer");
+    await expect(answer).toBeFocused();
+    await answer.fill("hold");
+    await button("Apply and recheck").click();
+    const review = page.getByRole("region", { name: "Upload and train" });
+    await expect(review.getByText("61 ready", { exact: true })).toBeVisible();
+    await expect(review.getByText("4 excluded", { exact: true })).toBeVisible();
+    await expect(review.getByRole("checkbox").first()).not.toBeChecked();
+    await button("Undo edit to row 63").click();
+    await expect(review.getByText("60 ready", { exact: true })).toBeVisible();
+    await review.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(fix).toBeFocused();
+    expect(writes).toEqual([]);
+});

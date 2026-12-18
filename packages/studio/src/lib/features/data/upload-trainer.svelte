@@ -98,6 +98,7 @@
         practiceSet,
         initialFile,
         initialOrders = false,
+        initialRepair,
         initialPaste = false,
     }: {
         close: () => void;
@@ -106,6 +107,7 @@
         practiceSet?: PracticeSet;
         initialFile?: File;
         initialOrders?: boolean;
+        initialRepair?: number;
         initialPaste?: boolean;
     } = $props();
     const studio = useStudio();
@@ -778,8 +780,14 @@
     // A quick start enters the same review, split and approval flow as the generator.
     untrack(() => {
         if (initialFile) void readFile(initialFile);
-        else if (initialOrders) load(practiceOrders(), "orders.csv", true);
-        else if (practiceSet) {
+        else if (initialOrders) {
+            load(practiceOrders(), "orders.csv", true);
+            if (
+                initialRepair !== undefined &&
+                review?.skipped.some((r) => r.row === initialRepair)
+            )
+                editRow(initialRepair);
+        } else if (practiceSet) {
             const { recipe, data } = practiceSet;
             load(
                 JSON.stringify(data.rows),
@@ -846,7 +854,7 @@
         </Button>
     </div>
     <h2
-        class="scroll-mt-24 font-serif text-[2.1rem] leading-tight tracking-[-.04em] outline-none sm:text-[2.8rem]"
+        class="studio-title scroll-mt-24 outline-none"
         tabindex="-1"
         bind:this={heading}
     >

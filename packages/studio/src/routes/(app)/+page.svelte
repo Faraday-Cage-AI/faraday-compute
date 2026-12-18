@@ -63,6 +63,7 @@
             stats[0].value === "0",
     );
     let previewChoice = $state<{ epoch: number; open: boolean }>();
+    let excludedEpoch = $state<number>();
     const preview = $derived(
         previewChoice?.epoch === studio.epoch
             ? previewChoice.open
@@ -86,6 +87,7 @@
         epoch: number;
         stock?: Generated;
         file?: File;
+        repair?: number;
     } | null>(null);
     let target = $state<HTMLElement>();
     let home = $state<HTMLElement>();
@@ -124,9 +126,16 @@
             studio.notify("Drop one file at a time.", true);
             return;
         }
-        void edit("upload", files[0]);
+        void edit("upload", { file: files[0] });
     }
-    async function edit(start: Start = "upload", file?: File, picker = false) {
+    async function edit(
+        start: Start = "upload",
+        {
+            file,
+            picker = false,
+            repair,
+        }: { file?: File; picker?: boolean; repair?: number } = {},
+    ) {
         const epoch = studio.epoch,
             token = ++revision;
         const stock =
@@ -135,8 +144,21 @@
                 : undefined;
         if (!studio.connected || epoch !== studio.epoch || token !== revision)
             return;
-        editor = { epoch, start, stock, file, picker };
+        editor = { epoch, start, stock, file, picker, repair };
         await tick();
+        if (repair !== undefined) {
+            const fields = target?.querySelectorAll<HTMLTextAreaElement>(
+                "[data-row-repair] textarea",
+            );
+            if (fields?.length) {
+                const field =
+                    Array.from(fields).find((input) => !input.value.trim()) ??
+                    fields[0];
+                field.focus({ preventScroll: true });
+                field.scrollIntoView({ block: "center", behavior: "instant" });
+                return;
+            }
+        }
         const focus =
             start === "paste" ? target?.querySelector("textarea") : target;
         (focus ?? target)?.focus({ preventScroll: true });
@@ -145,7 +167,10 @@
 
     async function closeEditor() {
         const source = editor?.picker ? "picker" : editor?.start;
-        const selector = '[data-quick="' + source + '"]';
+        const selector =
+            editor?.repair !== undefined
+                ? '[data-repair-row="' + editor.repair + '"]'
+                : '[data-quick="' + source + '"]';
         editor = null;
         await tick();
         const original = home?.querySelector<HTMLElement>(selector);
@@ -189,6 +214,18 @@
     </div>
 {/if}
 
+{#snippet examples()}
+    <Samples
+        {edit}
+        {preview}
+        toggle={togglePreview}
+        bind:excluded={
+            () => excludedEpoch === studio.epoch,
+            (enabled) => (excludedEpoch = enabled ? studio.epoch : undefined)
+        }
+    />
+{/snippet}
+
 {#snippet viewTraining()}
     <Button variant="ghost" size="sm" href={resolve("/(app)/training")}>
         <pageIcons.training
@@ -216,6 +253,7 @@
             initialPaste={editor.start === "paste"}
             generate={editor.start === "generate" || !!editor.stock}
             initialOrders={editor.start === "orders"}
+            initialRepair={editor.repair}
             close={closeEditor}
         />
     </div>
@@ -223,16 +261,16 @@
     <div
         bind:this={home}
         tabindex="-1"
-        class="@container mx-auto max-w-[72rem] min-w-0 pt-1 outline-none sm:pt-3 lg:pt-5"
+        class="@container mx-auto max-w-[72rem] min-w-0 pt-1 outline-none sm:pt-3"
     >
-        <div class="flex min-w-0 flex-col gap-7 sm:gap-9">
+        <div class="flex min-w-0 flex-col gap-7 sm:gap-8">
             <QuickStart
                 upload={() => void edit()}
                 paste={() => void edit("paste")}
-                choose={(file) => void edit("upload", file, true)}
+                choose={(file) => void edit("upload", { file, picker: true })}
             />
             {#if emptyWorkspace}
-                <Samples {edit} {preview} toggle={togglePreview} />
+                {@render examples()}
             {/if}
             <div>
                 <div
@@ -305,7 +343,7 @@
                 </Panel>
             {/if}
             {#if !viewer && !emptyWorkspace}
-                <Samples {edit} {preview} toggle={togglePreview} />
+                {@render examples()}
             {/if}
         </div>
 

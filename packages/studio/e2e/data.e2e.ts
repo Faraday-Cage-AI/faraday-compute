@@ -20,7 +20,10 @@ test("import, build and download data", async ({ page }) => {
     await openConnected(page, "/data");
     const actions = page.getByRole("group", { name: "Data actions" });
 
-    await actions.getByRole("button", { name: "Load sample" }).click();
+    // Empty lists put the sample next to Import source. A populated list uses the toolbar.
+    const sample = page.getByRole("button", { name: "Load sample" });
+    await expect(sample).toHaveCount(1);
+    await sample.click();
     await expect(
         notice(
             page,
